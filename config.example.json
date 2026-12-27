@@ -1,0 +1,31 @@
+{
+  "mode": "live",
+  "listen": "127.0.0.1:8080",
+  "data_dir": "data",
+  "repositories": [
+    {
+      "name": "YOUR-ORG/YOUR-REPO",
+      "base": "main",
+      "paths": ["internal/", "pkg/"],
+      "test_image": "golang:1.24-bookworm",
+      "test_command": ["go", "test", "./..."]
+    }
+  ],
+  "issue_label": "forgepilot",
+  "workers": 2,
+  "daily_tasks": 20,
+  "daily_prs": 5,
+  "max_retries": 2,
+  "timeout_minutes": 20,
+  "scan_minutes": 0,
+  "poll_minutes": 5,
+  "scanners": ["issue", "todo", "duplicate", "missing_test"],
+  "max_files": 5,
+  "max_lines": 300,
+  "model_endpoint": "https://api.example.com/v1",
+  "model": "YOUR-CODING-MODEL",
+  "review_model": "YOUR-REVIEW-MODEL",
+  "daily_usd": 10,
+  "input_per_million_usd": 2,
+  "output_per_million_usd": 10
+}

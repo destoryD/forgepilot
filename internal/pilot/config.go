@@ -1,0 +1,125 @@
+// Package pilot coordinates repository maintenance jobs for a single operator.
+package pilot
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+)
+
+type Repo struct {
+	Name    string   `json:"name"`
+	Base    string   `json:"base"`
+	Paths   []string `json:"paths"`
+	Image   string   `json:"test_image"`
+	Command []string `json:"test_command"`
+}
+type Config struct {
+	Mode        string   `json:"mode"`
+	Listen      string   `json:"listen"`
+	Data        string   `json:"data_dir"`
+	Repos       []Repo   `json:"repositories"`
+	Label       string   `json:"issue_label"`
+	Workers     int      `json:"workers"`
+	Daily       int      `json:"daily_tasks"`
+	PRs         int      `json:"daily_prs"`
+	Retries     int      `json:"max_retries"`
+	Timeout     int      `json:"timeout_minutes"`
+	ScanEvery   int      `json:"scan_minutes"`
+	PollEvery   int      `json:"poll_minutes"`
+	Scanners    []string `json:"scanners"`
+	Files       int      `json:"max_files"`
+	Lines       int      `json:"max_lines"`
+	Endpoint    string   `json:"model_endpoint"`
+	Model       string   `json:"model"`
+	Reviewer    string   `json:"review_model"`
+	Budget      float64  `json:"daily_usd"`
+	InputPrice  float64  `json:"input_per_million_usd"`
+	OutputPrice float64  `json:"output_per_million_usd"`
+}
+
+func Defaults() Config {
+	return Config{Mode: "demo", Listen: "127.0.0.1:8080", Data: "data", Label: "forgepilot", Workers: 2, Daily: 20, PRs: 5, Retries: 2, Timeout: 20, PollEvery: 5, Files: 5, Lines: 300, Budget: 10, Scanners: []string{"issue", "todo", "duplicate", "missing_test"}}
+}
+func ReadConfig(path string) (Config, error) {
+	c := Defaults()
+	if path != "" {
+		f, err := os.Open(path)
+		if err != nil {
+			return c, err
+		}
+		defer f.Close()
+		dec := json.NewDecoder(f)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&c); err != nil {
+			return c, err
+		}
+		if dec.Decode(&struct{}{}) != io.EOF {
+			return c, errors.New("trailing configuration data")
+		}
+	}
+	if c.Mode == "demo" {
+		c.Repos = []Repo{{Name: "demo/checkout", Base: "main", Paths: []string{"checkout/"}}}
+	}
+	return c, c.Validate()
+}
+func (c Config) Validate() error {
+	if c.Mode != "demo" && c.Mode != "live" {
+		return errors.New("mode must be demo or live")
+	}
+	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
+		return err
+	}
+	if c.Workers < 1 || c.Workers > 64 || c.Daily < 1 || c.PRs < 1 || c.Files < 1 || c.Files > 50 || c.Lines < 1 || c.Lines > 5000 || c.Timeout < 1 || c.Timeout > 180 || c.Budget <= 0 || c.ScanEvery < 0 || c.PollEvery < 1 || c.Retries < 0 || c.Retries > 8 || c.Data == "" {
+		return errors.New("invalid limits or data_dir")
+	}
+	for _, name := range c.Scanners {
+		switch name {
+		case "issue", "todo", "duplicate", "missing_test":
+		default:
+			return fmt.Errorf("unknown scanner %q", name)
+		}
+	}
+	if c.Mode == "demo" {
+		return nil
+	}
+	u, err := url.Parse(c.Endpoint)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && IsLocal(u.Hostname()))) {
+		return errors.New("model_endpoint requires HTTPS or local HTTP")
+	}
+	if c.Model == "" || c.Label == "" || len(c.Repos) == 0 || c.InputPrice <= 0 || c.OutputPrice <= 0 {
+		return errors.New("live mode requires model, issue_label, repositories and positive token prices")
+	}
+	valid := regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]*/[a-zA-Z0-9_][a-zA-Z0-9._-]*$`)
+	seen := map[string]bool{}
+	for _, r := range c.Repos {
+		k := strings.ToLower(r.Name)
+		if !valid.MatchString(r.Name) || seen[k] || r.Base == "" || r.Image == "" || len(r.Command) == 0 || len(r.Paths) == 0 {
+			return fmt.Errorf("invalid or duplicate repository %q: require base, paths and test settings", r.Name)
+		}
+		for _, p := range r.Paths {
+			if !safeName(strings.TrimSuffix(p, "/")) {
+				return fmt.Errorf("invalid allowed path: %s", p)
+			}
+		}
+		seen[k] = true
+	}
+	return nil
+}
+func IsLocal(host string) bool { return host == "localhost" || net.ParseIP(host).IsLoopback() }
+func (c Config) repo(name string) (Repo, bool) {
+	for _, r := range c.Repos {
+		if r.Name == name {
+			return r, true
+		}
+	}
+	return Repo{}, false
+}
+func now() time.Time { return time.Now().UTC() }

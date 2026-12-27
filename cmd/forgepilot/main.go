@@ -1,0 +1,109 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"forgepilot/internal/agent"
+	"forgepilot/internal/forge"
+	"forgepilot/internal/pilot"
+	"forgepilot/internal/web"
+)
+
+func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+func run() error {
+	config := flag.String("config", "", "JSON configuration (defaults to offline demo)")
+	addr := flag.String("listen", "", "override listen address")
+	data := flag.String("data", "", "override state directory")
+	validate := flag.Bool("check", false, "validate configuration and exit")
+	flag.Parse()
+	c, err := pilot.ReadConfig(*config)
+	if err != nil {
+		return err
+	}
+	if *addr != "" {
+		c.Listen = *addr
+	}
+	if *data != "" {
+		c.Data = *data
+	}
+	if err = c.Validate(); err != nil {
+		return err
+	}
+	if *validate {
+		log.Println("configuration OK")
+		return nil
+	}
+	token := os.Getenv("FORGEPILOT_TOKEN")
+	host, _, _ := net.SplitHostPort(c.Listen)
+	if (c.Mode == "live" || !pilot.IsLocal(host)) && len(token) < 24 {
+		return errors.New("set FORGEPILOT_TOKEN (at least 24 bytes) for live or non-loopback listeners")
+	}
+	gh := &forge.Client{}
+	ai := &agent.Client{}
+	if c.Mode == "live" {
+		gh.Token = os.Getenv("FORGEPILOT_GITHUB_TOKEN")
+		if gh.Token == "" {
+			gh.AppID = os.Getenv("FORGEPILOT_APP_ID")
+			gh.InstallationID = os.Getenv("FORGEPILOT_INSTALLATION_ID")
+			if gh.AppID == "" || gh.InstallationID == "" {
+				return errors.New("configure a GitHub installation or FORGEPILOT_GITHUB_TOKEN")
+			}
+			key, err := os.ReadFile(os.Getenv("FORGEPILOT_PRIVATE_KEY_FILE"))
+			if err != nil {
+				return err
+			}
+			gh.PrivateKey = string(key)
+		}
+		ai = &agent.Client{APIKey: os.Getenv("FORGEPILOT_MODEL_KEY"), BaseURL: c.Endpoint, Model: c.Model, ReviewModel: c.Reviewer}
+		if _, err = exec.LookPath("docker"); err != nil {
+			return fmt.Errorf("live testing requires docker: %w", err)
+		}
+	}
+	e, err := pilot.Open(c, gh, ai, agent.Test)
+	if err != nil {
+		return err
+	}
+	defer e.Close()
+	listener, err := net.Listen("tcp", c.Listen)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	srv := &http.Server{Handler: web.Handler(e, token), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, WriteTimeout: 4 * time.Minute, MaxHeaderBytes: 16384, BaseContext: func(net.Listener) context.Context { return ctx }}
+	done := make(chan struct{})
+	go func() { e.Run(ctx); close(done) }()
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(listener) }()
+	log.Printf("ForgePilot [%s] http://%s   state=%s", c.Mode, listener.Addr(), c.Data)
+	select {
+	case <-ctx.Done():
+	case err = <-failed:
+		cancel()
+	}
+	deadline, stop := context.WithTimeout(context.Background(), 15*time.Second)
+	defer stop()
+	if shutdown := srv.Shutdown(deadline); shutdown != nil {
+		return shutdown
+	}
+	<-done
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}

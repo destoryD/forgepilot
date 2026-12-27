@@ -1,0 +1,231 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"path"
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+func safePath(name string) bool {
+	return fs.ValidPath(name) && name != "." && len(name) <= 512 &&
+		!strings.ContainsAny(name, "\\:") && strings.IndexFunc(name, unicode.IsControl) < 0
+}
+
+// This is a last line of defense for common credential files, not secret
+// detection. The repository owner controls the source allowlist upstream.
+func visible(name string) bool {
+	if !safePath(name) {
+		return false
+	}
+	name = strings.ToLower(name)
+	for _, part := range strings.Split(name, "/") {
+		switch part {
+		case ".git", ".ssh", ".aws", ".gnupg", ".kube", ".npmrc", ".netrc", ".pypirc", "id_rsa", "id_ed25519", "credentials.json", "secrets.json":
+			return false
+		}
+		if strings.HasPrefix(part, ".env") {
+			return false
+		}
+	}
+	switch path.Ext(name) {
+	case ".key", ".pem", ".p12", ".pfx", ".jks":
+		return false
+	}
+	return !strings.HasPrefix(name, ".github/workflows/")
+}
+
+func text(s string) bool {
+	return !strings.ContainsRune(s, 0) && utf8.ValidString(s)
+}
+
+// clip cuts on a UTF-8 boundary. max is in bytes.
+func clip(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
+}
+
+type request struct {
+	Title       string            `json:"title"`
+	Description string            `json:"description"`
+	Feedback    string            `json:"feedback,omitempty"`
+	Allowed     []string          `json:"allowed_paths,omitempty"`
+	Files       map[string]string `json:"file_excerpts,omitempty"`
+	Changes     []change          `json:"changes,omitempty"`
+}
+
+func taskRequest(t Task) request {
+	return request{
+		Title:       clip(t.Title, 1024),
+		Description: clip(t.Description, 6144),
+		Feedback:    clip(t.Feedback, 4096),
+		Allowed:     t.Allowed,
+	}
+}
+
+// Give preferred files precedence, then use filenames, task terms and
+// observed failures to select relevant neighborhoods deterministically.
+func rankFiles(t Task, req request) ([]string, map[string]int) {
+	preferred := make(map[string]bool)
+	for _, name := range t.Paths {
+		preferred[name] = true
+	}
+	terms := strings.FieldsFunc(strings.ToLower(req.Title+" "+req.Description+" "+req.Feedback), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	keys := make(map[string]bool)
+	for _, k := range terms {
+		if len(k) >= 4 && len(k) <= 96 {
+			keys[k] = true
+		}
+		if len(keys) >= 16 {
+			break
+		}
+	}
+	scores := make(map[string]int)
+	offsets := make(map[string]int)
+	var names []string
+	for name, src := range t.Files {
+		if !visible(name) || !text(src) {
+			continue
+		}
+		names = append(names, name)
+		if preferred[name] {
+			scores[name] += 1000
+		}
+		for _, scope := range t.Allowed {
+			if scope == name || (strings.HasSuffix(scope, "/") && strings.HasPrefix(name, scope)) {
+				scores[name] += 12
+				break
+			}
+		}
+		lower := strings.ToLower(name)
+		hits, best := 0, -1
+		for k := range keys {
+			if strings.Contains(lower, k) {
+				scores[name] += 10
+			}
+		}
+		for off := 0; off < len(src); {
+			n := strings.IndexByte(src[off:], '\n') + 1
+			if n == 0 {
+				n = len(src) - off
+			}
+			fragment := strings.ToLower(src[off : off+n])
+			local := 0
+			for k := range keys {
+				if strings.Contains(fragment, k) {
+					local++
+				}
+			}
+			if local > 0 && hits < 9 {
+				hits++
+			}
+			if local > best {
+				best = local
+				offsets[name] = off
+			}
+			off += n
+		}
+		scores[name] += hits
+	}
+	sort.Slice(names, func(i, j int) bool {
+		a, b := names[i], names[j]
+		if scores[a] == scores[b] {
+			return a < b
+		}
+		return scores[a] > scores[b]
+	})
+	return names, offsets
+}
+
+func codingInput(t Task) (request, error) {
+	req := taskRequest(t)
+	req.Files = make(map[string]string)
+	names, offsets := rankFiles(t, req)
+	base, _ := json.Marshal(req)
+	left := proposalBytes - len(base) - len(codingPrompt) - 32
+	if left < 1024 {
+		return req, fmt.Errorf("task exceeds model context budget")
+	}
+	for _, name := range names {
+		if left < 256 || len(req.Files) >= 48 {
+			break
+		}
+		src := t.Files[name]
+		limit := min(16<<10, left)
+		for limit >= 128 {
+			start := max(0, min(len(src)-limit, offsets[name]-limit/3))
+			for start < len(src) && !utf8.RuneStart(src[start]) {
+				start++
+			}
+			s := clip(src[start:], limit)
+			pair, _ := json.Marshal(map[string]string{name: s})
+			if len(pair) <= left {
+				req.Files[name] = s
+				left -= len(pair)
+				break
+			}
+			limit /= 2
+		}
+	}
+	if len(req.Files) == 0 {
+		return req, fmt.Errorf("no eligible source files for coding")
+	}
+	return req, nil
+}
+
+type change struct {
+	Path   string `json:"path"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
+// Only trim shared prefix/suffix. Never hide a changed region from review.
+func reviewInput(t Task, p Proposal) (request, error) {
+	req := taskRequest(t)
+	if len(p.Changes) == 0 || len(p.Changes) > 50 {
+		return req, fmt.Errorf("invalid review changeset size")
+	}
+	names := make([]string, 0, len(p.Changes))
+	for name := range p.Changes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		a, b := t.Files[name], p.Changes[name]
+		if !visible(name) || !text(a) || !text(b) || a == b || b == "" {
+			return req, fmt.Errorf("invalid file in changeset")
+		}
+		i, j := 0, 0
+		for i < min(len(a), len(b)) && a[i] == b[i] {
+			i++
+		}
+		for j < min(len(a), len(b))-i && a[len(a)-1-j] == b[len(b)-1-j] {
+			j++
+		}
+		start, trim := max(0, i-1024), max(0, j-1024)
+		for start > 0 && !utf8.RuneStart(a[start]) {
+			start--
+		}
+		for trim > 0 && (!utf8.RuneStart(a[len(a)-trim]) || !utf8.RuneStart(b[len(b)-trim])) {
+			trim--
+		}
+		if len(a)+len(b)-2*(start+trim) > reviewBytes {
+			return req, fmt.Errorf("changed region exceeds review budget")
+		}
+		req.Changes = append(req.Changes, change{name, a[start : len(a)-trim], b[start : len(b)-trim]})
+	}
+	encoded, _ := json.Marshal(req)
+	if len(encoded)+len(reviewPrompt) > reviewBytes {
+		return req, fmt.Errorf("changes exceed review budget")
+	}
+	return req, nil
+}

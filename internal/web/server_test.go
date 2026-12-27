@@ -1,0 +1,50 @@
+package web
+
+import (
+	"forgepilot/internal/pilot"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestAPI(t *testing.T) {
+	cfg, _ := pilot.ReadConfig("")
+	cfg.Data = t.TempDir()
+	e, err := pilot.Open(cfg, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	handler := Handler(e, "secret")
+	for _, tc := range []struct {
+		path, body, token, origin string
+		status                    int
+		has                       string
+	}{
+		{"/", "", "", "", 200, "ForgePilot"},
+		{"/app.js", "", "", "", 200, `api("state")`},
+		{"/api/state", "", "", "", 401, "令牌"},
+		{"/api/state", "", "secret", "", 200, "\"mode\":\"demo\""},
+		{"/api/scan", "{}", "secret", "https://bad.example", 403, ""},
+		{"/api/scan", `{"source":"duplicate"}`, "secret", "", 200, "新增 1"},
+		{"/api/tasks", `{"repo":"demo/checkout","title":"demo"}`, "secret", "", 200, "任务"},
+		{"/api/tasks", `{"repo":"demo/checkout","title":"demo"}`, "secret", "", 409, "存在"},
+		{"/api/pause", `{"paused":true}`, "secret", "", 200, "调度"},
+		{"/api/pause", `{}{}`, "secret", "", 400, ""},
+		{"/api/state", "", "secret", "", 200, "\"paused\":true"},
+	} {
+		method := "GET"
+		if tc.body != "" {
+			method = "POST"
+		}
+		req := httptest.NewRequest(method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+tc.token)
+		req.Header.Set("Origin", tc.origin)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.has) {
+			t.Errorf("%s %d %s", tc.path, w.Code, w.Body.String()[:min(120, w.Body.Len())])
+		}
+	}
+}

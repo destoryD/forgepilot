@@ -1,0 +1,12 @@
+/data/
+/config.json
+/.env
+*.pem
+*.key
+*.exe
+/forgepilot
+*.out
+*.test
+.DS_Store
+.idea/
+.vscode/

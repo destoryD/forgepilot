@@ -1,0 +1,119 @@
+// Package web serves the embedded dashboard and its JSON API.
+package web
+
+import (
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"forgepilot/internal/pilot"
+)
+
+//go:embed static/*
+var content embed.FS
+
+func reply(w http.ResponseWriter, status int, key, msg string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]string{key: msg})
+}
+func Handler(e *pilot.Engine, token string) http.Handler {
+	mux := http.NewServeMux()
+	static, _ := fs.Sub(content, "static")
+	mux.Handle("GET /", http.FileServer(http.FS(static)))
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, "status", "ok") })
+	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
+		b, err := e.View()
+		if err != nil {
+			reply(w, 500, "error", "状态不可用")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Write(b)
+	})
+	bind := func(path string, makeInput func() (any, func(*http.Request) (string, error))) {
+		mux.HandleFunc("POST /api/"+path, func(w http.ResponseWriter, r *http.Request) {
+			typ, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if typ != "application/json" {
+				reply(w, 415, "error", "请发送 JSON")
+				return
+			}
+			dest, run := makeInput()
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768))
+			dec.DisallowUnknownFields()
+			if dec.Decode(dest) != nil || dec.Decode(&struct{}{}) != io.EOF {
+				reply(w, 400, "error", "请求格式有误")
+				return
+			}
+			msg, err := run(r)
+			if err != nil {
+				reply(w, 409, "error", err.Error())
+				return
+			}
+			reply(w, 200, "message", msg)
+		})
+	}
+	bind("tasks", func() (any, func(*http.Request) (string, error)) {
+		var p struct{ Repo, Title, Description string }
+		return &p, func(*http.Request) (string, error) {
+			return "任务已加入队列", e.Create(p.Repo, p.Title, p.Description)
+		}
+	})
+	bind("tasks/{id}/{action}", func() (any, func(*http.Request) (string, error)) {
+		return &struct{}{}, func(r *http.Request) (string, error) {
+			return "任务已更新", e.Action(r.PathValue("id"), r.PathValue("action"))
+		}
+	})
+	bind("scan", func() (any, func(*http.Request) (string, error)) {
+		var p struct{ Source string }
+		return &p, func(r *http.Request) (string, error) {
+			n, err := e.Scan(r.Context(), p.Source)
+			return fmt.Sprintf("扫描完成，新增 %d 个任务", n), err
+		}
+	})
+	bind("pause", func() (any, func(*http.Request) (string, error)) {
+		var p struct{ Paused *bool }
+		return &p, func(*http.Request) (string, error) {
+			if p.Paused == nil {
+				return "", fmt.Errorf("缺少 paused")
+			}
+			return "调度状态已更新", e.Pause(*p.Paused)
+		}
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			host := r.Host
+			if name, _, err := net.SplitHostPort(host); err == nil {
+				host = name
+			}
+			if token == "" && !pilot.IsLocal(host) {
+				reply(w, 403, "error", "请使用本地地址")
+				return
+			}
+			if origin := r.Header.Get("Origin"); origin != "" {
+				u, err := url.Parse(origin)
+				if err != nil || !strings.EqualFold(u.Host, r.Host) {
+					reply(w, 403, "error", "禁止跨站请求")
+					return
+				}
+			}
+			if token != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+				reply(w, 401, "error", "请输入有效访问令牌")
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}

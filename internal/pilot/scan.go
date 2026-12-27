@@ -1,0 +1,147 @@
+package pilot
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+var note = regexp.MustCompile(`(?m)^\s*(?://|#)\s*TODO\(forgepilot\):\s*([^\n]+)`)
+
+func discover(r Repo, files map[string]string, kinds []string) []candidate {
+	var found []candidate
+	seen := map[string]bool{}
+	for _, file := range names(files) {
+		if !allowed(r, file) || strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		text := files[file]
+		if slices.Contains(kinds, "todo") {
+			for _, m := range note.FindAllStringSubmatch(text, 4) {
+				title := strings.TrimSpace(m[1])
+				if title != "" {
+					found = append(found, candidate{r.Name, "todo", file + "#" + title, clip(title, 220), "处理 " + file + " 中这条 TODO(forgepilot)，验证结果后只移除该标记。", []string{file}})
+				}
+			}
+		}
+		if !strings.HasSuffix(file, ".go") || strings.Contains(text, "DO NOT EDIT.") {
+			continue
+		}
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, file, text, 0)
+		if err != nil {
+			continue
+		}
+		tests := strings.TrimSuffix(file, ".go") + "_test.go"
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			name := fn.Name.Name
+			if slices.Contains(kinds, "missing_test") && fn.Name.IsExported() && allowed(r, tests) {
+				_, existing := files[tests]
+				covered := false
+				for p, v := range files {
+					if path.Dir(p) == path.Dir(file) && strings.HasSuffix(p, "_test.go") && strings.Contains(v, name+"(") {
+						covered = true
+						break
+					}
+				}
+				if !existing && !covered && !seen[tests] {
+					seen[tests] = true
+					found = append(found, candidate{r.Name, "missing_test", file + "#" + name, "为 " + name + " 添加回归测试", "在 " + tests + " 中覆盖 " + name + " 的正常与边界输入，保持实现不变。", []string{file, tests}})
+				}
+			}
+			if slices.Contains(kinds, "duplicate") {
+				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					stmt, ok := n.(*ast.IfStmt)
+					if !ok {
+						return true
+					}
+					other, ok := stmt.Else.(*ast.BlockStmt)
+					if !ok || len(stmt.Body.List) == 0 {
+						return true
+					}
+					txt := func(n ast.Node) string { return text[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset] }
+					if txt(stmt.Body) == txt(other) {
+						found = append(found, candidate{r.Name, "duplicate", fmt.Sprintf("%s#%s#%x", file, name, sha256.Sum256([]byte(txt(stmt)))), "合并 " + name + " 中重复的条件分支", "在 " + file + " 中消除重复分支，保留条件求值的副作用和返回值。", []string{file}})
+					}
+					return true
+				})
+			}
+		}
+		if len(found) >= 500 {
+			break
+		}
+	}
+	return found
+}
+func (e *Engine) Scan(ctx context.Context, only string) (int, error) {
+	if !e.scanning.TryLock() {
+		return 0, errors.New("扫描正在进行")
+	}
+	defer e.scanning.Unlock()
+	kinds := e.cfg.Scanners
+	if only != "" {
+		if !slices.Contains(kinds, only) {
+			return 0, errors.New("未启用此扫描器")
+		}
+		kinds = []string{only}
+	}
+	n := 0
+	var problems []error
+	for _, r := range e.cfg.Repos {
+		var batch []candidate
+		if e.cfg.Mode == "live" && slices.Contains(kinds, "issue") {
+			issues, err := e.forge.Issues(ctx, r.Name, e.cfg.Label)
+			if err != nil {
+				problems = append(problems, err)
+			}
+			for _, i := range issues {
+				batch = append(batch, candidate{r.Name, "issue", fmt.Sprint(i.Number), clip(fmt.Sprintf("#%d %s", i.Number, i.Title), 220), i.Body, nil})
+			}
+		}
+		if len(kinds) > 1 || len(kinds) == 1 && kinds[0] != "issue" {
+			files := samples()
+			if e.cfg.Mode == "live" {
+				s, err := e.forge.Snapshot(ctx, r.Name, r.Base)
+				files = s.Files
+				if err != nil {
+					problems = append(problems, err)
+				}
+			}
+			batch = append(batch, discover(r, files, kinds)...)
+		}
+		for _, x := range batch {
+			err := e.enqueue(x)
+			switch err {
+			case nil:
+				n++
+			case duplicate:
+				continue
+			default:
+				problems = append(problems, err)
+			}
+			if err != nil {
+				break
+			}
+		}
+	}
+	err := errors.Join(problems...)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.db.Scan = fmt.Sprintf("%s · 新增 %d 项", now().Format("15:04 UTC"), n)
+	if err != nil {
+		e.db.Scan += " · " + clip(err.Error(), 350)
+	}
+	return n, errors.Join(err, e.save())
+}
