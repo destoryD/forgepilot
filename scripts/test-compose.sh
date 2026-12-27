@@ -45,12 +45,13 @@ import os
 import sys
 import time
 
-def request(path, *, auth=False, post=False, expected=200):
+def request(path, *, auth=False, post=None, expected=200):
     conn = http.client.HTTPConnection("127.0.0.1", int(os.environ["FORGEPILOT_PORT"]), timeout=10)
     headers = {"Content-Type": "application/json"}
     if auth:
         headers["Authorization"] = "Bearer " + os.environ["FORGEPILOT_TOKEN"]
-    conn.request("POST" if post else "GET", path, b"{}" if post else None, headers)
+    payload = json.dumps(post).encode() if post is not None else None
+    conn.request("POST" if payload else "GET", path, payload, headers)
     response = conn.getresponse()
     body = response.read()
     conn.close()
@@ -60,15 +61,46 @@ def request(path, *, auth=False, post=False, expected=200):
 for path in ("/healthz", "/readyz"):
     assert request(path)["status"] == "ok", path
 request("/api/state", expected=401)
+request("/api/settings", expected=401)
+request("/api/config/validate", post={}, expected=401)
 mode = sys.argv[1]
+settings = request("/api/settings", auth=True)
+assert settings["runtime"]["auth"] and settings["config"]["mode"] == mode
+for key in ("FORGEPILOT_TOKEN", "FORGEPILOT_GITHUB_TOKEN", "FORGEPILOT_MODEL_KEY"):
+    if os.environ.get(key):
+        assert os.environ[key] not in json.dumps(settings), "settings exposed credentials"
+
+# Validate an export in both modes without deploying it or contacting a provider.
+draft = {
+    "mode": "live", "require_approval": True, "model": "no-call",
+    "model_endpoint": "https://model.invalid/v1",
+    "input_per_million_usd": 1, "output_per_million_usd": 2,
+    "repositories": [{"name": "sample/draft", "base": "main", "paths": ["src/"],
+                      "test_image": "alpine:3.22", "test_command": ["sh", "check.sh"]}],
+}
+assert request("/api/config/validate", auth=True, post=draft)["message"]
+request("/api/config/validate", auth=True, post={**draft, "workers": 0}, expected=409)
+assert request("/api/settings", auth=True)["revision"] == settings["revision"]
+
+overrides = {"workers": 3, "daily_tasks": 17}
+if mode == "demo" and "scan" in sys.argv:
+    patch = {"revision": settings["revision"], "values": overrides}
+    assert request("/api/settings", auth=True, post=patch)["message"]
+    settings = request("/api/settings", auth=True)
+    assert settings["revision"] != patch["revision"]
 state = request("/api/state", auth=True)
 assert state["mode"] == mode and not state["storage_fault"]
 if mode == "live":
     assert not state["tasks"], "demo tasks leaked into live state"
+    assert not settings["overrides"] and not settings["changes"], "demo settings leaked into live"
+    assert settings["config"] == settings["defaults"]
 else:
+    assert set(settings["overrides"]) == set(overrides) and len(settings["changes"]) == 1
+    assert all(settings["config"][k] == v for k, v in overrides.items())
+    assert state["workers"] == overrides["workers"] and state["daily_limit"] == overrides["daily_tasks"]
     if "scan" in sys.argv:
         assert not state["tasks"]
-        request("/api/scan", auth=True, post=True)
+        request("/api/scan", auth=True, post={})
     else:
         assert len(state["tasks"] or []) == 3, "task state lost on recreation"
     deadline = time.monotonic() + 60

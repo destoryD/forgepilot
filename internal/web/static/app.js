@@ -2,6 +2,8 @@
 
 const $ = id => document.getElementById(id);
 const paths = {
+  report: "M3 3v18h18M8 16v-5m5 5V5m5 11V9",
+  settings: "M9 4 10 2h4l1 2 2 1 2-.2 2 3.4L19 11v2l2 2.8-2 3.4-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2-3.4L5 13v-2L3 8.2l2-3.4L7 5ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
   box: "M12 2 3 7v10l9 5 9-5V7L12 2Zm0 20V12L3 7m18 0-9 5m-4.5-7.5 9 5",
   down: "m6 9 6 6 6-6",
   left: "m15 6-6 6 6 6",
@@ -36,13 +38,17 @@ const sources = new Map(Object.entries({
 const labels = new Map(Object.entries({
   queued: "排队中", running: "编码中", testing: "测试中", reviewing: "审查中",
   publishing: "发布中", pr_open: "已提 PR", merged: "已合并", failed: "失败",
-  cancelled: "已取消", closed: "已关闭"
+  cancelled: "已取消", closed: "已关闭", awaiting_approval:"待审批"
 }));
 const processing = ["running","testing","reviewing","publishing"];
 const groups = [
   ["全部", null], ["排队中", ["queued"]], ["执行中", processing],
-  ["已提 PR", ["pr_open"]], ["失败", ["failed"]], ["已结束", ["merged","cancelled","closed"]]
+  ["待审批",["awaiting_approval"]], ["已提 PR", ["pr_open"]], ["失败", ["failed"]], ["已结束", ["merged","cancelled","closed"]], ["归档",null]
 ];
+const archivedTab = groups.length - 1;
+const actionNames = {prioritize:"移至队首", retry:"重新执行", cancel:"取消任务", archive:"归档", restore:"恢复"};
+const batchIDs = new Set();
+let batching = false;
 const PAGE_SIZE = 10;
 const tokenKey = "forgepilot-token";
 const clock = new Intl.DateTimeFormat("zh-CN", {hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
@@ -84,6 +90,15 @@ function notify(message, isError = false) {
 function lock() {
   requestID++;
   sessionID++;
+  window.dispatchEvent(new Event("forgepilot:logout"));
+  batching = false;
+  batchIDs.clear();
+  $("batch").hidden = $("review-notice").hidden = true;
+  $("batch-actions").replaceChildren();
+  delete $("batch-actions").dataset.render;
+  $("feedback").value = "";
+  $("settings-open").disabled = true;
+  $("report-open").disabled = true;
   token = "";
   try { sessionStorage.removeItem(tokenKey); } catch {}
   state = lastRows = lastDetail = selected = lastSync = readiness = lastProbe = probing = undefined;
@@ -91,7 +106,7 @@ function lock() {
   group = 0;
   mutating = false;
   for (const el of document.querySelectorAll("dialog[open]:not(#login)")) el.close();
-  for (const id of ["rows","tabs","detail-body","detail-actions","repo","repo-filter","source-filter","toast","create-error"]) {
+  for (const id of ["rows","tabs","detail-body","detail-actions","repo","repo-filter","source-filter","toast","create-error","scan-source","scan-repo"]) {
     $(id).replaceChildren();
     delete $(id).dataset.options;
   }
@@ -127,14 +142,28 @@ async function api(path, body) {
   } catch {
     throw new Error("服务返回了无法解析的响应，状态码 " + res.status);
   }
-  if (!res.ok) throw new Error(data.error || "请求失败，状态码 " + res.status);
+  if (session !== sessionID) throw new Error("会话已结束");
+  if (!res.ok) throw Object.assign(new Error(data.error || "请求失败，状态码 " + res.status),{status:res.status});
   return data;
+}
+window.pilotAPI = (path,body) => api(path.replace(/^\/api\//,""),body);
+window.refreshPilot = () => { requestID++; return refresh(); };
+function scanOptions() {
+  const demo = {todo:"代码待办 · 修正负库存",duplicate:"重复代码 · 合并计价分支",missing_test:"缺失测试 · 补齐支付状态用例"};
+  return (state?.scanners || []).filter(k => state.mode === "live" || demo[k])
+    .map(k => [k,state.mode === "live" ? sources.get(k) : demo[k]]);
 }
 
 function updateButtons() {
   const offline = !state || state.storage_fault || !$("network").hidden;
   for (const id of ["new","scan","pause","submit"]) $(id).disabled = offline || mutating;
-  for (const button of $("detail-actions").querySelectorAll(".primary,.danger")) button.disabled = offline || mutating;
+  const noRepos = !state?.repositories.length;
+  $("settings-open").disabled = !state || mutating;
+  $("report-open").disabled = !state;
+  $("new").disabled ||= noRepos;
+  $("scan").disabled ||= noRepos || !scanOptions().length;
+  $("scan").title = noRepos || !scanOptions().length ? "请先在系统设置中启用仓库和扫描来源" : "";
+  for (const button of document.querySelectorAll("#detail-actions [data-mutate],#batch-actions button")) button.disabled = offline || mutating;
   $("environment").disabled = !state && !token;
   $("environment").title = token ? "运行环境与退出登录" : "查看运行环境";
   $("refresh").disabled = mutating;
@@ -257,6 +286,11 @@ function render() {
   $("footnote").textContent = demo
     ? "演示模式使用本地样例，模拟提交草稿 PR，不会写入 GitHub。"
     : "仅创建草稿 PR，请在 GitHub 上审核和合并。";
+  if (state.require_approval) $("footnote").textContent += " 已启用发布前人工审批。";
+  const awaiting = tasks.filter(t => t.status === "awaiting_approval").length;
+  $("review-notice").hidden = !awaiting;
+  $("review-count").textContent = awaiting + " 个补丁等待审批，通过后才能发布。";
+  if (!repositories.length) $("scope").textContent = "没有启用的仓库，请打开系统设置";
   $("pause-label").textContent = paused ? "恢复调度" : "暂停调度";
   $("pause").firstElementChild.outerHTML = icon(paused ? "play" : "pause");
   $("pause").classList.toggle("active", paused);
@@ -299,8 +333,10 @@ function pull(t, long = false) {
 
 function row(t) {
   return `<tr data-id="${esc(t.id)}">
-    <td class="c-title"><button class="task-link" title="${esc(t.title)}">${esc(t.title)}</button>
-      <div class="ref"><span class="code" title="${esc(t.id)}">${esc(t.id.slice(0,12))}</span>· ${esc(source(t))}</div></td>
+    <td class="c-title"><div class="row-title">
+      ${batching ? `<input type="checkbox" class="pick" aria-label="选择 ${esc(t.title)}" ${batchIDs.has(t.id)?"checked":""} ${state.actions[t.id]?.length?"":"disabled"}>` : ""}
+      <button class="task-link" title="${esc(t.title)}">${esc(t.title)}</button></div>
+      <div class="ref">${t.prioritized ? '<b>优先</b>' : ""}<span class="code" title="${esc(t.id)}">${esc(t.id.slice(0,12))}</span>· ${esc(source(t))}</div></td>
     <td class="c-repo"><span class="clip" title="${esc(t.repo)}">${esc(t.repo)}</span></td>
     <td class="c-status">${statusBadge(t)}</td>
     <td class="c-tries">${esc(t.attempt)} / ${esc(t.max_attempts)}</td>
@@ -328,31 +364,34 @@ function list() {
       $("tabs").append(tab);
     }
     tab.setAttribute("aria-pressed", i === group);
-    tab.firstElementChild.textContent = statuses ? matches.filter(t => statuses.includes(t.status)).length : matches.length;
+    tab.firstElementChild.textContent = matches.filter(t => Boolean(t.archived)===(i===archivedTab) && (!statuses || statuses.includes(t.status))).length;
   });
   const statuses = groups[group][1];
-  const filtered = matches.filter(t => !statuses || statuses.includes(t.status))
+  const filtered = matches.filter(t => Boolean(t.archived)===(group===archivedTab) && (!statuses || statuses.includes(t.status)))
     .sort((a,b) => Date.parse(b[sort]) - Date.parse(a[sort]));
   const count = filtered.length, pages = Math.ceil(count / PAGE_SIZE);
   page = Math.max(1,Math.min(page,pages));
   const start = (page-1)*PAGE_SIZE;
   const shown = filtered.slice(start, start+PAGE_SIZE);
+  updateBatch(shown);
   const hasTasks = !!state.tasks.length;
+  const onlyArchive = hasTasks && state.tasks.every(t=>t.archived) && group!==archivedTab;
   const markup = count ? `<table aria-label="任务">
     <thead><tr><th class="c-title">任务</th><th class="c-repo">仓库</th><th class="c-status">状态</th>
     <th class="c-tries">尝试次数</th><th class="c-pr">PR</th><th>更新时间</th><th class="c-go"></th></tr></thead>
     <tbody>${shown.map(row).join("")}</tbody>
   </table>` : `<div class="empty"><span>${icon(hasTasks ? "search" : "scan")}</span>
-    <h3>${hasTasks ? "没有匹配的任务" : "从第一次扫描开始"}</h3>
-    <p class="muted">${hasTasks ? "尝试更换关键词或调整筛选条件。" :
+    <h3>${onlyArchive ? "全部任务已归档" : hasTasks ? "没有匹配的任务" : "从第一次扫描开始"}</h3>
+    <p class="muted">${onlyArchive ? "你可以恢复已归档的任务，或添加新任务。" : hasTasks ? "尝试更换关键词或调整筛选条件。" :
       state.mode === "demo" ? "扫描样例仓库，查看任务从排队、验证到生成模拟 PR 的过程。" :
       "扫描已连接的仓库，或手动添加一个具体的修复任务。"}</p>
-    <button class="btn" id="empty-action">${hasTasks ? "清除筛选" : "扫描仓库"}</button></div>`;
+    <button class="btn" id="empty-action">${onlyArchive ? "查看归档" : hasTasks ? "清除筛选" : !state.repositories.length || !scanOptions().length ? "打开系统设置" : "扫描仓库"}</button></div>`;
   if (lastRows !== markup) {
     lastRows = markup;
+    const focusPick = document.activeElement.matches(".pick");
     const focusedID = document.activeElement.closest("#rows tr")?.dataset.id;
     $("rows").innerHTML = markup;
-    if (focusedID) Array.from($("rows").querySelectorAll("tr")).find(r => r.dataset.id === focusedID)?.querySelector("button").focus({preventScroll:true});
+    if (focusedID) Array.from($("rows").querySelectorAll("tr")).find(r => r.dataset.id === focusedID)?.querySelector(focusPick?".pick":"button")?.focus({preventScroll:true});
   }
   document.querySelector(".pager").hidden = !count;
   $("range").textContent = `${start+1}–${start+shown.length}，共 ${count} 项`;
@@ -361,7 +400,78 @@ function list() {
   $("next").disabled = page >= pages;
 }
 
+function updateBatch(shown) {
+  $("batch").hidden = !batching;
+  $("toggle-batch").setAttribute("aria-pressed",batching);
+  if (!batching) return;
+  for (const id of batchIDs) if (!shown.some(t => t.id===id)) batchIDs.delete(id);
+  const eligible = shown.filter(t=>state.actions[t.id]?.length);
+  const all=$("batch-all");
+  all.checked=eligible.length>0 && eligible.every(t=>batchIDs.has(t.id));
+  all.indeterminate=!!batchIDs.size && !all.checked;
+  all.disabled=!eligible.length;
+  all.onchange=()=>{
+    batchIDs.clear();
+    if (all.checked) eligible.forEach(t=>batchIDs.add(t.id));
+    list();
+  };
+  $("batch-count").textContent="已选 "+batchIDs.size+" 项";
+  const ids=Array.from(batchIDs);
+  const actions=$("batch-actions");
+  const available=Object.keys(actionNames).filter(a => ids.length && ids.every(id=>state.actions[id]?.includes(a)));
+  const signature=JSON.stringify([ids,available]);
+  if (signature===actions.dataset.render) return;
+  actions.dataset.render=signature;
+  actions.replaceChildren();
+  if(!available.length) actions.textContent=ids.length?"当前选择没有共同操作":"勾选本页任务";
+  for(const a of available) {
+    const b=document.createElement("button");
+    b.textContent=actionNames[a];
+    b.className="btn"+(a==="cancel"?" danger":"");
+    b.onclick=()=>actOn(ids,a);
+    actions.append(b);
+  }
+}
+function actOn(ids,action) {
+  const note={archive:"归档后仍保留历史、费用和去重记录。",restore:"仅恢复显示，不会重新执行。",
+    retry:"任务将重新排队，实仓可能产生新的模型费用。",cancel:"运行中的任务将停止。已产生的费用会保留。",
+    prioritize:"将选中的任务移至队首，仍受限额和重试间隔约束。"};
+  const subject=ids.length===1 ? "“"+state.tasks.find(t=>t.id===ids[0]).title+"”" : ids.length+" 个任务";
+  ask(actionNames[action],"确认"+actionNames[action],subject+"。"+note[action],()=>
+    post("batch",{ids,action},"任务已更新",()=>{
+      batchIDs.clear();
+      if(["archive","restore"].includes(action)) $("detail").close();
+    }));
+}
+function decide(t,approve) {
+  const title=approve?"批准发布":"退回修改";
+  const text=approve?(state.mode==="demo"?"将生成模拟草稿，不会联系 GitHub。":"将把当前审阅的补丁提交到 "+t.repo+" 的任务分支，创建或更新草稿 PR。")
+    :"退回后任务标记为失败。重新执行时会附上以下意见。";
+  ask(title,"确认"+title,text,()=>post("decide",{
+    id:t.id,approval_id:t.approval_id,decision:approve?"approve":"reject",feedback:$("feedback").value.trim()
+  },"审批已记录"));
+  if(!approve) {
+    $("reject-reason").hidden=false;
+    $("confirm-action").disabled=true;
+    $("feedback").oninput=()=>{$("confirm-action").disabled=!$("feedback").value.trim()};
+    $("feedback").focus();
+  }
+}
+$("toggle-batch").onclick=()=>{
+  batching=!batching;
+  batchIDs.clear();
+  list();
+};
+$("batch-exit").onclick=()=>$("toggle-batch").click();
+$("review-filter").onclick=()=>{
+  reset();
+  group=groups.findIndex(([,statuses])=>statuses?.includes("awaiting_approval"));
+  restartList();
+  $("tabs").children[group].scrollIntoView({block:"nearest",inline:"center"});
+};
+
 function restartList() {
+  batchIDs.clear();
   page = 1;
   list();
 }
@@ -384,13 +494,14 @@ function showDetail() {
   const task = state.tasks.find(t => t.id === selected);
   if (!task) return $("detail").close();
   const waiting = task.status === "queued" ? state.storage_fault ? "任务记录写入失败" :
+    !state.repositories.includes(task.repo) ? "仓库已停用或移除" :
     readiness === "unavailable" ? "等待执行环境恢复" :
     state.paused ? "调度已暂停" :
     new Date(task.next_run) > new Date() ? "下次尝试 " + timestamp(task.next_run) :
     !task.pr_number && !task.reserved_pr && state.today_prs >= state.pr_limit ? "今日新 PR 名额已用完，等待 UTC 零点重置" :
     state.spent_usd + state.reserved_usd + state.attempt_usd > state.budget_usd ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
     "等待执行器或相关文件空闲" : "";
-  const key = JSON.stringify([task,waiting]);
+  const key = JSON.stringify([task,waiting,state.actions[task.id],state.repositories]);
   if (key === lastDetail) return;
   lastDetail = key;
   const t = task;
@@ -407,6 +518,7 @@ function showDetail() {
     ${t.error ? `<p class="error">${esc(t.error)}</p>` : ""}
     <dl class="meta">
       <dt>目标仓库</dt><dd class="code">${esc(t.repo)}</dd>
+      <dt>目标分支</dt><dd class="code">${esc(t.base)}</dd>
       <dt>任务分支</dt><dd class="code">${esc(t.branch || "—")}</dd>
       <dt>来源</dt><dd>${esc(source(t))}</dd>
       <dt>尝试次数</dt><dd>${esc(t.attempt)} / ${esc(t.max_attempts)}</dd>
@@ -427,20 +539,23 @@ function showDetail() {
   container.scrollTop = scroll;
   const footer = $("detail-actions");
   footer.replaceChildren();
-  if (["queued","running","testing","reviewing"].includes(t.status)) {
-    const cancel = document.createElement("button");
-    cancel.className = "btn danger";
-    cancel.textContent = "取消任务";
-    cancel.onclick = () => ask("取消任务", "确认取消", "停止执行“" + t.title + "”？", () =>
-      post("tasks/" + encodeURIComponent(t.id) + "/cancel", {}, "已取消任务"));
-    footer.append(cancel);
+  function control(text,run,style="") {
+    const b=document.createElement("button");
+    b.textContent=text;
+    b.className="btn "+style;
+    b.dataset.mutate="";
+    b.onclick=run;
+    footer.append(b);
   }
-  if (t.status === "failed") {
-    const retry = document.createElement("button");
-    retry.className = "btn primary";
-    retry.textContent = "重新执行";
-    retry.onclick = () => post("tasks/" + encodeURIComponent(t.id) + "/retry", {}, "已重新排队");
-    footer.append(retry);
+  for (const action of state.actions[t.id] || []) {
+    control(actionNames[action],()=>actOn([t.id],action),action==="cancel"?"danger":action==="retry"?"primary":"");
+  }
+  if (t.status==="pr_open" && t.pr_number && state.repositories.includes(t.repo)) {
+    control("同步 PR",()=>post("sync",{id:t.id},"已同步"));
+  }
+  if (t.status==="awaiting_approval") {
+    control("退回修改",()=>decide(t,false),"danger");
+    if(state.repositories.includes(t.repo)) control("批准发布",()=>decide(t,true),"primary");
   }
   const close = document.createElement("button");
   close.className = "btn";
@@ -454,6 +569,11 @@ function ask(title, action, text, confirm, scan = false) {
   $("confirm-copy").textContent = text;
   $("confirm-action").textContent = action;
   $("scan-choices").hidden = !scan;
+  $("scan-repos").hidden = !scan || state.mode === "demo";
+  $("reject-reason").hidden = true;
+  $("confirm-action").disabled = false;
+  $("feedback").value = "";
+  $("feedback").oninput = null;
   $("scan-source").value = "";
   $("confirm-action").onclick = () => {
     $("confirm").close();
@@ -464,9 +584,21 @@ function ask(title, action, text, confirm, scan = false) {
 
 $("rows").onclick = event => {
   if (event.target.closest("a")) return;
-  if (event.target.closest("#empty-action")) return state.tasks.length ? reset() : $("scan").click();
+  if (event.target.closest("#empty-action")) {
+    if(!state.tasks.length) return $($("scan").disabled?"settings-open":"scan").click();
+    const archive=group!==archivedTab && state.tasks.every(t=>t.archived);
+    reset();
+    if(archive) $("tabs").children[archivedTab].click();
+    return;
+  }
   const row = event.target.closest("tr[data-id]");
   if (!row) return;
+  if (event.target.matches(".pick")) {
+    const id=row.dataset.id;
+    if (event.target.checked) batchIDs.add(id); else batchIDs.delete(id);
+    list();
+    return;
+  }
   selected = row.dataset.id;
   lastDetail = undefined;
   $("detail-body").replaceChildren();
@@ -510,6 +642,7 @@ function renderSystem() {
   $("sys-policy").textContent = state ? $("footnote").textContent : "";
 }
 
+$("report-open").onclick = () => window.openPilotReport(state);
 $("environment").onclick = () => {
   renderSystem();
   $("system").showModal();
@@ -529,14 +662,17 @@ $("refresh").onclick = () => { refresh(); probe(true); };
 $("pause").onclick = () => post("pause",{paused:!state.paused},state.paused ? "已恢复调度" : "已暂停调度");
 $("scan").onclick = () => {
   const demo = state.mode === "demo";
+  options("scan-source",scanOptions(),demo?"全部样例":"所有已启用来源");
+  options("scan-repo",state.repositories.map(r=>[r,r]),"所有已启用仓库");
+  $("scan-repo").value=state.repositories.includes($("repo-filter").value)?$("repo-filter").value:"";
   ask("扫描仓库", "开始扫描", demo
     ? "扫描本地样例，发现的任务会自动排队。已存在的任务将跳过。"
-    : `扫描 ${state.repositories.length} 个已连接的仓库。新任务会自动排队，可能产生模型费用并创建 GitHub 草稿 PR。`,
+    : "扫描选定范围。新任务会自动排队，可能产生模型费用并创建 GitHub 草稿 PR。",
     () => {
       const source = $("scan-source").value;
       notify("正在扫描仓库…");
-      post("scan",source ? {source} : {},"已完成扫描",reset);
-    }, demo);
+      post("scan",{source,repo:$("scan-repo").value},"已完成扫描",reset);
+    }, true);
 };
 
 $("new").onclick = () => {
@@ -546,7 +682,7 @@ $("new").onclick = () => {
   $("title").placeholder = demo ? "例如，修正收据上的英文拼写" : "例如，统一导出文件的命名规则";
   $("create-help").textContent = demo
     ? "演示模式下，手动任务统一使用修正收据拼写的固定补丁。其他样例可在扫描仓库时选择。"
-    : "任务会进入执行队列。检查通过后，系统会在所选仓库创建草稿 PR。";
+    : state.require_approval ? "检查完成后等待人工审批，通过后创建草稿 PR。" : "任务会进入执行队列。检查通过后，系统会在所选仓库创建草稿 PR。";
   $("create").showModal();
 };
 $("create-form").onsubmit = event => {

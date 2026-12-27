@@ -9,9 +9,11 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"time"
+
+	"forgepilot/internal/agent"
+	"forgepilot/internal/forge"
 )
 
 type Repo struct {
@@ -43,6 +45,8 @@ type Config struct {
 	Budget      float64  `json:"daily_usd"`
 	InputPrice  float64  `json:"input_per_million_usd"`
 	OutputPrice float64  `json:"output_per_million_usd"`
+	Approval    bool     `json:"require_approval"`
+	Disabled    []string `json:"disabled_repos"`
 }
 
 func Defaults() Config {
@@ -80,7 +84,27 @@ func (c Config) Validate() error {
 	if c.Workers < 1 || c.Workers > 64 || c.Daily < 1 || c.PRs < 1 || c.Files < 1 || c.Files > 50 || c.Lines < 1 || c.Lines > 5000 || c.Timeout < 1 || c.Timeout > 180 || c.Budget <= 0 || c.ScanEvery < 0 || c.ScanEvery > 525600 || c.PollEvery < 1 || c.PollEvery > 525600 || c.Retries < 0 || c.Retries > 8 || c.Data == "" {
 		return errors.New("invalid limits or data_dir")
 	}
+	if c.Daily > 1000000 || c.PRs > 1000000 || c.Budget > 1e9 || c.InputPrice > 1e9 || c.OutputPrice > 1e9 {
+		return errors.New("每日任务和 PR 上限为一百万，金额上限为十亿美元")
+	}
+	for _, v := range []string{c.Label, c.Model, c.Reviewer} {
+		if v != strings.TrimSpace(v) || len(v) > 256 || strings.ContainsAny(v, "\r\n\x00") {
+			return errors.New("标签和模型名应为单行，最多 256 字节，不能含首尾空格")
+		}
+	}
+	disabled := map[string]bool{}
+	for _, name := range c.Disabled {
+		if _, ok := c.repo(name); !ok || disabled[name] {
+			return errors.New("停用列表包含未知或重复的仓库")
+		}
+		disabled[name] = true
+	}
+	scanners := map[string]bool{}
 	for _, name := range c.Scanners {
+		if scanners[name] {
+			return errors.New("扫描器重复")
+		}
+		scanners[name] = true
 		switch name {
 		case "issue", "ci", "todo", "duplicate", "missing_test":
 		default:
@@ -91,7 +115,7 @@ func (c Config) Validate() error {
 		return nil
 	}
 	u, err := url.Parse(c.Endpoint)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && IsLocal(u.Hostname()))) {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && IsLocal(u.Hostname()))) {
 		return errors.New("model_endpoint requires HTTPS or local HTTP")
 	}
 	if c.Model == "" || c.Label == "" || len(c.Repos) == 0 || c.InputPrice <= 0 || c.OutputPrice <= 0 {
@@ -100,12 +124,14 @@ func (c Config) Validate() error {
 	if c.Budget < c.reservation() {
 		return errors.New("daily_usd must cover at least one attempt at configured token prices")
 	}
-	valid := regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]*/[a-zA-Z0-9_][a-zA-Z0-9._-]*$`)
 	seen := map[string]bool{}
 	for _, r := range c.Repos {
 		k := strings.ToLower(r.Name)
-		if !valid.MatchString(r.Name) || seen[k] || r.Base == "" || r.Image == "" || len(r.Command) == 0 || len(r.Paths) == 0 {
+		if !forge.ValidTarget(r.Name, r.Base) || seen[k] || len(r.Paths) == 0 {
 			return fmt.Errorf("invalid or duplicate repository %q: require base, paths and test settings", r.Name)
+		}
+		if err := agent.ValidateTest(r.Image, r.Command); err != nil {
+			return fmt.Errorf("%s 的测试镜像或命令无效 (%w)", r.Name, err)
 		}
 		for _, p := range r.Paths {
 			if !safeName(strings.TrimSuffix(p, "/")) {

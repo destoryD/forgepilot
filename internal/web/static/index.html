@@ -7,7 +7,13 @@
   <title>任务看板 · ForgePilot</title>
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/settings.css">
+  <link rel="stylesheet" href="/setup.css">
+  <link rel="stylesheet" href="/reports.css">
   <script src="/app.js" defer></script>
+  <script src="/setup.js" defer></script>
+  <script src="/settings.js" defer></script>
+  <script src="/reports.js" defer></script>
 </head>
 <body>
   <header class="mast">
@@ -19,6 +25,7 @@
       <div class="heartbeat" id="heartbeat"><span class="dot"></span><span id="connection">连接中</span></div>
       <button class="plain square" id="refresh" title="立即刷新" aria-label="立即刷新"><i data-icon="refresh"></i></button>
       <button id="pause" class="plain" disabled><i data-icon="pause"></i><span id="pause-label">暂停调度</span></button>
+      <button class="plain" id="settings-open" disabled aria-label="系统设置" aria-haspopup="dialog" title="系统设置"><i data-icon="settings"></i><span>系统设置</span></button>
     </div>
   </header>
   <main class="wrap">
@@ -27,7 +34,9 @@
     <div class="banner unhealthy" role="alert" id="runner-warning" hidden>执行环境暂不可用，新任务将继续排队。请检查服务日志与执行器连接。</div>
     <section class="heading">
       <div>
-        <h1>任务看板</h1>
+        <div class="heading-title"><h1>任务看板</h1>
+          <button class="plain" id="report-open" disabled aria-haspopup="dialog"><i data-icon="report"></i>运行报告</button>
+        </div>
         <div class="scope"><i data-icon="repo"></i><span id="scope">正在读取仓库</span></div>
       </div>
       <div class="actions">
@@ -36,6 +45,7 @@
       </div>
     </section>
     <div class="banner" role="status" id="pause-info" hidden></div>
+    <div class="banner review-notice" id="review-notice" hidden><span id="review-count"></span><button class="plain" id="review-filter">查看待审批</button></div>
     <section class="stats" aria-label="运行概览">
       <article class="workers">
         <svg aria-hidden="true" viewBox="0 0 134 128" class="stack">
@@ -83,6 +93,7 @@
           <label class="search"><i data-icon="search"></i><input type="search" id="query" autocomplete="off"
             placeholder="搜索任务或仓库" aria-label="搜索任务或仓库"><kbd>/</kbd></label>
           <button class="btn" id="toggle-filters" aria-expanded="false" aria-controls="filters"><i data-icon="filter"></i>筛选</button>
+          <button class="btn" id="toggle-batch" aria-pressed="false">批量</button>
         </div>
       </div>
       <div id="filters" hidden>
@@ -92,6 +103,12 @@
           <option value="created_at">最新创建</option><option value="updated_at">最近更新</option>
         </select></label>
         <button class="plain" id="reset">重置</button>
+      </div>
+      <div id="batch" hidden>
+        <label><input type="checkbox" id="batch-all"> 本页</label>
+        <span id="batch-count" aria-live="polite"></span>
+        <div id="batch-actions"></div>
+        <button class="plain" id="batch-exit">完成</button>
       </div>
       <div id="rows"></div>
       <footer class="pager" hidden>
@@ -103,6 +120,7 @@
     </section>
     <p class="footnote" id="footnote"></p>
   </main>
+  <dialog id="settings" aria-label="系统设置"></dialog>
   <dialog id="create" aria-labelledby="new-title">
     <form id="create-form">
       <header class="dialog-title"><h2 id="new-title">新建任务</h2><button class="plain square" type="button" data-close aria-label="关闭"><i data-icon="close"></i></button></header>
@@ -153,14 +171,9 @@
     <header class="dialog-title"><h2 id="confirm-title"></h2><button class="plain square" data-close aria-label="关闭"><i data-icon="close"></i></button></header>
     <div class="body">
       <p id="confirm-copy"></p>
-      <label id="scan-choices" hidden>选择样例
-        <select id="scan-source">
-          <option value="">全部样例</option>
-          <option value="todo">代码待办 · 修正负库存</option>
-          <option value="duplicate">重复代码 · 合并计价分支</option>
-          <option value="missing_test">缺失测试 · 补齐支付状态用例</option>
-        </select>
-      </label>
+      <label id="scan-repos" hidden>扫描范围<select id="scan-repo"></select></label>
+      <label id="scan-choices" hidden>扫描来源<select id="scan-source"></select></label>
+      <label id="reject-reason" hidden>修改意见<textarea rows="4" maxlength="1000" id="feedback" placeholder="说明补丁需要改进的地方"></textarea></label>
     </div>
     <footer><button class="btn" data-close autofocus>返回</button><button class="btn primary" id="confirm-action"></button></footer>
   </dialog>

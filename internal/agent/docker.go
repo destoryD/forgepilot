@@ -20,6 +20,11 @@ const maxTestLog = 16 << 10
 // Work with local image names, registries with ports, tags or pinned digests.
 var imageRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9./_:-]*(@sha256:[a-f0-9]{64})?$`)
 
+func ValidateTest(image string, command []string) error {
+	_, err := dockerArgs("validation", image, command)
+	return err
+}
+
 func dockerArgs(name, image string, command []string) ([]string, error) {
 	if len(image) > 512 || !imageRef.MatchString(image) {
 		return nil, fmt.Errorf("invalid Docker image")

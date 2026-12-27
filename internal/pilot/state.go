@@ -24,6 +24,8 @@ type Event struct {
 	Message string    `json:"message"`
 }
 type Task struct {
+	dispatch    *Config // immutable, per-attempt snapshot on the worker's copy only
+	ApprovalID  string  `json:"approval_id,omitempty"`
 	reservation float64
 	ID          string    `json:"id"`
 	Key         string    `json:"key"`
@@ -32,6 +34,8 @@ type Task struct {
 	Repo        string    `json:"repo"`
 	Source      string    `json:"source"`
 	Status      string    `json:"status"`
+	Archived    bool      `json:"archived"`
+	Prioritized bool      `json:"prioritized"`
 	Attempt     int       `json:"attempt"`
 	Max         int       `json:"max_attempts"`
 	Created     time.Time `json:"created_at"`
@@ -52,15 +56,16 @@ type Task struct {
 	ReservedPR  bool      `json:"reserved_pr"`
 }
 type State struct {
-	Pending map[string]forge.Publication `json:"pending,omitempty"`
-	Mode    string                       `json:"mode"`
-	Paused  bool                         `json:"paused"`
-	Day     string                       `json:"day"`
-	Today   int                          `json:"today_tasks"`
-	PRs     int                          `json:"today_prs"`
-	Spent   float64                      `json:"spent_usd"`
-	Tasks   []*Task                      `json:"tasks"`
-	Scan    string                       `json:"last_scan"`
+	Settings *preferences                 `json:"settings,omitempty"`
+	Pending  map[string]forge.Publication `json:"pending,omitempty"`
+	Mode     string                       `json:"mode"`
+	Paused   bool                         `json:"paused"`
+	Day      string                       `json:"day"`
+	Today    int                          `json:"today_tasks"`
+	PRs      int                          `json:"today_prs"`
+	Spent    float64                      `json:"spent_usd"`
+	Tasks    []*Task                      `json:"tasks"`
+	Scan     string                       `json:"last_scan"`
 }
 type Forge interface {
 	BaseFailure(context.Context, string, string) (string, string, error)
@@ -75,6 +80,11 @@ type Models interface {
 }
 type Tester func(context.Context, string, []string, map[string]string) (string, error)
 type Engine struct {
+	defaults    Config
+	started     time.Time
+	changed     chan struct{}
+	diagnosing  sync.Mutex
+	polling     sync.Mutex
 	cfg         Config
 	forge       Forge
 	models      Models
@@ -107,6 +117,7 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 		return nil, fmt.Errorf("lock state (already running?): %w", err)
 	}
 	e := &Engine{cfg: c, forge: f, models: m, test: test, dirlock: guard, path: filepath.Join(c.Data, c.Mode+".json"), active: map[string]context.CancelFunc{}, delay: 700 * time.Millisecond}
+	e.defaults, e.started, e.changed = c, now(), make(chan struct{})
 	b, err := os.ReadFile(e.path)
 	if errors.Is(err, os.ErrNotExist) {
 		e.db.Mode = c.Mode
@@ -116,6 +127,10 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 	}
 	if e.db.Pending == nil {
 		e.db.Pending = map[string]forge.Publication{}
+	}
+	if err := e.restoreSettings(); err != nil {
+		guard.Close()
+		return nil, err
 	}
 	for _, t := range e.db.Tasks {
 		if t == nil || t.ID == "" {
@@ -193,26 +208,44 @@ func (e *Engine) View() ([]byte, error) {
 	e.day()
 	repos := []string{}
 	for _, r := range e.cfg.Repos {
+		if e.disabled(r.Name) {
+			continue
+		}
 		repos = append(repos, r.Name)
 	}
 	public := e.db
+	public.Settings = nil
 	public.Pending = nil // only the operator's diff, never the private replay data
+	actions := map[string][]string{}
+	for _, t := range e.db.Tasks {
+		for _, name := range []string{"prioritize", "cancel", "retry", "archive", "restore"} {
+			if e.checkAction(t, name) == nil {
+				actions[t.ID] = append(actions[t.ID], name)
+			}
+		}
+	}
 	return json.Marshal(struct {
 		State
-		Workers      int      `json:"workers"`
-		Running      int      `json:"running"`
-		Daily        int      `json:"daily_limit"`
-		Limit        int      `json:"pr_limit"`
-		Budget       float64  `json:"budget_usd"`
-		Repos        []string `json:"repositories"`
-		StorageFault bool     `json:"storage_fault"`
-		Reserved     float64  `json:"reserved_usd"`
-		AttemptUSD   float64  `json:"attempt_usd"`
-	}{public, e.cfg.Workers, len(e.active), e.cfg.Daily, e.cfg.PRs, e.cfg.Budget, repos, e.fault != nil, e.reserved, e.cfg.reservation()})
+		Workers      int                 `json:"workers"`
+		Running      int                 `json:"running"`
+		Daily        int                 `json:"daily_limit"`
+		Limit        int                 `json:"pr_limit"`
+		Budget       float64             `json:"budget_usd"`
+		Repos        []string            `json:"repositories"`
+		StorageFault bool                `json:"storage_fault"`
+		Reserved     float64             `json:"reserved_usd"`
+		AttemptUSD   float64             `json:"attempt_usd"`
+		Scanners     []string            `json:"scanners"`
+		Approval     bool                `json:"require_approval"`
+		Actions      map[string][]string `json:"actions"`
+	}{public, e.cfg.Workers, len(e.active), e.cfg.Daily, e.cfg.PRs, e.cfg.Budget, repos, e.fault != nil, e.reserved, e.cfg.reservation(), e.cfg.Scanners, e.cfg.Approval, actions})
 }
 func (t *Task) move(s, msg string) {
 	t.Updated = now()
 	t.Status = s
+	if s != "queued" {
+		t.Prioritized = false
+	}
 	t.Logs = append(t.Logs, Event{t.Updated, clip(msg, 1000)})
 	if len(t.Logs) > 80 {
 		t.Logs = t.Logs[len(t.Logs)-80:]
@@ -234,35 +267,7 @@ func (e *Engine) Pause(p bool) error {
 	return e.save()
 }
 func (e *Engine) Action(id, action string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	t := e.find(id)
-	if t == nil {
-		return errors.New("找不到任务")
-	}
-	switch action {
-	case "cancel":
-		if !slices.Contains([]string{"queued", "running", "testing", "reviewing"}, t.Status) {
-			return errors.New("该任务当前无法取消")
-		}
-		if stop := e.active[id]; stop != nil {
-			stop()
-		}
-		delete(e.db.Pending, id)
-		t.move("cancelled", "操作员取消任务")
-	case "retry":
-		if t.Status != "failed" || e.active[id] != nil {
-			return errors.New("仅支持重新执行已失败的任务")
-		}
-		t.Next = time.Time{}
-		t.Max = t.Attempt + 1 + e.cfg.Retries
-		t.Feedback = t.Error
-		t.Error = ""
-		t.move("queued", "操作员重新提交")
-	default:
-		return errors.New("不支持的操作")
-	}
-	return e.save()
+	return e.Batch([]string{id}, action)
 }
 
 type candidate struct {
@@ -286,6 +291,9 @@ func (e *Engine) enqueue(x candidate) error {
 	defer e.mu.Unlock()
 	e.day()
 	r, ok := e.cfg.repo(x.repo)
+	if e.disabled(x.repo) {
+		return errors.New("仓库已停用，请在系统设置中启用")
+	}
 	if !ok {
 		return errors.New("仓库不在允许列表")
 	}

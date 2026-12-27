@@ -95,11 +95,20 @@ func discover(r Repo, files map[string]string, kinds []string) []candidate {
 	return found
 }
 func (e *Engine) Scan(ctx context.Context, only string) (int, error) {
+	return e.ScanRepository(ctx, only, "")
+}
+func (e *Engine) ScanRepository(ctx context.Context, only, repo string) (int, error) {
 	if !e.scanning.TryLock() {
 		return 0, errors.New("扫描正在进行")
 	}
 	defer e.scanning.Unlock()
-	kinds := e.cfg.Scanners
+	cfg := e.configuration()
+	if repo != "" {
+		if _, ok := cfg.repo(repo); !ok || slices.Contains(cfg.Disabled, repo) {
+			return 0, errors.New("请选择已启用的仓库")
+		}
+	}
+	kinds := cfg.Scanners
 	if only != "" {
 		if !slices.Contains(kinds, only) {
 			return 0, errors.New("未启用此扫描器")
@@ -108,10 +117,13 @@ func (e *Engine) Scan(ctx context.Context, only string) (int, error) {
 	}
 	n := 0
 	var problems []error
-	for _, r := range e.cfg.Repos {
+	for _, r := range cfg.Repos {
+		if slices.Contains(cfg.Disabled, r.Name) || (repo != "" && r.Name != repo) {
+			continue
+		}
 		var batch []candidate
-		if e.cfg.Mode == "live" && slices.Contains(kinds, "issue") {
-			issues, err := e.forge.Issues(ctx, r.Name, e.cfg.Label)
+		if cfg.Mode == "live" && slices.Contains(kinds, "issue") {
+			issues, err := e.forge.Issues(ctx, r.Name, cfg.Label)
 			if err != nil {
 				problems = append(problems, err)
 			}
@@ -119,7 +131,7 @@ func (e *Engine) Scan(ctx context.Context, only string) (int, error) {
 				batch = append(batch, candidate{r.Name, "issue", fmt.Sprint(i.Number), clip(fmt.Sprintf("#%d %s", i.Number, i.Title), 220), i.Body, nil})
 			}
 		}
-		if e.cfg.Mode == "live" && slices.Contains(kinds, "ci") {
+		if cfg.Mode == "live" && slices.Contains(kinds, "ci") {
 			sha, info, err := e.forge.BaseFailure(ctx, r.Name, r.Base)
 			if err != nil {
 				problems = append(problems, err)
@@ -129,7 +141,7 @@ func (e *Engine) Scan(ctx context.Context, only string) (int, error) {
 		}
 		if slices.Contains(kinds, "duplicate") || slices.Contains(kinds, "todo") || slices.Contains(kinds, "missing_test") {
 			files := samples()
-			if e.cfg.Mode == "live" {
+			if cfg.Mode == "live" {
 				s, err := e.forge.Snapshot(ctx, r.Name, r.Base)
 				files = s.Files
 				if err != nil {

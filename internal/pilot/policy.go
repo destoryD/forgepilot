@@ -129,5 +129,8 @@ func checkPatch(c Config, r Repo, base, patch map[string]string) (string, error)
 		}
 		fmt.Fprintf(&buf, "--- a/%s\n+++ b/%s\n%s", p, p, diff)
 	}
-	return clip(buf.String(), 24000), nil
+	if buf.Len() > 256<<10 {
+		return "", errors.New("补丁内容过长，无法完整审阅，请缩小改动范围")
+	}
+	return buf.String(), nil
 }

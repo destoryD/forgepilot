@@ -1,0 +1,90 @@
+/* All rules are scoped so other dashboard dialogs can stay mounted. */
+#setup-wizard {
+  width:min(792px,96vw);
+  max-width:96vw;
+  height:min(790px,94vh);
+  height:min(790px,94dvh);
+  max-height:94vh;
+  max-height:94dvh;
+  overflow:hidden;
+}
+#setup-wizard[open], #setup-wizard form {display:flex;flex-direction:column}
+#setup-wizard header {padding-block:12px}
+#setup-wizard header h2 {display:flex;align-items:center;gap:10px}
+#setup-wizard header h2::before {
+  content:"";width:23px;height:23px;background:url(/mark.svg) center/contain no-repeat
+}
+#setup-close {font:24px/1 system-ui}
+#setup-wizard nav {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:#f7f8fa;border-bottom:1px solid var(--line)}
+#setup-wizard nav button {
+  position:relative;font-size:13px;gap:8px;color:#667287;min-height:53px;opacity:1;
+  padding:8px 4px;outline-offset:-4px
+}
+#setup-wizard nav b {
+  display:grid;place-items:center;border:1px solid #d7dee8;background:white;border-radius:50%;
+  width:23px;height:23px;font:600 12px/1 var(--mono)
+}
+#setup-wizard nav button:enabled b {color:#117858;background:#dcf8ef;border-color:transparent}
+#setup-wizard nav button:enabled:hover {background:#eef1f6}
+#setup-wizard nav [aria-current] {color:#aa360d;background:#fff5ef;box-shadow:inset 0 -2px var(--brand)}
+#setup-wizard nav [aria-current] b {background:var(--brand);color:white;border-color:transparent}
+#setup-wizard form {flex:1;min-height:0}
+#setup-wizard .body {flex:1;min-height:0;overflow:auto;align-content:start;outline:none;overscroll-behavior:contain}
+#setup-wizard :is(.setup-step,.setup-box,#setup-repos,.setup-repo,.setup-grid,.setup-guide) {
+  display:grid;grid-template-columns:minmax(0,1fr);gap:15px;min-width:0
+}
+#setup-wizard h3 {font-size:18px;line-height:1.4}
+#setup-wizard h4 {margin:0;font-size:14px}
+#setup-wizard h3 + p {margin-top:-9px}
+#setup-wizard :is(.setup-repo,.setup-box) {margin:0;padding:16px;border:1px solid var(--line);border-radius:12px;gap:12px}
+#setup-wizard .setup-box {background:#f8fafc}
+#setup-wizard .setup-repo {position:relative;padding-top:25px}
+#setup-wizard .setup-repo legend {padding:0 6px;color:#55627a;font-size:13px;font-weight:600}
+#setup-wizard .setup-remove {position:absolute;right:13px;top:-2px;background:white;color:#af3434;padding:4px}
+#setup-wizard #setup-add-repo {justify-self:start;height:34px;font-size:13px}
+#setup-wizard .setup-grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px}
+#setup-wizard .setup-grid.name {grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
+#setup-wizard .setup-grid.limits {grid-template-columns:repeat(3,minmax(0,1fr))}
+#setup-wizard label {min-width:0;align-content:start;gap:5px;cursor:pointer}
+#setup-wizard .body :is(input,textarea,select) {width:100%;padding:8px 10px}
+#setup-wizard .body [aria-invalid] {border-color:#ca3838}
+#setup-wizard label small, #setup-wizard .setup-box p, #setup-wizard .setup-repo p {
+  font-size:12px;color:var(--muted);font-weight:400
+}
+#setup-wizard .setup-cost {background:#edf1f6;color:#526079;display:grid;gap:3px;align-content:center;border-radius:9px;padding:8px 12px;font-size:12px}
+#setup-reserve {color:var(--ink);font:600 16px/1.4 var(--mono)}
+#setup-wizard .body input[type=checkbox] {margin:2px 0 0;width:16px;height:16px;flex:none;accent-color:var(--brand);cursor:pointer}
+#setup-wizard .setup-check {display:flex;align-items:start;gap:9px;border:1px solid var(--line);border-radius:10px;padding:11px}
+#setup-wizard .setup-check small {display:block;margin-top:3px}
+#setup-wizard .setup-check:has(input:checked) {background:#fff8f3;border-color:#fac8ae}
+#setup-wizard label .setup-alert {color:#b13b12}
+#setup-wizard .setup-enabled {display:flex;align-items:center;font-weight:500;color:#536078}
+#setup-wizard .setup-pass {display:grid;gap:3px;color:#066449;background:#e6faf3;border:1px solid #c2eada;border-radius:10px;padding:13px 16px}
+#setup-wizard .setup-pass p {font-size:13px}
+#setup-wizard pre {white-space:pre;overscroll-behavior:contain;padding:12px 15px;margin:0;max-height:220px}
+#setup-wizard summary {color:#40587a}
+#setup-wizard details pre {margin-top:9px}
+#setup-wizard .setup-guide {margin:0;padding-left:22px;display:grid;gap:20px}
+#setup-wizard .setup-guide li {font-size:13px;min-width:0}
+#setup-wizard .setup-guide li::marker {font-weight:700;color:var(--brand)}
+#setup-wizard .setup-guide p {margin-top:6px;line-height:1.7;color:#596980}
+#setup-wizard .setup-guide pre {margin-top:9px}
+#setup-error {margin:0 22px 12px;overflow-wrap:anywhere;max-height:20vh}
+#setup-note {margin-right:auto;font-size:12px}
+#setup-wizard footer {padding-block:13px}
+@media(max-width:610px) {
+  #setup-wizard {width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border:none;border-radius:0}
+  #setup-wizard .body {padding:16px}
+  #setup-wizard .setup-grid, #setup-wizard .setup-grid.name {grid-template-columns:minmax(0,1fr)}
+  #setup-wizard .setup-grid.limits {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #setup-wizard nav button {flex-direction:column;gap:5px;font-size:12px;white-space:normal}
+  #setup-wizard :is(.setup-repo,.setup-box) {padding-inline:12px}
+  #setup-wizard .body :is(input,textarea,select) {font-size:16px}
+  #setup-wizard footer {padding:10px 14px max(10px,env(safe-area-inset-bottom))}
+  #setup-wizard #setup-error {margin-inline:14px}
+}
+@media(max-width:400px) {
+  #setup-wizard footer {gap:8px}
+  #setup-note {max-width:72px;font-size:11px}
+  #setup-wizard footer .btn {height:38px;font-size:13px;padding-inline:10px}
+}

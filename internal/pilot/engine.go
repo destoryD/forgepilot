@@ -28,40 +28,67 @@ func (e *Engine) Run(ctx context.Context) {
 			}
 		})
 	}
-	for i := 0; i < e.cfg.Workers; i++ {
-		spawn(func() {
-			for ctx.Err() == nil {
-				if !e.step(ctx) {
-					sleep(ctx, 500*time.Millisecond)
-				}
-			}
-		})
+	spawn(func() { e.schedule(ctx, true) })
+	if e.defaults.Mode == "live" {
+		spawn(func() { e.schedule(ctx, false) })
 	}
-	if e.cfg.ScanEvery > 0 {
-		spawn(func() {
-			for sleep(ctx, time.Duration(e.cfg.ScanEvery)*time.Minute) {
-				if e.paused() {
-					continue
+	// Create a worker only after claiming a job. claim enforces the current
+	// online concurrency cap, including when the cap decreases during a run.
+	done := make(chan struct{}, 1)
+	for ctx.Err() == nil {
+		sub, job, ok := e.claim(ctx)
+		if ok {
+			spawn(func() {
+				e.work(ctx, sub, job)
+				select {
+				case done <- struct{}{}:
+				default:
 				}
-				sub, cancel := context.WithTimeout(ctx, 3*time.Minute)
-				_, err := e.Scan(sub, "")
-				cancel()
-				if err != nil {
-					log.Printf("scan: %v", err)
-				}
-			}
-		})
-	}
-	if e.cfg.Mode == "live" {
-		spawn(func() {
-			for sleep(ctx, time.Duration(e.cfg.PollEvery)*time.Minute) {
-				if !e.paused() {
-					e.poll(ctx)
-				}
-			}
-		})
+			})
+			continue
+		}
+		select {
+		case <-ctx.Done():
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
 	wg.Wait()
+}
+
+func (e *Engine) schedule(ctx context.Context, scan bool) {
+	for ctx.Err() == nil {
+		e.mu.Lock()
+		minutes, changed := e.cfg.PollEvery, e.changed
+		if scan {
+			minutes = e.cfg.ScanEvery
+		}
+		e.mu.Unlock()
+		var trigger <-chan time.Time
+		if minutes > 0 {
+			trigger = time.After(time.Duration(minutes) * time.Minute)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+			continue
+		case <-trigger:
+		}
+		if e.paused() {
+			continue
+		}
+		if !scan {
+			e.poll(ctx)
+			continue
+		}
+		sub, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		_, err := e.Scan(sub, "")
+		cancel()
+		if err != nil {
+			log.Printf("scan: %v", err)
+		}
+	}
 }
 func (e *Engine) paused() bool {
 	e.mu.Lock()
@@ -111,7 +138,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 	}
 	for i := len(e.db.Tasks) - 1; i >= 0; i-- {
 		t := e.db.Tasks[i]
-		if t.Status != "queued" || e.active[t.ID] != nil || t.Next.After(now()) || e.busy(t, t.Files) {
+		if t.Status != "queued" || e.disabled(t.Repo) || e.active[t.ID] != nil || t.Next.After(now()) || e.busy(t, t.Files) {
 			continue
 		}
 		if t.Number == 0 && !t.ReservedPR && e.db.PRs >= e.cfg.PRs {
@@ -137,7 +164,9 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			e.reserved -= amount
 			return nil, Task{}, false
 		}
-		return sub, *t, true
+		cfg, job := e.cfg, *t
+		job.dispatch = &cfg
+		return sub, job, true
 	}
 	return nil, Task{}, false
 }
@@ -146,6 +175,7 @@ type result struct {
 	cost      float64
 	pr        forge.Pull
 	permanent bool
+	waiting   *forge.Publication
 }
 
 func (e *Engine) step(ctx context.Context) bool {
@@ -153,6 +183,11 @@ func (e *Engine) step(ctx context.Context) bool {
 	if !ok {
 		return false
 	}
+	e.work(ctx, sub, t)
+	return true
+}
+
+func (e *Engine) work(ctx, sub context.Context, t Task) {
 	var res result
 	err := e.execute(sub, t, &res)
 	e.mu.Lock()
@@ -166,6 +201,10 @@ func (e *Engine) step(ctx context.Context) bool {
 	current.Cost += res.cost
 	switch {
 	case current.Status == "cancelled":
+	case res.waiting != nil:
+		e.db.Pending[t.ID] = *res.waiting
+		current.ApprovalID = digest([]any{res.waiting, t.Attempt, t.ID, now()})
+		current.move("awaiting_approval", "检查已通过，等待操作员审阅补丁并批准发布")
 	case err == nil:
 		delete(e.db.Pending, t.ID)
 		current.Number = res.pr.Number
@@ -187,7 +226,6 @@ func (e *Engine) step(ctx context.Context) bool {
 		e.retry(current, err.Error())
 	}
 	e.save()
-	return true
 }
 func (e *Engine) retry(t *Task, msg string) {
 	t.Feedback = clip(msg, 3000)
@@ -197,6 +235,10 @@ func (e *Engine) retry(t *Task, msg string) {
 func (e *Engine) stage(ctx context.Context, id, status, msg string, p *agent.Proposal, diff string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.stageLocked(ctx, id, status, msg, p, diff)
+}
+
+func (e *Engine) stageLocked(ctx context.Context, id, status, msg string, p *agent.Proposal, diff string) error {
 	e.day()
 	t := e.find(id)
 	if ctx.Err() != nil || t.Status == "cancelled" {
@@ -222,7 +264,14 @@ func (e *Engine) stage(ctx context.Context, id, status, msg string, p *agent.Pro
 	return e.save()
 }
 func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
-	r, ok := e.cfg.repo(t.Repo)
+	cfg := *t.dispatch
+	models := e.models
+	if client, ok := models.(*agent.Client); ok {
+		copy := *client
+		copy.Model, copy.ReviewModel = cfg.Model, cfg.Reviewer
+		models = &copy
+	}
+	r, ok := cfg.repo(t.Repo)
 	if !ok || t.Base != r.Base {
 		res.permanent = true
 		return errors.New("仓库配置已移除或目标分支已变更")
@@ -235,16 +284,19 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 			res.permanent = true
 			return errors.New("发布记录与任务不匹配")
 		}
-		if _, err := checkPatch(e.cfg, r, pending.Original, pending.Changes); err != nil {
+		if _, err := checkPatch(cfg, r, pending.Original, pending.Changes); err != nil {
 			res.permanent = true
 			return err
 		}
 		if err := e.stage(ctx, t.ID, "publishing", "恢复已验证的草稿发布", nil, ""); err != nil {
 			return err
 		}
+		if cfg.Mode == "demo" {
+			return nil
+		}
 		return e.publish(ctx, t.ID, pending, res)
 	}
-	demo := e.cfg.Mode == "demo"
+	demo := cfg.Mode == "demo"
 	wait := func() error {
 		if demo && !sleep(ctx, e.delay) {
 			return ctx.Err()
@@ -252,7 +304,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		return ctx.Err()
 	}
 	charge := func(u agent.Usage) {
-		res.cost += (float64(max(u.Input, 0))*e.cfg.InputPrice + float64(max(u.Output, 0))*e.cfg.OutputPrice) / 1e6
+		res.cost += (float64(max(u.Input, 0))*cfg.InputPrice + float64(max(u.Output, 0))*cfg.OutputPrice) / 1e6
 	}
 	var snap forge.Snapshot
 	var err error
@@ -276,13 +328,13 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	if demo {
 		p = example(t.Source)
 	} else {
-		p, err = e.models.Propose(ctx, req)
+		p, err = models.Propose(ctx, req)
 		charge(p.Usage)
 		if err != nil {
 			return fmt.Errorf("生成补丁失败: %w", err)
 		}
 	}
-	diff, err := checkPatch(e.cfg, r, snap.Files, p.Changes)
+	diff, err := checkPatch(cfg, r, snap.Files, p.Changes)
 	if err != nil {
 		return err
 	}
@@ -314,7 +366,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	}
 	verdict := "演示审查通过"
 	if !demo {
-		rev, err := e.models.Review(ctx, req, p)
+		rev, err := models.Review(ctx, req, p)
 		charge(rev.Usage)
 		if err != nil {
 			return fmt.Errorf("审查失败: %w", err)
@@ -324,7 +376,14 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		}
 		verdict = "独立审查通过 · " + rev.Feedback
 	}
-	if err = e.stage(ctx, t.ID, "publishing", verdict, nil, ""); err != nil {
+	body := fmt.Sprintf("## Summary\n%s\n\n## Verification\n- Isolated test command passed\n- Independent model review passed\n\nTask %s · %s · attempt %d\n\nPlease review before merging.", p.Summary, t.ID, t.Source, t.Attempt)
+	pub := forge.Publication{Repo: r.Name, Base: r.Base, BaseSHA: snap.SHA, Branch: t.Branch, Title: clip(strings.ReplaceAll(t.Title, "\n", " "), 200), Body: strings.ReplaceAll(body, "@", "＠"), Changes: p.Changes, Original: map[string]string{}, ExpectedHead: t.Head}
+	for path := range pub.Changes {
+		if original, ok := snap.Files[path]; ok {
+			pub.Original[path] = original
+		}
+	}
+	if err = e.preparePublication(ctx, t, verdict, pub, res); err != nil || res.waiting != nil {
 		return err
 	}
 	if err = wait(); err != nil {
@@ -333,22 +392,29 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	if demo {
 		return nil
 	}
-	body := fmt.Sprintf("## Summary\n%s\n\n## Verification\n- Isolated test command passed\n- Independent model review passed\n\nTask %s · %s · attempt %d\n\nPlease review before merging.", p.Summary, t.ID, t.Source, t.Attempt)
-	pub := forge.Publication{Repo: r.Name, Base: r.Base, BaseSHA: snap.SHA, Branch: t.Branch, Title: clip(strings.ReplaceAll(t.Title, "\n", " "), 200), Body: strings.ReplaceAll(body, "@", "＠"), Changes: p.Changes, Original: map[string]string{}, ExpectedHead: t.Head}
-	for path := range pub.Changes {
-		if original, ok := snap.Files[path]; ok {
-			pub.Original[path] = original
-		}
-	}
-	// Journal the exact verified payload before attempting an external write.
+	return e.publish(ctx, t.ID, pub, res)
+}
+
+// Serialize the approval gate with settings changes and the transition to
+// publishing. A live write is journaled before it can reach GitHub.
+func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string, pub forge.Publication, res *result) error {
 	e.mu.Lock()
-	e.db.Pending[t.ID] = pub
-	err = e.save()
-	e.mu.Unlock()
-	if err != nil {
+	defer e.mu.Unlock()
+	if t.dispatch.Approval || e.cfg.Approval {
+		if err := e.stageLocked(ctx, t.ID, "reviewing", verdict, nil, ""); err != nil {
+			return err
+		}
+		res.waiting = &pub
+		return nil
+	}
+	if e.cfg.Mode == "live" {
+		e.db.Pending[t.ID] = pub
+	}
+	if err := e.stageLocked(ctx, t.ID, "publishing", verdict, nil, ""); err != nil {
+		delete(e.db.Pending, t.ID)
 		return err
 	}
-	return e.publish(ctx, t.ID, pub, res)
+	return nil
 }
 
 func (e *Engine) publish(ctx context.Context, id string, pub forge.Publication, res *result) error {
@@ -366,24 +432,37 @@ func (e *Engine) publish(ctx context.Context, id string, pub forge.Publication, 
 }
 
 func (e *Engine) poll(ctx context.Context) {
+	_ = e.SyncPRs(ctx, "")
+}
+
+func (e *Engine) SyncPRs(ctx context.Context, id string) error {
+	if !e.polling.TryLock() {
+		return errors.New("正在同步 PR，请稍后再试")
+	}
+	defer e.polling.Unlock()
 	e.mu.Lock()
 	var list []Task
 	for _, t := range e.db.Tasks {
-		if t.Status == "pr_open" && t.Number > 0 {
+		if (id == "" || t.ID == id) && t.Status == "pr_open" && t.Number > 0 && !e.disabled(t.Repo) {
 			if _, ok := e.cfg.repo(t.Repo); ok {
 				list = append(list, *t)
 			}
 		}
 	}
 	e.mu.Unlock()
+	if id != "" && len(list) == 0 {
+		return errors.New("任务没有可同步的 PR")
+	}
+	var problem error
 	for _, t := range list {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 		sub, stop := context.WithTimeout(ctx, 45*time.Second)
 		s, err := e.forge.Status(sub, t.Repo, t.Number)
 		stop()
 		if err != nil {
+			problem = errors.New("无法读取 PR 的最新状态，请核对仓库权限和服务日志")
 			log.Printf("check %s PR #%d: %v", t.Repo, t.Number, err)
 			continue
 		}
@@ -408,8 +487,12 @@ func (e *Engine) poll(ctx context.Context) {
 				e.mu.Unlock()
 				continue
 			}
-			e.save()
+			if err := e.save(); err != nil {
+				e.mu.Unlock()
+				return err
+			}
 		}
 		e.mu.Unlock()
 	}
+	return problem
 }

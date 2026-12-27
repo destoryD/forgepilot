@@ -1,0 +1,578 @@
+(() => {
+  "use strict";
+
+  const modal = document.getElementById("settings");
+  const trigger = document.getElementById("settings-open");
+  const byId = name => document.getElementById("pref-" + name);
+  const all = selector => Array.from(modal.querySelectorAll(selector));
+  const escape = value => String(value ?? "").replace(/[&<>"']/g, c =>
+    ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"})[c]);
+  const when = iso => iso && !Number.isNaN(Date.parse(iso))
+    ? new Date(iso).toLocaleString("zh-CN", {hour12:false}) : "暂无记录";
+
+  const icons = {
+    jobs:"M4 5h16M4 12h16M4 19h16M8 3v4m8 3v4m-6 3v4",
+    scan:"M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5M3 12h18",
+    policy:"M12 2 3 6v5q0 7 9 11 9-4 9-11V6ZM8 12l3 3 5-6",
+    models:"M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5m-9 15V12",
+    repos:"M19 21V3H7a2 2 0 0 0-2 2v14m14-2H7a2 2 0 0 0 0 4h12M9 3v8l3-2 3 2V3",
+    deploy:"M3 4h18v7H3zM3 14h18v6H3zM6 7.5h2M6 17h2",
+    checks:"M2 12h5l3-7 4 14 3-7h5",
+    history:"M3 10a9 9 0 1 1 2 8M3 4v6h6m3-3v5l3 2",
+    close:"M6 6l12 12M6 18 18 6",
+    revert:"M4 11a8 8 0 1 1 1 6M4 5v6h6",
+    arrow:"M5 12h14m-6-6 6 6-6 6"
+  };
+  const svg = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"
+    stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
+  const pages = {
+    jobs:["调度与限额","控制执行器并发和每日任务量。每日限额在 UTC 00:00 重置。"],
+    scan:["扫描与轮询","决定系统多久发现一次任务，以及哪些信号可以进入队列。"],
+    policy:["发布策略","限制单次补丁的规模，控制何时写入 GitHub。"],
+    models:["模型与预算","设置每日费用上限，控制模型调用。"],
+    repos:["仓库管理","启用或停用已部署的仓库。仓库和测试环境由部署配置指定。"],
+    deploy:["部署信息","查看当前服务使用的部署参数。修改部署文件后需要重启服务。"],
+    checks:["状态与诊断","检查运行环境及已保存的连接配置。不会创建任务或提交 PR。"],
+    history:["变更历史","查看已保存的设置与部署默认值的差异，以及近期的变更记录。"]
+  };
+  // Number constraints mirror the Go configuration validator. Only named fields
+  // below or the three explicit sets/switches may be sent back to the server.
+  const specs = {
+    workers:["jobs","并行执行器","同时运行的任务上限。","个",1,64],
+    timeout_minutes:["jobs","单次超时","一次执行超过时限后停止。","分钟",1,180],
+    max_retries:["jobs","自动重试","适用于新建和手动重试的任务。设为 0 可关闭自动重试。","次",0,8],
+    daily_tasks:["jobs","每日任务限额","手动创建和扫描发现的任务合计。","项",1,1000000],
+    daily_prs:["jobs","每日新 PR 限额","已有关联 PR 的任务仍可更新。","个",1,1000000],
+    scan_minutes:["scan","扫描间隔","设为 0 可关闭定时扫描，仍然可以手动扫描。","分钟",0,525600],
+    poll_minutes:["scan","PR 轮询间隔","定期同步 GitHub 上的审查和检查结果，仅实仓生效。","分钟",1,525600],
+    issue_label:["scan","Issue 标签","只接收带有此标签的 GitHub Issue。","text"],
+    max_files:["policy","涉及文件上限","限制每次补丁修改的文件数量。","个",1,50],
+    max_lines:["policy","变更行数上限","新增和删除的代码行数合计。","行",1,5000],
+    daily_usd:["models","每日预算","任务开始时预留预计用量，按模型返回的 Token 用量计费。","美元",0,1e9],
+    model:["models","编码模型","使用模型服务提供的完整模型 ID。","text"],
+    review_model:["models","审查模型","留空时使用编码模型。","text"],
+    input_per_million_usd:["models","输入单价","每百万输入 Token 的价格。","美元",0,1e9],
+    output_per_million_usd:["models","输出单价","每百万输出 Token 的价格。","美元",0,1e9]
+  };
+  const scans = {
+    todo:["代码待办","读取源文件中标有 TODO(forgepilot) 的注释。"],
+    duplicate:["重复分支","查找 Go 函数中内容相同的 if 和 else 分支。"],
+    missing_test:["缺失测试","为缺少测试的 Go 导出函数创建任务。"],
+    issue:["GitHub Issue","从指定标签的未关闭 Issue 中发现任务。"],
+    ci:["CI 失败","检查基准分支最近的失败记录。"]
+  };
+  const sets = {scanners:["scan","扫描来源"],disabled_repos:["repos","停用仓库"],require_approval:["policy","发布前人工批准"]};
+  const names = {...specs,...sets};
+  const liveOnly = ["model","review_model","input_per_million_usd","output_per_million_usd"];
+  const decimal = key => key.endsWith("_usd");
+  const equal = (a,b) => Array.isArray(a) && Array.isArray(b)
+    ? JSON.stringify([...a].sort()) === JSON.stringify([...b].sort()) : a === b;
+  const show = (key,value) => {
+    if (Array.isArray(value)) return value.map(x => key === "scanners" ? scans[x]?.[0] || x : x).join("、") || "无";
+    if (typeof value === "boolean") return value ? "开启" : "关闭";
+    if (value === undefined || value === null || value === "") return "未设置";
+    return String(value);
+  };
+
+  let snapshot, page, generation = 0, busy = false, checking = false;
+  let fields = [], values = {}, edits = {}, errors = {};
+  let confirmation;
+  const isDemo = () => snapshot.config.mode === "demo";
+  const dirty = () => Object.keys(edits).length > 0;
+  const current = id => id === generation && modal.open;
+  const setting = (key, cfg = snapshot.config) => {
+    if (key === "scanners" || key === "disabled_repos") return cfg[key] || [];
+    if (key === "require_approval") return Boolean(cfg[key]);
+    return cfg[key] ?? "";
+  };
+
+  function field(key) {
+    const [,title,help,unit,min,max] = specs[key];
+    const text = unit === "text";
+    const range = text ? "" : decimal(key) ? "大于 0" : (max ? `${min}–${max}` : `至少 ${min}`);
+    return `<div class="pf-field" data-setting="${key}">
+      <div><label for="pref-${key}">${title}</label><p id="pref-help-${key}">${help}</p></div>
+      <div class="pf-input">
+        <div class="pf-control">
+          <input id="pref-${key}" name="${key}" autocomplete="off" spellcheck="false"
+            value="${escape(setting(key))}" aria-describedby="pref-help-${key} pref-error-${key}"
+            ${key === "review_model" ? 'placeholder="同编码模型"' : "required"}
+            ${text ? 'type="text"' : `type="number" min="${min}" ${max ? 'max="'+max+'"' : ""}
+              step="${decimal(key) ? "any" : "1"}" inputmode="${decimal(key) ? "decimal" : "numeric"}"`}>
+          ${text ? "" : `<span>${unit}</span>`}
+        </div>
+        <div class="pf-value-help">${range}<button type="button" class="pf-default" data-default="${key}"
+          title="恢复部署默认值" aria-label="恢复${title}的默认值" hidden>${svg("revert")} 默认 ${escape(show(key,setting(key,snapshot.defaults)))}</button></div>
+        <span class="pf-error" id="pref-error-${key}" hidden></span>
+      </div>
+    </div>`;
+  }
+
+  function toggle(name, value, title, description, on, disabled = false) {
+    return `<label class="pf-toggle${disabled ? " pf-locked" : ""}">
+      <span><b>${escape(title)}</b>${disabled ? '<small>仅实仓</small>' : ""}
+        <span>${escape(description)}</span></span>
+      <input type="checkbox" role="switch" name="${name}" value="${escape(value)}"
+        ${on ? "checked" : ""} ${disabled ? "disabled" : ""}>
+    </label>`;
+  }
+
+  const block = (heading, content) => `<section class="pf-box"><h4>${heading}</h4>${content}</section>`;
+  const note = (text, id = "") => `<p class="pf-note" ${id ? 'id="pref-'+id+'"' : ""}>${text}</p>`;
+  function facts(items) {
+    return `<dl class="pf-facts">${items.map(([label,value]) =>
+      `<dt>${escape(label)}</dt><dd>${escape(value || "—")}</dd>`).join("")}</dl>`;
+  }
+
+  function workspace() {
+    const cfg = snapshot.config, rt = snapshot.runtime;
+    const origins = Object.entries(scans).map(([key,[name,desc]]) => {
+      const disabled = isDemo() && ["issue","ci"].includes(key);
+      return toggle("scanners",key,name,desc,!disabled && setting("scanners").includes(key),disabled);
+    }).join("");
+    const repos = (cfg.repositories || []).map(repo => {
+      const details = [["允许路径",(repo.paths || []).join("、")]];
+      if (!isDemo()) details.push(["测试镜像",repo.test_image],["测试命令",JSON.stringify(repo.test_command)]);
+      return `<section class="pf-repo">${toggle("disabled_repos", repo.name,repo.name,
+        "基准分支 · " + repo.base,!setting("disabled_repos").includes(repo.name))}
+        <details><summary>查看工作范围</summary>${facts(details)}</details></section>`;
+    }).join("");
+    const overrides = (snapshot.overrides || []).filter(key => Object.hasOwn(names,key));
+    const differences = overrides.length ? `<ul class="pf-deltas">${overrides.map(key =>
+      `<li><b>${names[key][1]}</b>${comparison(key,setting(key,snapshot.defaults),setting(key))}</li>`).join("")}</ul>` :
+      note("当前使用部署默认值。");
+    const history = (snapshot.changes || []).map(({time,message}) =>
+      `<li><time datetime="${escape(time)}">${escape(when(time))}</time><p>${escape(message)}</p></li>`).join("");
+    const sections = {
+      jobs: block("执行策略",field("workers")+field("timeout_minutes")+field("max_retries")) +
+        block("每日限额",field("daily_tasks")+field("daily_prs")),
+      scan: block("运行计划",field("scan_minutes")+field("poll_minutes")) +
+        block("扫描来源",origins + (isDemo() ? "" : field("issue_label"))) +
+        note("","scan-note"),
+      policy: block("人工审批",toggle("require_approval","yes","发布前人工批准",
+        "每次创建或更新草稿 PR 前，由操作员确认补丁。",setting("require_approval"))) +
+        note("","approval-note") + block("补丁范围",field("max_files")+field("max_lines")),
+      models: block("成本控制",field("daily_usd")) + (isDemo()
+        ? note("本地演示使用固定样例补丁，不调用模型，也不产生费用。完成实仓部署后可在这里选择模型和设置单价。")
+        : note("","reservation") + block("模型选择",field("model")+field("review_model")) +
+          block("计费单价",field("input_per_million_usd")+field("output_per_million_usd"))),
+      repos: block("任务接入",repos || note("尚未部署仓库。")) + note("","repo-note"),
+      deploy: `<div class="pf-setup"><div><h4>实仓配置向导</h4><p>生成用于连接 GitHub、模型和测试环境的配置。</p></div>
+        <button type="button" class="btn" id="pref-wizard">打开向导 ${svg("arrow")}</button></div>` +
+        block("服务信息",facts([["当前版本",rt.version], ["启动时间",when(rt.started_at)],
+          ["监听地址",cfg.listen], ["数据目录",cfg.data_dir],["执行环境",rt.runner]])) +
+        block("连接与凭据",facts([["看板认证",rt.auth ? "已启用" : "未启用"],["GitHub",rt.github],
+          ["模型地址",cfg.model_endpoint],["模型密钥",rt.model_key ? "已配置" : "未配置"]])),
+      checks: block("运行状态",`<div id="pref-readiness"></div>`) +
+        `<div class="pf-diagnostic"><div><h4>连接检查</h4><p>${isDemo()
+            ? "仅检查本地演示环境，不访问外部服务。"
+            : "只读访问 GitHub 和模型目录，不消耗生成额度。"}未保存的修改不参与检查。</p></div>
+        <button type="button" class="btn" id="pref-run">${svg("checks")}运行诊断</button></div>
+        <div id="pref-results" role="status"></div>`,
+      history: block("已覆盖的部署默认值",differences) +
+        block("近期操作",history ? `<ol class="pf-history">${history}</ol>` : note("尚无设置变更记录。"))
+    };
+    return Object.entries(pages).map(([id,[title,description]]) =>
+      `<section id="pref-panel-${id}" role="tabpanel" aria-labelledby="pref-tab-${id}" hidden>
+        <h3>${title}</h3><p class="pf-sub">${description}</p>${sections[id]}
+      </section>`).join("");
+  }
+
+  function comparison(key, from, to) {
+    return `<div class="pf-comparison"><span>${escape(show(key,from))}</span>${svg("arrow")}<span>${escape(show(key,to))}</span></div>`;
+  }
+
+  function shell() {
+    const tabs = Object.entries(pages).map(([id,[label]]) =>
+      `${id === "deploy" ? '<div class="pf-group">服务维护</div>' : ""}
+      <button type="button" role="tab" data-page="${id}" id="pref-tab-${id}" aria-controls="pref-panel-${id}">
+        ${svg(id)}${label}<span hidden></span></button>`).join("");
+    modal.setAttribute("aria-labelledby","pref-title");
+    modal.innerHTML = `
+      <header class="dialog-title">
+        <h2 id="pref-title">系统设置</h2>
+        <span id="pref-mode"></span>
+        <button type="button" id="pref-reload" class="plain square" title="重新加载设置" aria-label="重新加载设置">${svg("revert")}</button>
+        <button type="button" id="pref-close" class="plain square" aria-label="关闭设置">${svg("close")}</button>
+      </header>
+      <form id="pref-form" novalidate>
+        <div class="pf-grid">
+          <nav id="pref-nav" aria-label="设置分组" role="tablist" aria-orientation="vertical">
+            <div class="pf-group">工作流设置</div>${tabs}
+          </nav>
+          <select id="pref-mobile" aria-label="选择设置分组">
+            ${Object.entries(pages).map(([id,[label]]) => `<option value="${id}">${label}</option>`).join("")}
+          </select>
+          <fieldset id="pref-editor" aria-label="设置内容"><p class="pf-sub" role="status">正在读取设置…</p></fieldset>
+        </div>
+        <div id="pref-message" role="status" hidden></div>
+        <footer>
+          <button class="plain" id="pref-reset" type="button" disabled>${svg("revert")}恢复部署默认值</button>
+          <span id="pref-dirty" aria-live="polite"></span>
+          <button class="btn" id="pref-discard" type="button" disabled>放弃修改</button>
+          <button class="btn primary" id="pref-save" type="submit" disabled>保存设置</button>
+        </footer>
+      </form>
+      <dialog id="pref-prompt" aria-labelledby="pref-prompt-title">
+        <header class="dialog-title"><h2 id="pref-prompt-title"></h2></header>
+        <div id="pref-prompt-copy"></div>
+        <footer><button type="button" class="btn" id="pref-back" autofocus>返回</button>
+          <button type="button" class="btn" id="pref-latest" hidden>使用服务端版本</button>
+          <button type="button" class="btn primary" id="pref-accept"></button></footer>
+      </dialog>`;
+    byId("form").onsubmit = event => {event.preventDefault(); save();};
+    byId("close").onclick = requestClose;
+    byId("reload").onclick = () => abandon(() => load());
+    byId("discard").onclick = () => abandon(() => apply(snapshot));
+    byId("reset").onclick = restore;
+    byId("mobile").onchange = e => choose(e.target.value);
+    byId("editor").oninput = () => {message(""); evaluate();};
+    byId("back").onclick = () => byId("prompt").close();
+    byId("accept").onclick = () => {
+      byId("prompt").close();
+      confirmation();
+    };
+    for (const tab of all("[data-page]")) tab.onclick = () => choose(tab.dataset.page);
+    byId("nav").onkeydown = e => {
+      const ids = Object.keys(pages), n = ids.indexOf(page);
+      const moves = {ArrowDown:(n+1)%ids.length,ArrowUp:(n+ids.length-1)%ids.length,Home:0,End:ids.length-1};
+      if (!Object.hasOwn(moves,e.key) || !snapshot) return;
+      e.preventDefault();
+      choose(ids[moves[e.key]]);
+      byId("tab-"+page).focus();
+    };
+  }
+
+  function choose(id) {
+    if (!snapshot || !Object.hasOwn(pages,id)) return;
+    page = id;
+    for (const tab of all("[data-page]")) {
+      const selected = id === tab.dataset.page;
+      tab.setAttribute("aria-selected",selected);
+      tab.tabIndex = selected ? 0 : -1;
+      byId("panel-" + tab.dataset.page).hidden = !selected;
+    }
+    byId("mobile").value = id;
+    byId("editor").scrollTop = 0;
+  }
+
+  function message(text, error = false) {
+    const box = byId("message");
+    box.textContent = text;
+    box.classList.toggle("pf-warn",error);
+    box.hidden = !text;
+  }
+
+  function apply(data, status = "") {
+    snapshot = data;
+    fields = Object.keys(names).filter(key => !isDemo() || !(liveOnly.includes(key) || key === "issue_label"));
+    byId("mode").textContent = isDemo() ? "本地演示" : "正式环境";
+    byId("editor").innerHTML = workspace();
+    for (const b of all("[data-default]")) b.onclick = () => {
+      const key = b.dataset.default;
+      byId(key).value = setting(key,snapshot.defaults);
+      byId(key).focus();
+      message("");
+      evaluate();
+    };
+    byId("run").onclick = diagnose;
+    byId("wizard").onclick = () => {
+      if (typeof window.openSetupWizard === "function") window.openSetupWizard();
+      else message("实仓向导未加载。请刷新网页后重试。",true);
+    };
+    choose(page);
+    evaluate();
+    const rt = data.runtime;
+    byId("readiness").innerHTML = facts([
+      ["服务状态",rt.ready ? "已就绪" : "暂不可用"],
+      ["任务存储",rt.storage_fault ? "写入失败" : "正常"],
+      ["执行环境",rt.runner],["GitHub",rt.github],
+      ["模型密钥",isDemo() ? "演示模式无需密钥" : rt.model_key ? "已配置" : "未配置"]
+    ]);
+    message(rt.storage_fault ? "任务存储异常。修复后请重新加载设置。" : status,rt.storage_fault);
+  }
+
+  function read(key) {
+    if (key === "require_approval") return modal.querySelector('[name="require_approval"]').checked;
+    if (key === "scanners" || key === "disabled_repos") {
+      const choices = all(`[name="${key}"]`).filter(el =>
+        key === "disabled_repos" ? !el.checked : el.disabled ? setting(key).includes(el.value) : el.checked
+      ).map(el => el.value);
+      return equal(choices,setting(key,snapshot.defaults)) ? setting(key,snapshot.defaults) : choices;
+    }
+    const el = byId(key);
+    if (el.type === "text") return el.value;
+    return el.value === "" ? "" : Number(el.value);
+  }
+
+  function validate(key) {
+    const [,title,,unit,min,max] = specs[key], val = values[key];
+    if (unit === "text") {
+      if (!val && key !== "review_model") return `请输入${title}。`;
+      if (val !== val.trim()) return "请去除首尾空格。";
+      if (new TextEncoder().encode(val).length > 256) return "最多 256 字节。";
+    } else if (val === "" || !Number.isFinite(val)) return "请输入有效数字。";
+    else if (decimal(key)) {
+      if (val <= 0 || val > max) return "金额须大于 0，最多十亿美元。";
+    } else if (!Number.isSafeInteger(val) || val < min || val > max) return `请输入 ${min} 到 ${max} 之间的整数。`;
+    return "";
+  }
+
+  function evaluate() {
+    values = Object.fromEntries(fields.map(key => [key,read(key)]));
+    edits = Object.fromEntries(fields.filter(k => !equal(values[k],setting(k))).map(k => [k,values[k]]));
+    errors = {};
+    for (const key of fields) {
+      if (!specs[key]) continue;
+      const error = validate(key);
+      if (error) errors[key] = error;
+    }
+    if (!isDemo()) {
+      const reserve = (120000 * values.input_per_million_usd + 9728 * values.output_per_million_usd) / 1e6;
+      const estimate = reserve.toLocaleString("zh-CN",{maximumFractionDigits:8});
+      const bad = errors.input_per_million_usd || errors.output_per_million_usd;
+      byId("reservation").textContent = bad ? "请输入有效单价，以计算每次执行需要预留的预算。" :
+        `按当前单价，每次执行前预计预留 $${estimate}。每日预算需覆盖至少一次执行。`;
+      if (!bad && !errors.daily_usd && values.daily_usd < reserve) errors.daily_usd = "预算不足以启动一次执行。";
+    }
+    for (const key of fields) {
+      if (!specs[key]) continue;
+      const def = setting(key,snapshot.defaults);
+      const input = byId(key);
+      input.setAttribute("aria-invalid",Boolean(errors[key]));
+      byId("error-"+key).textContent = errors[key] || "";
+      byId("error-"+key).hidden = !errors[key];
+      input.closest(".pf-field").querySelector("[data-default]").hidden = equal(values[key],def);
+    }
+    const anyScan = all('[name="scanners"]').some(el => el.checked && !el.disabled);
+    byId("scan-note").hidden = anyScan;
+    byId("scan-note").textContent = "没有启用扫描来源，仍可以手动创建任务。";
+    byId("approval-note").textContent = values.require_approval
+      ? "补丁通过检查后会等待人工批准。合并仍需在 GitHub 上操作。"
+      : "补丁通过检查后会自动创建或更新草稿 PR，不会自动合并。";
+    const enabled = (snapshot.config.repositories || []).length - values.disabled_repos.length;
+    byId("repo-note").textContent = (enabled ? `启用 ${enabled} 个仓库。` : "所有仓库已停用。") +
+      "停用后不再接收新任务，暂停扫描、轮询和排队任务。已开始的任务继续运行。";
+    const keys = Object.keys(edits);
+    for (const tab of all("[data-page]")) {
+      const count = keys.filter(k => names[k][0] === tab.dataset.page).length;
+      const marker = tab.querySelector("span");
+      marker.hidden = !count;
+      marker.textContent = count ? count + " 项" : "";
+      const option = byId("mobile").querySelector(`option[value="${tab.dataset.page}"]`);
+      option.textContent = pages[tab.dataset.page][0] + (count ? ` · ${count} 项修改` : "");
+    }
+    byId("dirty").textContent = dirty() ? `${keys.length} 项未保存` : "";
+    updateControls();
+  }
+
+  function updateControls() {
+    const locked = busy || !snapshot || snapshot.runtime.storage_fault;
+    byId("editor").disabled = busy;
+    byId("reload").disabled = busy;
+    byId("close").disabled = busy && !!snapshot;
+    byId("reset").disabled = locked || !(snapshot.overrides || []).length;
+    byId("discard").disabled = busy || !dirty();
+    byId("save").disabled = locked || !dirty();
+    byId("mobile").disabled = !snapshot;
+    for (const tab of all("[data-page]")) tab.disabled = !snapshot;
+    if (byId("run")) byId("run").disabled = checking;
+  }
+
+  function prompt(title, copy, action, fn, alternate) {
+    confirmation = fn;
+    byId("prompt-title").textContent = title;
+    byId("prompt-copy").innerHTML = copy;
+    byId("accept").textContent = action;
+    byId("latest").hidden = !alternate;
+    byId("latest").onclick = () => {
+      byId("prompt").close();
+      alternate();
+    };
+    byId("prompt").showModal();
+  }
+
+  function abandon(action) {
+    if (!dirty()) return action();
+    prompt("放弃未保存的修改？","本次编辑的内容将丢失，已保存的设置不受影响。","放弃修改",action);
+  }
+
+  function requestClose() {
+    if (busy && snapshot) return;
+    abandon(() => modal.close());
+  }
+
+  async function load() {
+    const id = ++generation;
+    busy = true;
+    checking = false;
+    updateControls();
+    message(snapshot ? "正在重新加载…" : "");
+    try {
+      const next = await window.pilotAPI("/api/settings");
+      if (current(id)) apply(next);
+    } catch (err) {
+      if (!current(id)) return;
+      if (!snapshot) byId("editor").innerHTML = note("无法读取系统设置。请检查连接后，点击右上角的重新加载按钮。");
+      message(err.message,true);
+    } finally {
+      if (current(id)) {
+        busy = false;
+        updateControls();
+      }
+    }
+  }
+
+  async function diagnose() {
+    if (checking || busy) return;
+    const id = generation;
+    checking = true;
+    updateControls();
+    byId("results").textContent = "正在检查服务和连接…";
+    try {
+      const {checks} = await window.pilotAPI("/api/diagnostics",{});
+      if (!current(id)) return;
+      const labels = {ok:"通过",warn:"注意",error:"失败"};
+      byId("results").innerHTML = (checks || []).map(item => {
+        const status = Object.hasOwn(labels,item.status) ? item.status : "warn";
+        return `<div class="pf-report"><span class="pf-${status}">${labels[status]}</span>
+          <div><b>${escape(item.name)}</b><p>${escape(item.message)}</p></div></div>`;
+      }).join("") || "未返回检查结果。";
+    } catch (err) {
+      if (current(id)) byId("results").textContent = err.message;
+    } finally {
+      if (current(id)) {
+        checking = false;
+        updateControls();
+      }
+    }
+  }
+
+  function save() {
+    if (!snapshot || busy || byId("prompt").open || snapshot.runtime.storage_fault) return;
+    evaluate();
+    if (!dirty()) return;
+    const invalid = Object.keys(errors)[0];
+    if (invalid) {
+      choose(names[invalid][0]);
+      message(names[invalid][1] + " · " + errors[invalid],true);
+      byId(invalid).focus();
+      return;
+    }
+    const commit = () => persist({revision:snapshot.revision,values:edits});
+    if (!isDemo() && edits.require_approval === false) {
+      prompt("关闭发布前审批？","之后通过检查的补丁可以直接写入 GitHub 草稿 PR。","保存并关闭审批",commit);
+    } else commit();
+  }
+
+  function restore() {
+    const deltas = snapshot.overrides.map(key => `<li><b>${escape(names[key]?.[1] || key)}</b>${comparison(key,
+      setting(key),setting(key,snapshot.defaults))}</li>`).join("");
+    prompt("恢复部署默认值？",
+      `这将清除已保存的覆盖值和当前未保存的修改。任务记录及部署文件会保留。<ul class="pf-deltas">${deltas}</ul>`,
+      "确认恢复",() => persist({revision:snapshot.revision,reset:true}));
+  }
+
+  // Rebase only fields touched here. Conflicting fields are listed explicitly
+  // and require a second save after reapplying our draft to the latest version.
+  function conflict(latest, reset) {
+    const patch = edits;
+    const overlap = Object.keys(patch).filter(key =>
+      !equal(setting(key),setting(key,latest.config)) && !equal(patch[key],setting(key,latest.config)));
+    const reload = () => apply(latest,"已载入最新设置。");
+    if (reset || latest.config.mode !== snapshot.config.mode || !equal(
+      (latest.config.repositories || []).map(r=>r.name), (snapshot.config.repositories || []).map(r=>r.name))) {
+      prompt("服务端配置已更新","未写入任何修改。请先加载最新版本，再重新核对设置。载入将放弃本地草稿。","载入最新版本",reload);
+      return;
+    }
+    const summary = overlap.length ? `以下设置同时被修改。保留本地值后，请再次核对并保存。<ul class="pf-deltas">${overlap.map(k =>
+      `<li><b>${names[k][1]} · 服务端与本地</b>${comparison(k,setting(k,latest.config),patch[k])}</li>`).join("")}</ul>`
+      : "其他设置已被修改。可以将当前修改合并到最新版本，再检查并保存。";
+    prompt("检测到更新冲突",summary,"保留本地修改",() => {
+      apply(latest);
+      for (const [key,value] of Object.entries(patch)) {
+        if (specs[key]) byId(key).value = value;
+        else for (const el of all(`[name="${key}"]`)) {
+          if (el.disabled) continue;
+          el.checked = key === "require_approval" ? value :
+            key === "disabled_repos" ? !value.includes(el.value) : value.includes(el.value);
+        }
+      }
+      evaluate();
+      message(dirty() ? "已合并到最新设置。核对后请再次保存。" : "最新设置已包含当前修改。");
+    },reload);
+  }
+
+  async function persist(body) {
+    const id = ++generation;
+    busy = true;
+    checking = false;
+    updateControls();
+    message("正在保存设置…");
+    let result;
+    try {
+      result = await window.pilotAPI("/api/settings",body);
+      if (!current(id)) return;
+      window.refreshPilot();
+      const next = await window.pilotAPI("/api/settings");
+      if (current(id)) apply(next,result.message || "设置已保存。");
+    } catch (err) {
+      if (!current(id)) return;
+      if (result) {
+        message("保存已完成，但无法重新获取设置。请重新加载后确认。",true);
+      } else {
+        message(err.message,true);
+        if (err.status === 409 || err.status === 412) {
+          try {
+            const latest = await window.pilotAPI("/api/settings");
+            if (current(id) && latest.revision !== snapshot.revision) conflict(latest,body.reset);
+          } catch (e) {
+            if (current(id)) message("无法读取最新设置。请检查连接后再试。",true);
+          }
+        }
+      }
+    } finally {
+      if (current(id)) {
+        busy = false;
+        updateControls();
+      }
+    }
+  }
+
+  function clear() {
+    generation++;
+    snapshot = confirmation = null;
+    busy = checking = false;
+    values = edits = errors = {};
+    byId("prompt")?.close();
+    modal.replaceChildren();
+  }
+  modal.addEventListener("cancel",e => {
+    if (e.target !== modal) return;
+    e.preventDefault();
+    requestClose();
+  });
+  modal.addEventListener("close",() => { if (!modal.open) clear(); });
+  modal.addEventListener("keydown",e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      save();
+    }
+  });
+  window.addEventListener("beforeunload",e => {
+    if (!modal.open || !dirty()) return;
+    e.preventDefault();
+    e.returnValue = "";
+  });
+  window.addEventListener("forgepilot:logout",() => {
+    modal.close();
+    clear();
+  });
+  trigger.addEventListener("click",() => {
+    if (modal.open) return;
+    page = "jobs";
+    shell();
+    modal.showModal();
+    load();
+  });
+})();

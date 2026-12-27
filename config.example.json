@@ -12,6 +12,8 @@
     }
   ],
   "issue_label": "forgepilot",
+  "require_approval": true,
+  "disabled_repos": [],
   "workers": 2,
   "daily_tasks": 20,
   "daily_prs": 5,

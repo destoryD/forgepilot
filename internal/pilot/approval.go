@@ -1,0 +1,52 @@
+package pilot
+
+import (
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// An approval is tied to a single immutable verification result. Decisions
+// never accept patches from the browser, and never publish on the HTTP thread.
+func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.fault != nil {
+		return errors.New("请先修复数据存储")
+	}
+	t := e.find(id)
+	pub, exists := e.db.Pending[id]
+	if t == nil || t.Status != "awaiting_approval" || approvalID == "" || approvalID != t.ApprovalID || !exists || e.active[id] != nil {
+		return errors.New("审批已处理或补丁已更新，请刷新后审阅")
+	}
+	feedback = strings.TrimSpace(feedback)
+	if utf8.RuneCountInString(feedback) > 1000 {
+		return errors.New("审批意见不能超过 1000 个字符")
+	}
+	switch decision {
+	case "approve":
+		repo, ok := e.cfg.repo(t.Repo)
+		if !ok || e.disabled(t.Repo) || repo.Base != pub.Base || t.Base != pub.Base || pub.Repo != t.Repo || pub.ExpectedHead != t.Head || pub.Branch != t.Branch {
+			return errors.New("仓库已停用或任务基准已变更")
+		}
+		diff, err := checkPatch(e.cfg, repo, pub.Original, pub.Changes)
+		if err != nil || diff != t.Diff {
+			return errors.New("补丁或限制已变更，请退回重做")
+		}
+		t.Next = time.Time{}
+		t.Max++ // publication has its own dispatch, no additional model pass
+		t.move("queued", "人工已批准，等待发布已审阅的补丁")
+	case "reject":
+		if feedback == "" {
+			return errors.New("退回时请填写修改意见")
+		}
+		delete(e.db.Pending, id)
+		t.Feedback = feedback
+		t.fail("人工退回 · " + feedback)
+	default:
+		return errors.New("请选择批准或退回")
+	}
+	t.ApprovalID = ""
+	return e.save()
+}

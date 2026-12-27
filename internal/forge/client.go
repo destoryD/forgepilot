@@ -205,6 +205,14 @@ func (c *Client) request(ctx context.Context, method, path, token string, body, 
 	return nil
 }
 
+func ValidTarget(repo, branch string) bool { return validRepo(repo) && validBranch(branch) }
+
+// CheckBranch verifies read access without fetching an archive or making any changes.
+func (c *Client) CheckBranch(ctx context.Context, repo, branch string) error {
+	_, err := c.resolve(ctx, repo, branch)
+	return err
+}
+
 func (c *Client) resolve(ctx context.Context, repo, branch string) (string, error) {
 	if !validRepo(repo) || !validBranch(branch) {
 		return "", errors.New("invalid repository or branch")

@@ -49,7 +49,7 @@ docker compose logs --tail 100
 
 ### 配置仓库和镜像
 
-如果演示正在运行，先用 `sh scripts/deploy.sh demo down` 停止演示。保留同一项目目录与项目名称，数据卷会继续使用。
+如果演示正在运行，可先打开 **系统设置 → 部署信息 → 打开向导**，逐步添加仓库并下载 `config.json`。将它放到服务器的部署目录、与 `compose.yaml` 同级。再用 `sh scripts/deploy.sh demo down` 停止演示。保留同一项目目录与项目名称，数据卷会继续使用。下方的 `cp -n` 会保留已有文件。
 
 ```sh
 cp -n config.example.json config.json
@@ -66,6 +66,7 @@ docker pull golang:1.24-bookworm
 | scanners | `["issue"]` |
 | scan_minutes | `0`，只手动触发扫描 |
 | workers / daily_prs | 均为 1 |
+| require_approval | `true`，检查通过后等操作员批准再写入 GitHub |
 | repositories[].test_image | 与已拉取的 Linux 镜像完全一致 |
 | repositories[].test_command | 适合项目且能离线运行的参数数组，如 `["go","test","./..."]` |
 
@@ -116,7 +117,7 @@ sh scripts/deploy.sh live logs --secrets
 
 - `/healthz` 表示 HTTP 进程存活。`/readyz` 同时检查已知状态写入故障和独立执行器最近一次探测结果。正常为 200，未就绪为 503。不验证 GitHub 权限或模型额度。
 - 初次启动应看到两个健康容器。若执行器失联，主服务会在探测失败后停止领取新任务，连接恢复后继续。探测周期约 10 秒，已开始的任务仍可能失败。手动暂停不影响健康状态。
-- 登录后打开左上角运行环境，确认显示实仓模式、正确仓库、执行器就绪和预算。只对授权测试仓库的一个小 Issue 加标签，手动扫描，确认生成草稿并人工检查。
+- 登录后打开 **系统设置 → 状态与诊断**，检查实仓模式、仓库基准分支、执行器和模型目录。只对授权测试仓库的一个小 Issue 加标签，手动扫描。在 **待审批** 中检查补丁，批准后再核对 GitHub 草稿。
 - runner 启动失败时，检查 `docker image inspect 镜像名`、套接字组号、配置可读权限和 0700 的 IPC 目录。确认镜像不需要在运行时下载依赖。禁止为解决权限问题挂载整个宿主机或改用 privileged。
 - 令牌错误时检查是否误把变量名也粘贴进输入框。更换文件密钥或配置后请按下节停止并重新创建容器，单独 restart 不会重新解析 Compose 环境变量。
 
@@ -132,7 +133,7 @@ git pull --ff-only
 sh scripts/deploy.sh live up --secrets
 ```
 
-数据保存在 [Docker 命名卷](https://docs.docker.com/engine/storage/volumes/) `data` 中，演示和实仓分别写入 `demo.json`、`live.json`。部署目录改名时保持 `COMPOSE_PROJECT_NAME` 不变。普通 down 保留卷，**不要使用 down -v**。备份命令只导出指定模式的任务快照至 `backups/`，其中可能包含源码、失败日志和待恢复的发布请求。请妥善加密保存，单独保存配置和密钥。
+数据保存在 [Docker 命名卷](https://docs.docker.com/engine/storage/volumes/) `data` 中，演示和实仓分别写入 `demo.json`、`live.json`。部署目录改名时保持 `COMPOSE_PROJECT_NAME` 不变。普通 down 保留卷，**不要使用 down -v**。备份命令导出指定模式的状态快照至 `backups/`，包括在线设置、审批记录、源码片段、失败日志和待恢复的发布请求。请妥善加密保存，单独保存配置和密钥。若部署策略变化且有在线覆盖，启动时会清除覆盖并暂停，按 [设置指南](console.md) 核对后再恢复。
 
 回滚时先停服务，选回已知可用版本重新构建。恢复旧任务快照前请先备份当前状态和核对 GitHub 上已经发生的写入。以下示例在服务停止后从可信备份恢复 `live.json`，会替换当前实仓任务记录。使用与原部署相同的 Compose 项目名。
 

@@ -46,18 +46,26 @@ func Handler(e *pilot.Engine, token string) http.Handler {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Write(b)
 	})
+	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		json.NewEncoder(w).Encode(e.Settings(token != ""))
+	})
+	mux.HandleFunc("POST /api/diagnostics", func(w http.ResponseWriter, r *http.Request) {
+		if !decode(w, r, &struct{}{}) {
+			return
+		}
+		checks, err := e.Diagnose(r.Context())
+		if err != nil {
+			reply(w, 409, "error", err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		json.NewEncoder(w).Encode(map[string]any{"checks": checks})
+	})
 	bind := func(path string, makeInput func() (any, func(*http.Request) (string, error))) {
 		mux.HandleFunc("POST /api/"+path, func(w http.ResponseWriter, r *http.Request) {
-			typ, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-			if typ != "application/json" {
-				reply(w, 415, "error", "请发送 JSON")
-				return
-			}
 			dest, run := makeInput()
-			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768))
-			dec.DisallowUnknownFields()
-			if dec.Decode(dest) != nil || dec.Decode(&struct{}{}) != io.EOF {
-				reply(w, 400, "error", "请求格式有误")
+			if !decode(w, r, dest) {
 				return
 			}
 			msg, err := run(r)
@@ -68,6 +76,49 @@ func Handler(e *pilot.Engine, token string) http.Handler {
 			reply(w, 200, "message", msg)
 		})
 	}
+	bind("settings", func() (any, func(*http.Request) (string, error)) {
+		var p pilot.SettingsPatch
+		return &p, func(*http.Request) (string, error) { return "系统设置已保存", e.UpdateSettings(p) }
+	})
+	bind("config/validate", func() (any, func(*http.Request) (string, error)) {
+		cfg := pilot.Defaults()
+		return &cfg, func(*http.Request) (string, error) {
+			if cfg.Mode != "live" {
+				return "", fmt.Errorf("仅校验实仓部署配置")
+			}
+			return "部署配置格式已通过校验", cfg.Validate()
+		}
+	})
+	bind("batch", func() (any, func(*http.Request) (string, error)) {
+		var p struct {
+			IDs    []string
+			Action string
+		}
+		return &p, func(*http.Request) (string, error) {
+			if len(p.IDs) > 200 {
+				return "", fmt.Errorf("每次最多操作 200 项")
+			}
+			return fmt.Sprintf("已更新 %d 个任务", len(p.IDs)), e.Batch(p.IDs, p.Action)
+		}
+	})
+	bind("decide", func() (any, func(*http.Request) (string, error)) {
+		var p struct {
+			ID, Decision, Feedback string
+			ApprovalID             string `json:"approval_id"`
+		}
+		return &p, func(*http.Request) (string, error) {
+			return "审批结果已记录", e.Decide(p.ID, p.ApprovalID, p.Decision, p.Feedback)
+		}
+	})
+	bind("sync", func() (any, func(*http.Request) (string, error)) {
+		var p struct{ ID string }
+		return &p, func(r *http.Request) (string, error) {
+			if p.ID == "" {
+				return "", fmt.Errorf("缺少任务编号")
+			}
+			return "已同步 GitHub 最新状态", e.SyncPRs(r.Context(), p.ID)
+		}
+	})
 	bind("tasks", func() (any, func(*http.Request) (string, error)) {
 		var p struct{ Repo, Title, Description string }
 		return &p, func(*http.Request) (string, error) {
@@ -80,9 +131,9 @@ func Handler(e *pilot.Engine, token string) http.Handler {
 		}
 	})
 	bind("scan", func() (any, func(*http.Request) (string, error)) {
-		var p struct{ Source string }
+		var p struct{ Source, Repo string }
 		return &p, func(r *http.Request) (string, error) {
-			n, err := e.Scan(r.Context(), p.Source)
+			n, err := e.ScanRepository(r.Context(), p.Source, p.Repo)
 			return fmt.Sprintf("扫描完成，新增 %d 个任务", n), err
 		}
 	})
@@ -123,4 +174,19 @@ func Handler(e *pilot.Engine, token string) http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func decode(w http.ResponseWriter, r *http.Request, dest any) bool {
+	typ, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if typ != "application/json" {
+		reply(w, 415, "error", "请发送 JSON")
+		return false
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(dest) != nil || dec.Decode(&struct{}{}) != io.EOF {
+		reply(w, 400, "error", "请求格式有误")
+		return false
+	}
+	return true
 }
