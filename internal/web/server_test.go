@@ -22,6 +22,8 @@ func TestAPI(t *testing.T) {
 		has                       string
 	}{
 		{"/", "", "", "", 200, "ForgePilot"},
+		{"/healthz", "", "", "", 200, "\"ok\""},
+		{"/readyz", "", "", "", 200, "\"ok\""},
 		{"/app.js", "", "", "", 200, `api("state")`},
 		{"/api/state", "", "", "", 401, "令牌"},
 		{"/api/state", "", "secret", "", 200, "\"mode\":\"demo\""},

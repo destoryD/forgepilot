@@ -54,9 +54,12 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, x => escapeMap[x]);
 const money = n => "$" + (n ?? 0).toFixed(2);
 const source = t => sources.get(t.source) || t.source || "其他";
 
-let state, token = sessionStorage.getItem(tokenKey) || "";
+let state, token = "";
+// Browsers that block sessionStorage can still use an in-memory session.
+try { token = sessionStorage.getItem(tokenKey) || ""; } catch {}
 let page = 1, group = 0, selected, mutating = false;
 let requestID = 0, pendingRead, lastRows, lastDetail, toastTimer;
+let sessionID = 0, lastSync, readiness, lastProbe, probing;
 
 function relative(value) {
   const sec = Math.max(0, (Date.now() - new Date(value)) / 1000);
@@ -80,25 +83,33 @@ function notify(message, isError = false) {
 
 function lock() {
   requestID++;
+  sessionID++;
   token = "";
-  sessionStorage.removeItem(tokenKey);
-  state = lastRows = lastDetail = selected = undefined;
+  try { sessionStorage.removeItem(tokenKey); } catch {}
+  state = lastRows = lastDetail = selected = lastSync = readiness = lastProbe = probing = undefined;
+  page = 1;
+  group = 0;
+  mutating = false;
   for (const el of document.querySelectorAll("dialog[open]:not(#login)")) el.close();
-  for (const id of ["rows","tabs","detail-body","system-body","repo","repo-filter","source-filter"]) {
+  for (const id of ["rows","tabs","detail-body","detail-actions","repo","repo-filter","source-filter","toast","create-error"]) {
     $(id).replaceChildren();
+    delete $(id).dataset.options;
   }
   $("create-form").reset();
-  $("query").value = "";
+  $("query").value = $("token").value = "";
   $("toast").hidden = true;
   $("network").hidden = true;
+  $("runner-warning").hidden = true;
   $("login-error").hidden = true;
   $("confirm-copy").textContent = "";
   $("confirm-action").onclick = null;
   $("scope").textContent = "等待登录";
+  renderSystem();
   if (!$("login").open) $("login").showModal();
 }
 
 async function api(path, body) {
+  const session = sessionID;
   const headers = {Accept: "application/json"};
   if (token) headers.Authorization = "Bearer " + token;
   const res = await fetch("/api/" + path, {
@@ -107,10 +118,15 @@ async function api(path, body) {
     signal: AbortSignal.timeout(body ? 120000 : 12000), cache: "no-store", redirect:"error"
   });
   if (res.status === 401) {
-    lock();
+    if (session === sessionID) lock();
     throw new Error("令牌无效，请重新输入。");
   }
-  const data = await res.json();
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    throw new Error("服务返回了无法解析的响应，状态码 " + res.status);
+  }
   if (!res.ok) throw new Error(data.error || "请求失败，状态码 " + res.status);
   return data;
 }
@@ -119,8 +135,46 @@ function updateButtons() {
   const offline = !state || state.storage_fault || !$("network").hidden;
   for (const id of ["new","scan","pause","submit"]) $(id).disabled = offline || mutating;
   for (const button of $("detail-actions").querySelectorAll(".primary,.danger")) button.disabled = offline || mutating;
-  $("environment").disabled = !state;
+  $("environment").disabled = !state && !token;
+  $("environment").title = token ? "运行环境与退出登录" : "查看运行环境";
   $("refresh").disabled = mutating;
+}
+
+// The runner check has a separate lifecycle. A slow probe must not hold up
+// rendering, and a working state API does not imply a healthy execution host.
+async function probe(force = false) {
+  if (!state || probing !== undefined || (!force && Date.now() - lastProbe < 2500)) return;
+  const session = sessionID;
+  probing = session;
+  let result = "unknown";
+  try {
+    const res = await fetch("/readyz", {
+      signal: AbortSignal.timeout(5000), credentials:"omit", cache:"no-store", redirect:"error"
+    });
+    if (res.status === 503) result = "unavailable";
+    else if (res.ok && (await res.json()).status === "ok") result = "ok";
+  } catch {
+    // An unavailable readiness endpoint does not establish a runner outage.
+  }
+  if (session !== sessionID) return;
+  probing = undefined;
+  readiness = result;
+  lastProbe = Date.now();
+  updateHealth();
+}
+
+function updateHealth() {
+  const unavailable = readiness === "unavailable";
+  const connected = state && $("network").hidden;
+  $("runner-warning").hidden = !connected || !unavailable || Boolean(state.storage_fault);
+  $("environment").classList.toggle("unhealthy", unavailable);
+  $("heartbeat").classList.toggle("unhealthy", Boolean(connected && unavailable));
+  if (state) {
+    $("dispatch").textContent = !connected ? "等待同步" : unavailable ? "环境未就绪" :
+      state.paused ? "调度已暂停" : state.running ? "正在执行任务" : "空闲待命";
+  }
+  if (state && $("detail").open) showDetail();
+  if ($("system").open) renderSystem();
 }
 
 async function refresh(login = false) {
@@ -133,14 +187,17 @@ async function refresh(login = false) {
     state = {...data, tasks:data.tasks || [], repositories:data.repositories || []};
     render();
     if (login) {
-      sessionStorage.setItem(tokenKey, token);
+      try { sessionStorage.setItem(tokenKey, token); } catch {}
       $("login").close();
     }
-    $("connection").textContent = "已同步 " + time(Date.now());
+    lastSync = Date.now();
+    $("connection").textContent = "已同步 " + time(lastSync);
     $("heartbeat").className = "heartbeat online";
     $("network").hidden = true;
+    probe();
   } catch (e) {
     if (login) {
+      token = "";
       $("login-error").textContent = e.message;
       $("login-error").hidden = false;
     } else if (requestID === id) {
@@ -151,27 +208,33 @@ async function refresh(login = false) {
     }
   } finally {
     if (id === pendingRead) pendingRead = undefined;
+    updateHealth();
     updateButtons();
   }
 }
 
 async function post(path, body, success, onDone = () => {}) {
   if (mutating) return;
+  const session = sessionID;
   mutating = true;
   requestID++;
   updateButtons();
   try {
     const result = await api(path, body);
+    if (session !== sessionID) return;
     onDone();
     notify(result.message || success);
   } catch (e) {
+    if (session !== sessionID) return;
     if ($("create").open) {
       $("create-error").hidden = false;
       $("create-error").textContent = e.message;
     } else if (!$("login").open) notify(e.message, true);
   } finally {
-    mutating = false;
-    await refresh();
+    if (session === sessionID) {
+      mutating = false;
+      await refresh();
+    }
   }
 }
 
@@ -189,7 +252,7 @@ function options(id, choices, placeholder) {
 function render() {
   const {repositories, paused, mode, running, tasks} = state;
   const demo = mode === "demo";
-  $("mode").textContent = demo ? "本地演示" : "实仓模式";
+  $("mode").textContent = demo ? "本地演示" : "正式环境";
   $("scope").textContent = repositories.length === 1 ? repositories[0] : `已连接 ${repositories.length} 个仓库`;
   $("footnote").textContent = demo
     ? "演示模式使用本地样例，模拟提交草稿 PR，不会写入 GitHub。"
@@ -201,7 +264,6 @@ function render() {
   $("pause-info").textContent = state.storage_fault
     ? "任务记录写入失败。请检查服务日志和磁盘状态，修复后重启服务。"
     : "已暂停调度。正在执行的任务会继续运行，新任务将在恢复后开始。";
-  $("dispatch").textContent = paused ? "调度已暂停" : running ? "正在执行任务" : "空闲待命";
   document.querySelector(".workers").classList.toggle("busy", running > 0);
   $("running").textContent = running;
   $("workers").textContent = "/ " + state.workers;
@@ -219,7 +281,6 @@ function render() {
   options("repo-filter", [...new Set([...repositories, ...tasks.map(t => t.repo)])].sort().map(r => [r,r]), "全部仓库");
   options("source-filter", [...new Set(tasks.map(source))].sort().map(s => [s,s]), "全部来源");
   list();
-  if ($("detail").open) showDetail();
 }
 
 function statusBadge(t) {
@@ -322,7 +383,9 @@ function diffHTML(diff) {
 function showDetail() {
   const task = state.tasks.find(t => t.id === selected);
   if (!task) return $("detail").close();
-  const waiting = task.status === "queued" ? state.paused ? "调度已暂停" :
+  const waiting = task.status === "queued" ? state.storage_fault ? "任务记录写入失败" :
+    readiness === "unavailable" ? "等待执行环境恢复" :
+    state.paused ? "调度已暂停" :
     new Date(task.next_run) > new Date() ? "下次尝试 " + timestamp(task.next_run) :
     !task.pr_number && !task.reserved_pr && state.today_prs >= state.pr_limit ? "今日新 PR 名额已用完，等待 UTC 零点重置" :
     state.spent_usd + state.reserved_usd + state.attempt_usd > state.budget_usd ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
@@ -413,22 +476,44 @@ $("rows").onclick = event => {
   $("detail-body").scrollTop = 0;
 };
 
-$("environment").onclick = () => {
-  $("system-body").innerHTML = `
-    <dl class="meta">
-      <dt>运行模式</dt><dd>${esc($("mode").textContent)}</dd>
-      <dt>调度状态</dt><dd>${state.paused ? "暂停" : "运行中"}</dd>
-      <dt>最近扫描</dt><dd>${esc(state.last_scan || "暂无记录")}</dd>
-      <dt>并行上限</dt><dd>${esc(state.workers)} 个任务</dd>
-      <dt>每日限额</dt><dd>${esc(state.daily_limit)} 个任务 · ${esc(state.pr_limit)} 个 PR · ${money(state.budget_usd)}</dd>
-    </dl>
-    <p class="muted">每日限额在 UTC 00:00 重置。执行日志使用浏览器本地时间。</p>
-    <section><h3>已连接仓库</h3>${state.repositories.map(r =>
-      `<div class="file-link">${icon("repo")}${esc(r)}</div>`).join("")}</section>
-    <p class="muted">${esc($("footnote").textContent)}</p>
-  `;
+function renderSystem() {
+  const connected = state && $("network").hidden;
+  const runner = connected ? readiness : "unknown";
+  $("sys-connection").className = connected ? "good" : "bad";
+  $("sys-connection").textContent = (connected ? "已连接" : "未连接") +
+    (lastSync ? " · 最近同步 " + time(lastSync) : "");
+  $("sys-ready").className = runner === "ok" ? "good" : runner === "unavailable" ? "bad" : "";
+  $("sys-ready").textContent = runner === "ok" ? "已就绪" : runner === "unavailable" ?
+    "暂不可用，请检查服务日志和执行器连接" : runner === "unknown" ? "未能确认" : "检查中";
   $("logout").hidden = !token;
+  $("sys-mode").textContent = state ? $("mode").textContent : "—";
+  const dispatch = state?.paused ? "已暂停" : runner === "unavailable" ? "等待恢复" : "运行中";
+  $("sys-dispatch").textContent = state ?
+    dispatch + " · " + state.running + " / " + state.workers + " 个执行器占用中" : "—";
+  $("sys-scan").textContent = state?.last_scan || "暂无记录";
+  $("sys-usage").textContent = state ?
+    `${state.today_tasks} / ${state.daily_limit} 个任务 · ${state.today_prs} / ${state.pr_limit} 个 PR` : "—";
+  const reserved = state?.reserved_usd ?? 0;
+  const available = state ? Math.max(0, state.budget_usd - state.spent_usd - reserved) : 0;
+  const limited = state && (available <= 0 || available < state.attempt_usd);
+  $("sys-budget").textContent = state ? money(state.budget_usd) : "—";
+  $("sys-cost").textContent = state ? money(state.spent_usd) + " / " + money(reserved) : "—";
+  $("sys-available").textContent = state ? money(available) + (limited ? " · 不足以启动新任务" : "") : "—";
+  $("sys-available").className = limited ? "bad" : "";
+  const repos = $("sys-repos");
+  const key = JSON.stringify(state?.repositories || []);
+  if (repos.dataset.repos !== key) {
+    repos.innerHTML = (state?.repositories || []).map(r =>
+      `<div class="file-link">${icon("repo")}${esc(r)}</div>`).join("");
+    repos.dataset.repos = key;
+  }
+  $("sys-policy").textContent = state ? $("footnote").textContent : "";
+}
+
+$("environment").onclick = () => {
+  renderSystem();
   $("system").showModal();
+  probe(true);
 };
 
 $("toggle-filters").onclick = () => {
@@ -440,7 +525,7 @@ $("query").oninput = restartList;
 $("reset").onclick = reset;
 $("prev").onclick = () => { page--; list(); };
 $("next").onclick = () => { page++; list(); };
-$("refresh").onclick = () => refresh();
+$("refresh").onclick = () => { refresh(); probe(true); };
 $("pause").onclick = () => post("pause",{paused:!state.paused},state.paused ? "已恢复调度" : "已暂停调度");
 $("scan").onclick = () => {
   const demo = state.mode === "demo";
@@ -484,9 +569,9 @@ $("login-form").onsubmit = async event => {
   token = $("token").value.trim();
   $("token").value = "";
   $("login-error").hidden = true;
-  event.submitter.disabled = true;
+  if (event.submitter) event.submitter.disabled = true;
   await refresh(true);
-  event.submitter.disabled = false;
+  if (event.submitter) event.submitter.disabled = false;
 };
 $("login").oncancel = e => e.preventDefault();
 $("logout").onclick = lock;

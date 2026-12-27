@@ -30,6 +30,13 @@ func Handler(e *pilot.Engine, token string) http.Handler {
 	static, _ := fs.Sub(content, "static")
 	mux.Handle("GET /", http.FileServer(http.FS(static)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, "status", "ok") })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if !e.Ready() {
+			reply(w, http.StatusServiceUnavailable, "status", "unavailable")
+			return
+		}
+		reply(w, http.StatusOK, "status", "ok")
+	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		b, err := e.View()
 		if err != nil {

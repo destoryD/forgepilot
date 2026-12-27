@@ -13,7 +13,7 @@
   <header class="mast">
     <div class="wrap mast-inner">
       <a href="/" class="brand"><img width="34" height="34" alt="" src="/mark.svg">ForgePilot</a>
-      <button class="plain environment" id="environment" aria-label="查看运行环境" disabled>
+      <button class="plain environment" id="environment" aria-label="查看运行环境" aria-haspopup="dialog" title="运行环境与会话" disabled>
         <i data-icon="box"></i><span id="mode">连接中</span><i data-icon="down"></i>
       </button>
       <div class="heartbeat" id="heartbeat"><span class="dot"></span><span id="connection">连接中</span></div>
@@ -24,6 +24,7 @@
   <main class="wrap">
     <noscript>请启用 JavaScript 以使用任务看板。</noscript>
     <div class="banner warning" role="alert" id="network" hidden></div>
+    <div class="banner unhealthy" role="alert" id="runner-warning" hidden>执行环境暂不可用，新任务将继续排队。请检查服务日志与执行器连接。</div>
     <section class="heading">
       <div>
         <h1>任务看板</h1>
@@ -122,8 +123,31 @@
   </dialog>
   <dialog id="system" aria-labelledby="system-title">
     <header class="dialog-title"><h2 id="system-title">运行环境</h2><button class="plain square" data-close aria-label="关闭"><i data-icon="close"></i></button></header>
-    <div class="body" id="system-body"></div>
-    <footer><button class="btn" id="logout" hidden>退出登录</button><button class="btn primary" data-close>完成</button></footer>
+    <div class="body" id="system-body">
+      <dl class="meta">
+        <dt>看板连接</dt><dd id="sys-connection">连接中</dd>
+        <dt>执行环境</dt><dd id="sys-ready">检查中</dd>
+        <dt>运行模式</dt><dd id="sys-mode">—</dd>
+        <dt>调度状态</dt><dd id="sys-dispatch">—</dd>
+        <dt>最近扫描</dt><dd id="sys-scan">—</dd>
+      </dl>
+      <section>
+        <h3>今日用量</h3>
+        <dl class="meta">
+          <dt>任务与 PR</dt><dd id="sys-usage">—</dd>
+          <dt>每日预算</dt><dd id="sys-budget">—</dd>
+          <dt>已用 / 预留</dt><dd id="sys-cost">—</dd>
+          <dt>可用余额</dt><dd id="sys-available">—</dd>
+        </dl>
+        <p class="muted">每日限额在 UTC 00:00 重置。执行日志使用浏览器本地时间。</p>
+      </section>
+      <section>
+        <h3>已连接仓库</h3>
+        <div id="sys-repos"></div>
+        <p class="muted" id="sys-policy"></p>
+      </section>
+    </div>
+    <footer><button class="btn" id="logout" hidden>退出并清除令牌</button><button class="btn primary" data-close>完成</button></footer>
   </dialog>
   <dialog id="confirm" aria-labelledby="confirm-title">
     <header class="dialog-title"><h2 id="confirm-title"></h2><button class="plain square" data-close aria-label="关闭"><i data-icon="close"></i></button></header>

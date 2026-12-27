@@ -54,6 +54,8 @@ button:focus-visible,a:focus-visible,summary:focus-visible {outline:2px solid #e
 .dot,.status:before {width:7px;height:7px;border-radius:50%;background:#9ca7b9;flex:none;display:block}
 .online .dot {background:#1ab483;box-shadow:0 0 0 4px #eafaef}
 .offline .dot {background:#ec5353}
+.unhealthy .dot {background:#d66a11;box-shadow:0 0 0 4px #fff3e7}
+.environment.unhealthy {color:#a74b12;background:#fff1de}
 #refresh {margin-left:-12px}
 #pause {border-left:1px solid var(--line);padding:4px 0 4px 18px}
 #pause.active,#toggle-filters.active {color:var(--brand)}
@@ -64,6 +66,7 @@ h1 {font-size:28px;font-weight:680;letter-spacing:-.8px;line-height:1.3}
 .scope span {min-width:0}
 .actions {gap:10px}
 .banner {border:1px solid #ffd499;color:#925919;background:#fff7e8;margin:0 0 16px;padding:10px 15px;border-radius:9px;font-size:13px}
+.banner.unhealthy {background:#fff0ee;border-color:#ffcec8;color:#ab3535}
 .stats {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:24px}
 .stats article,.panel {background:white;box-shadow:0 2px 4px #172c4b04;border:1px solid var(--line);border-radius:14px}
 .stats article {padding:19px 22px;position:relative;display:flex;flex-direction:column;justify-content:space-between;min-height:134px}
@@ -168,6 +171,15 @@ textarea {resize:vertical}
 #detail-body .meta,.meta {margin:0;display:grid;grid-template-columns:90px 1fr;gap:7px;font-size:13px}
 .meta dt {color:var(--muted)}
 .meta dd {margin:0;min-width:0;overflow-wrap:anywhere}
+#system[open] {display:flex;flex-direction:column}
+#system-body {overflow:auto;flex:1 1 auto}
+#system-body section {border-top:1px solid var(--line);padding-top:14px}
+#system-body h3 {margin-bottom:10px;font-size:14px}
+#system-body .muted {margin-top:10px;font-size:12px}
+#system-body .good {color:#087b5b}
+#system-body .bad {color:#bc3434;font-weight:550}
+#logout {margin-right:auto}
+body:has(#login[open]) :is(main,.mast) {visibility:hidden}
 .file-link {gap:7px;font:12px/1.9 var(--mono)}
 .steps {margin:0;padding:0;list-style:none}
 .steps li {position:relative;gap:12px;align-items:baseline;font-size:13px;padding:6px 0;white-space:pre-wrap}

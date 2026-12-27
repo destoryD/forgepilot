@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Run only on a disposable Linux Docker host. Uses a fresh, uniquely named
+# project and never reads .env, a real configuration or real credentials.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+sh -n scripts/deploy.sh
+project="forgepilot-smoke-$$-$RANDOM"
+scratch="$(mktemp -d)"
+touch "$scratch/empty.env"
+dc=(docker compose --env-file "$scratch/empty.env" --project-name "$project" -f compose.yaml)
+cleanup() {
+  result=$?
+  if (( result != 0 )); then
+    "${dc[@]}" logs --no-color --tail 100 >&2 || true
+  fi
+  "${dc[@]}" down --volumes --remove-orphans --rmi local || result=1
+  rm -f -- "$scratch/live.json" "$scratch/empty.env" "$scratch/before" "$scratch/after" "$scratch/secrets/dashboard"
+  if [[ -d "$scratch/secrets" ]]; then rmdir "$scratch/secrets"; fi
+  rmdir "$scratch"
+  exit "$result"
+}
+trap cleanup EXIT
+unset FORGEPILOT_TOKEN_FILE FORGEPILOT_PRIVATE_KEY_FILE FORGEPILOT_APP_ID \
+  FORGEPILOT_INSTALLATION_ID FORGEPILOT_MODEL_KEY_FILE FORGEPILOT_GITHUB_TOKEN_FILE
+export FORGEPILOT_TOKEN="disposable-dashboard-$project"
+export FORGEPILOT_PORT=18081
+
+# Check the runtime rather than relying on the declared image defaults.
+check_service() {
+  local cid
+  cid="$("${dc[@]}" ps -q "$1")"
+  [[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$cid")" == true ]]
+  "${dc[@]}" exec -T "$1" sh -ec 'test "$(id -u)" -ne 0'
+}
+check_dashboard() {
+  check_service forgepilot
+  "${dc[@]}" exec -T forgepilot sh -ec '
+    test ! -e /var/run/docker.sock
+    if command -v docker; then exit 1; fi
+  '
+  python3 -I - "$@" <<'PY'
+import http.client
+import json
+import os
+import sys
+import time
+
+def request(path, *, auth=False, post=False, expected=200):
+    conn = http.client.HTTPConnection("127.0.0.1", int(os.environ["FORGEPILOT_PORT"]), timeout=10)
+    headers = {"Content-Type": "application/json"}
+    if auth:
+        headers["Authorization"] = "Bearer " + os.environ["FORGEPILOT_TOKEN"]
+    conn.request("POST" if post else "GET", path, b"{}" if post else None, headers)
+    response = conn.getresponse()
+    body = response.read()
+    conn.close()
+    assert response.status == expected, (path, response.status, body[:200])
+    return json.loads(body)
+
+for path in ("/healthz", "/readyz"):
+    assert request(path)["status"] == "ok", path
+request("/api/state", expected=401)
+mode = sys.argv[1]
+state = request("/api/state", auth=True)
+assert state["mode"] == mode and not state["storage_fault"]
+if mode == "live":
+    assert not state["tasks"], "demo tasks leaked into live state"
+else:
+    if "scan" in sys.argv:
+        assert not state["tasks"]
+        request("/api/scan", auth=True, post=True)
+    else:
+        assert len(state["tasks"] or []) == 3, "task state lost on recreation"
+    deadline = time.monotonic() + 60
+    while True:
+        tasks = request("/api/state", auth=True)["tasks"] or []
+        if len(tasks) == 3 and all(t["status"] == "pr_open" for t in tasks):
+            break
+        assert not any(t["status"] == "failed" for t in tasks) and time.monotonic() < deadline, tasks
+        time.sleep(1)
+    assert {t["source"] for t in tasks} == {"todo", "duplicate", "missing_test"}
+    assert all(t["diff"] and not t["pr_url"] for t in tasks)
+    print(*sorted(t["id"] for t in tasks))
+PY
+}
+
+echo 'Starting demo and waiting for draft previews'
+"${dc[@]}" up -d --build --wait --wait-timeout 120
+check_dashboard demo scan > "$scratch/before"
+previous="$("${dc[@]}" ps -q forgepilot)"
+"${dc[@]}" up -d --force-recreate --wait --wait-timeout 120
+[[ "$previous" != "$("${dc[@]}" ps -q forgepilot)" ]]
+check_dashboard demo > "$scratch/after"
+[[ -s "$scratch/before" ]]
+cmp "$scratch/before" "$scratch/after"
+
+echo 'Checking read-only file credentials'
+mkdir -m 0755 "$scratch/secrets"
+printf '%s\n' "$FORGEPILOT_TOKEN" > "$scratch/secrets/dashboard"
+chmod 0644 "$scratch/secrets/dashboard"
+FORGEPILOT_TOKEN='' FORGEPILOT_SECRETS_DIR="$scratch/secrets" \
+  FORGEPILOT_TOKEN_FILE=/run/secrets/forgepilot/dashboard \
+  "${dc[@]}" -f compose.secrets.yaml up -d --wait --wait-timeout 90
+check_dashboard demo > "$scratch/after"
+cmp "$scratch/before" "$scratch/after"
+
+echo 'Starting live stack with dummy credentials and automatic scans disabled'
+export FORGEPILOT_DOCKER_SOCKET=/var/run/docker.sock
+export FORGEPILOT_DOCKER_GID
+FORGEPILOT_DOCKER_GID="$(stat -c %g "$FORGEPILOT_DOCKER_SOCKET")"
+export FORGEPILOT_GITHUB_TOKEN="fake-github-$project" FORGEPILOT_MODEL_KEY="fake-model-$project"
+export FORGEPILOT_CONFIG="$scratch/live.json"
+cat > "$FORGEPILOT_CONFIG" <<'JSON'
+{
+  "mode": "live", "scan_minutes": 0, "scanners": [],
+  "model_endpoint": "https://model.invalid/v1", "model": "offline",
+  "input_per_million_usd": 1, "output_per_million_usd": 2,
+  "repositories": [{
+    "name": "sample/offline", "base": "main", "paths": ["src/"],
+    "test_image": "alpine:3.22", "test_command": ["sh", "check.sh"]
+  }]
+}
+JSON
+chmod 0644 "$FORGEPILOT_CONFIG"
+docker pull alpine:3.22
+dc+=(-f compose.live.yaml)
+"${dc[@]}" up -d --build --wait --wait-timeout 120
+check_dashboard live
+check_service runner
+"${dc[@]}" exec -T runner sh -ec '
+  test -S /var/run/docker.sock
+  test -S /run/forgepilot/runner.sock
+  if env | grep -Eq "^FORGEPILOT_.*(TOKEN|KEY)="; then exit 1; fi
+'
+"${dc[@]}" exec -T forgepilot sh -ec '
+  test -S /run/forgepilot/runner.sock
+  test -n "$FORGEPILOT_GITHUB_TOKEN"
+  test -n "$FORGEPILOT_MODEL_KEY"
+'
+
+# The probe gets the same UID and read-only IPC volume as the API. It has
+# neither network access nor a Docker socket nor the API's environment.
+ipc="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/run/forgepilot"}}{{.Name}}{{end}}{{end}}' "$("${dc[@]}" ps -q forgepilot)")"
+[[ "$ipc" == "${project}_ipc" ]]
+docker run --rm -i --network none --read-only --user 10001:10001 \
+  --cap-drop ALL --security-opt no-new-privileges \
+  --mount "type=volume,src=$ipc,dst=/run/forgepilot,readonly" \
+  python:3.13-alpine python -I - <<'PY'
+import http.client
+import json
+import socket
+
+def run(command, script, expected):
+    conn = http.client.HTTPConnection("localhost", timeout=60)
+    conn.sock = socket.socket(socket.AF_UNIX)
+    conn.sock.settimeout(60)
+    conn.sock.connect("/run/forgepilot/runner.sock")
+    data = {"image": "alpine:3.22", "command": command, "files": {"check.sh": script}}
+    conn.request("POST", "/v1/test", json.dumps(data), {"Content-Type": "application/json"})
+    response = conn.getresponse()
+    body = response.read()
+    conn.close()
+    assert response.status == expected, (response.status, body[:300])
+    return body
+
+command = ["sh", "check.sh"]
+smoke = """
+set -eu
+test "$(id -u)" -ne 0
+test ! -e /var/run/docker.sock
+test ! -e /run/forgepilot/runner.sock
+if env | grep -q '^FORGEPILOT_'; then exit 1; fi
+echo isolated-ok
+"""
+passed = json.loads(run(command, smoke, 200))
+assert passed["passed"] is True and "isolated-ok" in passed["output"], passed
+failed = json.loads(run(command, "exit 23", 422))
+assert failed["passed"] is False, failed
+run(["sh", "-c", "echo unlisted"], smoke, 403)
+PY
+echo 'Checking runner failure detection and recovery'
+"${dc[@]}" stop runner
+wait_ready() {
+  local expected=$1
+  for _ in {1..35}; do
+    if [[ "$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$FORGEPILOT_PORT/readyz")" == "$expected" ]]; then return 0; fi
+    sleep 1
+  done
+  echo "Readiness did not reach HTTP $expected" >&2
+  return 1
+}
+wait_ready 503
+"${dc[@]}" start runner
+wait_ready 200
+check_dashboard live
+echo 'Compose smoke tests passed'

@@ -17,6 +17,7 @@ import (
 	"forgepilot/internal/agent"
 	"forgepilot/internal/forge"
 	"forgepilot/internal/pilot"
+	"forgepilot/internal/runner"
 	"forgepilot/internal/web"
 )
 
@@ -30,7 +31,12 @@ func run() error {
 	addr := flag.String("listen", "", "override listen address")
 	data := flag.String("data", "", "override state directory")
 	validate := flag.Bool("check", false, "validate configuration and exit")
+	health := flag.Bool("healthcheck", false, "probe the container readiness endpoint and exit")
+	socket := flag.String("runner-socket", "", "live mode: connect to a dedicated test runner over this Unix socket")
 	flag.Parse()
+	if *health {
+		return healthcheck()
+	}
 	c, err := pilot.ReadConfig(*config)
 	if err != nil {
 		return err
@@ -48,15 +54,30 @@ func run() error {
 		log.Println("configuration OK")
 		return nil
 	}
-	token := os.Getenv("FORGEPILOT_TOKEN")
+	token, err := secret("FORGEPILOT_TOKEN")
+	if err != nil {
+		return err
+	}
 	host, _, _ := net.SplitHostPort(c.Listen)
 	if (c.Mode == "live" || !pilot.IsLocal(host)) && len(token) < 24 {
 		return errors.New("set FORGEPILOT_TOKEN (at least 24 bytes) for live or non-loopback listeners")
 	}
 	gh := &forge.Client{}
 	ai := &agent.Client{}
+	test := agent.Test
+	var sidecar *runner.Client
+	if *socket != "" {
+		if c.Mode != "live" {
+			return errors.New("-runner-socket requires live configuration")
+		}
+		sidecar = runner.NewClient(*socket)
+		test = sidecar.Test
+	}
 	if c.Mode == "live" {
-		gh.Token = os.Getenv("FORGEPILOT_GITHUB_TOKEN")
+		gh.Token, err = secret("FORGEPILOT_GITHUB_TOKEN")
+		if err != nil {
+			return err
+		}
 		if gh.Token == "" {
 			gh.AppID = os.Getenv("FORGEPILOT_APP_ID")
 			gh.InstallationID = os.Getenv("FORGEPILOT_INSTALLATION_ID")
@@ -69,16 +90,25 @@ func run() error {
 			}
 			gh.PrivateKey = string(key)
 		}
-		ai = &agent.Client{APIKey: os.Getenv("FORGEPILOT_MODEL_KEY"), BaseURL: c.Endpoint, Model: c.Model, ReviewModel: c.Reviewer}
-		if _, err = exec.LookPath("docker"); err != nil {
-			return fmt.Errorf("live testing requires docker: %w", err)
+		modelKey, err := secret("FORGEPILOT_MODEL_KEY")
+		if err != nil {
+			return err
+		}
+		ai = &agent.Client{APIKey: modelKey, BaseURL: c.Endpoint, Model: c.Model, ReviewModel: c.Reviewer}
+		if sidecar == nil {
+			if _, err = exec.LookPath("docker"); err != nil {
+				return fmt.Errorf("live testing requires Docker or -runner-socket: %w", err)
+			}
 		}
 	}
-	e, err := pilot.Open(c, gh, ai, agent.Test)
+	e, err := pilot.Open(c, gh, ai, test)
 	if err != nil {
 		return err
 	}
 	defer e.Close()
+	if sidecar != nil {
+		e.SetRunnerProbe(sidecar.Ping)
+	}
 	listener, err := net.Listen("tcp", c.Listen)
 	if err != nil {
 		return err

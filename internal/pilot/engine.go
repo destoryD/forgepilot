@@ -18,6 +18,16 @@ import (
 func (e *Engine) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	spawn := func(f func()) { wg.Add(1); go func() { defer wg.Done(); f() }() }
+	if e.runnerProbe != nil {
+		spawn(func() {
+			for ctx.Err() == nil {
+				e.checkRunner(ctx)
+				if !sleep(ctx, 10*time.Second) {
+					return
+				}
+			}
+		})
+	}
 	for i := 0; i < e.cfg.Workers; i++ {
 		spawn(func() {
 			for ctx.Err() == nil {
@@ -96,7 +106,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.day()
-	if e.fault != nil || e.db.Paused || ctx.Err() != nil || len(e.active) >= e.cfg.Workers {
+	if e.fault != nil || e.runnerDown || e.db.Paused || ctx.Err() != nil || len(e.active) >= e.cfg.Workers {
 		return nil, Task{}, false
 	}
 	for i := len(e.db.Tasks) - 1; i >= 0; i-- {

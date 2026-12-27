@@ -1,6 +1,12 @@
 /data/
 /config.json
 /.env
+/.env.*
+!/.env.example
+/secrets/
+/backups/
+/forgepilot-runner
+/config.*.local.json
 *.pem
 *.key
 *.exe

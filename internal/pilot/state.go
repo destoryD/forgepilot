@@ -75,19 +75,21 @@ type Models interface {
 }
 type Tester func(context.Context, string, []string, map[string]string) (string, error)
 type Engine struct {
-	cfg      Config
-	forge    Forge
-	models   Models
-	test     Tester
-	mu       sync.Mutex
-	scanning sync.Mutex
-	db       State
-	dirlock  *os.File
-	path     string
-	active   map[string]context.CancelFunc
-	reserved float64
-	fault    error
-	delay    time.Duration
+	cfg         Config
+	forge       Forge
+	models      Models
+	test        Tester
+	mu          sync.Mutex
+	scanning    sync.Mutex
+	db          State
+	dirlock     *os.File
+	path        string
+	active      map[string]context.CancelFunc
+	reserved    float64
+	fault       error
+	runnerProbe func(context.Context) error
+	runnerDown  bool
+	delay       time.Duration
 }
 
 func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {

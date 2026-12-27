@@ -1,0 +1,69 @@
+# Use with compose.yaml. Only the runner can access the Docker daemon.
+x-config: &config
+  type: bind
+  source: ${FORGEPILOT_CONFIG:-./config.json}
+  target: /etc/forgepilot/config.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  forgepilot:
+    command:
+      - -config
+      - /etc/forgepilot/config.json
+      - -listen
+      - ":8080"
+      - -data
+      - /var/lib/forgepilot
+      - -runner-socket
+      - /run/forgepilot/runner.sock
+    depends_on:
+      runner:
+        condition: service_healthy
+    environment:
+      FORGEPILOT_GITHUB_TOKEN: "${FORGEPILOT_GITHUB_TOKEN:-}"
+      FORGEPILOT_GITHUB_TOKEN_FILE: "${FORGEPILOT_GITHUB_TOKEN_FILE:-}"
+      FORGEPILOT_MODEL_KEY: "${FORGEPILOT_MODEL_KEY:-}"
+      FORGEPILOT_MODEL_KEY_FILE: "${FORGEPILOT_MODEL_KEY_FILE:-}"
+      FORGEPILOT_APP_ID: "${FORGEPILOT_APP_ID:-}"
+      FORGEPILOT_INSTALLATION_ID: "${FORGEPILOT_INSTALLATION_ID:-}"
+      FORGEPILOT_PRIVATE_KEY_FILE: "${FORGEPILOT_PRIVATE_KEY_FILE:-}"
+    volumes:
+      - *config
+      - ipc:/run/forgepilot:ro
+
+  runner:
+    build:
+      context: .
+      target: runner
+    restart: unless-stopped
+    init: true
+    read_only: true
+    network_mode: none
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    stop_grace_period: 40s
+    group_add:
+      - "${FORGEPILOT_DOCKER_GID:?Set FORGEPILOT_DOCKER_GID to the Docker socket group ID}"
+    environment:
+      DOCKER_HOST: unix:///var/run/docker.sock
+      DOCKER_CONFIG: /tmp/.docker
+    volumes:
+      - *config
+      - ipc:/run/forgepilot
+      - type: bind
+        source: ${FORGEPILOT_DOCKER_SOCKET:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  ipc:
