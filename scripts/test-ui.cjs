@@ -6,6 +6,7 @@ const {spawn} = require("node:child_process");
 const {randomBytes} = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const {once} = require("node:events");
@@ -13,15 +14,90 @@ const assert = require("node:assert/strict");
 const delay = n => new Promise(resolve=>setTimeout(resolve,n));
 const env = process.env;
 
-async function main() {
-  const data=fs.mkdtempSync(path.join(os.tmpdir(),"forgepilot-ui-"));
-  const token=randomBytes(32).toString("hex");
+async function localAddress() {
   const listener=net.createServer();
   listener.listen(0,"127.0.0.1");
   await once(listener,"listening");
   const address="127.0.0.1:"+listener.address().port;
   listener.close();
   await once(listener,"close");
+  return address;
+}
+
+async function stop(child) {
+  if(child && child.exitCode===null && child.signalCode===null) {
+    const closed=once(child,"exit");
+    child.kill();
+    await closed;
+  }
+}
+
+// Start a live-mode control plane with disposable credentials and an isolated
+// local catalog. There is no runner and no job, so no code is ever published.
+async function liveCatalog(page,config,data,token,snap) {
+  const requests=[];
+  const providerKey=randomBytes(25).toString("hex");
+  const catalog=http.createServer((req,res)=>{
+    requests.push(req.url);
+    if(req.method!=="GET"||req.url!=="/secondary/models"||req.headers.authorization!=="Bearer "+providerKey){
+      res.writeHead(403).end();
+      return;
+    }
+    res.setHeader("Content-Type","application/json");
+    res.end(JSON.stringify({data:[{id:"reviewer-v2"},{id:"reviewer-v1"}]}));
+  });
+  catalog.listen(0,"127.0.0.1");
+  await once(catalog,"listening");
+  let live;
+  try {
+    const root="http://127.0.0.1:"+catalog.address().port;
+    config.model_endpoint=root+"/primary";
+    config.model_providers[0].endpoint=root+"/secondary";
+    config.scan_minutes=0;
+    const file=path.join(data,"live-config.json");
+    fs.writeFileSync(file,JSON.stringify(config));
+    const addr=await localAddress(),url="http://"+addr;
+    live=spawn(path.resolve(env.PILOT_BIN),["-config",file,"-listen",addr,"-data",data,"-runner-socket",path.join(data,"absent.sock")],{
+      env:{...env,FORGEPILOT_TOKEN:token,FORGEPILOT_TOKEN_FILE:"",FORGEPILOT_GITHUB_TOKEN:"fake-github",
+        FORGEPILOT_GITHUB_TOKEN_FILE:"",FORGEPILOT_MODEL_KEY:"fake-model",FORGEPILOT_MODEL_KEY_FILE:"",
+        FORGEPILOT_PROVIDER_SECONDARY_KEY:providerKey,FORGEPILOT_PROVIDER_SECONDARY_KEY_FILE:""},
+      windowsHide:true,stdio:"inherit"
+    });
+    for(let i=0;i<80;i++){
+      try{if((await fetch(url+"/healthz")).ok)break}catch{}
+      await delay(100);
+    }
+    await page.setViewportSize({width:1360,height:880});
+    await page.goto(url);
+    await page.fill("#token",token);
+    await page.click("#login-form .primary");
+    await page.click("#settings-open");
+    await page.click("#pref-tab-agents");
+    const reviewer=page.locator('#pref-agents [data-role="reviewer"]');
+    await reviewer.locator(".ag-fold").click();
+    assert.equal(await reviewer.locator('[data-key="provider"]').inputValue(),"secondary");
+    await reviewer.locator('[data-action="models"]').click();
+    await reviewer.locator(".ag-catalog select").selectOption("reviewer-v2");
+    await snap("catalog");
+    const response=page.waitForResponse(r=>r.url()===url+"/api/settings" && r.request().method()==="POST");
+    await page.click("#pref-save");
+    assert.equal((await response).status(),200);
+    const settings=await (await fetch(url+"/api/settings",{headers:{Authorization:"Bearer "+token}})).json();
+    assert.equal(settings.config.agents.reviewer.model,"reviewer-v2");
+    assert.equal(settings.config.agents.main.model,"writer-v2");
+    assert.ok(!JSON.stringify(settings).includes(providerKey));
+    assert.deepEqual(requests,["/secondary/models"]);
+    console.log("Live configuration round trip, provider isolation and catalog switching verified");
+  } finally {
+    await stop(live);
+    catalog.close();
+  }
+}
+
+async function main() {
+  const data=fs.mkdtempSync(path.join(os.tmpdir(),"forgepilot-ui-"));
+  const token=randomBytes(32).toString("hex");
+  const address=await localAddress();
   const url="http://"+address;
   const server=spawn(path.resolve(env.PILOT_BIN),["-listen",address,"-data",data],{
     env:{...env,FORGEPILOT_TOKEN:token,FORGEPILOT_TOKEN_FILE:""},windowsHide:true,stdio:"inherit"
@@ -61,9 +137,38 @@ async function main() {
     await visible("#pref-workers");
     await snap("settings");
     await fill("#pref-workers","3");
+    await click("#pref-tab-agents");
+    const card=role=>'#pref-agents [data-role="'+role+'"]';
+    const field=(role,key)=>card(role)+' [data-key="'+key+'"]';
+    await fill(field("main","model"),"writer-v2");
+    await click(card("main")+" .ag-advanced summary");
+    await fill(field("main","temperature"),"0");
+    await fill(field("main","max_tokens"),"4096");
+    await page.selectOption(field("main","reasoning_effort"),"low");
+    await fill(field("main","prompt"),"请优先考虑向后兼容。");
+    await page.locator(field("planner","enabled")).check();
+    await fill(field("planner","model"),"planner-v1");
+    await page.locator(field("repair","enabled")).check();
+    await fill(field("repair","model"),"repair-v3");
+    await click(card("reviewer")+" .ag-fold");
+    await fill(field("reviewer","model"),"reviewer-v1");
+    await click('#pref-agents [data-action="add"]');
+    await fill(field("specialist","name"),"接口兼容性");
+    await fill(field("specialist","model"),"check-v1");
+    await page.selectOption(field("specialist","stage"),"review");
+    await click("#pref-tab-workflow");
+    await fill('#pref-workflow [data-work="branch_group"]',"maintenance");
+    await fill('#pref-workflow [data-work="scan_limit"]',"3");
+    await snap("workflow");
     await click("#pref-tab-policy");
     await page.locator('[name="require_approval"]').check();
     await saved();
+    await click("#pref-tab-agents");
+    assert.equal(await page.locator(field("main","model")).inputValue(),"writer-v2");
+    assert.equal(await page.locator(field("main","temperature")).inputValue(),"0");
+    await snap("agents");
+    await click(card("main")+" .ag-advanced summary");
+    await snap("advanced");
     await click("#pref-tab-checks");
     await click("#pref-run");
     await page.getByText("任务存储",{exact:true}).first().waitFor();
@@ -77,8 +182,17 @@ async function main() {
     await fill("#setup-model","writer");
     await fill("#setup-input_per_million_usd","1");
     await fill("#setup-output_per_million_usd","2");
+    await click("#setup-add-provider");
+    await fill('.setup-provider [name="provider_id"]',"secondary");
+    await fill('.setup-provider [name="provider_endpoint"]',"https://secondary.invalid/v1");
+    await click("#setup-agents-panel > summary");
+    await click('#setup-agents [data-role="reviewer"] .ag-fold');
+    await page.selectOption('#setup-agents [data-role="reviewer"] [data-key="provider"]',"secondary");
     await click("#setup-next");
     await visible("#setup-require_approval");
+    await click("#setup-deployment-panel > summary");
+    await fill("#setup-sandbox-cpu","1.5");
+    await fill("#setup-sandbox-slots","2");
     await click("#setup-next");
     await visible("#setup-preview");
     await snap("setup");
@@ -87,6 +201,15 @@ async function main() {
     const config=JSON.parse(fs.readFileSync(await (await download).path(),"utf8"));
     assert.equal(config.repositories[0].name,"demo/sample");
     assert.equal(config.mode,"live");
+    assert.equal(config.agents.main.model,"writer-v2");
+    assert.equal(config.agents.main.temperature,0);
+    assert.equal(config.agents.reviewer.provider,"secondary");
+    assert.equal(config.model_providers[0].id,"secondary");
+    assert.equal(config.agents.specialists[0].stage,"review");
+    assert.equal(config.agents.planner.enabled,true);
+    assert.equal(config.workflow.branch_group,"maintenance");
+    assert.equal(config.sandbox.cpu,1.5);
+    assert.equal(config.sandbox.slots,2);
     assert.ok(!JSON.stringify(config).includes(token));
     await click("#setup-close");
     if(await page.locator("#settings").isVisible()) await click("#pref-close");
@@ -99,6 +222,10 @@ async function main() {
     await snap("approvals");
     await click("#review-filter");
     await page.locator(".task-link").first().click();
+    const route=await page.locator(".agent-log").innerText();
+    for(const model of ["planner-v1","writer-v2","reviewer-v1","check-v1"]) assert.ok(route.includes(model),model);
+    assert.ok(!route.includes("repair-v3"));
+    assert.ok((await page.locator("#detail-body").innerText()).includes("forgepilot/maintenance/"));
     await button("#detail-actions","退回修改");
     assert.ok(await page.locator("#confirm-action").isDisabled());
     await fill("#feedback","请重新检查边界。");
@@ -107,6 +234,9 @@ async function main() {
     await button("#detail-actions","重新执行");
     await click("#confirm-action");
     await visible("#detail .awaiting_approval");
+    assert.ok((await page.locator(".agent-log").innerText()).includes("repair-v3"));
+    await page.locator(".agent-log").scrollIntoViewIfNeeded();
+    await snap("calls");
     await button("#detail-actions","批准发布");
     await click("#confirm-action");
     await visible("#detail .pr_open");
@@ -157,28 +287,32 @@ async function main() {
     await visible("#pref-mobile");
     await layout("#settings");
     await snap("mobile-settings");
+    await page.selectOption("#pref-mobile","agents");
+    await layout("#pref-agents");
+    await snap("mobile-agents");
+    await page.selectOption("#pref-mobile","workflow");
+    await layout("#pref-workflow");
     await page.selectOption("#pref-mobile","history");
     await click("#pref-reset");
     await click("#pref-accept");
     await page.waitForFunction(()=>document.querySelector("#workers").textContent==="/ 2");
+    await page.selectOption("#pref-mobile","agents");
+    assert.equal(await page.locator(field("main","model")).inputValue(),"");
     await click("#pref-close");
     await click("#environment");
     await click("#logout");
     await visible("#login[open]");
     assert.equal(await page.locator("#rows tr").count(),0);
-    assert.deepEqual(errors,[]);
     console.log("Mobile layout, reset and logout verified");
+    await liveCatalog(page,config,data,token,snap);
+    assert.deepEqual(errors,[]);
   } catch(e) {
     await snap("failure").catch(()=>{});
     if(page)console.error((await page.locator("dialog[open]").allTextContents()).join(" ").slice(-460));
     throw e;
   } finally {
     if(browser)await browser.close();
-    if(server.exitCode===null&&server.signalCode===null){
-      const closed=once(server,"exit");
-      server.kill();
-      await closed;
-    }
+    await stop(server);
     fs.rmSync(data,{recursive:true,force:true});
   }
 }

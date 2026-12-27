@@ -64,7 +64,7 @@ func run() error {
 	}
 	gh := &forge.Client{}
 	ai := &agent.Client{}
-	test := agent.Test
+	test := c.Sandbox.Test
 	var sidecar *runner.Client
 	if *socket != "" {
 		if c.Mode != "live" {
@@ -72,6 +72,12 @@ func run() error {
 		}
 		sidecar = runner.NewClient(*socket)
 		test = sidecar.Test
+	} else if c.Mode == "live" {
+		slots := c.Workers
+		if c.Sandbox != nil && c.Sandbox.Slots > 0 {
+			slots = c.Sandbox.Slots
+		}
+		test = limitTests(test, slots)
 	}
 	if c.Mode == "live" {
 		gh.Token, err = secret("FORGEPILOT_GITHUB_TOKEN")
@@ -101,11 +107,16 @@ func run() error {
 			}
 		}
 	}
+	keys, err := providerSecrets(c, "/run/secrets/forgepilot")
+	if err != nil {
+		return err
+	}
 	e, err := pilot.Open(c, gh, ai, test)
 	if err != nil {
 		return err
 	}
 	defer e.Close()
+	e.SetProviderKeys(keys)
 	if sidecar != nil {
 		e.SetRunnerProbe(sidecar.Ping)
 	}
@@ -136,4 +147,19 @@ func run() error {
 		return nil
 	}
 	return err
+}
+
+// Keep the same deployment ceiling when using Docker directly. Increasing
+// online task concurrency must not raise the sidecar or local sandbox limit.
+func limitTests(test pilot.Tester, limit int) pilot.Tester {
+	slots := make(chan struct{}, limit)
+	return func(ctx context.Context, image string, cmd []string, files map[string]string) (string, error) {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+			return test(ctx, image, cmd, files)
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
 }

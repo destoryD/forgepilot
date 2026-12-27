@@ -1,0 +1,341 @@
+package pilot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+
+	"forgepilot/internal/agent"
+)
+
+// Provider addresses are deployed, never supplied by task text or model output.
+// Each additional endpoint has its own credential and never inherits the primary key.
+type Provider struct {
+	ID        string `json:"id"`
+	Endpoint  string `json:"endpoint"`
+	Anonymous bool   `json:"anonymous,omitempty"`
+}
+type OptionalAgent struct {
+	agent.Profile
+	Enabled bool `json:"enabled"`
+}
+type Specialist struct {
+	OptionalAgent
+	Name  string `json:"name"`
+	Stage string `json:"stage"`
+}
+type AgentTeam struct {
+	Main        agent.Profile `json:"main"`
+	Reviewer    agent.Profile `json:"reviewer"`
+	Planner     OptionalAgent `json:"planner"`
+	Repair      OptionalAgent `json:"repair"`
+	Specialists []Specialist  `json:"specialists,omitempty"`
+}
+
+var providerID = regexp.MustCompile("^[a-z][a-z0-9_]{0,31}$")
+
+func (c Config) team() AgentTeam {
+	if c.Team == nil {
+		return AgentTeam{}
+	}
+	return *c.Team
+}
+
+func (c Config) validateAgents() error {
+	if len(c.Providers) > 8 {
+		return errors.New("最多可配置 8 个额外模型服务商")
+	}
+	providers := map[string]bool{"": true}
+	for _, p := range c.Providers {
+		if !providerID.MatchString(p.ID) || p.ID == "default" || providers[p.ID] {
+			return errors.New("模型服务商 ID 无效或重复")
+		}
+		u, err := url.Parse(p.Endpoint)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && IsLocal(u.Hostname()))) {
+			return fmt.Errorf("%s 需要 HTTPS 或本机 HTTP 模型地址，地址不能包含密钥或查询参数", p.ID)
+		}
+		providers[p.ID] = true
+	}
+	team := c.team()
+	if len(team.Specialists) > 6 {
+		return errors.New("最多添加 6 个自定义子 Agent")
+	}
+	check := func(name string, p agent.Profile) error {
+		if !providers[p.Provider] {
+			return fmt.Errorf("%s 使用的模型服务商未部署", name)
+		}
+		if err := p.Validate(); err != nil {
+			return fmt.Errorf("%s 参数无效 (%w)", name, err)
+		}
+		return nil
+	}
+	for _, r := range []role{{"主 Agent", "code", team.Main}, {"审查", "review", team.Reviewer}, {"规划", "plan", team.Planner.Profile}, {"返修", "code", team.Repair.Profile}} {
+		if err := check(r.name, r.profile); err != nil {
+			return err
+		}
+	}
+	seen := map[string]bool{"主 agent": true, "审查": true, "规划": true, "返修": true}
+	for _, s := range team.Specialists {
+		k := strings.ToLower(s.Name)
+		if strings.TrimSpace(s.Name) != s.Name || len(s.Name) == 0 || len(s.Name) > 64 || strings.IndexFunc(s.Name, unicode.IsControl) >= 0 || seen[k] {
+			return errors.New("自定义 Agent 名称应唯一，非空且不超过 64 字节")
+		}
+		seen[k] = true
+		if s.Stage != "plan" && s.Stage != "review" {
+			return errors.New("子 Agent 阶段必须是 plan 或 review")
+		}
+		if err := check(s.Name, s.Profile); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Keys are populated once, before the engine is made available to HTTP or Run.
+func (e *Engine) SetProviderKeys(keys map[string]string) { e.providerKeys = maps.Clone(keys) }
+
+type role struct {
+	name, stage string
+	profile     agent.Profile
+}
+type route struct {
+	before, after []role
+	writer        role
+}
+
+func (c Config) route(repair bool) route {
+	team := c.team()
+	main := team.Main.Model
+	if main == "" {
+		main = c.Model
+	}
+	resolve := func(name, stage string, p agent.Profile) role {
+		if p.Model == "" && stage == "review" {
+			p.Model = c.Reviewer
+		}
+		if p.Model == "" {
+			p.Model = main
+		}
+		if p.InputPrice == 0 {
+			p.InputPrice = c.InputPrice
+		}
+		if p.OutputPrice == 0 {
+			p.OutputPrice = c.OutputPrice
+		}
+		return role{name, stage, p}
+	}
+	path := route{writer: resolve("主 Agent", "code", team.Main)}
+	if repair && team.Repair.Enabled {
+		path.writer = resolve("返修", "code", team.Repair.Profile)
+	}
+	if team.Planner.Enabled {
+		path.before = append(path.before, resolve("规划", "plan", team.Planner.Profile))
+	}
+	path.after = append(path.after, resolve("审查", "review", team.Reviewer))
+	for _, s := range team.Specialists {
+		if !s.Enabled {
+			continue
+		}
+		item := resolve(s.Name, s.Stage, s.Profile)
+		if s.Stage == "plan" {
+			path.before = append(path.before, item)
+		} else {
+			path.after = append(path.after, item)
+		}
+	}
+	return path
+}
+func (r role) cost(u agent.Usage) float64 {
+	return (float64(max(u.Input, 0))*r.profile.InputPrice + float64(max(u.Output, 0))*r.profile.OutputPrice) / 1e6
+}
+func (r role) estimate() float64 {
+	ctx, out := r.profile.ContextKiB, r.profile.MaxTokens
+	if ctx == 0 {
+		ctx = 48
+		if r.stage == "review" {
+			ctx = 64
+		}
+	}
+	if out == 0 {
+		switch r.stage {
+		case "code":
+			out = 8192
+		case "plan":
+			out = 2048
+		case "review":
+			out = 1536
+		}
+	}
+	return r.cost(agent.Usage{Input: ctx*1024 + 2656, Output: out})
+}
+func (c Config) reservation() float64 {
+	if c.Mode == "demo" {
+		return 0
+	}
+	path := c.route(false)
+	amount := max(path.writer.estimate(), c.route(true).writer.estimate())
+	for _, item := range path.before {
+		amount += item.estimate()
+	}
+	for _, item := range path.after {
+		amount += item.estimate()
+	}
+	return amount
+}
+
+func (e *Engine) clientFor(cfg Config, p agent.Profile) (Models, error) {
+	base, ok := e.models.(*agent.Client)
+	if !ok {
+		if p.Provider != "" {
+			return nil, errors.New("模型适配器不支持额外服务商")
+		}
+		return e.models, nil
+	}
+	client := *base
+	client.Options = p
+	client.Model, client.ReviewModel = p.Model, p.Model
+	if p.Provider == "" {
+		client.BaseURL = cfg.Endpoint
+		return &client, nil
+	}
+	for _, provider := range cfg.Providers {
+		if provider.ID != p.Provider {
+			continue
+		}
+		client.BaseURL, client.APIKey = provider.Endpoint, ""
+		if !provider.Anonymous {
+			client.APIKey = e.providerKeys[provider.ID]
+			if client.APIKey == "" {
+				return nil, fmt.Errorf("服务商 %s 缺少独立密钥", provider.ID)
+			}
+		}
+		return &client, nil
+	}
+	return nil, errors.New("未知服务商")
+}
+
+type CallRecord struct {
+	Attempt  int         `json:"attempt"`
+	Name     string      `json:"name"`
+	Stage    string      `json:"stage"`
+	Provider string      `json:"provider"`
+	Model    string      `json:"model"`
+	Usage    agent.Usage `json:"usage"`
+	Cost     float64     `json:"cost_usd"`
+	Duration int64       `json:"duration_ms"`
+	Status   string      `json:"status"`
+}
+type planner interface {
+	Plan(context.Context, agent.Task) (agent.Plan, error)
+}
+
+// Every call is bound to the immutable dispatch snapshot. Approval replays
+// bypass this path entirely. Never expose prompts, source or keys in the trace.
+func (e *Engine) invoke(ctx context.Context, t Task, r role, res *result, fn func(Models) (agent.Usage, error)) error {
+	cfg := *t.dispatch
+	status := "running"
+	if r.stage == "review" {
+		status = "reviewing"
+	}
+	provider := r.profile.Provider
+	if provider == "" {
+		provider = "default"
+	}
+	model := r.profile.Model
+	if model == "" && cfg.Mode == "demo" {
+		model = "内置样例"
+	}
+	msg := r.name + " · " + provider + " / " + model
+	if cfg.Mode == "demo" {
+		msg = "模拟 " + msg
+	}
+	if err := e.stage(ctx, t.ID, status, msg, nil, ""); err != nil {
+		return err
+	}
+	rec := CallRecord{Attempt: t.Attempt, Name: r.name, Stage: r.stage, Provider: provider, Model: model, Status: "simulated"}
+	if cfg.Mode == "demo" {
+		res.calls = append(res.calls, rec)
+		return nil
+	}
+	client, err := e.clientFor(cfg, r.profile)
+	if err != nil {
+		return err
+	}
+	start := time.Now()
+	usage, err := fn(client)
+	rec.Duration = time.Since(start).Milliseconds()
+	rec.Usage = usage
+	rec.Cost = r.cost(usage)
+	res.cost += rec.Cost
+	rec.Status = "ok"
+	if err != nil {
+		rec.Status = "failed"
+	}
+	res.calls = append(res.calls, rec)
+	if err != nil {
+		return fmt.Errorf("%s: %w", r.name, err)
+	}
+	return nil
+}
+
+func (e *Engine) draft(ctx context.Context, t Task, path route, req *agent.Task, res *result) (agent.Proposal, error) {
+	for i, r := range path.before {
+		err := e.invoke(ctx, t, r, res, func(client Models) (agent.Usage, error) {
+			a, ok := client.(planner)
+			if !ok {
+				return agent.Usage{}, errors.New("当前适配器不支持规划")
+			}
+			plan, err := a.Plan(ctx, *req)
+			if err == nil {
+				// Reserve room for each advisor, including those later in the chain.
+				allowed := (16384 - len(req.Advice)) / (len(path.before) - i)
+				line := "[" + r.name + "] " + plan.Advice
+				req.Advice += clip(line, allowed-5) + "\n"
+			}
+			return plan.Usage, err
+		})
+		if err != nil {
+			return agent.Proposal{}, err
+		}
+	}
+	var proposal agent.Proposal
+	err := e.invoke(ctx, t, path.writer, res, func(client Models) (agent.Usage, error) {
+		var err error
+		proposal, err = client.Propose(ctx, *req)
+		return proposal.Usage, err
+	})
+	if t.dispatch.Mode == "demo" {
+		proposal = example(t.Source)
+	}
+	return proposal, err
+}
+
+func (e *Engine) inspect(ctx context.Context, t Task, path route, req agent.Task, p agent.Proposal, res *result) (string, error) {
+	var verdicts []string
+	for _, r := range path.after {
+		err := e.invoke(ctx, t, r, res, func(client Models) (agent.Usage, error) {
+			rev, err := client.Review(ctx, req, p)
+			if err != nil {
+				return rev.Usage, fmt.Errorf("审查失败: %w", err)
+			}
+			if !rev.Approved {
+				return rev.Usage, errors.New("审查要求修改: " + rev.Feedback)
+			}
+			verdicts = append(verdicts, r.name+"通过 · "+clip(rev.Feedback, 350))
+			return rev.Usage, nil
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	if t.dispatch.Mode == "demo" {
+		return "演示审查通过", nil
+	}
+	return strings.Join(verdicts, " / "), nil
+}

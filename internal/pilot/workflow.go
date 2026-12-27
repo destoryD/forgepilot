@@ -1,0 +1,95 @@
+package pilot
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// Workflow contains operator choices. Zeros retain the original limits and
+// behavior so existing deployments can opt in one field at a time.
+type Workflow struct {
+	RetryDelay     int    `json:"retry_delay_seconds,omitempty"`
+	RetryCap       int    `json:"retry_cap_seconds,omitempty"`
+	ScanTimeout    int    `json:"scan_timeout_seconds,omitempty"`
+	PollTimeout    int    `json:"poll_timeout_seconds,omitempty"`
+	TestTimeout    int    `json:"test_timeout_seconds,omitempty"`
+	ScanLimit      int    `json:"scan_limit,omitempty"`
+	BranchGroup    string `json:"branch_group,omitempty"`
+	TitlePrefix    string `json:"pr_title_prefix,omitempty"`
+	BodySuffix     string `json:"pr_body_suffix,omitempty"`
+	ManualCI       bool   `json:"manual_ci,omitempty"`
+	ManualReview   bool   `json:"manual_review,omitempty"`
+	ManualConflict bool   `json:"manual_conflict,omitempty"`
+}
+
+var branchGroup = regexp.MustCompile("^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$")
+
+func (w *Workflow) validate() error {
+	if w == nil {
+		return nil
+	}
+	if w.RetryDelay < 0 || w.RetryDelay > 3600 || w.RetryCap < 0 || w.RetryCap > 86400 || w.ScanTimeout < 0 || w.ScanTimeout > 220 || w.PollTimeout < 0 || w.PollTimeout > 120 || w.TestTimeout < 0 || w.TestTimeout > 900 || w.ScanLimit < 0 || w.ScanLimit > 10000 {
+		return errors.New("工作流超时、重试或扫描上限超出范围")
+	}
+	v := w.effective()
+	if v.RetryCap < v.RetryDelay {
+		return errors.New("最大重试间隔不能低于初始间隔")
+	}
+	if w.BranchGroup != "" && !branchGroup.MatchString(w.BranchGroup) {
+		return errors.New("分支分组必须以字母、数字或下划线开头，只可用字母、数字、下划线、短横线且最多 48 字符")
+	}
+	if len(w.TitlePrefix) > 80 || strings.IndexFunc(w.TitlePrefix, unicode.IsControl) >= 0 || len(w.BodySuffix) > 4000 || strings.ContainsRune(w.BodySuffix, 0) {
+		return errors.New("PR 标题前缀应为不超过 80 字节的单行文本，正文附言最多 4000 字节")
+	}
+	return nil
+}
+func (w *Workflow) effective() Workflow {
+	var v Workflow
+	if w != nil {
+		v = *w
+	}
+	if v.RetryDelay == 0 {
+		v.RetryDelay = 5
+	}
+	if v.RetryCap == 0 {
+		v.RetryCap = 320
+	}
+	if v.ScanTimeout == 0 {
+		v.ScanTimeout = 180
+	}
+	if v.PollTimeout == 0 {
+		v.PollTimeout = 45
+	}
+	if v.TestTimeout == 0 {
+		v.TestTimeout = 900
+	}
+	return v
+}
+func (w *Workflow) delay(attempt int) time.Duration {
+	v := w.effective()
+	return time.Duration(min(v.RetryCap, v.RetryDelay<<min(17, max(0, attempt-1)))) * time.Second
+}
+func (w *Workflow) branch(id string) string {
+	if w == nil || w.BranchGroup == "" {
+		return "forgepilot/" + id
+	}
+	return "forgepilot/" + w.BranchGroup + "/" + id
+}
+func (w *Workflow) prefix() string {
+	if w == nil || strings.TrimSpace(w.TitlePrefix) == "" {
+		return ""
+	}
+	return strings.TrimSpace(w.TitlePrefix) + " "
+}
+func (w *Workflow) suffix() string {
+	if w == nil || strings.TrimSpace(w.BodySuffix) == "" {
+		return ""
+	}
+	return "\n\n" + strings.TrimSpace(w.BodySuffix)
+}
+func (w *Workflow) manual(state string) bool {
+	return w != nil && (state == "failed" && w.ManualCI || state == "changes_requested" && w.ManualReview || state == "conflict" && w.ManualConflict)
+}

@@ -109,6 +109,9 @@
 .pf-comparison span {min-width:0}
 .pf-comparison span:first-child {color:var(--pf-dim)}
 .pf-comparison span:last-child {color:#a93910}
+.pf-compare {margin-top:6px}
+.pf-compare pre {padding:10px;white-space:pre-wrap;max-height:180px;overflow-wrap:anywhere}
+.pf-compare p {color:var(--pf-dim);font-size:12px;margin:8px 0}
 #pref-message {font-size:13px;font-weight:500;background:#edf9f5;color:#0b7058;padding:9px 22px;overflow-wrap:anywhere;max-height:15dvh;overflow:auto}
 #pref-message.pf-warn {color:#a43424;background:#fff0eb}
 #pref-reset {margin-right:auto}

@@ -3,6 +3,18 @@
   'use strict';
 
   const steps = ['仓库与测试', '模型与预算', '调度与审批', '导出与部署'];
+  const maxProviders = 8;
+  const providerID = /^[a-z][a-z0-9_]{0,31}$/;
+  const defaultListen = '127.0.0.1:8080';
+  const defaultData = 'data';
+  const sandboxFields = [
+    ['cpu', 'CPU（核）', 0.25, 16, 2],
+    ['memory_mib', '内存（MiB）', 256, 32768, 1024],
+    ['pids', '进程数', 32, 4096, 256],
+    ['workspace_mib', '工作区（MiB）', 32, 4096, 128],
+    ['tmp_mib', '临时目录（MiB）', 64, 16384, 768],
+    ['slots', '测试并发上限', 1, 64, '并行执行器数'],
+  ];
   const scanners = [
     ['issue', 'GitHub Issue', '带指定标签的开放 Issue'],
     ['ci', 'CI 失败', '基准分支上的失败检查'],
@@ -44,8 +56,8 @@
     </section>
 
     <section class="setup-step" hidden>
-      <h3>连接模型服务</h3>
-      <p class="muted">使用兼容 Chat Completions 的服务，支持 JSON 对象响应。请勿在任何字段输入 API 密钥。</p>
+      <h3>默认模型服务</h3>
+      <p class="muted">使用兼容 Chat Completions 且支持 JSON 对象响应的服务。所有密钥均在服务器上配置，请勿在向导中填写。</p>
       <label>接口根地址<input id="setup-model_endpoint" type="url" placeholder="https://models.example.com/v1" required>
         <small>系统会追加 /chat/completions。容器内 127.0.0.1 指向容器自身。</small>
       </label>
@@ -54,13 +66,25 @@
         <label>审查模型（选填）<input id="setup-review_model" placeholder="留空时复用编码模型"></label>
       </div>
       <div class="setup-box">
-        <h4>用量与价格</h4>
-        <p class="muted">填写实际费率。两种模型价格不同时，建议分别填写较高的输入和输出单价。每日额度在 UTC 00:00 重置。</p>
+        <h4>默认费率与每日预算</h4>
+        <p class="muted">各 Agent 默认使用此费率，可在下方单独调整。每日额度在 UTC 00:00 重置。</p>
         <div class="setup-grid">${numbers(0, 3)}
           <div class="setup-cost"><span>每次尝试预计预留</span><strong id="setup-reserve">—</strong></div>
         </div>
-        <p class="muted">含一次生成和一次审查，重试会再次计费。预算仅限制调度，实际账单以模型服务商为准。</p>
+        <p class="muted">预留金额随启用的 Agent、模型用量上限和费率变化。重试需再次预留，实际费用以模型服务商账单为准。</p>
       </div>
+      <div class="setup-provider-group">
+        <div class="setup-provider-title">
+          <h4>额外服务商 <span id="setup-provider-count" class="muted"></span></h4>
+          <button type="button" class="btn" id="setup-add-provider">＋ 添加服务商</button>
+        </div>
+        <p class="muted">可选。先添加服务商，再为 Agent 指定模型。请确认各服务商均有权接收仓库代码和任务内容。</p>
+        <div id="setup-provider-list"></div>
+      </div>
+      <details class="setup-advanced" id="setup-agents-panel">
+        <summary>多 Agent 协作与模型参数</summary>
+        <div class="setup-embedded" id="setup-agents"></div>
+      </details>
     </section>
 
     <section class="setup-step" hidden>
@@ -81,6 +105,32 @@
         <h4>执行与改动上限</h4>
         <div class="setup-grid limits">${numbers(5)}</div>
       </div>
+      <details class="setup-advanced" id="setup-workflow-panel">
+        <summary>高级工作流设置</summary>
+        <div class="setup-embedded" id="setup-workflow"></div>
+      </details>
+      <details class="setup-advanced" id="setup-deployment-panel">
+        <summary>部署主机与 Docker 沙箱</summary>
+        <div class="setup-deployment">
+          <h4>直接运行服务</h4>
+          <p>通过 Go 程序直接启动时使用以下设置。Compose 会通过启动参数覆盖监听地址和数据目录，宿主机端口由 FORGEPILOT_PORT 指定。</p>
+          <div class="setup-grid">
+            <label>监听地址<input id="setup-listen" spellcheck="false" placeholder="${defaultListen}"></label>
+            <label>数据目录<input id="setup-data_dir" spellcheck="false" placeholder="${defaultData}"></label>
+          </div>
+          <p id="setup-listen-hint" role="status"></p>
+          <h4>测试沙箱资源上限</h4>
+          <p>前五项限制单个测试容器。并发上限控制同时运行的测试数量，默认与部署时的并行执行器数一致。留空或填 0 使用默认值。</p>
+          <div class="setup-grid limits">
+            ${sandboxFields.map(([name, label, min, max, fallback]) => `
+              <label>${label}
+                <input type="number" id="setup-sandbox-${name}" min="0" max="${max}" step="${name === 'cpu' ? 'any' : 1}" placeholder="${fallback}">
+                <small>${min} – ${max}</small>
+              </label>`).join('')}
+          </div>
+          <p class="setup-isolation"><strong>固定隔离策略</strong>Docker 测试容器断网、以非 root 用户运行、根文件系统只读，仅执行已配置的白名单命令。这些限制不可关闭。</p>
+        </div>
+      </details>
     </section>
 
     <section class="setup-step" hidden>
@@ -98,6 +148,10 @@
         </li>
         <li><h4>单独配置密钥</h4>
           <p id="setup-secrets"></p>
+          <div id="setup-provider-secrets" hidden>
+            <p>额外服务商各自使用独立密钥。将密钥分别写入以下文件，使用 --secrets 时会挂载到 /run/secrets/forgepilot/。匿名服务商不需要文件。</p>
+            <pre id="setup-provider-files"></pre>
+          </div>
           <p>限制 secrets/ 目录和密钥文件的读取权限，只允许管理者和容器用户 UID 10001 访问。将以下变量写入权限为 0600 的 .env，移除对应的明文变量。不要提交密钥。</p>
           <pre id="setup-env"></pre>
         </li>
@@ -138,6 +192,40 @@ sh scripts/deploy.sh live status --secrets</pre>
     return row;
   }
 
+  function providerCard(provider = {}) {
+    const row = document.createElement('fieldset');
+    row.className = 'setup-provider';
+    row.innerHTML = `
+      <legend></legend>
+      <button class="plain setup-remove-provider" type="button">移除服务商</button>
+      <div class="setup-grid">
+        <label>服务商 ID<input name="provider_id" required autocapitalize="none" spellcheck="false" placeholder="例如 reviewer_eu"></label>
+        <label>接口根地址<input name="provider_endpoint" type="url" required placeholder="https://models.example.com/v1"></label>
+      </div>
+      <label class="setup-enabled"><input name="provider_anonymous" type="checkbox">此服务商无需 API 密钥</label>
+      <p class="muted setup-provider-key"></p>`;
+    row.querySelector('[name="provider_id"]').value = provider.id || '';
+    row.querySelector('[name="provider_endpoint"]').value = provider.endpoint || '';
+    row.querySelector('[name="provider_anonymous"]').checked = !!provider.anonymous;
+    return row;
+  }
+
+  function readProvider(row, seen) {
+    const idInput = row.querySelector('[name="provider_id"]');
+    const endpoint = row.querySelector('[name="provider_endpoint"]');
+    const id = idInput.value.trim();
+    if (seen) {
+      if (!providerID.test(id) || id === 'default')
+        problem(idInput, '服务商 ID 需以小写字母开头，仅含小写字母、数字和下划线，最多 32 位，不能使用 default。');
+      if (seen.has(id)) problem(idInput, '服务商 ID 重复。每个服务商需设置独立 ID。');
+      seen.add(id);
+      validateModel(endpoint);
+    }
+    const provider = {id, endpoint: endpoint.value.trim()};
+    if (row.querySelector('[name="provider_anonymous"]').checked) provider.anonymous = true;
+    return provider;
+  }
+
   function dialogShell() {
     const dlg = document.createElement('dialog');
     dlg.id = 'setup-wizard';
@@ -167,6 +255,8 @@ sh scripts/deploy.sh live status --secrets</pre>
   const secretPattern = /-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:gh[opsur]_|github_pat_|sk-)[a-z\d_-]{12,}|(?:token|secret|password|api[_-]?key)\s*[:=]|bearer\s+\S+|:\/\/[^/\s]*@/i;
 
   function problem(input, message) {
+    const advanced = input.closest('.setup-advanced');
+    if (advanced) advanced.open = true;
     input.setAttribute('aria-invalid', 'true');
     input.focus();
     throw new Error(message);
@@ -226,14 +316,20 @@ sh scripts/deploy.sh live status --secrets</pre>
     const show = (id, txt) => { dlg.querySelector('#setup-' + id).textContent = txt; };
     const repos = config.repositories;
     const scan = !config.scanners.length ? '仅手动建任务' : config.scan_minutes ? `每 ${config.scan_minutes} 分钟扫描` : '手动扫描';
-    show('summary', `已启用 ${repos.length - config.disabled_repos.length} / ${repos.length} 个仓库 · ${scan} · ${config.require_approval ? '人工批准后发布' : '自动发布草稿'}`);
+    const providers = config.model_providers || [];
+    const team = config.agents || {};
+    const roles = 2 + [team.planner, team.repair, ...(team.specialists || [])].filter(r => r?.enabled).length;
+    show('summary', `已启用 ${repos.length - config.disabled_repos.length} / ${repos.length} 个仓库 · ${roles} 个 Agent · ${providers.length + 1} 个模型服务商 · ${scan} · ${config.require_approval ? '人工批准后发布' : '自动发布草稿'}`);
     show('preview', JSON.stringify(config, null, 2));
     const images = [...new Set(repos.map(repo => repo.test_image))];
     show('prepare', images.map(image => `docker image inspect '${image}' >/dev/null || docker pull '${image}'`).join('\n'));
     const common = '使用密钥管理工具，在项目 secrets/ 目录准备 dashboard-token（至少 24 字节的随机看板令牌）、model-key（模型服务密钥）和 ';
     show('secrets', common + (app
-      ? 'app.pem（GitHub App 的 PEM 私钥）。安装 App 后将下方两个占位符换成实际的 App ID 和安装 ID。'
+      ? 'app.pem（GitHub App 的 PEM 私钥）。安装 App 后将下方两个占位符换成实际的 App ID 和安装 ID。请清除旧的 GitHub 令牌变量。'
       : 'github-token（有指定仓库权限的访问令牌）。请清除旧的 App 变量。'));
+    const files = providers.filter(p => !p.anonymous).map(p => 'secrets/provider-' + p.id);
+    dlg.querySelector('#setup-provider-secrets').hidden = !files.length;
+    show('provider-files', files.join('\n'));
     show('env', [
       'FORGEPILOT_TOKEN_FILE=/run/secrets/forgepilot/dashboard-token',
       'FORGEPILOT_MODEL_KEY_FILE=/run/secrets/forgepilot/model-key',
@@ -271,6 +367,8 @@ sh scripts/deploy.sh live status --secrets</pre>
     let step = 0;
     let busy = false;
     let initialized = false;
+    let agentEditor, workflowEditor;
+    let initialAgents, initialWorkflow;
 
     function refreshRepos() {
       const list = all('.setup-repo');
@@ -296,13 +394,111 @@ sh scripts/deploy.sh live status --secrets</pre>
       row.querySelector('[name="name"]').focus();
     };
 
+    function refreshProviders() {
+      const rows = all('.setup-provider');
+      get('add-provider').disabled = rows.length >= maxProviders;
+      get('provider-count').textContent = rows.length + ' / ' + maxProviders;
+      rows.forEach((row, i) => {
+        row.querySelector('legend').textContent = '服务商 ' + String(i + 1).padStart(2, '0');
+        const {id, anonymous} = readProvider(row);
+        row.querySelector('.setup-provider-key').textContent = anonymous
+          ? '请求不会附带 API 密钥。仅在已确认服务允许匿名访问时勾选。'
+          : providerID.test(id) && id !== 'default'
+            ? `部署时需单独准备 secrets/provider-${id}，不会复用默认服务商的密钥。`
+            : 'ID 以小写字母开头，仅含小写字母、数字和下划线，最多 32 位。';
+      });
+      agentEditor?.refresh();
+      agentEditor?.validate();
+    }
+    function addProvider(provider) {
+      const row = providerCard(provider);
+      row.querySelector('.setup-remove-provider').onclick = () => {
+        row.remove();
+        refreshProviders();
+        editorChanged();
+        get('add-provider').focus();
+      };
+      get('provider-list').append(row);
+      return row;
+    }
+    get('add-provider').onclick = () => {
+      if (all('.setup-provider').length >= maxProviders) return;
+      const row = addProvider();
+      refreshProviders();
+      editorChanged();
+      row.querySelector('[name="provider_id"]').focus();
+    };
+
+    // Called by the shared editors while fields are still being edited.
+    // Do not call getValue() from this callback or validate incomplete input here.
+    function optionsConfig() {
+      const cfg = {mode: 'live'};
+      for (const name of textFields) cfg[name] = value(name);
+      for (const [name] of fields) cfg[name] = Number(value(name));
+      cfg.model_providers = all('.setup-provider').map(row => readProvider(row));
+      cfg.scanners = all('[name="scanner"]:checked').map(box => box.value);
+      cfg.require_approval = get('require_approval').checked;
+      return cfg;
+    }
+    function agentValue() {
+      return agentEditor ? agentEditor.getValue() : initialAgents;
+    }
+    function workflowConfig() {
+      return {...optionsConfig(), agents: agentValue()};
+    }
+    function loadDeployment(draft) {
+      // Container overrides are unsuitable defaults for a standalone server.
+      const compose = draft.listen === ':8080';
+      get('listen').value = compose ? defaultListen : draft.listen || defaultListen;
+      get('data_dir').value = compose && draft.data_dir === '/var/lib/forgepilot'
+        ? defaultData : draft.data_dir || defaultData;
+      for (const [name] of sandboxFields) get('sandbox-' + name).value = draft.sandbox?.[name] || '';
+    }
+    function deploymentConfig() {
+      const listen = value('listen') || defaultListen;
+      const address = /^(?:\[[\da-f:.]+]|[a-z\d._-]*):(\d{1,5})$/i.exec(listen);
+      if (!address || Number(address[1]) < 1 || Number(address[1]) > 65535)
+        problem(get('listen'), '请填写监听地址和 1 到 65535 之间的端口，例如 127.0.0.1:8080 或 [::1]:8080。');
+      const data_dir = value('data_dir') || defaultData;
+      if (/[\x00-\x1f\x7f]/.test(data_dir)) problem(get('data_dir'), '数据目录不能包含控制字符。');
+      const sandbox = {};
+      for (const [name, label, min, max] of sandboxFields) {
+        const input = get('sandbox-' + name);
+        const n = Number(input.value);
+        if (!input.validity.valid || (n !== 0 && n < min))
+          problem(input, `${label}需填写 ${min} 到 ${max} 之间的${name === 'cpu' ? '数字' : '整数'}，留空或填 0 使用默认值。`);
+        if (n) sandbox[name] = n;
+      }
+      return Object.keys(sandbox).length ? {listen, data_dir, sandbox} : {listen, data_dir};
+    }
+    function editorChanged() {
+      if (!initialized) return;
+      error.hidden = true;
+      updateHints();
+    }
     function reservation() {
+      if (window.ForgeAgents) return window.ForgeAgents.reservation(workflowConfig());
+      if (initialAgents) return null;
       return (120000 * Number(value('input_per_million_usd')) + 9728 * Number(value('output_per_million_usd'))) / 1e6;
     }
-    function updateHints() {
+    function reserveLabel() {
       const price = reservation();
-      get('reserve').textContent = Number(value('input_per_million_usd')) > 0 && Number(value('output_per_million_usd')) > 0
-        ? '$' + price.toFixed(4) : '待填写单价';
+      if (!(Number(value('input_per_million_usd')) > 0 && Number(value('output_per_million_usd')) > 0)) return '待填写单价';
+      if (!Number.isFinite(price) || price <= 0) return '待校验';
+      return price < 1e-8 ? '< $0.00000001' : '$' + price.toLocaleString('zh-CN', {
+        minimumFractionDigits: 2, maximumFractionDigits: 8,
+      });
+    }
+    function updateHints() {
+      get('reserve').textContent = reserveLabel();
+      if (step === 1) note.textContent = '每次预留 ' + get('reserve').textContent;
+      get('sandbox-slots').placeholder = value('workers') || '并行执行器数';
+      const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]):/i.test(value('listen') || defaultListen);
+      const hint = get('listen-hint');
+      hint.textContent = local
+        ? '默认仅允许本机访问。请使用持久化目录，切换目录前先备份原有数据。'
+        : '此监听地址可能允许外部访问。请限制网络入口并保护看板令牌，远程管理建议使用回环地址和 SSH 隧道。';
+      hint.classList.toggle('setup-alert', !local);
       const approval = get('require_approval').checked;
       get('approval-hint').textContent = approval
         ? '验证和模型审查完成后，先在看板核对补丁。合并仍由维护者决定。'
@@ -315,12 +511,25 @@ sh scripts/deploy.sh live status --secrets</pre>
           : '扫描间隔为 0，仅手动触发扫描。PR 轮询仍会处理冲突、CI 失败和审查意见。';
     }
 
+    function validateEditor(id, editor) {
+      if (!editor) return;
+      const message = editor.validate();
+      if (!message) return;
+      get(id + '-panel').open = true;
+      editor.focusError?.();
+      throw new Error(message);
+    }
+
     function validate(index) {
       const panel = panels[index];
       for (const input of panel.querySelectorAll('input, textarea')) {
         const text = input.value.trim();
+        if (secretPattern.test(text)) {
+          if (input.closest('#setup-agents')) agentEditor?.focusError(input);
+          problem(input, '字段疑似包含密钥，请移除敏感内容后再继续。');
+        }
+        if (input.closest('.setup-advanced')) continue;
         if (input.required && !text) problem(input, '请填写' + input.closest('label').firstChild.textContent.trim() + '。');
-        if (secretPattern.test(text)) problem(input, '字段疑似包含密钥，请移除敏感内容后再继续。');
         if (input.type === 'number' && !input.validity.valid)
           problem(input, `${input.closest('label').firstChild.textContent.trim()}需填写 ${input.min} 到 ${input.max} 之间的${input.step === 'any' ? '数字' : '整数'}。`);
       }
@@ -333,20 +542,27 @@ sh scripts/deploy.sh live status --secrets</pre>
         for (const [key] of fields.slice(0, 3)) {
           if (!(Number(value(key)) > 0)) problem(get(key), '预算和模型单价必须大于 0。');
         }
-        if (Number(value('daily_usd')) < reservation())
-          problem(get('daily_usd'), '预算不足一次尝试，请提高到至少 $' + Math.ceil(reservation() * 10000) / 10000 + '。');
+        const seen = new Set();
+        for (const row of all('.setup-provider')) readProvider(row, seen);
+        validateEditor('agents', agentEditor);
+        const price = reservation();
+        if (Number.isFinite(price) && Number(value('daily_usd')) < price)
+          problem(get('daily_usd'), '预算不足一次尝试，请提高到至少 $' + Math.ceil(price * 1e8) / 1e8 + '。');
       }
-      if (index === 2 && value('issue_label').includes(',')) problem(get('issue_label'), '请填写单个 Issue 标签。');
+      if (index === 2) {
+        if (value('issue_label').includes(',')) problem(get('issue_label'), '请填写单个 Issue 标签。');
+        validateEditor('workflow', workflowEditor);
+        return deploymentConfig();
+      }
     }
 
     function buildConfig() {
-      const cfg = {mode:'live', listen:'127.0.0.1:8080', data_dir:'data', repositories:validate(0)};
+      const repositories = validate(0);
       validate(1);
-      validate(2);
-      for (const name of textFields) cfg[name] = value(name);
-      for (const [name] of fields) cfg[name] = Number(value(name));
-      cfg.scanners = all('[name="scanner"]:checked').map(box => box.value);
-      cfg.require_approval = get('require_approval').checked;
+      const deployment = validate(2);
+      const cfg = {...workflowConfig(), ...deployment, repositories};
+      if (!cfg.model_providers.length) delete cfg.model_providers;
+      cfg.workflow = workflowEditor ? workflowEditor.getValue() : initialWorkflow;
       cfg.disabled_repos = all('.setup-repo').flatMap((row, i) =>
         row.querySelector('[name="enabled"]').checked ? [] : [cfg.repositories[i].name]);
       return cfg;
@@ -364,12 +580,14 @@ sh scripts/deploy.sh live status --secrets</pre>
       back.hidden = step === 0;
       get('panels').inert = busy;
       next.textContent = busy ? '正在校验…' : ['下一步', '下一步', '校验并预览', '下载 config.json'][step];
-      note.textContent = step === 3 ? '文件不包含凭证' : '临时编辑，关闭后清除';
+      note.textContent = step === 3 ? '文件不包含凭证'
+        : step === 1 ? '每次预留 ' + get('reserve').textContent : '临时编辑，关闭后清除';
     }
     function move(to) {
       step = to;
       error.hidden = true;
       draw();
+      if (step === 2) workflowEditor?.refresh?.();
       const body = dlg.querySelector('.body');
       body.scrollTop = 0;
       body.tabIndex = -1;
@@ -401,8 +619,23 @@ sh scripts/deploy.sh live status --secrets</pre>
         get('auth').value = runtime?.github === 'GitHub 访问令牌' ? 'token' : 'app';
         refreshRepos();
         for (const key of [...textFields, ...fields.map(([name]) => name)]) get(key).value = draft[key] ?? '';
+        loadDeployment(draft);
         for (const box of all('[name="scanner"]')) box.checked = (draft.scanners || []).includes(box.value);
         get('require_approval').checked = !!draft.require_approval;
+        agentEditor = workflowEditor = null;
+        initialAgents = draft.agents;
+        initialWorkflow = draft.workflow;
+        get('provider-list').replaceChildren();
+        (draft.model_providers || []).forEach(addProvider);
+        refreshProviders();
+        get('agents-panel').hidden = !window.ForgeAgents;
+        get('workflow-panel').hidden = !window.ForgeWorkflow;
+        agentEditor = window.ForgeAgents?.mount(get('agents'), draft.agents || {}, editorChanged, {
+          config: optionsConfig, allowModels: false,
+        });
+        workflowEditor = window.ForgeWorkflow?.mount(get('workflow'), draft.workflow || {}, editorChanged, {
+          config: workflowConfig,
+        });
         get('loading').hidden = true;
         get('panels').hidden = false;
         initialized = true;
@@ -419,8 +652,14 @@ sh scripts/deploy.sh live status --secrets</pre>
     nav.forEach((btn, i) => { btn.onclick = () => move(i); });
     back.onclick = () => move(step - 1);
     dlg.oninput = event => {
+      if (event.target.closest('.setup-embedded')) return;
       event.target.removeAttribute('aria-invalid');
       error.hidden = true;
+      if (step === 1) {
+        if (event.target.closest('.setup-provider')) refreshProviders();
+        else agentEditor?.refresh();
+      }
+      if (step === 2) workflowEditor?.refresh?.();
       updateHints();
     };
     dlg.querySelector('form').onsubmit = async event => {

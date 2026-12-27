@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ var editable = map[string]string{
 	"poll_minutes": "轮询间隔", "issue_label": "Issue 标签", "scanners": "扫描器",
 	"max_files": "文件限制", "max_lines": "行数限制", "daily_usd": "每日预算",
 	"require_approval": "发布审批", "disabled_repos": "仓库开关",
+	"agents": "Agent 角色与模型", "workflow": "工作流细节",
 }
 var liveEditable = map[string]string{
 	"model": "编码模型", "review_model": "审查模型", "input_per_million_usd": "输入单价", "output_per_million_usd": "输出单价",
@@ -95,11 +97,21 @@ func overlay(base Config, patch fields) (Config, error) {
 	out := base
 	out.Scanners = slices.Clone(base.Scanners)
 	out.Disabled = slices.Clone(base.Disabled)
+	// Nested editors submit complete objects. Never mutate another attempt's
+	// profile or leave removed optional fields inherited from the old object.
+	if _, ok := patch["agents"]; ok {
+		out.Team = nil
+	}
+	if _, ok := patch["workflow"]; ok {
+		out.Workflow = nil
+	}
 	b, err := json.Marshal(patch)
 	if err != nil {
 		return base, err
 	}
-	if err = json.Unmarshal(b, &out); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.DisallowUnknownFields()
+	if err = decoder.Decode(&out); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return base, errors.New("设置类型不正确，请检查数值和选项")
 	}
 	return out, out.Validate()
@@ -132,7 +144,7 @@ func (e *Engine) restoreSettings() error {
 func (e *Engine) Settings(auth bool) SettingsView {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	info := RuntimeInfo{Ready: e.fault == nil && !e.runnerDown, Fault: e.fault != nil, Auth: auth, Started: e.started, Version: "1.1.0", Runner: "本地演示", GitHub: "离线演示"}
+	info := RuntimeInfo{Ready: e.fault == nil && !e.runnerDown, Fault: e.fault != nil, Auth: auth, Started: e.started, Version: "1.2.0", Runner: "本地演示", GitHub: "离线演示"}
 	if e.cfg.Mode == "live" {
 		info.Runner = "本机 Docker"
 		if e.runnerProbe != nil {
@@ -180,8 +192,10 @@ func (e *Engine) UpdateSettings(req SettingsPatch) error {
 	p := *e.db.Settings
 	p.Values = fields{}
 	var changed []string
-	for _, k := range slices.Sorted(maps.Keys(next)) {
-		if !bytes.Equal(next[k], base[k]) {
+	keys := maps.Clone(old)
+	maps.Copy(keys, next)
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		if next[k] != nil && !bytes.Equal(next[k], base[k]) {
 			p.Values[k] = next[k]
 		}
 		if !bytes.Equal(old[k], next[k]) {

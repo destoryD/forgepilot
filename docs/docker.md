@@ -74,6 +74,8 @@ docker pull golang:1.24-bookworm
 
 容器内的 `127.0.0.1` 指向容器自己。远程模型请使用容器可达的 HTTPS 端点。不要将 GitHub 密钥作为模型密钥，避免在模型地址中携带密钥。
 
+多模型配置见 [Agent 控制台与工作流](agents.md)。在向导第 2 步可以添加独立服务商，为主 Agent、返修、规划、审查或自定义分析角色指定模型。第 3 步可设置沙箱 CPU、内存、进程、工作区、临时目录和测试并发上限。主机监听和数据目录在 Compose 中由容器启动参数覆盖。改动部署级配置后按第 4 节重建服务。
+
 ### 选择一种凭证方式
 
 **推荐文件挂载。** 在部署目录内创建专用的 `secrets/`，只挂载到主服务。下面使用 GitHub App，具体权限见 [GitHub 接入](github.md)。让密钥管理工具将控制台随机令牌、模型密钥和 App 私钥分别写入 `dashboard-token`、`model-key`、`app.pem`。单行令牌可带换行，PEM 保留原格式。让容器 UID 10001 可读，例如在标准 Linux 主机上将目录和文件的属组设为 10001，目录 0750、文件 0640。确保宿主机该组不含不可信用户。
@@ -95,6 +97,8 @@ sh scripts/deploy.sh live status --secrets
 ```
 
 如用 GitHub 令牌，可将 App 的三项设置换成 `FORGEPILOT_GITHUB_TOKEN_FILE=/run/secrets/forgepilot/github-token`。不要同时设置同一个密钥的明文和文件变量。
+
+每个非匿名的额外服务商使用独立文件。例如 [多服务商样例](../examples/multi-agent.json) 中的 `quality` 要求 `secrets/provider-quality`。使用相同的 UID 10001 可读权限及 `--secrets` 启动。此目录只挂载给主服务。密钥缺失会阻止启动，额外服务商不会借用默认模型密钥。
 
 **临时验证也可使用环境变量。** 将 `FORGEPILOT_TOKEN`、`FORGEPILOT_GITHUB_TOKEN` 和 `FORGEPILOT_MODEL_KEY` 放入受保护的 `.env`，再执行 `sh scripts/deploy.sh live`。有 Docker 管理权限的人可读取容器环境变量，避免在 CI 日志中打印 `docker compose config` 或完整 `docker inspect`。
 

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,29 +25,33 @@ type Repo struct {
 	Command []string `json:"test_command"`
 }
 type Config struct {
-	Mode        string   `json:"mode"`
-	Listen      string   `json:"listen"`
-	Data        string   `json:"data_dir"`
-	Repos       []Repo   `json:"repositories"`
-	Label       string   `json:"issue_label"`
-	Workers     int      `json:"workers"`
-	Daily       int      `json:"daily_tasks"`
-	PRs         int      `json:"daily_prs"`
-	Retries     int      `json:"max_retries"`
-	Timeout     int      `json:"timeout_minutes"`
-	ScanEvery   int      `json:"scan_minutes"`
-	PollEvery   int      `json:"poll_minutes"`
-	Scanners    []string `json:"scanners"`
-	Files       int      `json:"max_files"`
-	Lines       int      `json:"max_lines"`
-	Endpoint    string   `json:"model_endpoint"`
-	Model       string   `json:"model"`
-	Reviewer    string   `json:"review_model"`
-	Budget      float64  `json:"daily_usd"`
-	InputPrice  float64  `json:"input_per_million_usd"`
-	OutputPrice float64  `json:"output_per_million_usd"`
-	Approval    bool     `json:"require_approval"`
-	Disabled    []string `json:"disabled_repos"`
+	Mode        string         `json:"mode"`
+	Listen      string         `json:"listen"`
+	Data        string         `json:"data_dir"`
+	Repos       []Repo         `json:"repositories"`
+	Label       string         `json:"issue_label"`
+	Workers     int            `json:"workers"`
+	Daily       int            `json:"daily_tasks"`
+	PRs         int            `json:"daily_prs"`
+	Retries     int            `json:"max_retries"`
+	Timeout     int            `json:"timeout_minutes"`
+	ScanEvery   int            `json:"scan_minutes"`
+	PollEvery   int            `json:"poll_minutes"`
+	Scanners    []string       `json:"scanners"`
+	Files       int            `json:"max_files"`
+	Lines       int            `json:"max_lines"`
+	Endpoint    string         `json:"model_endpoint"`
+	Model       string         `json:"model"`
+	Reviewer    string         `json:"review_model"`
+	Budget      float64        `json:"daily_usd"`
+	InputPrice  float64        `json:"input_per_million_usd"`
+	OutputPrice float64        `json:"output_per_million_usd"`
+	Approval    bool           `json:"require_approval"`
+	Disabled    []string       `json:"disabled_repos"`
+	Team        *AgentTeam     `json:"agents,omitempty"`
+	Providers   []Provider     `json:"model_providers,omitempty"`
+	Workflow    *Workflow      `json:"workflow,omitempty"`
+	Sandbox     *agent.Sandbox `json:"sandbox,omitempty"`
 }
 
 func Defaults() Config {
@@ -78,7 +83,14 @@ func (c Config) Validate() error {
 	if c.Mode != "demo" && c.Mode != "live" {
 		return errors.New("mode must be demo or live")
 	}
-	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
+	_, port, err := net.SplitHostPort(c.Listen)
+	if err != nil {
+		return err
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strings.ContainsAny(c.Listen, " \t\r\n\x00") || strings.TrimSpace(c.Data) == "" || strings.ContainsAny(c.Data, "\r\n\x00") {
+		return errors.New("请检查监听地址、端口与数据目录")
+	}
+	if err := c.Sandbox.Validate(); err != nil {
 		return err
 	}
 	if c.Workers < 1 || c.Workers > 64 || c.Daily < 1 || c.PRs < 1 || c.Files < 1 || c.Files > 50 || c.Lines < 1 || c.Lines > 5000 || c.Timeout < 1 || c.Timeout > 180 || c.Budget <= 0 || c.ScanEvery < 0 || c.ScanEvery > 525600 || c.PollEvery < 1 || c.PollEvery > 525600 || c.Retries < 0 || c.Retries > 8 || c.Data == "" {
@@ -110,6 +122,12 @@ func (c Config) Validate() error {
 		default:
 			return fmt.Errorf("unknown scanner %q", name)
 		}
+	}
+	if err := c.validateAgents(); err != nil {
+		return err
+	}
+	if err := c.Workflow.validate(); err != nil {
+		return err
 	}
 	if c.Mode == "demo" {
 		return nil

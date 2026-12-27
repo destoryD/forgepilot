@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"forgepilot/internal/agent"
@@ -13,6 +14,32 @@ type Check struct {
 	Name    string `json:"name"`
 	Status  string `json:"status"`
 	Message string `json:"message"`
+}
+
+// Clients can select only a deployed provider, never a URL supplied by HTTP.
+func (e *Engine) ModelCatalog(ctx context.Context, provider string) ([]string, error) {
+	cfg := e.configuration()
+	if cfg.Mode != "live" {
+		return nil, errors.New("演示模式不连接模型服务")
+	}
+	client, err := e.clientFor(cfg, agent.Profile{Provider: provider})
+	if err != nil {
+		return nil, err
+	}
+	ai, ok := client.(*agent.Client)
+	if !ok {
+		return nil, errors.New("适配器不支持模型目录")
+	}
+	sub, stop := context.WithTimeout(ctx, 8*time.Second)
+	defer stop()
+	models, err := ai.Catalog(sub)
+	if err != nil {
+		return nil, errors.New("无法读取模型目录，请检查网络、服务地址和密钥")
+	}
+	if len(models) == 0 {
+		return []string{}, nil
+	}
+	return models, nil
 }
 
 func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
@@ -43,18 +70,44 @@ func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
 		add("GitHub 与模型", "warn", "演示模式只使用内置样例，不会发出外部请求")
 		return result, nil
 	}
-	if ai, ok := e.models.(*agent.Client); ok {
-		client := *ai
-		client.Model, client.ReviewModel = cfg.Model, cfg.Reviewer
-		sub, stop := context.WithTimeout(ctx, 8*time.Second)
-		listed, err := client.ProbeModels(sub)
-		stop()
-		if err != nil {
-			add("模型服务", "error", "无法读取模型目录，请检查网络、服务地址和密钥")
-		} else if !listed {
-			add("模型服务", "warn", "服务未提供可用目录或找不到指定模型，请核对模型名")
-		} else {
-			add("模型服务", "ok", "模型目录包含编码和审查所需模型")
+	if _, ok := e.models.(*agent.Client); ok {
+		path := cfg.route(false)
+		roles := append([]role{path.writer}, path.before...)
+		roles = append(roles, path.after...)
+		if cfg.team().Repair.Enabled {
+			roles = append(roles, cfg.route(true).writer)
+		}
+		seen := map[string]bool{}
+		for _, r := range roles {
+			id := r.profile.Provider
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			name := "模型服务"
+			if id != "" {
+				name += " · " + id
+			}
+			ids, err := e.ModelCatalog(ctx, id)
+			if err != nil {
+				add(name, "error", err.Error())
+				continue
+			}
+			var missing, names []string
+			for _, other := range roles {
+				if other.profile.Provider != id {
+					continue
+				}
+				names = append(names, other.name)
+				if !slices.Contains(ids, other.profile.Model) {
+					missing = append(missing, other.name+" ("+other.profile.Model+")")
+				}
+			}
+			if len(missing) > 0 {
+				add(name, "warn", "服务未提供目录或未找到 "+strings.Join(missing, "、"))
+			} else {
+				add(name, "ok", "目录已确认 "+strings.Join(names, "、"))
+			}
 		}
 	} else {
 		add("模型服务", "warn", "此适配器不提供目录查询")

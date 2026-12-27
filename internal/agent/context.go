@@ -58,18 +58,25 @@ type request struct {
 	Title       string            `json:"title"`
 	Description string            `json:"description"`
 	Feedback    string            `json:"feedback,omitempty"`
+	Advice      string            `json:"advice,omitempty"`
 	Allowed     []string          `json:"allowed_paths,omitempty"`
 	Files       map[string]string `json:"file_excerpts,omitempty"`
 	Changes     []change          `json:"changes,omitempty"`
 }
 
-func taskRequest(t Task) request {
+func taskRequest(t Task) (request, error) {
+	// Keep advice as a distinct untrusted data field. Never promote it to
+	// system text or silently discard an expert's evaluation to fit context.
+	if len(t.Advice) > 16<<10 || !text(t.Advice) {
+		return request{}, fmt.Errorf("task advice must be UTF-8 text up to 16 KiB")
+	}
 	return request{
 		Title:       clip(t.Title, 1024),
 		Description: clip(t.Description, 6144),
 		Feedback:    clip(t.Feedback, 4096),
+		Advice:      t.Advice,
 		Allowed:     t.Allowed,
-	}
+	}, nil
 }
 
 // Give preferred files precedence, then use filenames, task terms and
@@ -146,15 +153,18 @@ func rankFiles(t Task, req request) ([]string, map[string]int) {
 	return names, offsets
 }
 
-func codingInput(t Task) (request, error) {
-	req := taskRequest(t)
+func codingInput(t Task, userBytes int) (request, error) {
+	req, err := taskRequest(t)
+	if err != nil {
+		return req, err
+	}
 	req.Files = make(map[string]string)
-	names, offsets := rankFiles(t, req)
 	base, _ := json.Marshal(req)
-	left := proposalBytes - len(base) - len(codingPrompt) - 32
+	left := userBytes - len(base) - 32
 	if left < 1024 {
 		return req, fmt.Errorf("task exceeds model context budget")
 	}
+	names, offsets := rankFiles(t, req)
 	for _, name := range names {
 		if left < 256 || len(req.Files) >= 48 {
 			break
@@ -189,8 +199,11 @@ type change struct {
 }
 
 // Only trim shared prefix/suffix. Never hide a changed region from review.
-func reviewInput(t Task, p Proposal) (request, error) {
-	req := taskRequest(t)
+func reviewInput(t Task, p Proposal, userBytes int) (request, error) {
+	req, err := taskRequest(t)
+	if err != nil {
+		return req, err
+	}
 	if len(p.Changes) == 0 || len(p.Changes) > 50 {
 		return req, fmt.Errorf("invalid review changeset size")
 	}
@@ -218,13 +231,13 @@ func reviewInput(t Task, p Proposal) (request, error) {
 		for trim > 0 && (!utf8.RuneStart(a[len(a)-trim]) || !utf8.RuneStart(b[len(b)-trim])) {
 			trim--
 		}
-		if len(a)+len(b)-2*(start+trim) > reviewBytes {
+		if len(a)+len(b)-2*(start+trim) > userBytes {
 			return req, fmt.Errorf("changed region exceeds review budget")
 		}
 		req.Changes = append(req.Changes, change{name, a[start : len(a)-trim], b[start : len(b)-trim]})
 	}
 	encoded, _ := json.Marshal(req)
-	if len(encoded)+len(reviewPrompt) > reviewBytes {
+	if len(encoded) > userBytes {
 		return req, fmt.Errorf("changes exceed review budget")
 	}
 	return req, nil

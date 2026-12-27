@@ -14,7 +14,7 @@ cleanup() {
     "${dc[@]}" logs --no-color --tail 100 >&2 || true
   fi
   "${dc[@]}" down --volumes --remove-orphans --rmi local || result=1
-  rm -f -- "$scratch/live.json" "$scratch/empty.env" "$scratch/before" "$scratch/after" "$scratch/secrets/dashboard"
+  rm -f -- "$scratch/live.json" "$scratch/empty.env" "$scratch/before" "$scratch/after" "$scratch/secrets/dashboard" "$scratch/secrets/provider-critic"
   if [[ -d "$scratch/secrets" ]]; then rmdir "$scratch/secrets"; fi
   rmdir "$scratch"
   exit "$result"
@@ -66,7 +66,7 @@ request("/api/config/validate", post={}, expected=401)
 mode = sys.argv[1]
 settings = request("/api/settings", auth=True)
 assert settings["runtime"]["auth"] and settings["config"]["mode"] == mode
-for key in ("FORGEPILOT_TOKEN", "FORGEPILOT_GITHUB_TOKEN", "FORGEPILOT_MODEL_KEY"):
+for key in ("FORGEPILOT_TOKEN", "FORGEPILOT_GITHUB_TOKEN", "FORGEPILOT_MODEL_KEY","TEST_CRITIC_KEY"):
     if os.environ.get(key):
         assert os.environ[key] not in json.dumps(settings), "settings exposed credentials"
 
@@ -82,7 +82,9 @@ assert request("/api/config/validate", auth=True, post=draft)["message"]
 request("/api/config/validate", auth=True, post={**draft, "workers": 0}, expected=409)
 assert request("/api/settings", auth=True)["revision"] == settings["revision"]
 
-overrides = {"workers": 3, "daily_tasks": 17}
+overrides = {"workers": 3, "daily_tasks": 17,
+             "agents": {"main":{"model":"writer","temperature":0},"planner":{"enabled":True,"model":"advisor"},"reviewer":{"model":"critic"},"repair":{"enabled":False}},
+             "workflow": {"branch_group":"ci","scan_limit":3}}
 if mode == "demo" and "scan" in sys.argv:
     patch = {"revision": settings["revision"], "values": overrides}
     assert request("/api/settings", auth=True, post=patch)["message"]
@@ -94,6 +96,8 @@ if mode == "live":
     assert not state["tasks"], "demo tasks leaked into live state"
     assert not settings["overrides"] and not settings["changes"], "demo settings leaked into live"
     assert settings["config"] == settings["defaults"]
+    assert settings["config"]["agents"]["reviewer"]["provider"] == "critic"
+    assert settings["config"]["sandbox"]["slots"] == 1
 else:
     assert set(settings["overrides"]) == set(overrides) and len(settings["changes"]) == 1
     assert all(settings["config"][k] == v for k, v in overrides.items())
@@ -112,6 +116,10 @@ else:
         time.sleep(1)
     assert {t["source"] for t in tasks} == {"todo", "duplicate", "missing_test"}
     assert all(t["diff"] and not t["pr_url"] for t in tasks)
+    assert all(t["branch"].startswith("forgepilot/ci/") for t in tasks)
+    for t in tasks:
+        assert [c["model"] for c in t["agent_calls"]] == ["advisor", "writer", "critic"]
+        assert all(c["status"] == "simulated" and c["cost_usd"] == 0 for c in t["agent_calls"])
     print(*sorted(t["id"] for t in tasks))
 PY
 }
@@ -142,10 +150,17 @@ export FORGEPILOT_DOCKER_GID
 FORGEPILOT_DOCKER_GID="$(stat -c %g "$FORGEPILOT_DOCKER_SOCKET")"
 export FORGEPILOT_GITHUB_TOKEN="fake-github-$project" FORGEPILOT_MODEL_KEY="fake-model-$project"
 export FORGEPILOT_CONFIG="$scratch/live.json"
+export FORGEPILOT_SECRETS_DIR="$scratch/secrets"
+export TEST_CRITIC_KEY="fake-critic-$project"
+printf '%s\n' "$TEST_CRITIC_KEY" > "$scratch/secrets/provider-critic"
+chmod 0644 "$scratch/secrets/provider-critic"
 cat > "$FORGEPILOT_CONFIG" <<'JSON'
 {
   "mode": "live", "scan_minutes": 0, "scanners": [],
   "model_endpoint": "https://model.invalid/v1", "model": "offline",
+  "model_providers": [{"id":"critic","endpoint":"https://critic.invalid/v1"}],
+  "agents": {"reviewer":{"model":"other","provider":"critic"}},
+  "sandbox": {"cpu":1.5,"memory_mib":768,"pids":96,"slots":1},
   "input_per_million_usd": 1, "output_per_million_usd": 2,
   "repositories": [{
     "name": "sample/offline", "base": "main", "paths": ["src/"],
@@ -155,18 +170,20 @@ cat > "$FORGEPILOT_CONFIG" <<'JSON'
 JSON
 chmod 0644 "$FORGEPILOT_CONFIG"
 docker pull alpine:3.22
-dc+=(-f compose.live.yaml)
+dc+=(-f compose.live.yaml -f compose.secrets.yaml)
 "${dc[@]}" up -d --build --wait --wait-timeout 120
 check_dashboard live
 check_service runner
 "${dc[@]}" exec -T runner sh -ec '
   test -S /var/run/docker.sock
+  test ! -e /run/secrets/forgepilot/provider-critic
   test -S /run/forgepilot/runner.sock
   if env | grep -Eq "^FORGEPILOT_.*(TOKEN|KEY)="; then exit 1; fi
 '
 "${dc[@]}" exec -T forgepilot sh -ec '
   test -S /run/forgepilot/runner.sock
   test -n "$FORGEPILOT_GITHUB_TOKEN"
+  test -r /run/secrets/forgepilot/provider-critic
   test -n "$FORGEPILOT_MODEL_KEY"
 '
 
@@ -201,6 +218,9 @@ set -eu
 test "$(id -u)" -ne 0
 test ! -e /var/run/docker.sock
 test ! -e /run/forgepilot/runner.sock
+test ! -e /run/secrets/forgepilot/provider-critic
+if test -r /sys/fs/cgroup/memory.max; then test "$(cat /sys/fs/cgroup/memory.max)" = 805306368; fi
+if test -r /sys/fs/cgroup/pids.max; then test "$(cat /sys/fs/cgroup/pids.max)" = 96; fi
 if env | grep -q '^FORGEPILOT_'; then exit 1; fi
 echo isolated-ok
 """

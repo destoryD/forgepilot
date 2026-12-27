@@ -3,10 +3,12 @@ package agent
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"fmt"
 	"io"
+	"math"
 	"os/exec"
 	"regexp"
 	"sort"
@@ -17,6 +19,41 @@ import (
 
 const maxTestLog = 16 << 10
 
+// Sandbox holds deployment limits only. A nil receiver or a zero field keeps
+// the original default. Slots controls the runner, not individual containers.
+type Sandbox struct {
+	CPU          float64 `json:"cpu,omitempty"`
+	MemoryMiB    int     `json:"memory_mib,omitempty"`
+	PIDs         int     `json:"pids,omitempty"`
+	WorkspaceMiB int     `json:"workspace_mib,omitempty"`
+	TmpMiB       int     `json:"tmp_mib,omitempty"`
+	Slots        int     `json:"slots,omitempty"`
+}
+
+func (s *Sandbox) Validate() error {
+	if s == nil {
+		return nil
+	}
+	if s.CPU != 0 && !(s.CPU >= 0.25 && s.CPU <= 16) {
+		return fmt.Errorf("sandbox.cpu must be 0 or between 0.25 and 16")
+	}
+	for _, limit := range []struct {
+		name             string
+		value, low, high int
+	}{
+		{"memory_mib", s.MemoryMiB, 256, 32768},
+		{"pids", s.PIDs, 32, 4096},
+		{"workspace_mib", s.WorkspaceMiB, 32, 4096},
+		{"tmp_mib", s.TmpMiB, 64, 16384},
+		{"slots", s.Slots, 1, 64},
+	} {
+		if limit.value != 0 && (limit.value < limit.low || limit.value > limit.high) {
+			return fmt.Errorf("sandbox.%s must be 0 or between %d and %d", limit.name, limit.low, limit.high)
+		}
+	}
+	return nil
+}
+
 // Work with local image names, registries with ports, tags or pinned digests.
 var imageRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9./_:-]*(@sha256:[a-f0-9]{64})?$`)
 
@@ -26,6 +63,16 @@ func ValidateTest(image string, command []string) error {
 }
 
 func dockerArgs(name, image string, command []string) ([]string, error) {
+	return (*Sandbox)(nil).dockerArgs(name, image, command)
+}
+
+func (s *Sandbox) dockerArgs(name, image string, command []string) ([]string, error) {
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	if s == nil {
+		s = &Sandbox{}
+	}
 	if len(image) > 512 || !imageRef.MatchString(image) {
 		return nil, fmt.Errorf("invalid Docker image")
 	}
@@ -37,13 +84,20 @@ func dockerArgs(name, image string, command []string) ([]string, error) {
 			return nil, fmt.Errorf("invalid test argument")
 		}
 	}
+	// Docker represents CPU limits in nanocpus. Keep swap tied to the memory
+	// limit and allow only numeric substitutions into the fixed isolation flags.
+	cpus := math.Round(cmp.Or(s.CPU, 2)*1e9) / 1e9
+	memory := "1g"
+	if s.MemoryMiB != 0 {
+		memory = fmt.Sprintf("%dm", s.MemoryMiB)
+	}
 	args := []string{
 		"run", "--name", name, "--rm", "--pull=never", "--init", "-i",
 		"--network=none", "--read-only", "--user=65534:65534", "--cap-drop=ALL",
-		"--security-opt=no-new-privileges", "--pids-limit=256", "--cpus=2",
-		"--memory=1g", "--memory-swap=1g", "--log-driver=none",
-		"--tmpfs", "/workspace:rw,nosuid,nodev,exec,size=128m,mode=1777",
-		"--tmpfs", "/tmp:rw,nosuid,nodev,exec,size=768m,mode=1777",
+		"--security-opt=no-new-privileges", fmt.Sprintf("--pids-limit=%d", cmp.Or(s.PIDs, 256)), fmt.Sprintf("--cpus=%g", cpus),
+		"--memory=" + memory, "--memory-swap=" + memory, "--log-driver=none",
+		"--tmpfs", fmt.Sprintf("/workspace:rw,nosuid,nodev,exec,size=%dm,mode=1777", cmp.Or(s.WorkspaceMiB, 128)),
+		"--tmpfs", fmt.Sprintf("/tmp:rw,nosuid,nodev,exec,size=%dm,mode=1777", cmp.Or(s.TmpMiB, 768)),
 		"--env", "HOME=/tmp", "--env", "GOCACHE=/tmp/gocache", "--env", "GOTOOLCHAIN=local",
 	}
 	// Docker's client configuration can inject proxy credentials by default.
@@ -110,10 +164,15 @@ func (b *logTail) Write(p []byte) (int, error) {
 // Test runs an operator-configured argv inside a disposable Linux container.
 // A local image containing /bin/sh, tar and project dependencies is required.
 func Test(ctx context.Context, image string, command []string, files map[string]string) (string, error) {
+	return (*Sandbox)(nil).Test(ctx, image, command, files)
+}
+
+// Test applies the deployment's limits to a single isolated test invocation.
+func (s *Sandbox) Test(ctx context.Context, image string, command []string, files map[string]string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	name := "forgepilot-" + rand.Text()
-	args, err := dockerArgs(name, image, command)
+	args, err := s.dockerArgs(name, image, command)
 	if err != nil {
 		return "", err
 	}

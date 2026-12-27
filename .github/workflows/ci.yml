@@ -27,6 +27,8 @@ jobs:
           export CHROME_BIN="$(command -v google-chrome)"
           export PILOT_BIN="$RUNNER_TEMP/forgepilot"
           go build -o "$PILOT_BIN" ./cmd/forgepilot
+          "$PILOT_BIN" -config config.example.json -check
+          "$PILOT_BIN" -config examples/multi-agent.json -check
           node scripts/test-ui.cjs
   test:
     strategy:

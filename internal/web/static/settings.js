@@ -12,6 +12,8 @@
 
   const icons = {
     jobs:"M4 5h16M4 12h16M4 19h16M8 3v4m8 3v4m-6 3v4",
+    agents:"M8 10a4 4 0 1 1 8 0 4 4 0 1 1-8 0ZM4 21a8 6 0 0 1 16 0M2 5h4M4 3v4m14 2h4m-2-2v4",
+    workflow:"M4 3h6v5H4zM14 16h6v5h-6zM7 8v9q0 2 2 2h5M7 12h8q2 0 2 2v2",
     scan:"M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5M3 12h18",
     policy:"M12 2 3 6v5q0 7 9 11 9-4 9-11V6ZM8 12l3 3 5-6",
     models:"M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5m-9 15V12",
@@ -27,7 +29,9 @@
     stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[name]}"/></svg>`;
   const pages = {
     jobs:["调度与限额","控制执行器并发和每日任务量。每日限额在 UTC 00:00 重置。"],
+    agents:["Agent 控制台","设置各角色使用的模型与参数。主 Agent 编写补丁，审查 Agent 独立检查结果。"],
     scan:["扫描与轮询","决定系统多久发现一次任务，以及哪些信号可以进入队列。"],
+    workflow:["工作流细节","调整任务执行、重试与 PR 发布的规则。"],
     policy:["发布策略","限制单次补丁的规模，控制何时写入 GitHub。"],
     models:["模型与预算","设置每日费用上限，控制模型调用。"],
     repos:["仓库管理","启用或停用已部署的仓库。仓库和测试环境由部署配置指定。"],
@@ -35,8 +39,7 @@
     checks:["状态与诊断","检查运行环境及已保存的连接配置。不会创建任务或提交 PR。"],
     history:["变更历史","查看已保存的设置与部署默认值的差异，以及近期的变更记录。"]
   };
-  // Number constraints mirror the Go configuration validator. Only named fields
-  // below or the three explicit sets/switches may be sent back to the server.
+  // Number constraints mirror the Go configuration validator.
   const specs = {
     workers:["jobs","并行执行器","同时运行的任务上限。","个",1,64],
     timeout_minutes:["jobs","单次超时","一次执行超过时限后停止。","分钟",1,180],
@@ -49,10 +52,10 @@
     max_files:["policy","涉及文件上限","限制每次补丁修改的文件数量。","个",1,50],
     max_lines:["policy","变更行数上限","新增和删除的代码行数合计。","行",1,5000],
     daily_usd:["models","每日预算","任务开始时预留预计用量，按模型返回的 Token 用量计费。","美元",0,1e9],
-    model:["models","编码模型","使用模型服务提供的完整模型 ID。","text"],
-    review_model:["models","审查模型","留空时使用编码模型。","text"],
-    input_per_million_usd:["models","输入单价","每百万输入 Token 的价格。","美元",0,1e9],
-    output_per_million_usd:["models","输出单价","每百万输出 Token 的价格。","美元",0,1e9]
+    model:["models","默认编码模型","主 Agent 未指定模型时使用此模型 ID。","text"],
+    review_model:["models","默认审查模型","留空时使用主 Agent 实际选用的模型。","text"],
+    input_per_million_usd:["models","默认输入单价","每百万输入 Token 的价格。","美元",0,1e9],
+    output_per_million_usd:["models","默认输出单价","每百万输出 Token 的价格。","美元",0,1e9]
   };
   const scans = {
     todo:["代码待办","读取源文件中标有 TODO(forgepilot) 的注释。"],
@@ -62,25 +65,32 @@
     ci:["CI 失败","检查基准分支最近的失败记录。"]
   };
   const sets = {scanners:["scan","扫描来源"],disabled_repos:["repos","停用仓库"],require_approval:["policy","发布前人工批准"]};
-  const names = {...specs,...sets};
+  const names = {...specs,...sets,agents:["agents","Agent 控制台"],workflow:["workflow","工作流细节"]};
   const liveOnly = ["model","review_model","input_per_million_usd","output_per_million_usd"];
   const decimal = key => key.endsWith("_usd");
+  // Top-level arrays are sets. Nested specialist arrays must preserve execution order.
+  const serialized = obj => JSON.stringify(obj,(_,v) =>
+    !v || typeof v !== "object" || Array.isArray(v) ? v :
+    Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])));
   const equal = (a,b) => Array.isArray(a) && Array.isArray(b)
-    ? JSON.stringify([...a].sort()) === JSON.stringify([...b].sort()) : a === b;
+    ? JSON.stringify([...a].sort()) === JSON.stringify([...b].sort()) : serialized(a) === serialized(b);
   const show = (key,value) => {
     if (Array.isArray(value)) return value.map(x => key === "scanners" ? scans[x]?.[0] || x : x).join("、") || "无";
     if (typeof value === "boolean") return value ? "开启" : "关闭";
     if (value === undefined || value === null || value === "") return "未设置";
+    if (typeof value === "object") return Object.keys(value).length ? JSON.stringify(value,null,2) : "使用默认参数";
     return String(value);
   };
 
   let snapshot, page, generation = 0, busy = false, checking = false;
   let fields = [], values = {}, edits = {}, errors = {};
+  let editors = {}, initialValues = {};
   let confirmation;
   const isDemo = () => snapshot.config.mode === "demo";
   const dirty = () => Object.keys(edits).length > 0;
   const current = id => id === generation && modal.open;
   const setting = (key, cfg = snapshot.config) => {
+    if (key === "agents" || key === "workflow") return cfg[key] || {};
     if (key === "scanners" || key === "disabled_repos") return cfg[key] || [];
     if (key === "require_approval") return Boolean(cfg[key]);
     return cfg[key] ?? "";
@@ -144,6 +154,8 @@
     const history = (snapshot.changes || []).map(({time,message}) =>
       `<li><time datetime="${escape(time)}">${escape(when(time))}</time><p>${escape(message)}</p></li>`).join("");
     const sections = {
+      agents:'<div id="pref-agents"></div>',
+      workflow:'<div id="pref-workflow"></div>',
       jobs: block("执行策略",field("workers")+field("timeout_minutes")+field("max_retries")) +
         block("每日限额",field("daily_tasks")+field("daily_prs")),
       scan: block("运行计划",field("scan_minutes")+field("poll_minutes")) +
@@ -153,7 +165,7 @@
         "每次创建或更新草稿 PR 前，由操作员确认补丁。",setting("require_approval"))) +
         note("","approval-note") + block("补丁范围",field("max_files")+field("max_lines")),
       models: block("成本控制",field("daily_usd")) + (isDemo()
-        ? note("本地演示使用固定样例补丁，不调用模型，也不产生费用。完成实仓部署后可在这里选择模型和设置单价。")
+        ? note("本地演示只运行固定样例，不调用模型，也不产生费用。可在 Agent 控制台预设各角色的模型与单价。")
         : note("","reservation") + block("模型选择",field("model")+field("review_model")) +
           block("计费单价",field("input_per_million_usd")+field("output_per_million_usd"))),
       repos: block("任务接入",repos || note("尚未部署仓库。")) + note("","repo-note"),
@@ -162,7 +174,13 @@
         block("服务信息",facts([["当前版本",rt.version], ["启动时间",when(rt.started_at)],
           ["监听地址",cfg.listen], ["数据目录",cfg.data_dir],["执行环境",rt.runner]])) +
         block("连接与凭据",facts([["看板认证",rt.auth ? "已启用" : "未启用"],["GitHub",rt.github],
-          ["模型地址",cfg.model_endpoint],["模型密钥",rt.model_key ? "已配置" : "未配置"]])),
+          ["模型地址",cfg.model_endpoint],["模型密钥",rt.model_key ? "已配置" : "未配置"],
+          ...(cfg.model_providers||[]).map(p=>[p.id,p.endpoint+" · "+(p.anonymous?"匿名访问":"独立密钥")])])) +
+        block("测试沙箱",facts([["并发槽位",cfg.sandbox?.slots || snapshot.defaults.workers],
+          ["CPU 上限",(cfg.sandbox?.cpu||2)+" 核"],["内存上限",(cfg.sandbox?.memory_mib||1024)+" MiB"],
+          ["进程数",cfg.sandbox?.pids||256],["工作区",(cfg.sandbox?.workspace_mib||128)+" MiB"],
+          ["临时目录",(cfg.sandbox?.tmp_mib||768)+" MiB"]]) +
+          note("沙箱限额在部署时生效，演示模式不创建测试容器。")),
       checks: block("运行状态",`<div id="pref-readiness"></div>`) +
         `<div class="pf-diagnostic"><div><h4>连接检查</h4><p>${isDemo()
             ? "仅检查本地演示环境，不访问外部服务。"
@@ -179,6 +197,11 @@
   }
 
   function comparison(key, from, to) {
+    if (key === "agents" || key === "workflow") {
+      return `<details class="pf-compare"><summary>查看参数差异</summary>
+        <p>原值</p><pre>${escape(show(key,from))}</pre>
+        <p>目标值</p><pre>${escape(show(key,to))}</pre></details>`;
+    }
     return `<div class="pf-comparison"><span>${escape(show(key,from))}</span>${svg("arrow")}<span>${escape(show(key,to))}</span></div>`;
   }
 
@@ -226,7 +249,9 @@
     byId("discard").onclick = () => abandon(() => apply(snapshot));
     byId("reset").onclick = restore;
     byId("mobile").onchange = e => choose(e.target.value);
-    byId("editor").oninput = () => {message(""); evaluate();};
+    byId("editor").oninput = e => {
+      if (!e.target.closest("#pref-agents,#pref-workflow")) modified();
+    };
     byId("back").onclick = () => byId("prompt").close();
     byId("accept").onclick = () => {
       byId("prompt").close();
@@ -263,11 +288,28 @@
     box.hidden = !text;
   }
 
+  function modified() {
+    message("");
+    evaluate();
+  }
+
+  function modelConfig() {
+    const cfg = {...snapshot.config};
+    if (!isDemo()) for (const key of liveOnly) cfg[key] = read(key);
+    return cfg;
+  }
+
   function apply(data, status = "") {
     snapshot = data;
     fields = Object.keys(names).filter(key => !isDemo() || !(liveOnly.includes(key) || key === "issue_label"));
     byId("mode").textContent = isDemo() ? "本地演示" : "正式环境";
     byId("editor").innerHTML = workspace();
+    editors = {
+      agents:window.ForgeAgents.mount(byId("agents"),setting("agents"),modified,{config:modelConfig,allowModels:!isDemo()}),
+      workflow:window.ForgeWorkflow.mount(byId("workflow"),setting("workflow"),modified)
+    };
+    // Editors may materialize defaults that were omitted in the deployment.
+    initialValues = Object.fromEntries(Object.entries(editors).map(([k,editor])=>[k,editor.getValue()]));
     for (const b of all("[data-default]")) b.onclick = () => {
       const key = b.dataset.default;
       byId(key).value = setting(key,snapshot.defaults);
@@ -293,6 +335,10 @@
   }
 
   function read(key) {
+    if (Object.hasOwn(editors,key)) {
+      const value = editors[key].getValue();
+      return equal(value,initialValues[key]) ? setting(key) : value;
+    }
     if (key === "require_approval") return modal.querySelector('[name="require_approval"]').checked;
     if (key === "scanners" || key === "disabled_repos") {
       const choices = all(`[name="${key}"]`).filter(el =>
@@ -319,19 +365,24 @@
   }
 
   function evaluate() {
+    editors.agents.refresh();
     values = Object.fromEntries(fields.map(key => [key,read(key)]));
     edits = Object.fromEntries(fields.filter(k => !equal(values[k],setting(k))).map(k => [k,values[k]]));
     errors = {};
+    for (const [key,editor] of Object.entries(editors)) {
+      const invalid = editor.validate();
+      if (invalid) errors[key] = invalid;
+    }
     for (const key of fields) {
       if (!specs[key]) continue;
       const error = validate(key);
       if (error) errors[key] = error;
     }
     if (!isDemo()) {
-      const reserve = (120000 * values.input_per_million_usd + 9728 * values.output_per_million_usd) / 1e6;
+      const reserve = window.ForgeAgents.reservation({...snapshot.config,...values});
       const estimate = reserve.toLocaleString("zh-CN",{maximumFractionDigits:8});
-      const bad = errors.input_per_million_usd || errors.output_per_million_usd;
-      byId("reservation").textContent = bad ? "请输入有效单价，以计算每次执行需要预留的预算。" :
+      const bad = errors.input_per_million_usd || errors.output_per_million_usd || errors.agents;
+      byId("reservation").textContent = bad ? "请核对角色配置和单价，以计算每次执行需要预留的预算。" :
         `按当前单价，每次执行前预计预留 $${estimate}。每日预算需覆盖至少一次执行。`;
       if (!bad && !errors.daily_usd && values.daily_usd < reserve) errors.daily_usd = "预算不足以启动一次执行。";
     }
@@ -451,14 +502,15 @@
   function save() {
     if (!snapshot || busy || byId("prompt").open || snapshot.runtime.storage_fault) return;
     evaluate();
-    if (!dirty()) return;
     const invalid = Object.keys(errors)[0];
     if (invalid) {
       choose(names[invalid][0]);
       message(names[invalid][1] + " · " + errors[invalid],true);
-      byId(invalid).focus();
+      if (editors[invalid]) editors[invalid].focusError?.();
+      else byId(invalid).focus();
       return;
     }
+    if (!dirty()) return;
     const commit = () => persist({revision:snapshot.revision,values:edits});
     if (!isDemo() && edits.require_approval === false) {
       prompt("关闭发布前审批？","之后通过检查的补丁可以直接写入 GitHub 草稿 PR。","保存并关闭审批",commit);
@@ -491,7 +543,8 @@
     prompt("检测到更新冲突",summary,"保留本地修改",() => {
       apply(latest);
       for (const [key,value] of Object.entries(patch)) {
-        if (specs[key]) byId(key).value = value;
+        if (editors[key]) editors[key].setValue(value);
+        else if (specs[key]) byId(key).value = value;
         else for (const el of all(`[name="${key}"]`)) {
           if (el.disabled) continue;
           el.checked = key === "require_approval" ? value :
@@ -544,6 +597,7 @@
     snapshot = confirmation = null;
     busy = checking = false;
     values = edits = errors = {};
+    editors = initialValues = {};
     byId("prompt")?.close();
     modal.replaceChildren();
   }

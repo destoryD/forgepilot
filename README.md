@@ -9,6 +9,8 @@
 - 可同时管理多个仓库，支持手动提交、带标签的 Issue、定时扫描和 PR 状态轮询。
 - 每个任务一个稳定分支。CI 失败、正式要求修改或基准冲突时，取新快照重新生成完整补丁，沿原分支更新。
 - **系统设置**支持在线修改并发、限额、模型、扫描器、仓库开关与发布审批，提供变更历史、恢复默认值和连接诊断。
+- **[Agent 控制台](docs/agents.md)** 可分别配置主 Agent、规划、返修、审查和最多 6 个自定义子 Agent。每个角色可单独选择模型、服务商、指令、推理与采样参数、超时及单价。
+- **工作流细节** 支持扫描上限、测试超时、重试退避、分支分组、PR 标题前缀和正文附言。接入向导还可配置 Docker 资源上限。
 - **运行报告**按仓库和时间查看任务趋势、PR 状态、失败分布与费用。可按筛选导出不含源码和日志的 JSON 摘要。
 - 默认 `demo` 完全离线。启动 `live` 需要明确选择目标仓库、允许修改的路径、模型和测试环境。
 
@@ -55,7 +57,7 @@ Windows 使用 `go build -trimpath -o forgepilot.exe ./cmd/forgepilot`，运行 
 3. 打开 **批量**，选择本页同一阶段的任务进行归档或恢复。**运行报告**保留归档任务的统计。
 4. 进入 **系统设置 → 部署信息 → 打开向导**，配置一个或多个仓库、测试命令、模型和预算，下载经过服务端校验的 `config.json`。向导不会修改当前服务。
 
-更多操作及生效范围见 [设置、审批和运行报告](docs/console.md)。
+更多操作及生效范围见 [设置、审批和运行报告](docs/console.md)。从 **系统设置 → Agent 控制台** 选择模型组合，在演示模式可先用固定样例检查角色顺序，之后用向导导出实仓配置。可参考 [单服务商配置](config.example.json) 与 [多服务商及自定义子 Agent 样例](examples/multi-agent.json)。
 
 ## 接入真实项目
 
@@ -84,7 +86,7 @@ go run ./cmd/forgepilot -config config.json
 | `FORGEPILOT_APP_ID`、`FORGEPILOT_INSTALLATION_ID`、`FORGEPILOT_PRIVATE_KEY_FILE` | GitHub App 认证三项 |
 | `FORGEPILOT_GITHUB_TOKEN` | 备选 GitHub 令牌。设置后优先于 App |
 
-模型接口使用 `POST {model_endpoint}/chat/completions`，需支持 `response_format: json_object` 和 `max_tokens`。地址应包含服务需要的版本前缀，如 `/v1`。编码和审查分别发起请求。省略 `review_model` 时，两次请求使用相同模型。服务不会执行模型返回的任意命令，模型只能提出结构化文本替换。
+模型接口使用 `POST {model_endpoint}/chat/completions`。地址应包含服务需要的版本前缀，如 `/v1`。每个角色可选用 `max_tokens` 或 `max_completion_tokens`，也可省略 `response_format` 请求字段。输出始终需要符合角色的 JSON 格式。旧配置默认只调用编码和审查，省略 `review_model` 时两次请求使用相同模型。服务不会执行模型返回的任意命令。详见 [服务商、密钥和参数说明](docs/agents.md)。
 
 ## 执行流程
 
@@ -93,10 +95,11 @@ flowchart LR
   A[手动 / Issue / 扫描] --> B[去重与持久化]
   B --> C[并发与预算检查]
   C --> D[固定提交快照]
-  D --> E[生成文本补丁]
+  D --> P[可选规划与分析子 Agent]
+  P --> E[主 Agent 或返修 Agent 生成补丁]
   E --> F[范围与规模检查]
   F --> G[断网 Docker 测试]
-  G --> H[独立模型审查]
+  G --> H[独立审查及可选复审]
   H --> K{需要人工批准}
   K -->|否| I[GitHub 草稿 PR]
   K -->|是| L[待审批]

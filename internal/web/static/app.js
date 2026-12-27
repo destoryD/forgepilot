@@ -130,7 +130,7 @@ async function api(path, body) {
   const res = await fetch("/api/" + path, {
     headers: body ? {...headers, "Content-Type":"application/json"} : headers,
     method: body ? "POST" : "GET", body: body && JSON.stringify(body),
-    signal: AbortSignal.timeout(body ? 120000 : 12000), cache: "no-store", redirect:"error"
+    signal: AbortSignal.timeout(path==="scan"?235000:body?135000:12000), cache: "no-store", redirect:"error"
   });
   if (res.status === 401) {
     if (session === sessionID) lock();
@@ -490,6 +490,21 @@ function diffHTML(diff) {
   }).join("");
 }
 
+function agentHistory(task) {
+  if(!task.agent_calls?.length) return "";
+  const status={ok:"成功",failed:"失败",simulated:"模拟"};
+  const stage={plan:"分析",code:"编码",review:"审查"};
+  const items=task.agent_calls.slice().reverse().map(item=>{
+    const demo=item.status==="simulated";
+    const cost=demo?"离线演示":`${item.usage.prompt_tokens} 输入 · ${item.usage.completion_tokens} 输出 · $${item.cost_usd.toFixed(6)} · ${(item.duration_ms/1000).toFixed(2)} 秒`;
+    return `<li><div><b>${esc(item.name)}</b><span>第 ${item.attempt} 次 · ${stage[item.stage]||"执行"}</span>
+      <strong class="${item.status==="failed"?"call-failed":""}">${status[item.status]||"—"}</strong></div>
+      <code>${esc(item.provider)} / ${esc(item.model)}</code>
+      <small>${cost}</small></li>`;
+  });
+  return `<section><h4>Agent 调用 · 最近 ${items.length} 次</h4><ol class="agent-log">${items.join("")}</ol></section>`;
+}
+
 function showDetail() {
   const task = state.tasks.find(t => t.id === selected);
   if (!task) return $("detail").close();
@@ -534,6 +549,7 @@ function showDetail() {
     ${t.files?.length ? `<section><h4>相关文件</h4>${t.files.map(f =>
       `<div class="file-link">${icon("file")}${esc(f)}</div>`).join("")}</section>` : ""}
     ${t.diff ? `<details ${expanded ? "open" : ""}><summary>代码变更</summary><pre>${diffHTML(t.diff)}</pre></details>` : ""}
+    ${agentHistory(t)}
     <section><h4>执行记录</h4><ol class="steps">${logs.join("")}</ol></section>
   `;
   container.scrollTop = scroll;

@@ -27,6 +27,26 @@
   "model_endpoint": "https://api.example.com/v1",
   "model": "YOUR-CODING-MODEL",
   "review_model": "YOUR-REVIEW-MODEL",
+  "agents": {
+    "main": {"max_tokens": 8192, "context_kib": 48, "timeout_seconds": 180},
+    "reviewer": {"max_tokens": 1536, "context_kib": 64},
+    "planner": {"enabled": false, "max_tokens": 2048},
+    "repair": {"enabled": false},
+    "specialists": []
+  },
+  "workflow": {
+    "scan_limit": 3,
+    "retry_delay_seconds": 5,
+    "retry_cap_seconds": 320,
+    "test_timeout_seconds": 900
+  },
+  "sandbox": {
+    "cpu": 2,
+    "memory_mib": 1024,
+    "pids": 256,
+    "workspace_mib": 128,
+    "tmp_mib": 768
+  },
   "daily_usd": 10,
   "input_per_million_usd": 2,
   "output_per_million_usd": 10

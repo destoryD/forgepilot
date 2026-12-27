@@ -82,9 +82,7 @@ func (e *Engine) schedule(ctx context.Context, scan bool) {
 			e.poll(ctx)
 			continue
 		}
-		sub, cancel := context.WithTimeout(ctx, 3*time.Minute)
-		_, err := e.Scan(sub, "")
-		cancel()
+		_, err := e.Scan(ctx, "")
 		if err != nil {
 			log.Printf("scan: %v", err)
 		}
@@ -121,14 +119,6 @@ func (e *Engine) busy(t *Task, files []string) bool {
 	return false
 }
 
-// Reserve the estimated maximum for a coding + review pass before dispatch.
-// Tokens are ultimately billed using provider-reported usage.
-func (c Config) reservation() float64 {
-	if c.Mode == "demo" {
-		return 0
-	}
-	return (120000*c.InputPrice + 9728*c.OutputPrice) / 1e6
-}
 func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -172,6 +162,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 }
 
 type result struct {
+	calls     []CallRecord
 	cost      float64
 	pr        forge.Pull
 	permanent bool
@@ -199,6 +190,10 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	current := e.find(t.ID)
 	e.db.Spent += res.cost
 	current.Cost += res.cost
+	current.Calls = append(current.Calls, res.calls...)
+	if len(current.Calls) > 100 {
+		current.Calls = current.Calls[len(current.Calls)-100:]
+	}
 	switch {
 	case current.Status == "cancelled":
 	case res.waiting != nil:
@@ -229,7 +224,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 }
 func (e *Engine) retry(t *Task, msg string) {
 	t.Feedback = clip(msg, 3000)
-	t.Next = now().Add(time.Second * time.Duration(5<<min(6, t.Attempt-1)))
+	t.Next = now().Add(e.cfg.Workflow.delay(t.Attempt))
 	t.move("queued", "安排重试 · "+msg)
 }
 func (e *Engine) stage(ctx context.Context, id, status, msg string, p *agent.Proposal, diff string) error {
@@ -265,12 +260,6 @@ func (e *Engine) stageLocked(ctx context.Context, id, status, msg string, p *age
 }
 func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	cfg := *t.dispatch
-	models := e.models
-	if client, ok := models.(*agent.Client); ok {
-		copy := *client
-		copy.Model, copy.ReviewModel = cfg.Model, cfg.Reviewer
-		models = &copy
-	}
 	r, ok := cfg.repo(t.Repo)
 	if !ok || t.Base != r.Base {
 		res.permanent = true
@@ -303,9 +292,6 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		}
 		return ctx.Err()
 	}
-	charge := func(u agent.Usage) {
-		res.cost += (float64(max(u.Input, 0))*cfg.InputPrice + float64(max(u.Output, 0))*cfg.OutputPrice) / 1e6
-	}
 	var snap forge.Snapshot
 	var err error
 	if demo {
@@ -324,15 +310,10 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		feedback += "\nPrevious attempt (regenerate full solution against current base):\n" + clip(t.Diff, 4500)
 	}
 	req := agent.Task{Title: t.Title, Description: t.Description, Feedback: feedback, Files: snap.Files, Paths: t.Files, Allowed: r.Paths}
-	var p agent.Proposal
-	if demo {
-		p = example(t.Source)
-	} else {
-		p, err = models.Propose(ctx, req)
-		charge(p.Usage)
-		if err != nil {
-			return fmt.Errorf("生成补丁失败: %w", err)
-		}
+	path := cfg.route(t.Feedback != "")
+	p, err := e.draft(ctx, t, path, &req, res)
+	if err != nil {
+		return fmt.Errorf("生成补丁失败: %w", err)
 	}
 	diff, err := checkPatch(cfg, r, snap.Files, p.Changes)
 	if err != nil {
@@ -353,7 +334,9 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		}
 		msg = "示例源码类型检查与测试语法解析通过 · 模拟审查"
 	} else {
-		out, err := e.test(ctx, r.Image, r.Command, all)
+		check, stop := context.WithTimeout(ctx, time.Duration(cfg.Workflow.effective().TestTimeout)*time.Second)
+		out, err := e.test(check, r.Image, r.Command, all)
+		stop()
 		if err != nil {
 			return fmt.Errorf("测试失败: %w\n%s", err, clip(out, 1800))
 		}
@@ -364,20 +347,13 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	if err = wait(); err != nil {
 		return err
 	}
-	verdict := "演示审查通过"
-	if !demo {
-		rev, err := models.Review(ctx, req, p)
-		charge(rev.Usage)
-		if err != nil {
-			return fmt.Errorf("审查失败: %w", err)
-		}
-		if !rev.Approved {
-			return errors.New("审查要求修改: " + rev.Feedback)
-		}
-		verdict = "独立审查通过 · " + rev.Feedback
+	verdict, err := e.inspect(ctx, t, path, req, p, res)
+	if err != nil {
+		return err
 	}
 	body := fmt.Sprintf("## Summary\n%s\n\n## Verification\n- Isolated test command passed\n- Independent model review passed\n\nTask %s · %s · attempt %d\n\nPlease review before merging.", p.Summary, t.ID, t.Source, t.Attempt)
-	pub := forge.Publication{Repo: r.Name, Base: r.Base, BaseSHA: snap.SHA, Branch: t.Branch, Title: clip(strings.ReplaceAll(t.Title, "\n", " "), 200), Body: strings.ReplaceAll(body, "@", "＠"), Changes: p.Changes, Original: map[string]string{}, ExpectedHead: t.Head}
+	body += cfg.Workflow.suffix()
+	pub := forge.Publication{Repo: r.Name, Base: r.Base, BaseSHA: snap.SHA, Branch: t.Branch, Title: clip(cfg.Workflow.prefix()+strings.ReplaceAll(t.Title, "\n", " "), 200), Body: strings.ReplaceAll(body, "@", "＠"), Changes: p.Changes, Original: map[string]string{}, ExpectedHead: t.Head}
 	for path := range pub.Changes {
 		if original, ok := snap.Files[path]; ok {
 			pub.Original[path] = original
@@ -441,6 +417,7 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 	}
 	defer e.polling.Unlock()
 	e.mu.Lock()
+	timeout := time.Duration(e.cfg.Workflow.effective().PollTimeout) * time.Second
 	var list []Task
 	for _, t := range e.db.Tasks {
 		if (id == "" || t.ID == id) && t.Status == "pr_open" && t.Number > 0 && !e.disabled(t.Repo) {
@@ -458,7 +435,7 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		sub, stop := context.WithTimeout(ctx, 45*time.Second)
+		sub, stop := context.WithTimeout(ctx, timeout)
 		s, err := e.forge.Status(sub, t.Repo, t.Number)
 		stop()
 		if err != nil {
@@ -478,7 +455,9 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 				cur.fail("PR 分支被外部修改，已停止自动更新，请人工处理")
 			case s.State == "failed" || s.State == "changes_requested" || s.State == "conflict":
 				msg := s.State + ": " + s.Feedback
-				if cur.Attempt >= cur.Max {
+				if e.cfg.Workflow.manual(s.State) {
+					cur.fail("工作流设置要求人工处理 · " + msg)
+				} else if cur.Attempt >= cur.Max {
 					cur.fail(msg)
 				} else {
 					e.retry(cur, msg)

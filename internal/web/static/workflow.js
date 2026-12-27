@@ -1,0 +1,92 @@
+(() => {
+  "use strict";
+  const limits = [
+    ["retry_delay_seconds","初次重试等待",5,3600],
+    ["retry_cap_seconds","最长重试等待",320,86400],
+    ["scan_timeout_seconds","每轮扫描超时",180,220],
+    ["poll_timeout_seconds","单个 PR 同步超时",45,120],
+    ["test_timeout_seconds","单次沙箱测试超时",900,900],
+    ["scan_limit","每轮新增任务上限",0,10000]
+  ];
+  const manual = [
+    ["manual_ci","CI 检查失败"],
+    ["manual_conflict","出现合并冲突"],
+    ["manual_review","审查者要求修改"]
+  ];
+  const bytes=text=>new TextEncoder().encode(text).length;
+
+  function mount(root, initial, onChange) {
+    root.classList.add("fp-workflow");
+    root.innerHTML=`
+      <section><h4>运行与重试</h4>
+        <p>留空采用下方默认值。退避时间逐次翻倍，达到上限后保持不变。执行时间仍受任务总超时限制。</p>
+        <div class="wf-grid">${limits.map(([key,label,def,max])=>`
+          <label>${label}<input type="number" min="1" step="1" max="${max}" data-work="${key}" placeholder="${def||"仅受每日限额约束"}">
+            <small>${def?"默认 "+def+" 秒，":"默认不限，"}最多 ${max} ${def?"秒":"项"}</small></label>`).join("")}
+        </div>
+        <div class="wf-delay" aria-live="polite"></div>
+      </section>
+      <section><h4>分支与草稿 PR</h4>
+        <p>分支分组只影响新任务，原有分支保持不变。不要填写密钥。</p>
+        <div class="wf-grid">
+          <label>分支分组<input data-work="branch_group" maxlength="48" placeholder="例如 maintenance"></label>
+          <label>PR 标题前缀<input data-work="pr_title_prefix" maxlength="80" placeholder="例如 [AI]"></label>
+        </div>
+        <label>PR 正文附言<textarea rows="3" maxlength="4000" data-work="pr_body_suffix" placeholder="选填，可使用 Markdown"></textarea></label>
+        <div class="wf-preview"></div>
+      </section>
+      <section><h4>需要人工跟进的情况</h4>
+        <p>勾选后，遇到对应状态会停止自动返修，并将任务标为失败。你可以核对原因后手动重新执行。</p>
+        <div class="wf-checks">${manual.map(([key,title])=>`<label><input type="checkbox" data-work="${key}">${title}</label>`).join("")}</div>
+      </section>
+      <p class="wf-error" role="alert" hidden></p>`;
+    const fields=Array.from(root.querySelectorAll("[data-work]"));
+    const get=k=>fields.find(f=>f.dataset.work===k);
+    let invalid;
+    const getValue=()=>{
+      const value={};
+      for (const el of fields) {
+        const key=el.dataset.work;
+        if(el.type==="checkbox"){ if(el.checked) value[key]=true; }
+        else if(el.value!=="") value[key]=el.type==="number"?Number(el.value):el.value;
+      }
+      return value;
+    };
+    function validate(){
+      let msg="";
+      invalid=null;
+      for(const el of fields) el.removeAttribute("aria-invalid");
+      function fail(key,message){
+        if(!invalid){invalid=get(key); msg=message;}
+        get(key).setAttribute("aria-invalid","true");
+      }
+      const v=getValue();
+      for(const [key,label,,max] of limits) {
+        if(get(key).validity.badInput || key in v && (!Number.isInteger(v[key]) || v[key]<1 || v[key]>max)) fail(key,label+"必须是 1–"+max+" 之间的整数");
+      }
+      const delay=v.retry_delay_seconds||5, cap=v.retry_cap_seconds||320;
+      if(cap<delay)fail("retry_cap_seconds","最长重试等待不能小于初次重试等待");
+      if(v.branch_group&&!/^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$/.test(v.branch_group))fail("branch_group","分组可用字母、数字、下划线和短横线，不能以短横线开头");
+      if(bytes(v.pr_title_prefix||"")>80||/[\x00-\x1f\x7f]/.test(v.pr_title_prefix||"")) fail("pr_title_prefix","标题前缀不超过 80 字节，不能包含控制字符");
+      if(bytes(v.pr_body_suffix||"")>4000)fail("pr_body_suffix","PR 正文附言不超过 4000 字节");
+      const error=root.querySelector(".wf-error");
+      error.textContent=msg;
+      error.hidden=!msg;
+      root.querySelector(".wf-delay").textContent="重试间隔示例 · "+[1,2,4,8].map(n=>Math.min(cap,n*delay)+" 秒").join(" → ");
+      root.querySelector(".wf-preview").textContent="forgepilot/"+(v.branch_group?v.branch_group+"/":"")+"<任务 ID>  ·  "+((v.pr_title_prefix||"").trim()+" 示例任务").trim();
+      return msg;
+    }
+    const setValue=value=>{
+      for(const el of fields){
+        const item=value?.[el.dataset.work];
+        if(el.type==="checkbox")el.checked=Boolean(item);
+        else el.value=item||"";
+      }
+      validate();
+    };
+    root.oninput=()=>{validate();onChange();};
+    setValue(initial);
+    return {getValue,validate,setValue,refresh:validate,focusError:()=>invalid?.focus()};
+  }
+  window.ForgeWorkflow={mount};
+})();

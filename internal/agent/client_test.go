@@ -145,18 +145,18 @@ func TestInputSelectionAndReviewBound(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		task.Files[fmt.Sprintf("a%d", i)] = strings.Repeat(">", 5000)
 	}
-	in, err := codingInput(task)
+	in, err := codingInput(task, proposalBytes-len(codingPrompt))
 	b, _ := json.Marshal(in)
 	if err != nil || !strings.Contains(in.Files["z.go"], "needle=1") || !utf8.ValidString(in.Files["z.go"]) || len(b)+len(codingPrompt) > proposalBytes || strings.Contains(string(b), "hidden") || in.Files["binary"] != "" {
 		t.Fatalf("input selection failed, bytes=%d err=%v", len(b), err)
 	}
 	p := Proposal{Changes: map[string]string{"z.go": strings.Replace(src, "needle=1", "needle=2", 1)}}
-	d, err := reviewInput(task, p)
+	d, err := reviewInput(task, p, reviewBytes-len(reviewPrompt))
 	if err != nil || len(d.Changes) != 1 || !utf8.ValidString(d.Changes[0].After) || !strings.Contains(d.Changes[0].After, "needle=2") {
 		t.Fatalf("bad diff context: %v", err)
 	}
 	p.Changes["z.go"] = "x" + src + "x"
-	if _, err := reviewInput(task, p); err == nil {
+	if _, err := reviewInput(task, p, reviewBytes-len(reviewPrompt)); err == nil {
 		t.Error("review silently elided distant changes")
 	}
 }

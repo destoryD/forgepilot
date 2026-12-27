@@ -1,0 +1,17 @@
+.fp-workflow {display:grid;gap:15px;min-width:0;container-type:inline-size}
+.fp-workflow section {display:grid;gap:12px;padding:17px;border:1px solid var(--line);border-radius:11px;min-width:0;background:#fff}
+.fp-workflow h4,.fp-workflow p {margin:0}
+.fp-workflow h4 {font-size:14px;font-weight:650;color:var(--ink)}
+.fp-workflow p,.fp-workflow small {color:var(--muted);font-size:12px;font-weight:400;line-height:1.65}
+.fp-workflow .wf-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 18px}
+.fp-workflow label {display:grid;gap:6px;font-weight:560;font-size:13px;min-width:0}
+.fp-workflow label :is(input:not([type=checkbox]),textarea) {font-weight:400;font-size:14px;background:white;color:var(--ink);border:1px solid #d6dce6;border-radius:8px;width:100%;min-width:0;padding:9px 11px}
+.fp-workflow label :is(input,textarea):focus {outline:0;border-color:var(--brand);box-shadow:var(--ring)}
+.fp-workflow label [aria-invalid=true] {outline:1px solid #bd392a}
+.fp-workflow .wf-preview,.fp-workflow .wf-delay {padding:9px 12px;background:#f5f7fb;color:#4b5c75;overflow-wrap:anywhere;font-size:12px;border-radius:8px}
+.fp-workflow .wf-preview {font-family:var(--mono)}
+.fp-workflow .wf-checks {display:flex;flex-wrap:wrap;gap:14px}
+.fp-workflow .wf-checks label {display:flex;align-items:center;cursor:pointer;gap:6px}
+.fp-workflow .wf-checks label input {margin:0;accent-color:var(--brand);width:16px;height:16px;flex:none}
+.fp-workflow .wf-error {color:#ac2b21}
+@container (max-width:480px){.fp-workflow .wf-grid {grid-template-columns:1fr}.fp-workflow section {padding:12px}.fp-workflow .wf-checks {display:grid}}

@@ -30,30 +30,47 @@
 #setup-wizard nav [aria-current] b {background:var(--brand);color:white;border-color:transparent}
 #setup-wizard form {flex:1;min-height:0}
 #setup-wizard .body {flex:1;min-height:0;overflow:auto;align-content:start;outline:none;overscroll-behavior:contain}
-#setup-wizard :is(.setup-step,.setup-box,#setup-repos,.setup-repo,.setup-grid,.setup-guide) {
+#setup-wizard :where(.setup-step,.setup-box,#setup-repos,.setup-repo,.setup-grid,.setup-guide,.setup-provider-group,#setup-provider-list,.setup-provider) {
   display:grid;grid-template-columns:minmax(0,1fr);gap:15px;min-width:0
 }
-#setup-wizard h3 {font-size:18px;line-height:1.4}
-#setup-wizard h4 {margin:0;font-size:14px}
-#setup-wizard h3 + p {margin-top:-9px}
-#setup-wizard :is(.setup-repo,.setup-box) {margin:0;padding:16px;border:1px solid var(--line);border-radius:12px;gap:12px}
+#setup-wizard .setup-step > h3 {font-size:18px;line-height:1.4}
+#setup-wizard h4:not(.setup-embedded *) {margin:0;font-size:14px}
+#setup-wizard .setup-step > h3 + p {margin-top:-9px}
+#setup-wizard :is(.setup-repo,.setup-provider,.setup-box) {margin:0;padding:16px;border:1px solid var(--line);border-radius:12px;gap:12px}
 #setup-wizard .setup-box {background:#f8fafc}
-#setup-wizard .setup-repo {position:relative;padding-top:25px}
-#setup-wizard .setup-repo legend {padding:0 6px;color:#55627a;font-size:13px;font-weight:600}
-#setup-wizard .setup-remove {position:absolute;right:13px;top:-2px;background:white;color:#af3434;padding:4px}
-#setup-wizard #setup-add-repo {justify-self:start;height:34px;font-size:13px}
+#setup-wizard :is(.setup-repo,.setup-provider) {position:relative;padding-top:25px}
+#setup-wizard :is(.setup-repo,.setup-provider) legend {padding:0 6px;color:#55627a;font-size:13px;font-weight:600}
+#setup-wizard :is(.setup-remove,.setup-remove-provider) {position:absolute;right:13px;top:-2px;background:white;color:#af3434;padding:4px}
+#setup-wizard :is(#setup-add-repo,#setup-add-provider) {justify-self:start;height:34px;font-size:13px}
+#setup-wizard .setup-provider-group {gap:9px}
+#setup-provider-list:empty {display:none}
+#setup-provider-count {margin-left:5px;font:500 12px var(--mono)}
+#setup-wizard .setup-provider-title {display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center}
+#setup-wizard .setup-provider .setup-grid {grid-template-columns:minmax(0,1fr) minmax(0,2fr)}
+#setup-wizard .setup-provider-key {margin-top:-6px}
+#setup-wizard .setup-advanced {min-width:0;border:1px solid var(--line);border-radius:12px}
+#setup-wizard .setup-advanced > summary {padding:13px 16px;background:#f8fafc;border-radius:12px;font-size:14px}
+#setup-wizard .setup-advanced > summary:hover {background:#eef2f7}
+#setup-wizard .setup-advanced[open] > summary {border-radius:12px 12px 0 0;border-bottom:1px solid var(--line)}
+#setup-wizard .setup-embedded {min-width:0;padding:14px}
+#setup-wizard .setup-deployment {display:grid;gap:12px;grid-template-columns:minmax(0,1fr);padding:16px}
+#setup-wizard .setup-deployment p {color:var(--muted);font-size:12px;line-height:1.65}
+#setup-wizard .setup-deployment p.setup-alert {color:#b13b12}
+#setup-wizard .setup-deployment p + h4 {padding-top:15px;border-top:1px solid var(--line)}
+#setup-wizard .setup-deployment .setup-isolation {padding:10px 13px;border-radius:9px;background:#eef8f5;color:#286858}
+#setup-wizard .setup-isolation strong {display:block;font-size:13px}
 #setup-wizard .setup-grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 16px}
 #setup-wizard .setup-grid.name {grid-template-columns:minmax(0,2fr) minmax(0,1fr)}
 #setup-wizard .setup-grid.limits {grid-template-columns:repeat(3,minmax(0,1fr))}
-#setup-wizard label {min-width:0;align-content:start;gap:5px;cursor:pointer}
-#setup-wizard .body :is(input,textarea,select) {width:100%;padding:8px 10px}
-#setup-wizard .body [aria-invalid] {border-color:#ca3838}
-#setup-wizard label small, #setup-wizard .setup-box p, #setup-wizard .setup-repo p {
+#setup-wizard label:not(.setup-embedded *) {min-width:0;align-content:start;gap:5px;cursor:pointer}
+#setup-wizard .body :is(input,textarea,select):not(.setup-embedded *) {width:100%;padding:8px 10px}
+#setup-wizard .body [aria-invalid=true] {border-color:#ca3838}
+#setup-wizard label small:not(.setup-embedded *), #setup-wizard :is(.setup-box,.setup-repo,.setup-provider-group) p {
   font-size:12px;color:var(--muted);font-weight:400
 }
 #setup-wizard .setup-cost {background:#edf1f6;color:#526079;display:grid;gap:3px;align-content:center;border-radius:9px;padding:8px 12px;font-size:12px}
 #setup-reserve {color:var(--ink);font:600 16px/1.4 var(--mono)}
-#setup-wizard .body input[type=checkbox] {margin:2px 0 0;width:16px;height:16px;flex:none;accent-color:var(--brand);cursor:pointer}
+#setup-wizard .body input[type=checkbox]:not(.setup-embedded *) {margin:2px 0 0;width:16px;height:16px;flex:none;accent-color:var(--brand);cursor:pointer}
 #setup-wizard .setup-check {display:flex;align-items:start;gap:9px;border:1px solid var(--line);border-radius:10px;padding:11px}
 #setup-wizard .setup-check small {display:block;margin-top:3px}
 #setup-wizard .setup-check:has(input:checked) {background:#fff8f3;border-color:#fac8ae}
@@ -61,24 +78,25 @@
 #setup-wizard .setup-enabled {display:flex;align-items:center;font-weight:500;color:#536078}
 #setup-wizard .setup-pass {display:grid;gap:3px;color:#066449;background:#e6faf3;border:1px solid #c2eada;border-radius:10px;padding:13px 16px}
 #setup-wizard .setup-pass p {font-size:13px}
-#setup-wizard pre {white-space:pre;overscroll-behavior:contain;padding:12px 15px;margin:0;max-height:220px}
-#setup-wizard summary {color:#40587a}
-#setup-wizard details pre {margin-top:9px}
+#setup-wizard pre:not(.setup-embedded *) {white-space:pre;overscroll-behavior:contain;padding:12px 15px;margin:0;max-height:220px}
+#setup-wizard summary:not(.setup-embedded *) {color:#40587a}
+#setup-wizard .setup-preview pre {margin-top:9px}
 #setup-wizard .setup-guide {margin:0;padding-left:22px;display:grid;gap:20px}
 #setup-wizard .setup-guide li {font-size:13px;min-width:0}
 #setup-wizard .setup-guide li::marker {font-weight:700;color:var(--brand)}
 #setup-wizard .setup-guide p {margin-top:6px;line-height:1.7;color:#596980}
 #setup-wizard .setup-guide pre {margin-top:9px}
 #setup-error {margin:0 22px 12px;overflow-wrap:anywhere;max-height:20vh}
-#setup-note {margin-right:auto;font-size:12px}
+#setup-note {margin-right:auto;font-size:12px;overflow-wrap:anywhere}
 #setup-wizard footer {padding-block:13px}
 @media(max-width:610px) {
   #setup-wizard {width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border:none;border-radius:0}
   #setup-wizard .body {padding:16px}
-  #setup-wizard .setup-grid, #setup-wizard .setup-grid.name {grid-template-columns:minmax(0,1fr)}
+  #setup-wizard .setup-grid, #setup-wizard .setup-grid.name, #setup-wizard .setup-provider .setup-grid {grid-template-columns:minmax(0,1fr)}
   #setup-wizard .setup-grid.limits {grid-template-columns:repeat(2,minmax(0,1fr))}
   #setup-wizard nav button {flex-direction:column;gap:5px;font-size:12px;white-space:normal}
-  #setup-wizard :is(.setup-repo,.setup-box) {padding-inline:12px}
+  #setup-wizard :is(.setup-repo,.setup-box,.setup-provider,.setup-deployment) {padding-inline:12px}
+  #setup-wizard .setup-embedded {padding:10px}
   #setup-wizard .body :is(input,textarea,select) {font-size:16px}
   #setup-wizard footer {padding:10px 14px max(10px,env(safe-area-inset-bottom))}
   #setup-wizard #setup-error {margin-inline:14px}

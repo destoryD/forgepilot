@@ -274,6 +274,14 @@ pre span {display:block;width:max-content;min-width:100%;padding:0 16px}
   .stats article {padding:11px}
 }
 #settings-open {font-size:13px}
+.agent-log {list-style:none;padding:0;margin:0;display:grid;max-height:330px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:10px}
+.agent-log li {min-width:0;display:grid;gap:5px;padding:12px;background:#fafbfc;font-size:13px}
+.agent-log li+li {border-top:1px solid var(--line)}
+.agent-log li div {display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
+.agent-log li code {font:12px var(--mono);overflow-wrap:anywhere;color:#354566}
+.agent-log li span,.agent-log li small {font-size:12px;color:var(--muted)}
+.agent-log li strong {font-size:12px;margin-left:auto;color:#157152}
+.agent-log li strong.call-failed {color:#b63628}
 .heading-title {display:flex;align-items:center;gap:17px}
 #report-open {font-size:13px;gap:5px;color:#556580}
 #report-open:hover {color:var(--brand)}

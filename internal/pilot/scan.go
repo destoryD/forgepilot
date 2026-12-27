@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 var note = regexp.MustCompile(`(?m)^\s*(?://|#)\s*TODO\(forgepilot\):\s*([^\n]+)`)
@@ -103,6 +104,9 @@ func (e *Engine) ScanRepository(ctx context.Context, only, repo string) (int, er
 	}
 	defer e.scanning.Unlock()
 	cfg := e.configuration()
+	limits := cfg.Workflow.effective()
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(limits.ScanTimeout)*time.Second)
+	defer cancel()
 	if repo != "" {
 		if _, ok := cfg.repo(repo); !ok || slices.Contains(cfg.Disabled, repo) {
 			return 0, errors.New("请选择已启用的仓库")
@@ -117,7 +121,12 @@ func (e *Engine) ScanRepository(ctx context.Context, only, repo string) (int, er
 	}
 	n := 0
 	var problems []error
+scan:
 	for _, r := range cfg.Repos {
+		if ctx.Err() != nil {
+			problems = append(problems, ctx.Err())
+			break
+		}
 		if slices.Contains(cfg.Disabled, r.Name) || (repo != "" && r.Name != repo) {
 			continue
 		}
@@ -151,10 +160,17 @@ func (e *Engine) ScanRepository(ctx context.Context, only, repo string) (int, er
 			batch = append(batch, discover(r, files, kinds)...)
 		}
 		for _, x := range batch {
+			if ctx.Err() != nil {
+				problems = append(problems, ctx.Err())
+				break scan
+			}
 			err := e.enqueue(x)
 			switch err {
 			case nil:
 				n++
+				if limits.ScanLimit > 0 && n >= limits.ScanLimit {
+					break scan
+				}
 			case duplicate:
 				continue
 			default:

@@ -1,0 +1,334 @@
+(() => {
+  "use strict";
+
+  // Shared by the live configuration wizard and the settings dialog.
+  const roles = {
+    main:["主 Agent","编写代码补丁，未配置返修角色时也负责处理反馈。","M8 6 2 12l6 6m8-12 6 6-6 6M14 4l-4 16"],
+    reviewer:["审查 Agent","独立审查补丁，给出通过或返修建议。","M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8 12l3 3 5-6"],
+    planner:["规划 Agent","编码前分解需求，提出修改方案。","M5 4h14v16H5zM9 9h6m-6 4h6m-6 4h3"],
+    repair:["返修 Agent","收到反馈时替代主 Agent 编写修复。","M3 11a9 9 0 1 1 3 8M3 5v6h6"],
+    specialist:["自定义子 Agent","同阶段按列表顺序执行。","M12 3v18M3 12h18M6 6l12 12M6 18 18 6"]
+  };
+  const numeric = {
+    max_tokens:["输出上限（Token）",65536,true],
+    context_kib:["上下文（KiB）",256,true],
+    timeout_seconds:["超时（秒）",1800,true],
+    temperature:["温度（0–2）",2],
+    top_p:["Top P（0–1）",1],
+    input_per_million_usd:["输入单价",1e9],
+    output_per_million_usd:["输出单价",1e9]
+  };
+  const options = {
+    reasoning_effort:["推理强度",{"":"模型默认",minimal:"极简 · minimal",low:"低 · low",medium:"中 · medium",high:"高 · high",xhigh:"极高 · xhigh"}],
+    token_field:["输出上限字段",{"":"默认 · max_tokens",max_tokens:"max_tokens",max_completion_tokens:"max_completion_tokens"}],
+    response_format:["返回格式",{"":"默认 · JSON",json_object:"json_object",text:"text"}],
+    stage:["执行阶段",{plan:"编码前 · 分析",review:"审查阶段 · 复审"}]
+  };
+  const byteLength = s => new TextEncoder().encode(s).length;
+  const money = value => "$" + value.toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:8});
+  const control = (card,key) => card.querySelector(`[data-key="${key}"]`);
+  const find = (el,selector) => [...el.querySelectorAll(selector)];
+  const specialist = role => role === "specialist";
+  const optional = role => !["main","reviewer"].includes(role);
+
+  function resolve(config, role, profile = {}) {
+    const review = role === "reviewer" || profile.stage === "review";
+    const plan = role === "planner" || profile.stage === "plan";
+    const main = config.agents?.main?.model || config.model;
+    const baseline = review && config.review_model || main;
+    const context = review ? 64 : 48;
+    const output = review ? 1536 : plan ? 2048 : 8192;
+    const inputPrice = profile.input_per_million_usd || Number(config.input_per_million_usd) || 0;
+    const outputPrice = profile.output_per_million_usd || Number(config.output_per_million_usd) || 0;
+    const cost = (((profile.context_kib || context)*1024 + 2656)*inputPrice +
+      (profile.max_tokens || output)*outputPrice)/1e6;
+    return {cost,context,output,model:profile.model || baseline || (config.mode==="demo" ? "内置样例" : "未指定"),
+      inherited:role === "main" ? config.model : baseline, priced:inputPrice > 0 && outputPrice > 0};
+  }
+
+  function reservation(cfg) {
+    const a = cfg.agents || {};
+    const amount = (role,p) => resolve(cfg,role,p).cost;
+    let total = Math.max(amount("main",a.main),a.repair?.enabled ? amount("repair",a.repair) : 0);
+    if (a.planner?.enabled) total += amount("planner",a.planner);
+    const enabled = (a.specialists || []).filter(p=>p.enabled);
+    for (const p of enabled) if (p.stage==="plan") total += amount("specialist",p);
+    total += amount("reviewer",a.reviewer);
+    for (const p of enabled) if (p.stage==="review") total += amount("specialist",p);
+    return total;
+  }
+
+  function selector(key) {
+    const [label,choices] = options[key];
+    return `<label>${label}<select data-key="${key}">${Object.entries(choices).map(([value,text]) =>
+      `<option value="${value}">${text}</option>`).join("")}</select></label>`;
+  }
+  function number(key) {
+    const [title,max,integer] = numeric[key];
+    return `<label>${title}<input type="number" data-key="${key}" min="0" max="${max}"
+      step="${integer?"1":"any"}" placeholder="模型默认" inputmode="${integer?"numeric":"decimal"}"></label>`;
+  }
+  const action = (id,label,title = label) => `<button type="button" class="ag-action" data-action="${id}"
+    aria-label="${title}" title="${title}">${label}</button>`;
+
+  function cardFor(role, profile, allowModels) {
+    const card = document.createElement("article");
+    card.className = "ag-card";
+    card.dataset.role = role;
+    const [title,help,path] = roles[role];
+    card.innerHTML = `
+      <header>
+        <button type="button" class="ag-fold" data-action="fold" aria-expanded="false">
+          <svg class="ag-symbol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>
+          <span><b>${title}</b><small></small></span>
+        </button>
+        ${optional(role) ? `<label class="ag-switch"><input type="checkbox" role="switch" data-key="enabled"
+          aria-label="启用${title}"></label>` : '<span class="ag-required">必选</span>'}
+      </header>
+      <div class="ag-body" hidden>
+        ${specialist(role) ? `<div class="ag-order"><span>${help}</span>${action("up","↑","上移子 Agent")}${action("down","↓","下移子 Agent")}${action("remove","移除")}</div>
+        <div class="ag-pair"><label>名称<input data-key="name" type="text" placeholder="如：接口兼容性" autocomplete="off"></label>${selector("stage")}</div>`
+        : `<p>${help}</p>`}
+        <div class="ag-pair">
+          <label>模型服务商<select data-key="provider"></select></label>
+          <label>模型 ID<input type="text" data-key="model" autocomplete="off" spellcheck="false" placeholder="继承默认模型"></label>
+        </div>
+        ${allowModels ? `<div class="ag-catalog">${action("models","读取模型目录")}
+          <select aria-label="从目录选择模型" hidden></select><output></output></div>` : ""}
+        <details class="ag-advanced">
+          <summary>高级参数与附加指令</summary>
+          <div class="ag-advanced-body">
+            <div class="ag-triple">${number("max_tokens")}${number("context_kib")}${number("timeout_seconds")}</div>
+            <p>留空或填 0 使用默认值。输出最多 65,536 Token，上下文 8–256 KiB，超时不超过 1,800 秒。</p>
+            <div class="ag-triple">${number("temperature")}${number("top_p")}${selector("reasoning_effort")}</div>
+            <div class="ag-pair">${selector("token_field")}${selector("response_format")}</div>
+            <p>采样和推理参数请按模型兼容性填写。选择 text 时仍要求模型返回符合约定的 JSON。</p>
+            <div class="ag-pair">${number("input_per_million_usd")}${number("output_per_million_usd")}</div>
+            <p>每百万 Token 的美元单价。留空或填 0 继承全局默认单价。</p>
+            <label>附加系统指令<textarea data-key="prompt" rows="3" placeholder="补充角色关注点，请勿填入密钥或个人数据。"></textarea></label>
+            <p class="ag-counter"></p>
+          </div>
+        </details>
+        <div class="ag-summary"></div>
+        <div class="ag-error" role="alert" hidden></div>
+      </div>`;
+    for (const input of find(card,"[data-key]")) {
+      const key = input.dataset.key;
+      if (key === "enabled") input.checked = Boolean(profile.enabled);
+      else if (key === "provider") input.add(new Option(profile.provider || "",profile.provider || ""));
+      else input.value = profile[key] ?? (key==="stage" ? "plan" : "");
+    }
+    return card;
+  }
+
+  function readCard(card) {
+    const data = {};
+    for (const el of find(card,"[data-key]")) {
+      const key = el.dataset.key;
+      if (key === "enabled") data.enabled = el.checked;
+      else if (numeric[key]) {
+        const value = Number(el.value);
+        // Only sampling fields distinguish explicit zero from an omitted value.
+        if (el.value !== "" && (value !== 0 || key==="temperature" || key==="top_p")) data[key] = value;
+      } else if (el.value !== "" || key==="name") data[key] = el.value;
+    }
+    return data;
+  }
+
+  function providers(card, list) {
+    const select = control(card,"provider");
+    const previous = select.value;
+    const ids = [...new Set((list || []).map(p=>p.id).filter(Boolean))];
+    const signature = JSON.stringify(ids);
+    if (select.dataset.choices !== signature) {
+      select.replaceChildren(new Option("默认服务商",""),...ids.map(id=>new Option(id,id)));
+      if (previous && !ids.includes(previous)) select.add(new Option("已失效 · "+previous,previous));
+      select.value = previous;
+      select.dataset.choices = signature;
+    }
+  }
+
+  async function catalog(card) {
+    const box = card.querySelector(".ag-catalog");
+    const select = box.querySelector("select"), out = box.querySelector("output");
+    const button = box.querySelector("button"), provider = control(card,"provider").value;
+    out.textContent = "正在读取…";
+    button.disabled = select.hidden = true;
+    try {
+      const {models} = await window.pilotAPI("/api/models",{provider});
+      if (!card.isConnected || control(card,"provider").value !== provider) return;
+      const ids = (models || []).filter(x => typeof x === "string" && x.trim());
+      select.replaceChildren(new Option("选择模型 ID",""),...ids.map(id=>new Option(id,id)));
+      select.hidden = !ids.length;
+      out.textContent = ids.length ? `${ids.length} 个模型` : "目录为空，请手动填写模型 ID。";
+    } catch (error) {
+      if (control(card,"provider").value === provider) out.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function mount(root, initial = {}, onChange = () => {}, options = {}) {
+    const config = () => options.config?.() || {};
+    const allowModels = options.allowModels === true && config().mode === "live";
+    const cards = () => find(root,".ag-card");
+    const extras = () => find(root,'[data-role="specialist"]');
+    const expand = (card,open) => {
+      card.querySelector(".ag-body").hidden = !open;
+      card.querySelector(".ag-fold").setAttribute("aria-expanded",open);
+    };
+    const getValue = () => {
+      const value = {};
+      for (const card of cards()) {
+        if (specialist(card.dataset.role)) (value.specialists ??= []).push(readCard(card));
+        else value[card.dataset.role] = readCard(card);
+      }
+      return value;
+    };
+    let firstInvalid;
+    function validate() {
+      firstInvalid = null;
+      const names = new Set(["主 agent","规划","返修","审查"]);
+      const ids = (config().model_providers || []).map(p=>p.id);
+      let error = "";
+      for (const card of cards()) {
+        const role = card.dataset.role;
+        const issues = [];
+        const problem = (el,text) => {
+          firstInvalid ??= el;
+          error ||= roles[role][0] + " · " + text;
+          el.setAttribute("aria-invalid","true");
+          issues.push(text);
+        };
+        for (const el of find(card,"[data-key]")) {
+          el.removeAttribute("aria-invalid");
+          const key = el.dataset.key, raw = el.value;
+          if (key==="name" || key==="model") {
+            const limit = key==="name" ? 64 : 256;
+            const normalized = raw.toLowerCase();
+            if (key==="name" && !raw.trim()) problem(el,"请填写子 Agent 名称。");
+            else if (raw.trim() !== raw || /[\p{Cc}]/u.test(raw) || byteLength(raw)>limit) {
+              problem(el,`${key==="name"?"名称":"模型 ID"}不得超过 ${limit} 字节，不能含首尾空格或控制字符。`);
+            } else if (key==="name" && names.has(normalized)) problem(el,"子 Agent 名称不可重复或使用内置角色名称。");
+            if (key==="name") names.add(normalized);
+          } else if (key==="provider" && raw && !ids.includes(raw)) problem(el,"请重新选择已配置的模型服务商。");
+          else if (key==="prompt" && (byteLength(raw)>6000 || raw.includes("\0"))) problem(el,"附加指令须为不超过 6,000 字节的有效文本。");
+          else if (numeric[key]) {
+            const [title,max,integer] = numeric[key], n = Number(raw);
+            if (el.validity.badInput || !Number.isFinite(n) || n<0 || n>max || integer && !Number.isInteger(n)) {
+              problem(el,`${title}应为 0 到 ${max} 之间的${integer?"整数":"数字"}。`);
+            } else if (key==="context_kib" && n>0 && n<8) problem(el,"上下文为 0 或 8–256 KiB。");
+          }
+        }
+        const box = card.querySelector(".ag-error");
+        box.hidden = !issues.length;
+        box.textContent = issues.join(" ");
+        card.classList.toggle("ag-invalid",!!issues.length);
+      }
+      return error;
+    }
+
+    function focusError(input = firstInvalid) {
+      if (!input) return;
+      expand(input.closest(".ag-card"),true);
+      const advanced = input.closest("details");
+      if (advanced) advanced.open = true;
+      input.focus();
+    }
+
+    function refresh() {
+      const cfg = {...config(),agents:getValue()};
+      const custom = extras();
+      const route = {plan:[],review:[]};
+      let priced = true;
+      for (const card of cards()) {
+        const role = card.dataset.role;
+        providers(card,cfg.model_providers);
+        const p = readCard(card);
+        const resolved = resolve(cfg,role,p);
+        if (!optional(role) || p.enabled) priced &&= resolved.priced;
+        const name = p.name || roles[role][0];
+        const title = card.querySelector(".ag-fold b");
+        const subtitle = card.querySelector(".ag-fold small");
+        if (specialist(role)) {
+          const index = custom.indexOf(card);
+          title.textContent = `${index+1}. ${name}`;
+          card.querySelector('[data-action="up"]').disabled = index===0;
+          card.querySelector('[data-action="down"]').disabled = index===custom.length-1;
+          if (p.enabled) route[p.stage].push(name);
+        }
+        const stage = specialist(role) ? (p.stage==="plan" ? "分析" : "复审") + " · " : "";
+        subtitle.textContent = stage + (optional(role) && !p.enabled ? "未启用 · " : "") + resolved.model;
+        subtitle.title = subtitle.textContent;
+        control(card,"model").placeholder = resolved.inherited ? "继承 · "+resolved.inherited : "填入模型 ID 或继承默认值";
+        control(card,"context_kib").placeholder = resolved.context;
+        control(card,"max_tokens").placeholder = resolved.output;
+        control(card,"timeout_seconds").placeholder = "180";
+        for (const key of ["input_per_million_usd","output_per_million_usd"]) {
+          control(card,key).placeholder = cfg[key] ? "继承 · "+cfg[key] : "继承默认单价";
+        }
+        card.querySelector(".ag-counter").textContent = `${byteLength(p.prompt || "")} / 6,000 字节`;
+        card.querySelector(".ag-summary").textContent = `${p.context_kib || resolved.context} KiB 上下文 · ${p.max_tokens || resolved.output} Token 输出 · ${p.timeout_seconds || 180} 秒 · ${resolved.priced ? "预留 "+money(resolved.cost) : "单价未配置"}`;
+      }
+      const a = cfg.agents;
+      const steps = [...(a.planner.enabled ? ["规划"] : []),...route.plan,a.repair.enabled ? "编码或返修" : "编码","审查",...route.review];
+      root.querySelector(".ag-route").textContent = steps.join(" → ");
+      root.querySelector(".ag-total").textContent = priced ? money(reservation(cfg))+" / 次" : "单价未配置";
+      root.querySelector('[data-action="add"]').disabled = custom.length>=6;
+      root.querySelector(".ag-count").textContent = custom.length + " / 6";
+    }
+
+    function setValue(value = {}) {
+      root.innerHTML = `<div class="ag-agents">
+        <div class="ag-preview"><div><b>执行路线</b><span class="ag-total"></span></div>
+          <div class="ag-route"></div>
+          <p>${config().mode==="demo" ? "本地演示使用内置样例模拟此路线，实际费用为零。模型配置在实仓部署后生效。" :
+            "显示单次执行的预计预留额，编码和返修取较高值。角色模型留空时继承默认设置。"}</p>
+        </div>
+        <div class="ag-fixed"></div>
+        <div class="ag-extra-head"><b>自定义子 Agent</b><span class="ag-count"></span>
+          <button type="button" class="btn" data-action="add">＋ 添加子 Agent</button></div>
+        <p>可在编码前分析，或在审查阶段复审。同一阶段按列表顺序执行。</p>
+        <div class="ag-custom"></div></div>`;
+      for (const role of Object.keys(roles).filter(r=>!specialist(r))) {
+        root.querySelector(".ag-fixed").append(cardFor(role,value[role] || {},allowModels));
+      }
+      for (const item of value.specialists || []) root.querySelector(".ag-custom").append(cardFor("specialist",item,allowModels));
+      expand(cards()[0],true);
+      refresh();
+      validate();
+    }
+    const changed = () => { refresh(); validate(); onChange(); };
+    root.oninput = e => {
+      const card = e.target.closest(".ag-card");
+      if (!card) return;
+      if (e.target.dataset.key==="enabled" && e.target.checked) expand(card,true);
+      if (e.target.dataset.key==="provider" && allowModels) {
+        card.querySelector(".ag-catalog select").hidden = true;
+        card.querySelector(".ag-catalog output").textContent = "";
+      }
+      if (e.target.closest(".ag-catalog") && e.target.value) control(card,"model").value=e.target.value;
+      changed();
+    };
+    root.onclick = event => {
+      const button = event.target.closest("[data-action]");
+      if (!button || button.disabled) return;
+      const actionName = button.dataset.action, card = button.closest(".ag-card");
+      if (actionName==="fold") return expand(card,button.getAttribute("aria-expanded")!=="true");
+      if (actionName==="models") return catalog(card);
+      if (actionName==="add" && extras().length<6) {
+        const item = cardFor("specialist",{enabled:true,stage:"plan"},allowModels);
+        root.querySelector(".ag-custom").append(item);
+        expand(item,true);
+        control(item,"name").focus();
+      } else if (actionName==="remove") card.remove();
+      else if (actionName==="up" && card.previousElementSibling) card.previousElementSibling.before(card);
+      else if (actionName==="down" && card.nextElementSibling) card.nextElementSibling.after(card);
+      else return;
+      changed();
+    };
+    setValue(initial || {});
+    return {getValue, setValue, validate, refresh, focusError};
+  }
+  window.ForgeAgents = {mount,reservation};
+})();

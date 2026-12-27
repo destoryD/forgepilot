@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,8 +38,14 @@ func newService(c pilot.Config) *service {
 			images = append(images, r.Image)
 		}
 	}
-	return &service{repos: c.Repos, slots: make(chan struct{}, c.Workers), probe: make(chan struct{}, 1),
-		timeout: min(time.Duration(c.Timeout)*time.Minute, 15*time.Minute), test: agent.Test,
+	// Snapshot the deployment once. Test requests cannot override these limits.
+	var sandbox agent.Sandbox
+	if c.Sandbox != nil {
+		sandbox = *c.Sandbox
+	}
+	slots := cmp.Or(sandbox.Slots, c.Workers)
+	return &service{repos: c.Repos, slots: make(chan struct{}, slots), probe: make(chan struct{}, 1),
+		timeout: min(time.Duration(c.Timeout)*time.Minute, 15*time.Minute), test: sandbox.Test,
 		check: func(ctx context.Context) error {
 			args := append([]string{"image", "inspect", "--format={{.Id}}", "--"}, images...)
 			cmd := exec.CommandContext(ctx, "docker", args...)
