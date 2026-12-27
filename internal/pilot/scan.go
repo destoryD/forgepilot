@@ -19,6 +19,15 @@ var note = regexp.MustCompile(`(?m)^\s*(?://|#)\s*TODO\(forgepilot\):\s*([^\n]+)
 func discover(r Repo, files map[string]string, kinds []string) []candidate {
 	var found []candidate
 	seen := map[string]bool{}
+	testFiles := map[string][]string{}
+	if slices.Contains(kinds, "missing_test") {
+		for p, v := range files {
+			if strings.HasSuffix(p, "_test.go") {
+				dir := path.Dir(p)
+				testFiles[dir] = append(testFiles[dir], v)
+			}
+		}
+	}
 	for _, file := range names(files) {
 		if !allowed(r, file) || strings.HasSuffix(file, "_test.go") {
 			continue
@@ -50,8 +59,8 @@ func discover(r Repo, files map[string]string, kinds []string) []candidate {
 			if slices.Contains(kinds, "missing_test") && fn.Name.IsExported() && allowed(r, tests) {
 				_, existing := files[tests]
 				covered := false
-				for p, v := range files {
-					if path.Dir(p) == path.Dir(file) && strings.HasSuffix(p, "_test.go") && strings.Contains(v, name+"(") {
+				for _, v := range testFiles[path.Dir(file)] {
+					if strings.Contains(v, name+"(") {
 						covered = true
 						break
 					}
@@ -110,7 +119,15 @@ func (e *Engine) Scan(ctx context.Context, only string) (int, error) {
 				batch = append(batch, candidate{r.Name, "issue", fmt.Sprint(i.Number), clip(fmt.Sprintf("#%d %s", i.Number, i.Title), 220), i.Body, nil})
 			}
 		}
-		if len(kinds) > 1 || len(kinds) == 1 && kinds[0] != "issue" {
+		if e.cfg.Mode == "live" && slices.Contains(kinds, "ci") {
+			sha, info, err := e.forge.BaseFailure(ctx, r.Name, r.Base)
+			if err != nil {
+				problems = append(problems, err)
+			} else if info != "" {
+				batch = append(batch, candidate{r.Name, "ci", sha, fmt.Sprintf("修复 %s 上的失败检查 · %.10s", r.Base, sha), "检查基准分支失败的原因。若问题已经修复或只与外部环境有关，不要修改代码。保持测试严格度。\n" + info, nil})
+			}
+		}
+		if slices.Contains(kinds, "duplicate") || slices.Contains(kinds, "todo") || slices.Contains(kinds, "missing_test") {
 			files := samples()
 			if e.cfg.Mode == "live" {
 				s, err := e.forge.Snapshot(ctx, r.Name, r.Base)

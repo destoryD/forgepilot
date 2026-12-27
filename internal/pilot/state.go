@@ -24,6 +24,7 @@ type Event struct {
 	Message string    `json:"message"`
 }
 type Task struct {
+	reservation float64
 	ID          string    `json:"id"`
 	Key         string    `json:"key"`
 	Title       string    `json:"title"`
@@ -62,6 +63,7 @@ type State struct {
 	Scan    string                       `json:"last_scan"`
 }
 type Forge interface {
+	BaseFailure(context.Context, string, string) (string, string, error)
 	Issues(context.Context, string, string) ([]forge.Issue, error)
 	Snapshot(context.Context, string, string) (forge.Snapshot, error)
 	Publish(context.Context, forge.Publication) (forge.Pull, error)
@@ -202,7 +204,9 @@ func (e *Engine) View() ([]byte, error) {
 		Budget       float64  `json:"budget_usd"`
 		Repos        []string `json:"repositories"`
 		StorageFault bool     `json:"storage_fault"`
-	}{public, e.cfg.Workers, len(e.active), e.cfg.Daily, e.cfg.PRs, e.cfg.Budget, repos, e.fault != nil})
+		Reserved     float64  `json:"reserved_usd"`
+		AttemptUSD   float64  `json:"attempt_usd"`
+	}{public, e.cfg.Workers, len(e.active), e.cfg.Daily, e.cfg.PRs, e.cfg.Budget, repos, e.fault != nil, e.reserved, e.cfg.reservation()})
 }
 func (t *Task) move(s, msg string) {
 	t.Updated = now()

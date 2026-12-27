@@ -124,6 +124,16 @@ func (c *Client) reviews(ctx context.Context, root, sha string) (string, error) 
 	return excerpt(strings.Join(msg, "\n"), 4000), nil
 }
 
+// BaseFailure describes failing checks only for the branch tip observed now.
+func (c *Client) BaseFailure(ctx context.Context, repo, ref string) (string, string, error) {
+	sha, err := c.resolve(ctx, repo, ref)
+	if err != nil {
+		return "", "", err
+	}
+	info, err := c.failures(ctx, "/repos/"+repo+"/commits/"+sha)
+	return sha, info, err
+}
+
 func (c *Client) failures(ctx context.Context, root string) (string, error) {
 	var checks struct {
 		Runs []struct {

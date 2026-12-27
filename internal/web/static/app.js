@@ -322,7 +322,12 @@ function diffHTML(diff) {
 function showDetail() {
   const task = state.tasks.find(t => t.id === selected);
   if (!task) return $("detail").close();
-  const key = JSON.stringify(task);
+  const waiting = task.status === "queued" ? state.paused ? "调度已暂停" :
+    new Date(task.next_run) > new Date() ? "下次尝试 " + timestamp(task.next_run) :
+    !task.pr_number && !task.reserved_pr && state.today_prs >= state.pr_limit ? "今日新 PR 名额已用完，等待 UTC 零点重置" :
+    state.spent_usd + state.reserved_usd + state.attempt_usd > state.budget_usd ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
+    "等待执行器或相关文件空闲" : "";
+  const key = JSON.stringify([task,waiting]);
   if (key === lastDetail) return;
   lastDetail = key;
   const t = task;
@@ -347,6 +352,7 @@ function showDetail() {
       <dt>更新时间</dt><dd>${timestamp(t.updated_at)}</dd>
       <dt>合并请求</dt><dd>${pull(t,true)}</dd>
     </dl>
+    ${section("排队原因",waiting)}
     ${section("任务描述",t.description)}
     ${section("改动摘要",t.summary)}
     ${section("反馈",t.feedback)}

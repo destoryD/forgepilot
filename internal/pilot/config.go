@@ -77,12 +77,12 @@ func (c Config) Validate() error {
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		return err
 	}
-	if c.Workers < 1 || c.Workers > 64 || c.Daily < 1 || c.PRs < 1 || c.Files < 1 || c.Files > 50 || c.Lines < 1 || c.Lines > 5000 || c.Timeout < 1 || c.Timeout > 180 || c.Budget <= 0 || c.ScanEvery < 0 || c.PollEvery < 1 || c.Retries < 0 || c.Retries > 8 || c.Data == "" {
+	if c.Workers < 1 || c.Workers > 64 || c.Daily < 1 || c.PRs < 1 || c.Files < 1 || c.Files > 50 || c.Lines < 1 || c.Lines > 5000 || c.Timeout < 1 || c.Timeout > 180 || c.Budget <= 0 || c.ScanEvery < 0 || c.ScanEvery > 525600 || c.PollEvery < 1 || c.PollEvery > 525600 || c.Retries < 0 || c.Retries > 8 || c.Data == "" {
 		return errors.New("invalid limits or data_dir")
 	}
 	for _, name := range c.Scanners {
 		switch name {
-		case "issue", "todo", "duplicate", "missing_test":
+		case "issue", "ci", "todo", "duplicate", "missing_test":
 		default:
 			return fmt.Errorf("unknown scanner %q", name)
 		}
@@ -96,6 +96,9 @@ func (c Config) Validate() error {
 	}
 	if c.Model == "" || c.Label == "" || len(c.Repos) == 0 || c.InputPrice <= 0 || c.OutputPrice <= 0 {
 		return errors.New("live mode requires model, issue_label, repositories and positive token prices")
+	}
+	if c.Budget < c.reservation() {
+		return errors.New("daily_usd must cover at least one attempt at configured token prices")
 	}
 	valid := regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]*/[a-zA-Z0-9_][a-zA-Z0-9._-]*$`)
 	seen := map[string]bool{}

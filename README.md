@@ -1,0 +1,119 @@
+# ForgePilot
+
+[![CI](https://github.com/destoryD/forgepilot/actions/workflows/ci.yml/badge.svg)](https://github.com/destoryD/forgepilot/actions/workflows/ci.yml)
+
+用 Go 构建的单机 AI 仓库维护服务。把有明确验收条件的小改动交给执行器，自动跑测试、独立审查并发布 GitHub 草稿 PR。维护者在 GitHub 上决定是否合并。
+
+- 一个 Go 二进制文件内嵌中文看板和 JSON API，只有标准库依赖。
+- 可同时管理多个仓库，支持手动提交、带标签的 Issue、定时扫描和 PR 状态轮询。
+- 每个任务一个稳定分支。CI 失败、正式要求修改或基准冲突时，取新快照重新生成完整补丁，沿原分支更新。
+- 默认 `demo` 完全离线。启动 `live` 需要明确选择目标仓库、允许修改的路径、模型和测试环境。
+
+## 五分钟体验
+
+需要 Go 1.24 或更新版本。克隆私有仓库时使用已授权账号。
+
+```sh
+git clone https://github.com/destoryD/forgepilot.git
+cd forgepilot
+go run ./cmd/forgepilot
+```
+
+打开 [本地看板](http://127.0.0.1:8080)，点击 **扫描仓库 → 全部样例 → 开始扫描**。打开任务行查看日志、修改文件和补丁。再次扫描相同样例会去重。可以暂停调度，再创建一个手动任务，观察排队和取消。
+
+演示使用内置 Go 样例和固定补丁，实际执行扫描、队列、策略检查、Go 语法解析、非测试文件类型检查及持久化。手动演示任务统一修正收据拼写。模型审查和草稿发布均为模拟，不执行仓库测试、不访问 GitHub、不收费。演示数据保留在 `data/demo.json`。如需全新体验，用 `-data` 选择新目录。
+
+```sh
+go build -trimpath -o forgepilot ./cmd/forgepilot
+./forgepilot -listen 127.0.0.1:9090 -data ./trial
+```
+
+Windows 使用 `go build -trimpath -o forgepilot.exe ./cmd/forgepilot`，运行 `.\forgepilot.exe`。按 Ctrl+C 停止服务。
+
+## 接入真实项目
+
+先选一个测试仓库，推荐第一轮只开启 `issue` 扫描器，设置一个并发、一个草稿额度。当前为单进程部署，建议在专用 Linux 主机以普通用户身份运行二进制，使用可信的隔离 Docker 环境。
+
+1. 按 [GitHub 接入指南](docs/github.md) 安装 GitHub App，或准备限定目标仓库的令牌。建议对默认分支启用人工审查和必需 CI。不要赋予机器人绕过保护的权限。
+2. 复制 [config.example.json](config.example.json) 为 `config.json`，替换仓库、分支、路径、模型地址、模型名和实际计价。目录必须以 `/` 结尾，单文件按完整仓库相对路径匹配。示例价格仅用于演示计算。
+3. 准备能在断网环境完成测试的 Linux 镜像。示例适合只有标准库依赖的 Go 1.24 仓库。按项目需要换成已预装依赖的镜像或将依赖纳入仓库。镜像需带 `/bin/sh` 和 `tar`，建议固定镜像摘要。先在宿主机拉取，运行时不会自动下载。
+4. 通过密钥管理器或进程环境注入下表中的值。不要提交私钥、令牌或真实运行数据。
+5. 检查配置并启动。在看板使用控制台令牌登录，选择**新建任务**或给目标仓库的 Issue 加上 `forgepilot` 标签后手动扫描。进入真实模式会向配置的模型服务发送代码片段和任务信息，可能产生费用并创建 GitHub 草稿 PR。
+
+```sh
+cp config.example.json config.json
+# 填好本地配置与环境变量，再执行
+docker pull golang:1.24-bookworm
+go run ./cmd/forgepilot -config config.json -check
+go run ./cmd/forgepilot -config config.json
+```
+
+`-check` 只校验配置结构。它不会验证令牌、网络、模型兼容性或容器运行时。
+
+| 环境变量 | 用途 |
+|---|---|
+| `FORGEPILOT_TOKEN` | 控制台 Bearer 令牌。真实模式或非本地监听时至少 24 字节。使用独立高熵值 |
+| `FORGEPILOT_MODEL_KEY` | 模型服务密钥，支持无密钥的本地服务 |
+| `FORGEPILOT_APP_ID`、`FORGEPILOT_INSTALLATION_ID`、`FORGEPILOT_PRIVATE_KEY_FILE` | GitHub App 认证三项 |
+| `FORGEPILOT_GITHUB_TOKEN` | 备选 GitHub 令牌。设置后优先于 App |
+
+模型接口使用 `POST {model_endpoint}/chat/completions`，需支持 `response_format: json_object` 和 `max_tokens`。地址应包含服务需要的版本前缀，如 `/v1`。编码和审查分别发起请求。省略 `review_model` 时，两次请求使用相同模型。服务不会执行模型返回的任意命令，模型只能提出结构化文本替换。
+
+## 执行流程
+
+```mermaid
+flowchart LR
+  A[手动 / Issue / 扫描] --> B[去重与持久化]
+  B --> C[并发与预算检查]
+  C --> D[固定提交快照]
+  D --> E[生成文本补丁]
+  E --> F[范围与规模检查]
+  F --> G[断网 Docker 测试]
+  G --> H[独立模型审查]
+  H --> I[GitHub 草稿 PR]
+  I --> J[人工合并或关闭]
+  G -- 测试失败 --> B
+  H -- 要求修改 --> B
+  I -- CI 失败或审查要求 --> B
+```
+
+| 扫描器 | 候选问题 |
+|---|---|
+| `issue` | 具有指定 `issue_label` 的开放 Issue，按仓库与编号去重 |
+| `ci` | 可选，在 `scanners` 中加入后扫描基准分支最新提交的失败检查，按提交 SHA 去重。修复任务仅可改动白名单源码 |
+| `todo` | 源文件中的 `// TODO(forgepilot): ...` 或 `# TODO(forgepilot): ...`，每文件最多四条 |
+| `duplicate` | Go 函数中两个分支正文完全相同的 if/else |
+| `missing_test` | 导出 Go 函数缺少对应测试文件且同目录测试中未发现直接调用。属于启发式判断 |
+
+`scan_minutes` 默认为 0，关闭定时发现。设置正数后每隔指定分钟扫描全部已配置仓库。定时扫描不影响 `poll_minutes` 控制的已发布 PR 轮询。**暂停调度**停止领取新任务、定时扫描和轮询，运行中的任务会继续，手动提交仍可排队。进入发布阶段后不再允许取消。
+
+## 安全与运行边界
+
+- 服务默认只监听回环接口。远程使用请在可信私网部署 HTTPS 反向代理并保留原 Host。当前采用单一操作员令牌，无多租户权限隔离。
+- 只接入有权处理且允许模型服务读取的仓库。路径白名单控制**写入**，上下文可能包含白名单之外的源码、Issue、测试报错及反馈。文件名和敏感值过滤不能保证发现所有密钥。
+- Docker 使用临时工作目录、无网络、非 root、只读根文件系统、CPU/内存/进程上限。源文件通过 tar 流传入，不挂载宿主目录，不注入 GitHub 或模型凭证。文件按 0644 处理，脚本请显式调用解释器。测试基于过滤后的文本快照，合并前还需完整仓库 CI。
+- 草稿分支也可能触发 CI。先检查目标仓库的工作流，避免向未审核代码提供部署凭证。不要将本服务的 Docker 接口暴露给不可信用户。
+- `data/live.json` 含任务、失败原因、补丁和待恢复发布内容。应限制目录权限并加密备份。单机文件锁、临时文件同步及同目录替换用于保护状态，勿跨主机共享同一目录。
+- [运行手册](docs/operations.md) 说明预算、恢复策略、API、调试和已知限制。
+
+## 开发与测试
+
+```sh
+go test ./...
+go vet ./...
+# Linux + Docker 可选集成测试
+docker pull alpine:3.22
+FORGEPILOT_TEST_IMAGE=alpine:3.22 go test -race -count=1 ./...
+```
+
+本地单元测试不需要真实凭证。Linux CI 还会用模拟的模型和仓库接口运行真实容器，验证失败补丁被拦截、反馈返修和审查后发布。Windows CI 检查最低 Go 版本。
+
+| 目录 | 职责 |
+|---|---|
+| [cmd/forgepilot](cmd/forgepilot) | 入口、环境变量、HTTP 生命周期 |
+| [internal/pilot](internal/pilot) | 任务状态、调度、扫描、策略、费用、恢复 |
+| [internal/agent](internal/agent) | 模型请求、上下文选择、编辑匹配、Docker 沙箱 |
+| [internal/forge](internal/forge) | GitHub App 签名、快照、分支、草稿与检查 |
+| [internal/web](internal/web) | 嵌入式看板、API、鉴权 |
+
+这是独立实现的维护工具，未使用 Kilo 的私有工作流。适用于单机、小规模、有明确测试命令的仓库。分布式执行、多租户、自动合并及通用监控平台接入不在当前版本内。

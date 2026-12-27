@@ -67,8 +67,12 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 func (e *Engine) busy(t *Task, files []string) bool {
-	for _, p := range e.db.Tasks {
-		if p.ID == t.ID || p.Repo != t.Repo || e.active[p.ID] == nil {
+	if len(files) == 0 {
+		return false
+	}
+	for id := range e.active {
+		p := e.find(id)
+		if p.ID == t.ID || p.Repo != t.Repo {
 			continue
 		}
 		for _, path := range files {
@@ -82,11 +86,11 @@ func (e *Engine) busy(t *Task, files []string) bool {
 
 // Reserve the estimated maximum for a coding + review pass before dispatch.
 // Tokens are ultimately billed using provider-reported usage.
-func (e *Engine) reserve() float64 {
-	if e.cfg.Mode == "demo" {
+func (c Config) reservation() float64 {
+	if c.Mode == "demo" {
 		return 0
 	}
-	return (120000*e.cfg.InputPrice + 9728*e.cfg.OutputPrice) / 1e6
+	return (120000*c.InputPrice + 9728*c.OutputPrice) / 1e6
 }
 func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 	e.mu.Lock()
@@ -103,19 +107,24 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		if t.Number == 0 && !t.ReservedPR && e.db.PRs >= e.cfg.PRs {
 			continue
 		}
-		if e.db.Spent+e.reserved+e.reserve() > e.cfg.Budget {
+		amount := e.cfg.reservation()
+		if _, replay := e.db.Pending[t.ID]; replay {
+			amount = 0
+		}
+		if amount > 0 && e.db.Spent+e.reserved+amount > e.cfg.Budget {
 			continue
 		}
 		sub, stop := context.WithTimeout(ctx, time.Duration(e.cfg.Timeout)*time.Minute)
 		e.active[t.ID] = stop
-		e.reserved += e.reserve()
+		e.reserved += amount
+		t.reservation = amount
 		t.Attempt++
 		t.Error = ""
 		t.move("running", fmt.Sprintf("第 %d 次执行 · 获取 %s 快照", t.Attempt, t.Base))
 		if e.save() != nil {
 			stop()
 			delete(e.active, t.ID)
-			e.reserved -= e.reserve()
+			e.reserved -= amount
 			return nil, Task{}, false
 		}
 		return sub, *t, true
@@ -141,7 +150,7 @@ func (e *Engine) step(ctx context.Context) bool {
 	e.day()
 	e.active[t.ID]()
 	delete(e.active, t.ID)
-	e.reserved = max(0, e.reserved-e.reserve())
+	e.reserved = max(0, e.reserved-t.reservation)
 	current := e.find(t.ID)
 	e.db.Spent += res.cost
 	current.Cost += res.cost

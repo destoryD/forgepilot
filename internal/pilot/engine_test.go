@@ -158,6 +158,21 @@ type recorder struct {
 	reject, loseResponse bool
 }
 
+func (f *recorder) BaseFailure(context.Context, string, string) (string, string, error) {
+	return "abc123", "lint failed", nil
+}
+func TestCIScanner(t *testing.T) {
+	e, _ := liveHarness(t)
+	e.cfg.Scanners = []string{"ci"}
+	for _, count := range []int{1, 0} {
+		if n, err := e.Scan(t.Context(), "ci"); n != count || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	if !strings.Contains(e.db.Tasks[0].Description, "lint failed") {
+		t.Fatal("no CI details")
+	}
+}
 func (f *recorder) Snapshot(context.Context, string, string) (forge.Snapshot, error) {
 	return forge.Snapshot{SHA: "base", Files: map[string]string{"src/y": "old"}}, nil
 }
