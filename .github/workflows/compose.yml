@@ -18,3 +18,25 @@ jobs:
           persist-credentials: false
       - name: Verify Compose deployment, persistence and isolated runner
         run: bash scripts/test-compose.sh
+      - name: Check first install, private dashboard token and backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          export COMPOSE_PROJECT_NAME="forgepilot-bootstrap-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export FORGEPILOT_PORT=18082
+          test ! -e .env
+          trap 'docker compose down --volumes --remove-orphans' EXIT
+          sh scripts/deploy.sh demo
+          test "$(stat -c %a .env)" = 600
+          grep -Eq '^FORGEPILOT_TOKEN=[0-9a-f]{64}$' .env
+          curl -fsS http://127.0.0.1:18082/readyz
+          sh scripts/deploy.sh demo status
+          sh scripts/deploy.sh demo backup
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          backup, = Path("backups").glob("demo-*.json")
+          assert backup.stat().st_mode & 0o777 == 0o600
+          assert json.loads(backup.read_text())["mode"] == "demo"
+          PY
+          sh scripts/deploy.sh demo down

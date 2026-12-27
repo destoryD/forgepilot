@@ -1,0 +1,153 @@
+# 在 Linux 上运行 ForgePilot
+
+## 先选部署方式
+
+| 方式 | 容器 | 连接 Docker 守护进程 | 外部调用 |
+|---|---|---|---|
+| 演示 `demo` | forgepilot | 无 | 无 GitHub 和模型调用 |
+| 实仓 `live` | forgepilot + runner | 只有 runner | 按配置调用 GitHub 和模型，可能产生费用 |
+
+使用 Docker Engine 的 Linux 容器、BuildKit 和支持 [`up --wait`](https://docs.docker.com/reference/cli/docker/compose/up/) 的 Compose 插件。构建需能拉取基础镜像。示例使用普通 Linux Docker Engine 及本地 Unix 套接字。不要使用远程 Docker 上下文，挂载路径与套接字组号必须对应部署主机。宿主机无需安装 Go。
+
+```sh
+docker version
+docker compose version
+docker compose up --help | grep -- --wait
+git clone https://github.com/destoryD/forgepilot.git
+cd forgepilot
+```
+
+私有仓库需要已授权的 Git 凭证。也可以直接解压源码包，进入包含 `compose.yaml` 的目录。
+
+## 1. 启动演示
+
+```sh
+sh scripts/deploy.sh demo
+sh scripts/deploy.sh demo status
+curl -fsS http://127.0.0.1:8080/readyz
+```
+
+没有已有 `.env` 或外部令牌时，脚本使用系统随机源生成 32 字节的控制台令牌，写入本机 `.env`，权限 0600。脚本不会覆盖已有的 `.env`。在私密终端中查看 `FORGEPILOT_TOKEN`，不要把它贴进日志、工单或聊天。控制台登录时只输入令牌值。
+
+服务在容器中监听 8080，宿主机仅发布至 `127.0.0.1:8080`。在你的电脑上建立隧道，将示例用户名和主机名替换为实际值。
+
+```sh
+ssh -N -L 18080:127.0.0.1:8080 user@server
+```
+
+访问 [http://127.0.0.1:18080](http://127.0.0.1:18080)，点击 **扫描仓库 → 全部样例**。三个任务均应生成模拟草稿。服务端端口被占用时，在 `.env` 里设置 `FORGEPILOT_PORT=9090` 并重新启动，隧道右侧的端口也要改为 9090。若使用 HTTPS 反向代理，保留原始 Host 和端口，转发 Authorization，避免记录敏感请求头。不建议把管理接口直接暴露在公网。
+
+也可直接使用 Compose，启动前先准备非空令牌（至少 24 字节）。
+
+```sh
+docker compose up -d --build --wait
+docker compose ps
+docker compose logs --tail 100
+```
+
+## 2. 切换到真实仓库
+
+### 配置仓库和镜像
+
+如果演示正在运行，先用 `sh scripts/deploy.sh demo down` 停止演示。保留同一项目目录与项目名称，数据卷会继续使用。
+
+```sh
+cp -n config.example.json config.json
+cp -n .env.example .env
+chmod 600 .env
+docker pull golang:1.24-bookworm
+```
+
+编辑 `config.json`，替换仓库、基准分支、允许改动的路径、模型 API 地址、价格和模型名。配置文件需要容器用户 UID 10001 可读，**不要写任何密钥**。第一次建议使用以下参数。
+
+| 项 | 初次建议 |
+|---|---|
+| mode | `live` |
+| scanners | `["issue"]` |
+| scan_minutes | `0`，只手动触发扫描 |
+| workers / daily_prs | 均为 1 |
+| repositories[].test_image | 与已拉取的 Linux 镜像完全一致 |
+| repositories[].test_command | 适合项目且能离线运行的参数数组，如 `["go","test","./..."]` |
+
+示例镜像适合 Go 1.24 且无外部依赖的仓库。测试容器没有网络，需提前缓存依赖，或使用含依赖的镜像。镜像须提供 `/bin/sh` 与 `tar`。建议生产固定镜像摘要，并为每个仓库预拉取对应镜像。执行器不会自动下载缺失镜像。
+
+容器内的 `127.0.0.1` 指向容器自己。远程模型请使用容器可达的 HTTPS 端点。不要将 GitHub 密钥作为模型密钥，避免在模型地址中携带密钥。
+
+### 选择一种凭证方式
+
+**推荐文件挂载。** 在部署目录内创建专用的 `secrets/`，只挂载到主服务。下面使用 GitHub App，具体权限见 [GitHub 接入](github.md)。让密钥管理工具将控制台随机令牌、模型密钥和 App 私钥分别写入 `dashboard-token`、`model-key`、`app.pem`。单行令牌可带换行，PEM 保留原格式。让容器 UID 10001 可读，例如在标准 Linux 主机上将目录和文件的属组设为 10001，目录 0750、文件 0640。确保宿主机该组不含不可信用户。
+
+在 `.env` 中移除非空的同名明文凭证，保留以下设置。替换两个示例 ID。
+
+```dotenv
+FORGEPILOT_PORT=8080
+FORGEPILOT_TOKEN_FILE=/run/secrets/forgepilot/dashboard-token
+FORGEPILOT_MODEL_KEY_FILE=/run/secrets/forgepilot/model-key
+FORGEPILOT_APP_ID=1234
+FORGEPILOT_INSTALLATION_ID=5678
+FORGEPILOT_PRIVATE_KEY_FILE=/run/secrets/forgepilot/app.pem
+```
+
+```sh
+sh scripts/deploy.sh live up --secrets
+sh scripts/deploy.sh live status --secrets
+```
+
+如用 GitHub 令牌，可将 App 的三项设置换成 `FORGEPILOT_GITHUB_TOKEN_FILE=/run/secrets/forgepilot/github-token`。不要同时设置同一个密钥的明文和文件变量。
+
+**临时验证也可使用环境变量。** 将 `FORGEPILOT_TOKEN`、`FORGEPILOT_GITHUB_TOKEN` 和 `FORGEPILOT_MODEL_KEY` 放入受保护的 `.env`，再执行 `sh scripts/deploy.sh live`。有 Docker 管理权限的人可读取容器环境变量，避免在 CI 日志中打印 `docker compose config` 或完整 `docker inspect`。
+
+脚本默认从 `/var/run/docker.sock` 读取实际组号。使用自定义套接字时，在 `.env` 同时设置 `FORGEPILOT_DOCKER_SOCKET` 为绝对路径、`FORGEPILOT_DOCKER_GID` 为对应数字组号。不要将套接字权限改为全员可写。
+
+直接使用 Compose 的等价命令如下，省略最后一个 `-f` 即为环境变量方式。
+
+```sh
+export FORGEPILOT_DOCKER_GID="$(stat -c '%g' /var/run/docker.sock)"
+docker compose -f compose.yaml -f compose.live.yaml -f compose.secrets.yaml up -d --build --wait
+```
+
+## 3. 验收和故障排查
+
+```sh
+curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8080/readyz
+sh scripts/deploy.sh live logs --secrets
+```
+
+- `/healthz` 表示 HTTP 进程存活。`/readyz` 同时检查已知状态写入故障和独立执行器最近一次探测结果。正常为 200，未就绪为 503。不验证 GitHub 权限或模型额度。
+- 初次启动应看到两个健康容器。若执行器失联，主服务会在探测失败后停止领取新任务，连接恢复后继续。探测周期约 10 秒，已开始的任务仍可能失败。手动暂停不影响健康状态。
+- 登录后打开左上角运行环境，确认显示实仓模式、正确仓库、执行器就绪和预算。只对授权测试仓库的一个小 Issue 加标签，手动扫描，确认生成草稿并人工检查。
+- runner 启动失败时，检查 `docker image inspect 镜像名`、套接字组号、配置可读权限和 0700 的 IPC 目录。确认镜像不需要在运行时下载依赖。禁止为解决权限问题挂载整个宿主机或改用 privileged。
+- 令牌错误时检查是否误把变量名也粘贴进输入框。更换文件密钥或配置后请按下节停止并重新创建容器，单独 restart 不会重新解析 Compose 环境变量。
+
+## 4. 更新、备份、回滚
+
+以下以文件凭证模式为例。环境变量模式省略 `--secrets`。演示改用 `demo`。切换模式前先用**原模式**执行 down，确保不会留下旧执行器。
+
+```sh
+# 在看板暂停调度，等待执行中的任务完成
+sh scripts/deploy.sh live backup --secrets
+sh scripts/deploy.sh live down --secrets
+git pull --ff-only
+sh scripts/deploy.sh live up --secrets
+```
+
+数据保存在 [Docker 命名卷](https://docs.docker.com/engine/storage/volumes/) `data` 中，演示和实仓分别写入 `demo.json`、`live.json`。部署目录改名时保持 `COMPOSE_PROJECT_NAME` 不变。普通 down 保留卷，**不要使用 down -v**。备份命令只导出指定模式的任务快照至 `backups/`，其中可能包含源码、失败日志和待恢复的发布请求。请妥善加密保存，单独保存配置和密钥。
+
+回滚时先停服务，选回已知可用版本重新构建。恢复旧任务快照前请先备份当前状态和核对 GitHub 上已经发生的写入。以下示例在服务停止后从可信备份恢复 `live.json`，会替换当前实仓任务记录。使用与原部署相同的 Compose 项目名。
+
+```sh
+backup=backups/替换为实际文件名.json
+test -s "$backup" && docker compose run --rm -T --no-deps --entrypoint sh forgepilot \
+  -ec 'umask 077 && cd /var/lib/forgepilot && cat > .restore && test -s .restore && mv .restore live.json' < "$backup"
+```
+
+之后按原模式启动，核对任务和分支再恢复调度。单机快照使用独占文件锁，不要给服务增加副本。
+
+## 5. 隔离边界与 CI
+
+主服务和执行器以 UID 10001、只读根文件系统、无额外 Linux capabilities 运行。主服务没有 Docker CLI 或 Docker 套接字。它通过私有 Unix 套接字传输测试文本，执行器仅允许配置中已有的镜像和命令组合，不接收 GitHub 或模型密钥。测试容器使用 UID 65534，断网、限额，不挂载宿主机目录或 Docker 套接字。
+
+**执行器仍是受信任的高权限组件。** 能操作宿主 Docker 守护进程就可能获得宿主机控制权，参见 [Docker 守护进程安全说明](https://docs.docker.com/engine/security/)。请放在专用测试主机，只使用可信镜像和受审查的配置。不要对公网发布 Docker API。仓库内容和任务描述会送往配置的模型，接入前确认数据使用授权。
+
+[Compose CI](../.github/workflows/compose.yml) 在独立 Linux 环境中使用一次性测试数据验证部署与故障恢复。手动运行 `bash scripts/test-compose.sh` 需要空闲的 18081 端口、Python 3、curl 和专用 Docker 测试环境，测试结束会清理该次临时项目和卷。不要在生产机上运行。

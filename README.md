@@ -1,6 +1,7 @@
 # ForgePilot
 
 [![CI](https://github.com/destoryD/forgepilot/actions/workflows/ci.yml/badge.svg)](https://github.com/destoryD/forgepilot/actions/workflows/ci.yml)
+[![Compose](https://github.com/destoryD/forgepilot/actions/workflows/compose.yml/badge.svg)](https://github.com/destoryD/forgepilot/actions/workflows/compose.yml)
 
 用 Go 构建的单机 AI 仓库维护服务。把有明确验收条件的小改动交给执行器，自动跑测试、独立审查并发布 GitHub 草稿 PR。维护者在 GitHub 上决定是否合并。
 
@@ -9,7 +10,22 @@
 - 每个任务一个稳定分支。CI 失败、正式要求修改或基准冲突时，取新快照重新生成完整补丁，沿原分支更新。
 - 默认 `demo` 完全离线。启动 `live` 需要明确选择目标仓库、允许修改的路径、模型和测试环境。
 
-## 五分钟体验
+## Linux 服务器部署
+
+服务器只需 Docker Engine 和支持 `up --wait` 的 Docker Compose 插件。下面的命令启动离线演示，无需在宿主机安装 Go、Node.js 或数据库。
+
+```sh
+git clone https://github.com/destoryD/forgepilot.git
+cd forgepilot
+sh scripts/deploy.sh demo
+curl -fsS http://127.0.0.1:8080/readyz
+```
+
+首次启动时，如果没有 `.env` 且未提供令牌，脚本会生成权限为 0600 的 `.env`。在自己的电脑上运行 `ssh -N -L 18080:127.0.0.1:8080 user@server`，打开 [看板](http://127.0.0.1:18080)，使用服务器 `.env` 中的 `FORGEPILOT_TOKEN` 登录。将 `user@server` 换成实际 SSH 目标。
+
+**[实仓部署、密钥挂载、升级和备份](docs/docker.md)**。准备好 `config.json`、凭证和测试镜像后使用 `sh scripts/deploy.sh live`。只有独立的 `runner` 服务挂载 Docker 套接字，Web 服务通过私有 Unix 套接字请求测试。演示和实仓任务分别持久化到数据卷。
+
+## 本地源码体验
 
 需要 Go 1.24 或更新版本。克隆私有仓库时使用已授权账号。
 
@@ -110,7 +126,8 @@ FORGEPILOT_TEST_IMAGE=alpine:3.22 go test -race -count=1 ./...
 
 | 目录 | 职责 |
 |---|---|
-| [cmd/forgepilot](cmd/forgepilot) | 入口、环境变量、HTTP 生命周期 |
+| [cmd/forgepilot](cmd/forgepilot) | 入口、环境变量、文件凭证、HTTP 生命周期 |
+| [cmd/forgepilot-runner](cmd/forgepilot-runner) 和 [internal/runner](internal/runner) | Linux 独立测试服务、私有套接字、镜像与命令校验 |
 | [internal/pilot](internal/pilot) | 任务状态、调度、扫描、策略、费用、恢复 |
 | [internal/agent](internal/agent) | 模型请求、上下文选择、编辑匹配、Docker 沙箱 |
 | [internal/forge](internal/forge) | GitHub App 签名、快照、分支、草稿与检查 |

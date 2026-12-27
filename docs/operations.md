@@ -1,5 +1,7 @@
 # ForgePilot 运行手册
 
+Linux 容器部署见 [Docker 操作指南](docker.md)。看板左上角的运行环境可查看最近扫描、运行状态、预算预留和令牌退出入口。
+
 ## 建议的第一轮
 
 用独立仓库和专用 GitHub App 验证权限。先把 `daily_prs`、`workers` 都设为 1，`max_retries` 设为 1，`scanners` 只保留 `issue`。给目标仓库准备一个已有测试、可在断网环境运行的小模块。选择一个人工核实过的 Issue，写清预期行为、文件和边界条件。确认模型端点获准处理源码，再运行扫描。
@@ -43,7 +45,7 @@
 
 ## HTTP API
 
-`GET /healthz` 返回进程存活状态。其余接口在设置令牌后要求 `Authorization: Bearer <FORGEPILOT_TOKEN>`。POST 必须带 `Content-Type: application/json`，请求体最多 32 KiB。变更成功返回带 `message` 的 JSON，错误返回 `error` 和非 2xx 状态。
+`GET /healthz` 返回进程存活状态。`GET /readyz` 返回调度就绪状态，遇到状态存储故障或独立执行器失联时返回 503。人为暂停仍算就绪。其余接口在设置令牌后要求 `Authorization: Bearer <FORGEPILOT_TOKEN>`。POST 必须带 `Content-Type: application/json`，请求体最多 32 KiB。变更成功返回带 `message` 的 JSON，错误返回 `error` 和非 2xx 状态。
 
 | 请求 | 请求体或结果 |
 |---|---|
