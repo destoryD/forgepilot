@@ -13,6 +13,7 @@ case "$(git -C "$baseline" rev-parse HEAD)" in
   74230df0602c5aeafd658b32595afc957fa0b831) release=1.15.0; schema=5 ;;
   e464a8147bd62b91c0bceb19cb46d5b5b1925823) release=1.16.0; schema=6 ;;
   cdbf40b834d0ef24ed92e22e6c258bab19094e64) release=1.17.0; schema=6 ;;
+  815a7de32d5a98f2ed2211b3a444864292a123dc) release=1.18.0; schema=7 ;;
   *) echo 'Expected a pinned ForgePilot release listed in scripts/test-upgrade.sh' >&2; exit 1 ;;
 esac
 
@@ -168,9 +169,9 @@ else:
     else:
         assert actor["scope"] == "all" and not actor.get("repositories")
     state = api("state", token=key)
-assert state["schema_version"] == (schema if phase in ("seed", "restored") else 7)
+assert state["schema_version"] == (schema if phase in ("seed", "restored") else 8)
 assert state["mode"] == "demo" and state["paused"] and not state["storage_fault"]
-assert "publication_proofs" not in state
+assert "publication_proofs" not in state and "pr_bindings" not in state
 assert not state.get("restore_required") and "restore_review" not in state
 task, = state["tasks"]
 assert task["id"] == task_id and task["labels"] == labels
@@ -218,7 +219,7 @@ deploy verify "${backup[0]}"
 exercise migrated
 compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | cmp - "${backup[0]}"
 
-# Both the deployment guard and the actual old binary must reject schema 7.
+# Both the deployment guard and the actual old binary must reject schema 8.
 container=$(compose ps -q forgepilot)
 if deploy rollback >"$tmp/rollback.log" 2>&1; then exit 1; fi
 grep -Fq 'Schema mismatch.' "$tmp/rollback.log"
@@ -250,13 +251,13 @@ compose exec -T forgepilot sh -ec 'cat /var/lib/forgepilot/demo.json.before-rest
 deploy up
 exercise remigrated
 compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | old_check
-if (( schema == 6 )); then
-  # A schema-6 backup is wrapped in schema 7 before first startup. The old
+if (( schema >= 6 )); then
+  # A schema-6/7 backup is wrapped in schema 8 before first startup. The old
   # binary must reject the resulting bytes even with its normal checker.
-  isolated python3 -I -B - >"$tmp/live-review.json" <<'PY'
-import runpy, sys
+  isolated python3 -I -B - "$schema" >"$tmp/live-review.json" <<'PY'
+import json, runpy, sys
 ops = runpy.run_path("scripts/maintenance.py")
-raw = b'{"mode":"live","schema_version":6,"tasks":[],"paused":false}'
+raw = json.dumps(dict(mode="live", schema_version=int(sys.argv[1]), tasks=[], paused=False)).encode()
 sys.stdout.buffer.write(ops["restore_bytes"](ops["snapshot"](raw, "live"), raw))
 PY
   check_live() {
@@ -272,8 +273,20 @@ PY
       [[ $? == 1 ]]
     fi
   done
+  if (( schema == 7 )); then
+    # Use the released 1.18 helper to exercise a real schema-7 envelope
+    # whose original data has not yet been migrated on first startup.
+    isolated python3 -I -B - >"$tmp/live-review.json" <<'PY'
+import runpy, sys
+ops = runpy.run_path("../old/scripts/maintenance.py")
+raw = b'{"mode":"live","schema_version":6,"tasks":[],"paused":false}'
+sys.stdout.buffer.write(ops["restore_bytes"](ops["snapshot"](raw, "live"), raw))
+PY
+    check_live "$rollback" -check-restore-review
+    check_live "$(image_id)" -check-restore-review
+  fi
 fi
-if [[ $release == 1.17.0 ]]; then
+if [[ $release == 1.17.0 || $release == 1.18.0 ]]; then
   # Offline only. Exercise the actual restore helper and volume lock against
   # pinned images and a synthetic upgrade checkpoint. Never start live mode.
   isolated docker image tag "$(image_id)" "$saved"
@@ -295,16 +308,17 @@ if [[ $release == 1.17.0 ]]; then
                    "test_image":"alpine:3.22","test_command":["sh","check.sh"]}]
 }
 JSON
-  isolated python3 -I -B - "$previous" "$runner_id" <<'PY'
+  isolated python3 -I -B - "$previous" "$runner_id" "$schema" <<'PY'
 import json, os, runpy, sys
 from pathlib import Path
 fixtures = runpy.run_path("scripts/test-maintenance.py")
 ops = fixtures["ops"]
-raw = json.dumps(fixtures["live_upgrade_snapshot"](manual_repair=False)).encode()
+version = int(sys.argv[3])
+raw = json.dumps(dict(fixtures["live_upgrade_snapshot"](manual_repair=False), schema_version=version)).encode()
 path = ops.backup(raw, "live")
 project = os.environ["COMPOSE_PROJECT_NAME"]
-controller, runner = sys.argv[1:]
-release = {"schema": 6, "images": {"forgepilot": controller, "runner": runner},
+controller, runner = sys.argv[1:3]
+release = {"schema": version, "images": {"forgepilot": controller, "runner": runner},
            "backup": str(path), "secrets": False, "controller_sha256": ops.controller_hash(controller),
            "config_sha256": ops.digest(Path("config.json").read_bytes()), "backup_sha256": ops.digest(raw)}
 ops.write_private(ops.BACKUPS / f"rollback-{project}-live.json", json.dumps(release).encode())
@@ -328,6 +342,11 @@ PY
   read_mount 'cat /data/live.json' >"$tmp/guarded.json"
   live_restore "${live[0]}" --legacy-restore
   read_mount 'cat /data/live.json' >"$tmp/legacy.json"
+  if (( schema == 7 )); then
+    cp "$tmp/legacy.json" "$tmp/live-review.json"
+    check_live "$rollback" -check-restore-review
+    check_live "$saved" -check-restore-review
+  fi
   isolated python3 -I -B - "${live[0]}" "$tmp/guarded.json" "$tmp/legacy.json" <<'PY'
 import runpy, sys
 from pathlib import Path
@@ -336,9 +355,14 @@ source, guarded, legacy = (Path(name).read_bytes() for name in sys.argv[1:])
 before = ops.snapshot(source, "live")
 current = ops.snapshot(guarded, "live")
 older = ops.snapshot(legacy, "live")
-assert current.pop("restore_review")["source_sha256"] == ops.digest(source)
-assert current["schema_version"] == 7 and current["restore_source_schema"] == before["schema_version"] == 6
+review = current.pop("restore_review")
+assert review["source_sha256"] == ops.digest(source)
+assert current["schema_version"] == 8 and current["restore_source_schema"] == before["schema_version"]
 current["schema_version"] = current.pop("restore_source_schema")
+if before["schema_version"] == 7:
+    previous = older.pop("restore_review")
+    assert previous["source_sha256"] == review["source_sha256"] and previous["id"] != review["id"]
+    assert older["schema_version"] == older.pop("restore_source_schema") == 7
 assert current == older and "restore_review" not in older and older["paused"]
 assert older["tasks"] == before["tasks"] and older["history"] == before["history"]
 assert older["access"] == {"tokens": [], "audit": before["access"]["audit"]}

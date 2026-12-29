@@ -125,7 +125,8 @@ if mode == "demo" and "scan" in sys.argv:
     assert settings["revision"] != patch["revision"]
 state = request("/api/state", auth=True)
 assert state["mode"] == mode and not state["storage_fault"]
-assert state["schema_version"] == 7 and "inflight_calls" not in state and "publication_proofs" not in state
+assert state["schema_version"] == 8 and "inflight_calls" not in state and "publication_proofs" not in state
+assert "pr_bindings" not in state
 assert not state.get("restore_required") and "restore_review" not in state
 if mode == "live":
     assert not state["tasks"], "demo tasks leaked into live state"
@@ -295,7 +296,7 @@ with tempfile.TemporaryDirectory() as directory:
     source = backup.read_bytes()
     assert not any(v.encode() in source for v in private), "plaintext credentials in backup"
     snapshot = json.loads(source)
-    assert snapshot["schema_version"] == 7 and user in snapshot["inbox"]
+    assert snapshot["schema_version"] == 8 and user in snapshot["inbox"]
     registry = snapshot["access"]
     saved = {u["id"]: u for u in registry["users"]}
     private.extend([saved[user]["salt"], saved[user]["password_digest"], saved[pending]["invite_digest"]])
@@ -314,7 +315,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert backup.read_bytes() == source
     compose("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "120")
     restored = json.loads(compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/demo.json"))
-    assert restored["paused"] and restored["schema_version"] == 7 and "restore_review" not in restored
+    assert restored["paused"] and restored["schema_version"] == 8 and "restore_review" not in restored
     assert restored["access"]["audit"] == registry["audit"] and registry["audit"]
     assert not restored["access"].get("tokens") and not restored["access"].get("users")
     assert restored["inbox"] == {"root": snapshot["inbox"]["root"]}
@@ -346,7 +347,7 @@ def check(data, expected, label, flag="-check-state"):
     assert result.returncode == expected, (label, result.returncode)
 
 state = fixtures["inflight_snapshot"]()
-for version, expected in ((7, 0), (6, 0), (5, 0), (4, 0), (3, 1)):
+for version, expected in ((8, 0), (7, 0), (6, 0), (5, 0), (4, 0), (3, 1)):
     state["schema_version"] = version
     check(state, expected, ("in-flight fixture", version))
 state["schema_version"] = 4
@@ -357,7 +358,7 @@ for extra in (b'"schema_version":3', b'"INFLIGHT_CALLS":[]', b'"extra":{"id":0,"
                             input=ambiguous, capture_output=True)
     assert result.returncode == 1, (extra, result.returncode)
 print("Offline checker rejected ambiguous snapshots")
-for version in (5, 6, 7):
+for version in (5, 6, 7, 8):
     check(dict(fixtures["account_snapshot"](), schema_version=version), 0, ("account fixture", version))
 for index, data in enumerate(fixtures["invalid_account_snapshots"]()):
     check(data, 1, ("invalid account fixture", index))
@@ -386,23 +387,36 @@ for status in ("closed", "merged"):
     check(terminal, 1, ("mismatched PR", status))
 print("Offline checker validated publication proofs and journal digests")
 
+bound = fixtures["bound_snapshot"]
+for stage in ("ref", "patch", "awaiting_approval", "ready"):
+    check(bound(stage), 0, ("bound correction", stage))
+check(bound(pin_journal=False), 0, "unchanged journal with matching numeric proof")
+check(dict(publication("patch"), schema_version=8), 0, "unbound legacy correction proof")
+check(dict(fixtures["live_upgrade_snapshot"](), schema_version=8, pr_bindings={}), 0, "unclaimed PR")
+for index, data in enumerate(fixtures["invalid_binding_snapshots"]()):
+    check(data, 1, ("invalid PR binding", index))
+print("Offline checker validated PR identities and legacy proofs")
+
 review_flag = "-check-restore-review"
 ops = fixtures["ops"]
 for state in (dict(mode="live", paused=False, tasks=[]), fixtures["inflight_snapshot"](),
               fixtures["live_upgrade_snapshot"](),
-              publication("awaiting_approval"), publication("ready"), dict(publication("patch"), schema_version=7)):
+              publication("awaiting_approval"), publication("ready"), dict(publication("patch"), schema_version=7),
+              bound()):
     source = json.dumps(state).encode()
     restored = json.loads(ops.restore_bytes(state, source))
-    assert restored["schema_version"] == 7 and restored["restore_source_schema"] == state.get("schema_version", 0)
+    assert restored["schema_version"] == 8 and restored["restore_source_schema"] == state.get("schema_version", 0)
     check(state, 1, "missing restore review", review_flag)
     check(restored, 0, "live restore review", review_flag)
+    if restored["restore_source_schema"] <= 7:
+        check(dict(restored, schema_version=7), 0, "legacy restore envelope", review_flag)
     check(dict(restored, paused=False), 1, "unsafe restore unpause", review_flag)
 post_migration = dict(restored)
 del post_migration["restore_source_schema"]
 check(post_migration, 0, "migrated review", review_flag)
 check(dict(post_migration, schema_version=6), 1, "unsafe review on old schema")
 check(dict(state, restore_source_schema=7), 1, "unbound restore wrapper")
-for version in (True, None, "6", 0.0, 5, -1, 8):
+for version in (True, None, "6", 0.0, 5, -1, 7, 9):
     check(dict(restored, restore_source_schema=version), 1, ("invalid restore source", version), review_flag)
 for field in ("id", "source_sha256", "restored_at", "spent_usd", "webhooks", "interrupted_calls"):
     incomplete = dict(restored["restore_review"])
@@ -662,7 +676,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert review["required"] and re.fullmatch("[0-9a-f]{32}", review["id"])
     assert review["source_sha256"] == hashlib.sha256(raw).hexdigest()
     stored = json.loads(compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/live.json"))
-    assert stored["schema_version"] == 7 and "restore_source_schema" not in stored and "restore_review" in stored
+    assert stored["schema_version"] == 8 and "restore_source_schema" not in stored and "restore_review" in stored
     for view in ("state", "state?view=summary"):
         state = api(view)
         assert state["paused"] and state["restore_required"] and "restore_review" not in state

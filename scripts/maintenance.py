@@ -13,7 +13,7 @@ from pathlib import Path
 
 BACKUPS = Path("backups")
 DATA = "/var/lib/forgepilot"
-CURRENT_SCHEMA = 7
+CURRENT_SCHEMA = 8
 CONFIG = "/etc/forgepilot/config.json"
 PROOFS = ("controller_sha256", "config_sha256", "backup_sha256")
 ACTIVE = {"running", "testing", "reviewing", "publishing"}
@@ -193,6 +193,49 @@ def check_accounts(registry, version):
                     "Unexpected account invitation")
 
 
+def check_pull_identities(state, version, pending, by_id):
+    # An old PR can be unclaimed. Never infer a binding from a PR number or
+    # from a user-supplied URL, and never round GitHub IDs through floats.
+    def positive(n):
+        return type(n) is int and 0 < n < 2**63
+
+    bindings = state.get("pr_bindings", {})
+    if state["mode"] == "live":
+        for task in by_id.values():
+            number = task.get("pr_number", 0)
+            head, url = task.get("head", ""), task.get("pr_url", "")
+            require(isinstance(head, str) and isinstance(url, str) and type(number) is int and (
+                    number == 0 and not head and not url and task["status"] != "pr_open" or
+                    positive(number) and head and url and task.get("branch") != task.get("base")),
+                    "Missing or inconsistent live PR fields")
+    if "pr_bindings" in state:
+        require(version >= 8 and state["mode"] == "live" and isinstance(bindings, dict),
+                "PR bindings require a live schema-8 snapshot")
+        check_fields(bindings, "*pilot.PullIdentity", strict=True)
+        for key, identity in bindings.items():
+            require(key in by_id and positive(by_id[key].get("pr_number")) and isinstance(identity, dict)
+                    and positive(identity.get("repo_id")) and positive(identity.get("pr_id")),
+                    "Invalid or orphaned PR binding")
+    for key, journal in pending.items():
+        require(isinstance(journal, dict), "Invalid publication journal")
+        proof = state.get("publication_proofs", {}).get(key, {})
+        binding = bindings.get(key)
+        if binding and proof.get("pr_id"):
+            require(binding["repo_id"] == proof["repo_id"] and binding["pr_id"] == proof["pr_id"],
+                    "Publication proof differs from PR binding")
+        if "ExpectedRepoID" in journal or "ExpectedPRID" in journal:
+            repo, pr = journal.get("ExpectedRepoID"), journal.get("ExpectedPRID")
+            require(positive(repo) and positive(pr) and positive(journal.get("ExpectedPR"))
+                    and journal["ExpectedPR"] == by_id[key].get("pr_number")
+                    and binding == {"repo_id": repo, "pr_id": pr},
+                    "Publication target differs from the task's PR binding")
+        elif binding:
+            # Only an already-started, authenticated correction may retain a
+            # pre-v8 journal digest when the task acquires a numeric binding.
+            require(positive(proof.get("pr_id")) and journal.get("ExpectedPR") == by_id[key]["pr_number"],
+                    "Bound correction lacks a numeric publication target")
+
+
 def check_publication_proofs(state, version, pending, by_id):
     # Proofs authorize retries only for live, already-approved journals.
     # The target controller also recomputes the Go journal digest from the
@@ -239,15 +282,17 @@ def source_schema(state):
 def check_restore_review(state):
     # The envelope blocks pre-review controllers before the first startup.
     # After startup the controller only retains the review, not the envelope.
+    envelope = state.get("schema_version")
     if "restore_source_schema" in state:
         version = state["restore_source_schema"]
-        require("restore_review" in state and type(version) is int and 0 <= version <= 7,
+        require("restore_review" in state and type(version) is int and type(envelope) is int and 0 <= version <= envelope,
                 "Invalid restore source schema")
     if "restore_review" not in state:
         return
     review = state["restore_review"]
     require(state["mode"] == "live" and state.get("paused") is True and isinstance(review, dict)
-            and state.get("schema_version") == 7, "Restore review requires a paused schema-7 live snapshot")
+            and type(envelope) is int and 7 <= envelope <= CURRENT_SCHEMA,
+            "Restore review requires a paused live snapshot in schema 7 or later")
     check_fields(review, "pilot.RestoreReview", strict=True)
     for field, size in (("id", 32), ("source_sha256", 64)):
         value = review.get(field)
@@ -309,6 +354,7 @@ def snapshot(raw, mode):
     pending = state.get("pending", {})
     require(isinstance(pending, dict) and pending.keys() <= by_id.keys(), "Invalid pending publications")
     check_publication_proofs(state, version, pending, by_id)
+    check_pull_identities(state, version, pending, by_id)
     # A reconciled terminal PR is recorded directly on the completed
     # attempt starting in v6. Do not confuse this with settings history.
     for key, records in (state.get("history") or {}).items():
@@ -462,13 +508,14 @@ def restore_bytes(state, source=None, *, legacy=False):
     if inbox is not None and "root" in inbox:
         state["inbox"] = {"root": inbox["root"]}
     state.pop("inbox_paused_at", None)
-    if state["mode"] == "live" and not legacy:
+    target = state.get("schema_version", 0) if legacy else CURRENT_SCHEMA
+    if state["mode"] == "live" and target >= 7:
         # Bind to the exact source file, not a re-encoding of the JSON.
         require(isinstance(source, bytes), "Missing original restore bytes")
         # An old controller must reject even a pre-migration live restore.
         # Preserve the first source version across repeated offline restores.
         state["restore_source_schema"] = source_schema(state)
-        state["schema_version"] = 7
+        state["schema_version"] = target
         webhooks = state.get("webhooks") or []
         require(all(isinstance(item, dict) for item in webhooks), "Invalid webhook record")
         state["restore_review"] = {
@@ -628,12 +675,12 @@ class Deployment:
         # Only an explicit, paused cross-version downgrade may omit review.
         # Check that the exact paired controller and runner are still usable
         # before replacing any volume bytes. Never infer this from a tag.
-        require(self.mode == state["mode"] == "live" and state.get("schema_version", 0) < 7
+        require(self.mode == state["mode"] == "live" and state.get("schema_version", 0) < CURRENT_SCHEMA
                 and "restore_review" not in state and not state.get("pending")
                 and not any(t.get("manual_repair") for t in state["tasks"] or [])
                 and all(isinstance(h, dict) and h.get("status") not in ("pending", "running")
                         for h in state.get("webhooks") or []),
-                "Legacy restore requires a pre-7 live checkpoint without pending publications, "
+                "Legacy restore requires a pre-8 live checkpoint without pending publications, "
                 "manual repairs, active webhooks or restore review")
         idle(state)
         release = self.read_release()
@@ -653,11 +700,12 @@ class Deployment:
 
     def restore(self, path, *, legacy=False):
         source, state = verified_snapshot(path, self.mode)
-        guarded = self.mode == "live" and not legacy
+        guarded = self.mode == "live" and (not legacy or state.get("schema_version", 0) >= 7)
         if legacy:
             image = self.legacy_image(source, state)
-            print("WARNING: legacy restore has no recovery review. Check GitHub and provider bills manually.",
-                  file=sys.stderr)
+            if not guarded:
+                print("WARNING: legacy restore has no recovery review. Check GitHub and provider bills manually.",
+                      file=sys.stderr)
         else:
             # Live checkpoints must never silently choose an older controller.
             image = image_id(self.helper) if guarded else self.recovery_image(source)
@@ -681,7 +729,10 @@ class Deployment:
                                  "-check-restore-review and verify the snapshot.") from exc
             # A tag changed during the probe could start an older controller
             # that accepts the original schema but silently drops the review.
-            require(image_id(self.helper) == image, "Controller image changed during live restore")
+            if legacy:
+                pinned_image(image)
+            else:
+                require(image_id(self.helper) == image, "Controller image changed during live restore")
         previous = f"{self.mode}.json.before-restore-{secrets.token_hex(6)}"
         run(*self.offline(writable=True, image=image), RESTORE, "restore", self.mode, digest(raw), previous,
             checker, str(source_schema(state)), str(CURRENT_SCHEMA), data=raw)
@@ -781,7 +832,14 @@ class Deployment:
 
         def preflight(raw):
             state = self.check_rollback(raw, release)
-            if not same_binary and raw != original and raw != restore_bytes(before, legacy=True):
+            # A v7 downgrade creates a fresh review. Check the original
+            # digest and settings instead of regenerating its nonce and time.
+            guarded = self.mode == "live" and release["schema"] >= 7
+            if guarded and release["schema"] == 7 and "restore_source_schema" in state:
+                require(known and state["restore_source_schema"] == 7
+                        and state["restore_review"]["source_sha256"] == release["backup_sha256"],
+                        "Restore review does not match the upgrade backup")
+            if not same_binary and raw != original and (guarded or raw != restore_bytes(before, legacy=True)):
                 require(known, "Legacy rollback metadata. Restore the verified upgrade backup first.")
                 compatible_state(state, before)
             validate_image(target, self.mode, raw, state, config)
@@ -805,7 +863,7 @@ class Deployment:
         if type(release["schema"]) is not int or state.get("schema_version", 0) != release["schema"]:
             advice = ("Review GitHub and billing before restoring the exact upgrade backup with --legacy-restore. "
                       "Pending publications, manual repairs and active webhooks require the current controller."
-                      if self.mode == "live" and type(release["schema"]) is int and release["schema"] < 7
+                      if self.mode == "live" and type(release["schema"]) is int and release["schema"] < CURRENT_SCHEMA
                       else f"Explicitly restore {release['backup']} before retrying rollback.")
             raise ValueError("Schema mismatch. Back up current data. " + advice)
         if self.mode == "live" and release["schema"] < 7:

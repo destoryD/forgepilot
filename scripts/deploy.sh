@@ -8,7 +8,7 @@ usage() {
   printf '%s\n' 'Usage: sh scripts/deploy.sh demo|live [up|status|logs|down|backup|upgrade|rollback] [--secrets]' \
     '       sh scripts/deploy.sh demo|live verify|restore FILE [--secrets]' \
     '       sh scripts/deploy.sh live restore FILE --legacy-restore [--secrets]' \
-    'Legacy restore bypasses review only for an exact, paused pre-7 upgrade backup.' \
+    'Legacy restore requires the exact, paused pre-8 upgrade backup. Schema 7 retains restore review.' \
     'Pending publications, manual repairs or active webhooks require a normal live restore.' \
     'Before upgrade or rollback, pause scheduling and wait for tasks and model calls to finish.' \
     'Rollback checks the original configuration, state schema, online settings and history.' \

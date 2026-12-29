@@ -42,6 +42,7 @@ def publication_snapshot(stage="create", correction=False):
     checksum = ops.digest(json.dumps(journal, separators=(",", ":")).encode())
     task = {"id": "abc", "repo": journal["Repo"], "branch": journal["Branch"], "base": journal["Base"],
             "head": journal["ExpectedHead"], "pr_number": journal["ExpectedPR"], "journal_digest": checksum,
+            "pr_url": "https://github.com/test/checkout/pull/7" if correction else "",
             "status": "queued", "attempt": 1, "max_attempts": 3}
     state = dict(STATE, schema_version=6, mode="live", tasks=[task], pending={"abc": journal})
     if stage == "awaiting_approval":
@@ -59,6 +60,71 @@ def publication_snapshot(stage="create", correction=False):
             proof["marker"] = "5"*64
     state["publication_proofs"] = {"abc": proof}
     return state
+
+
+def bound_snapshot(stage="patch", *, pin_journal=True):
+    # Above JS's safe integer range. The journal order mirrors Go's wire
+    # format exactly, including the two new optional fields at the end.
+    repo, pr = 2**53 + 1, 2**63 - 1
+    state = publication_snapshot(stage, correction=True)
+    state.update(schema_version=8, pr_bindings={"abc": {"repo_id": repo, "pr_id": pr}})
+    journal = state["pending"]["abc"]
+    if pin_journal:
+        journal.update(ExpectedRepoID=repo, ExpectedPRID=pr)
+    checksum = ops.digest(json.dumps(journal, separators=(",", ":")).encode())
+    state["tasks"][0]["journal_digest"] = checksum
+    if "publication_proofs" in state:
+        proof = state["publication_proofs"]["abc"]
+        proof["publication_digest"] = checksum
+        if proof.get("pr_id"):
+            proof.update(repo_id=repo, pr_id=pr)
+    return state
+
+
+def invalid_binding_snapshots():
+    state = bound_snapshot()
+    pin = state["pr_bindings"]["abc"]
+    for version in range(8):
+        yield dict(STATE, mode="live", tasks=[], schema_version=version, pr_bindings={})
+    yield dict(STATE, mode="demo", tasks=[], schema_version=8, pr_bindings={})
+    yield dict(state, schema_version=7)
+    yield {k: v for k, v in state.items() if k != "pr_bindings"}
+    yield dict(state, PR_Bindings={})
+    for bindings in (None, [], {}, {"abc": None}, {"abc": {}}, {"abc": pin, "other": pin},
+                     {"ABC": pin}, {"abc": dict(pin, extra=42)}, {"abc": dict(pin, PR_ID=1)}):
+        yield dict(state, pr_bindings=bindings)
+    for field in ("repo_id", "pr_id"):
+        yield dict(state, pr_bindings={"abc": {k: v for k, v in pin.items() if k != field}})
+        for value in (0, -1, True, "1", 1.0, None, 2**63, pin[field] - 1):
+            yield dict(state, pr_bindings={"abc": dict(pin, **{field: value})})
+        # A legacy correction with an unchanged journal can only use its
+        # proof when both numeric IDs match the durable task binding.
+        bad = bound_snapshot(pin_journal=False)
+        bad["publication_proofs"]["abc"][field] -= 1
+        yield bad
+    ordinary = dict(live_upgrade_snapshot(manual_repair=False), schema_version=8, pr_bindings=state["pr_bindings"])
+    for number in (0, -1, True, None):
+        yield dict(ordinary, tasks=[dict(ordinary["tasks"][0], pr_number=number)])
+    for stage in ("ready", "awaiting_approval"):
+        yield bound_snapshot(stage, pin_journal=False)
+        bad = bound_snapshot(stage)
+        bad["pending"]["abc"]["ExpectedPR"] = 0
+        yield bad
+    for field in ("ExpectedRepoID", "ExpectedPRID"):
+        bad = bound_snapshot()
+        del bad["pending"]["abc"][field]
+        yield bad
+        for value in (0, -1, None, False, 1.0, "1", 2**63, 1):
+            bad = bound_snapshot("awaiting_approval")
+            bad["pending"]["abc"][field] = value
+            yield bad
+    # With omitempty these would otherwise hash to the old journal and pass.
+    for version in (6, 7, 8):
+        for changes in ({"ExpectedRepoID": None}, {"ExpectedPRID": 0},
+                        {"ExpectedRepoID": 0, "ExpectedPRID": 0}, {"ExpectedPRID": None, "ExpectedRepoID": None}):
+            bad = dict(publication_snapshot("patch"), schema_version=version)
+            bad["pending"]["abc"].update(changes)
+            yield bad
 
 
 def invalid_publication_snapshots():
@@ -91,6 +157,7 @@ def invalid_publication_snapshots():
 
 def terminal_snapshot(status):
     task = {"id": "abc", "repo": "test/checkout", "base": "main", "branch": "forgepilot/abc",
+            "head": "2"*40, "pr_url": "https://github.com/test/checkout/pull/7",
             "status": status, "pr_number": 7, "attempt": 1, "max_attempts": 3}
     row = {"status": status, "pr_number": 7, "attempt": 1, "started_at": "2026-01-01T00:00:00Z",
            "finished_at": "2026-01-01T00:00:01Z"}
@@ -184,7 +251,7 @@ class Snapshots(unittest.TestCase):
     def test_reject_invalid_backups(self):
         for raw in [b"{", b"{}", b'{"mode":"live","mode":"demo","tasks":null,"paused":true}',
                     *[json.dumps(dict(STATE, **fields)).encode() for fields in [
-                        {"schema_version": 8}, {"schema_version": True}, {"paused": 0},
+                        {"schema_version": 9}, {"schema_version": True}, {"paused": 0},
                         {"Schema_Version": 4}, {"Inflight_Calls": []}, {"schema_version": -1},
                         {"tasks": [dict(STATE["tasks"][0], Status="running")]},
                         {"schema_version": 2, "tasks": [{"id":"x","status":"running","paused":True}]},
@@ -392,7 +459,7 @@ class Snapshots(unittest.TestCase):
             self.assertEqual(restored["access"], {"tokens": [], "audit": state["access"]["audit"]})
             self.assertEqual(restored["inbox"], {"root": state["inbox"]["root"]})
             self.assertEqual(ops.verify(path, "demo"), state)
-            self.assertEqual(run.call_args.args[-2:], ("5", "7"))
+            self.assertEqual(run.call_args.args[-2:], ("5", "8"))
 
     def test_restore_preserves_inflight_calls_without_allowing_an_upgrade(self):
         state = inflight_snapshot()
@@ -417,8 +484,8 @@ class Snapshots(unittest.TestCase):
             deployment.restore(path)
             restored = json.loads(run.call_args.kwargs["data"])
             self.assertEqual(restored.pop("restore_review")["interrupted_calls"], 1)
-            self.assertEqual(restored, dict(state, schema_version=7, restore_source_schema=4))
-            self.assertEqual(run.call_args.args[-3:], ("-check-restore-review", "4", "7"))
+            self.assertEqual(restored, dict(state, schema_version=8, restore_source_schema=4))
+            self.assertEqual(run.call_args.args[-3:], ("-check-restore-review", "4", "8"))
 
     def test_live_restores_bind_original_bytes_and_rotate_approval_ids_and_reviews(self):
         state = publication_snapshot("awaiting_approval")
@@ -454,7 +521,7 @@ class Snapshots(unittest.TestCase):
             raw = json.dumps(state).encode()
             restored = ops.snapshot(ops.restore_bytes(state, raw), "live")
             self.assertTrue(restored["paused"])
-            self.assertEqual(restored["schema_version"], 7)
+            self.assertEqual(restored["schema_version"], 8)
             self.assertEqual(restored["restore_source_schema"], version)
             self.assertEqual(restored["restore_review"]["source_sha256"], ops.digest(raw))
         review = {"id": "a"*32, "source_sha256": "b"*64, "restored_at": "2026-05-10T12:00:00Z",
@@ -481,7 +548,7 @@ class Snapshots(unittest.TestCase):
     def test_restore_envelope_preserves_original_migration_checks(self):
         original = b'{"mode":"live","tasks":[],"paused":true}'
         wrapped = ops.snapshot(ops.restore_bytes(ops.snapshot(original, "live"), original), "live")
-        self.assertEqual((wrapped["schema_version"], wrapped["restore_source_schema"]), (7, 0))
+        self.assertEqual((wrapped["schema_version"], wrapped["restore_source_schema"]), (8, 0))
         review = wrapped["restore_review"]
         before = dict(publication_snapshot("ready"), schema_version=5)
         del before["publication_proofs"]
@@ -517,6 +584,47 @@ class Snapshots(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Legacy restore"):
                 d.restore(self.external_snapshot(raw), legacy=True)
 
+    def test_live_pr_bindings_keep_exact_ids_and_old_proof_journals(self):
+        for state in (bound_snapshot(), bound_snapshot("ready"), bound_snapshot("awaiting_approval"),
+                      bound_snapshot("ref"), bound_snapshot(pin_journal=False),
+                      dict(publication_snapshot("patch"), schema_version=8),
+                      dict(live_upgrade_snapshot(), schema_version=8, pr_bindings={})):
+            raw = json.dumps(state).encode()
+            path = ops.backup(raw, "live")
+            self.assertEqual(ops.verify(path, "live"), state)
+            restored = ops.snapshot(ops.restore_bytes(state, raw), "live")
+            self.assertEqual((restored["schema_version"], restored["restore_source_schema"]), (8, 8))
+            for field in ("pr_bindings", "pending", "publication_proofs"):
+                self.assertEqual(restored.get(field), state.get(field))
+
+    def test_invalid_pr_bindings_fail_before_backup_or_restore(self):
+        d = object.__new__(ops.Deployment)
+        d.mode = "live"
+        for index, state in enumerate(invalid_binding_snapshots()):
+            raw = json.dumps(state).encode()
+            with self.subTest(case=index), self.assertRaises(ValueError):
+                ops.backup(raw, state["mode"])
+            d.mode = state["mode"]
+            with self.subTest(case=index), self.assertRaises(ValueError):
+                d.restore(self.external_snapshot(raw))
+
+    def test_review_envelopes_retain_source_version_and_reject_backdated_bindings(self):
+        for version in range(8):
+            old = dict(STATE, mode="live", schema_version=version, tasks=[])
+            raw = json.dumps(old).encode()
+            prior = dict(json.loads(ops.restore_bytes(old, raw)), schema_version=7)
+            packet = json.dumps(prior).encode()
+            restored = ops.snapshot(ops.restore_bytes(ops.snapshot(packet, "live"), packet), "live")
+            self.assertEqual((restored["schema_version"], restored["restore_source_schema"]), (8, version))
+            self.assertNotEqual(restored["restore_review"]["id"], prior["restore_review"]["id"])
+            self.assertEqual(restored["restore_review"]["source_sha256"], ops.digest(packet))
+        for outer, origin in ((7, 8), (8, 9), (8, -1), (8, None), (8, False)):
+            with self.assertRaises(ValueError):
+                ops.snapshot(json.dumps(dict(prior, schema_version=outer, restore_source_schema=origin)).encode(), "live")
+        with self.assertRaises(ValueError):
+            ops.snapshot(json.dumps(dict(bound_snapshot(), restore_source_schema=7,
+                                         restore_review=prior["restore_review"])).encode(), "live")
+
     def test_publication_proofs_match_only_live_approved_journals(self):
         for stage in ("ready", "legacy", "ref", "create", "patch", "awaiting_approval"):
             with self.subTest(stage=stage):
@@ -530,7 +638,7 @@ class Snapshots(unittest.TestCase):
                     self.assertRegex(rotated, "^[a-f0-9]{64}$")
                     self.assertNotEqual(rotated, state["tasks"][0]["approval_id"])
                     restored["tasks"][0]["approval_id"] = state["tasks"][0]["approval_id"]
-                self.assertEqual(restored, dict(state, schema_version=7, restore_source_schema=6))
+                self.assertEqual(restored, dict(state, schema_version=8, restore_source_schema=6))
         state = publication_snapshot("ref", correction=True)
         self.assertEqual(ops.snapshot(json.dumps(state).encode(), "live"), state)
         del state["publication_proofs"]
@@ -592,8 +700,8 @@ class Snapshots(unittest.TestCase):
             probe.assert_called_with(image, "exec forgepilot -check-restore-review live", out)
             restored = json.loads(out)
             self.assertEqual(restored.pop("restore_review")["source_sha256"], ops.digest(raw))
-            self.assertEqual(restored, dict(state, schema_version=7, restore_source_schema=6))
-            self.assertEqual(run.call_args.args[-3:], ("-check-restore-review", "6", "7"))
+            self.assertEqual(restored, dict(state, schema_version=8, restore_source_schema=6))
+            self.assertEqual(run.call_args.args[-3:], ("-check-restore-review", "6", "8"))
             with self.assertRaisesRegex(ValueError, "Schema mismatch"):
                 d.check_rollback(raw, {"schema": 5, "backup": str(path)})
 
@@ -622,6 +730,9 @@ class Snapshots(unittest.TestCase):
         self.assertIn("publication_digest", ops.FIELD_SPECS["forge.PublicationProof"])
         self.assertIn("restore_review", ops.FIELD_SPECS["pilot.State"])
         self.assertIn("restore_source_schema", ops.FIELD_SPECS["pilot.State"])
+        self.assertIn("pr_bindings", ops.FIELD_SPECS["pilot.State"])
+        self.assertEqual(set(ops.FIELD_SPECS["pilot.PullIdentity"]), {"repo_id", "pr_id"})
+        self.assertTrue({"expectedrepoid", "expectedprid"} <= ops.FIELD_SPECS["forge.Publication"].keys())
         self.assertEqual(set(ops.FIELD_SPECS["pilot.RestoreReview"]),
                          {"id", "source_sha256", "restored_at", "webhooks", "interrupted_calls", "spent_usd"})
         self.assertIn("manual_repair", ops.FIELD_SPECS["pilot.Task"])
@@ -1008,7 +1119,7 @@ class Compatibility(unittest.TestCase):
             state = live_upgrade_snapshot()
         raw = json.dumps(state).encode()
         path = ops.backup(raw, "live")
-        release = {"schema": 6, "images": {"forgepilot": self.old, "runner": self.old},
+        release = {"schema": state["schema_version"], "images": {"forgepilot": self.old, "runner": self.old},
                    "backup": str(path), "controller_sha256": self.previous_hash,
                    "config_sha256": ops.digest(d.config_bytes()), "backup_sha256": ops.digest(raw), "secrets": False}
         d.release.write_text(json.dumps(release))
@@ -1034,7 +1145,7 @@ class Compatibility(unittest.TestCase):
         self.d.read_offline.assert_called_once_with(self.new)
         state = ops.snapshot(raw, "live")
         self.assertEqual(state["restore_review"]["source_sha256"], release["backup_sha256"])
-        self.assertEqual((state["schema_version"], state["restore_source_schema"]), (7, 6))
+        self.assertEqual((state["schema_version"], state["restore_source_schema"]), (8, 6))
         self.assertTrue(state["tasks"][0]["manual_repair"] and state["history"]["abc"][0]["pr_rechecked"])
         self.assertNotIn("users", state["access"])
         self.assertFalse(state["access"]["tokens"])
@@ -1058,7 +1169,7 @@ class Compatibility(unittest.TestCase):
         other = ops.backup(path.read_bytes()+b"\n", "live")
         with self.assertRaisesRegex(ValueError, "exact last"):
             self.d.restore(other, legacy=True)
-        for change in ({"schema_version": 7}, {"paused": False}, {"mode": "demo"}):
+        for change in ({"schema_version": 7}, {"schema_version": 8}, {"paused": False}, {"mode": "demo"}):
             state = dict(json.loads(path.read_bytes()), **change)
             with self.assertRaises(ValueError):
                 self.d.legacy_image(path.read_bytes(), state)
@@ -1075,7 +1186,7 @@ class Compatibility(unittest.TestCase):
         self.d.offline.assert_not_called()
         self.d.restore(path, legacy=True)
         self.d.offline.assert_called_once_with(writable=True, image=self.old)
-        self.assertEqual(self.run.call_args.args[-3:], ("-check-state", "6", "7"))
+        self.assertEqual(self.run.call_args.args[-3:], ("-check-state", "6", "8"))
         restored = ops.snapshot(self.run.call_args.kwargs["data"], "live")
         self.assertTrue(restored["paused"])
         self.assertNotIn("restore_review", restored)
@@ -1097,6 +1208,38 @@ class Compatibility(unittest.TestCase):
                           (self.new, "exec forgepilot -check-restore-review live")])
         self.d.offline.assert_not_called()
         self.run.assert_not_called()
+
+    def test_schema_seven_downgrade_preserves_review_and_can_rollback(self):
+        source = dict(live_upgrade_snapshot(manual_repair=False), schema_version=7)
+        path, release = self.live_checkpoint(source)
+        self.running = None
+        self.d.restore(path)
+        guarded = ops.snapshot(self.d.read_offline.return_value, "live")
+        self.assertEqual((guarded["schema_version"], guarded["restore_source_schema"]), (8, 7))
+        with self.assertRaisesRegex(ValueError, "Schema mismatch.*legacy-restore"):
+            self.d.rollback()
+        self.d.start.assert_not_called()
+        for _ in range(2):
+            self.d.restore(path, legacy=True)
+            raw = self.d.read_offline.return_value
+            state = ops.snapshot(raw, "live")
+            self.assertEqual((state["schema_version"], state["restore_source_schema"]), (7, 7))
+            self.assertEqual(state["restore_review"]["source_sha256"], release["backup_sha256"])
+            self.assertNotEqual(state["restore_review"]["id"], guarded["restore_review"]["id"])
+            self.assertEqual(state["access"], {"tokens": [], "audit": source["access"]["audit"]})
+            self.probe.assert_called_with(self.old, "exec forgepilot -check-restore-review live", raw)
+            self.assertEqual(self.run.call_args.args[-3:], ("-check-restore-review", "7", "8"))
+            with self.assertRaisesRegex(ValueError, "Legacy restore requires"):
+                self.d.restore(ops.backup(raw, "live"), legacy=True)
+            self.d.rollback()
+            self.d.start.assert_called_once()
+            self.d.start.reset_mock()
+            guarded = state
+        state["restore_review"]["source_sha256"] = "1"*64
+        self.d.read_offline.return_value = json.dumps(state).encode()
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            self.d.rollback()
+        self.d.start.assert_not_called()
 
     def test_failed_upgrade_can_restore_exact_checkpoint_with_previous_image(self):
         self.d.start.side_effect = RuntimeError("new image failed")
