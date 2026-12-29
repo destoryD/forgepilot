@@ -64,6 +64,9 @@ func accessPolicy(r *http.Request) (scope, action string) {
 	}
 	if r.Method == http.MethodPost {
 		switch r.URL.Path {
+		case "/api/goals/plan/preview", "/api/goals/plan", "/api/goals/plan/lookup":
+			// The engine saves the paid call and its audit event together.
+			return "admin", ""
 		// Bulk commits audit once inside the same state transaction as
 		// admission, after all rows and their repository grants are checked.
 		case "/api/goals/preview", "/api/tasks/bulk/preview", "/api/tasks/bulk":
@@ -143,11 +146,12 @@ func authorize(w http.ResponseWriter, r *http.Request, e *pilot.Engine, root str
 	return true
 }
 
+func send(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(v)
+}
+
 func accessRoutes(mux *http.ServeMux, e *pilot.Engine, root string) {
-	send := func(w http.ResponseWriter, v any) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		json.NewEncoder(w).Encode(v)
-	}
 	mux.HandleFunc("GET /api/access/me", func(w http.ResponseWriter, r *http.Request) {
 		actor := r.Context().Value(actorContext{}).(pilot.AccessEntry)
 		out := map[string]any{"id": actor.ID, "name": actor.Name, "role": actor.Role, "managed": root != ""}

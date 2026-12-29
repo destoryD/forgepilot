@@ -52,6 +52,13 @@ func (e *Engine) currentRepoLoad() map[string]repoLoad {
 		}
 		out[r.Name] = item
 	}
+	if e.planCancel != nil {
+		p := e.db.Plans[0]
+		usage := out[p.Repo]
+		usage.Running++
+		usage.Reserved += p.Estimate
+		out[p.Repo] = usage
+	}
 	remaining := len(e.active)
 	if remaining == 0 {
 		return out
@@ -146,6 +153,11 @@ func (e *Engine) restoreRepoSpend() error {
 	end := start.Add(24 * time.Hour)
 	today := func(at time.Time) bool { return !at.IsZero() && !at.Before(start) && at.Before(end) }
 	observed := map[string]float64{}
+	for _, p := range e.db.Plans {
+		if today(p.Call.Time) && p.Call.Cost > 0 {
+			observed[strings.ToLower(p.Repo)] += p.Call.Cost
+		}
+	}
 	for _, t := range e.db.Tasks {
 		var cost float64
 		for _, call := range t.Calls {

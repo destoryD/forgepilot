@@ -225,6 +225,10 @@ func (a *allowanceState) available(want *modelSeat) bool {
 func (e *Engine) releaseModel(seat *modelSeat) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.releaseModelLocked(seat)
+}
+
+func (e *Engine) releaseModelLocked(seat *modelSeat) {
 	if !e.allowance.seats[seat] {
 		return
 	}

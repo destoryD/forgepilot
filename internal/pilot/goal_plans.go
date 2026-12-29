@@ -1,0 +1,278 @@
+package pilot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"forgepilot/internal/agent"
+)
+
+type PlanInput struct {
+	Repo string `json:"repo"`
+	agent.GoalBrief
+}
+type PlanRequest struct {
+	PlanInput
+	Revision string `json:"revision"`
+	Key      string `json:"idempotency_key"`
+	Confirm  bool   `json:"confirm"`
+}
+type PlanQuote struct {
+	Revision  string  `json:"revision"`
+	Provider  string  `json:"provider"`
+	Model     string  `json:"model"`
+	Estimate  float64 `json:"estimate_usd"`
+	Remaining int     `json:"remaining"`
+}
+type PlanResult struct {
+	Steps     []GoalStep `json:"steps"`
+	Provider  string     `json:"provider"`
+	Model     string     `json:"model"`
+	Cost      float64    `json:"cost_usd"`
+	Estimated bool       `json:"estimated"`
+	Replayed  bool       `json:"replayed"`
+	Remaining int        `json:"remaining"`
+}
+
+type goalModel interface {
+	ValidateGoalBrief(agent.GoalBrief) error
+	Decompose(context.Context, agent.GoalBrief) (agent.GoalDraft, error)
+}
+type planOffer struct {
+	PlanQuote
+	client goalModel
+	role   role
+	seat   *modelSeat
+}
+
+func (e *Engine) runningCount() int {
+	n := len(e.active)
+	if e.planCancel != nil {
+		n++
+	}
+	return n
+}
+
+// Use the configured planner's primary model and pricing only. No source,
+// history, free-form instructions or credentials are added to the brief.
+func (e *Engine) offerLocked(input PlanInput) (planOffer, error) {
+	var offer planOffer
+	if e.cfg.Mode != "live" || !e.cfg.team().Planner.Enabled {
+		return offer, errors.New("请在实仓模式启用规划 Agent 后再拆解目标")
+	}
+	if e.fault != nil || e.db.Paused {
+		return offer, errors.New("调度暂停或存储异常，暂不发起规划调用")
+	}
+	if _, ok := e.cfg.repo(input.Repo); !ok || e.disabled(input.Repo) {
+		return offer, errors.New("请选择已启用的仓库")
+	}
+	r := e.cfg.route(false).before[0]
+	p := &r.profile
+	p.Fallback, p.Prompt, p.ContextKiB = nil, "", agent.GoalContextKiB
+	p.MaxTokens = tighterCap(p.MaxTokens, agent.GoalMaxTokens)
+	p.Timeout = tighterCap(p.Timeout, agent.GoalTimeoutSeconds)
+	client, err := e.clientFor(e.cfg, *p)
+	if err != nil {
+		return offer, err
+	}
+	model, ok := client.(goalModel)
+	if !ok {
+		return offer, errors.New("该适配器不支持目标拆解")
+	}
+	if model.ValidateGoalBrief(input.GoalBrief) != nil {
+		return offer, errors.New("目标名称限 1–120 个字符，说明最多 800 个字符，请移除敏感信息和控制字符")
+	}
+	cost := r.callEstimate()
+	if !validCost(cost) || cost <= 0 || !goalField(p.Model, 256, false) {
+		return offer, errors.New("请检查规划模型名称及单价")
+	}
+	load := e.currentRepoLoad()[input.Repo]
+	if e.db.Spent+e.reserved+cost > e.cfg.Budget || load.Spent+load.Reserved+cost > load.Budget ||
+		p.AttemptUSD > 0 && cost > p.AttemptUSD || p.DailyUSD > 0 && e.dailyCommitted("planner")+cost > p.DailyUSD {
+		return offer, errors.New("全局、仓库或规划角色的剩余预算不足以覆盖估价")
+	}
+	provider := p.Provider
+	if provider == "" {
+		provider = "default"
+	}
+	offer.PlanQuote = PlanQuote{Provider: provider, Model: p.Model, Estimate: cost, Remaining: max(0, e.cfg.Daily-e.db.Today)}
+	offer.Revision = digest([]any{"goal-plan-v1", input, offer.PlanQuote.Provider, p.Model, cost, e.started, e.db.Day, e.revision()})
+	offer.client, offer.role = model, r
+	offer.seat = &modelSeat{slot: "planner", provider: p.Provider, model: agent.ModelID(e.cfg.protocol(p.Provider), p.Model), roleLimit: p.Concurrency, modelLimit: e.cfg.ModelConcurrency}
+	return offer, nil
+}
+
+func (e *Engine) PreviewPlan(input PlanInput) (PlanQuote, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.day()
+	offer, err := e.offerLocked(input)
+	return offer.PlanQuote, err
+}
+
+// A refresh, lost key or depleted budget must never force the administrator
+// to authorize a second payment to recover an existing successful draft.
+func (e *Engine) LookupPlan(input PlanInput) (PlanResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.day()
+	_, configured := e.cfg.repo(input.Repo)
+	if configured && e.cfg.Mode == "live" && !e.disabled(input.Repo) && e.fault == nil {
+		want := digest(input)
+		for _, p := range e.db.Plans {
+			if p.Repo == input.Repo && p.Request == want && p.Call.Status == "ok" {
+				return e.planResult(p, true)
+			}
+		}
+	}
+	return PlanResult{}, errors.New("近期没有可用的成功草稿，请核对仓库、目标名称及说明")
+}
+
+// The planner holds one ordinary worker, repo, role and model seat. There
+// is no paid background queue. Occupied seats reject before any write or call.
+const planClaim = "goal/plan"
+
+func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req PlanRequest) (planOffer, PlanResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.day()
+	var offer planOffer
+	var result PlanResult
+	if !req.Confirm || !bulkKey.MatchString(req.Key) || !accessDigest.MatchString(req.Revision) {
+		return offer, result, errors.New("请先预览估价，确认模型调用并提供有效的幂等键")
+	}
+	if e.fault != nil || e.cfg.Mode != "live" {
+		return offer, result, errors.New("规划服务暂不可用，请检查实仓模式及存储")
+	}
+	if _, ok := e.cfg.repo(req.Repo); !ok || e.disabled(req.Repo) {
+		return offer, result, errors.New("请选择已启用的仓库")
+	}
+	key, request := digest([]string{planClaim, req.Key}), digest(req.PlanInput)
+	for _, p := range e.db.Plans {
+		if p.Key != key {
+			continue
+		}
+		if p.Request != request || p.Repo != req.Repo {
+			return offer, result, errors.New("此幂等键已用于其他规划请求")
+		}
+		result, err := e.planResult(p, true)
+		return offer, result, err
+	}
+	offer, err := e.offerLocked(req.PlanInput)
+	if err != nil {
+		return offer, result, err
+	}
+	if offer.Revision != req.Revision {
+		return offer, result, errors.New("需求、进程、日期或配置已变化，请重新预览估价")
+	}
+	load := e.currentRepoLoad()[req.Repo]
+	if e.planCancel != nil || e.runningCount() >= e.cfg.Workers || load.Running >= load.Workers || !e.allowance.available(offer.seat) {
+		return offer, result, errors.New("规划、执行器或模型并发名额已满，请稍后使用原请求重试")
+	}
+	if ctx.Err() != nil {
+		return offer, result, errors.New("请求已取消，未发起规划")
+	}
+	call := CallRecord{Time: now(), Name: "规划", Stage: "goal", Model: offer.Model, Provider: offer.Provider, Attempt: 1, Status: "running"}
+	receipt := planReceipt{Key: key, Request: request, PlanRecord: PlanRecord{Repo: req.Repo, Estimate: offer.Estimate, Call: call}}
+	prior := e.db.Plans
+	e.db.Plans = append([]planReceipt{receipt}, prior[:min(len(prior), planHistoryLimit-1)]...)
+	// Persist the commitment and the authorization together *before* send.
+	if e.saveAccess(e.accessCopy(), AdminEntry(), "goal.plan", key[:24]) != nil {
+		e.db.Plans = prior
+		return offer, result, errors.New("无法保存规划授权，未发起模型调用")
+	}
+	if e.allowance.claims == nil {
+		e.allowance.claims = make(map[string]map[string]*roleHold)
+	}
+	e.allowance.claims[planClaim] = map[string]*roleHold{"规划": {slot: "planner", remaining: offer.Estimate}}
+	if e.allowance.seats == nil {
+		e.allowance.seats = make(map[*modelSeat]bool)
+	}
+	e.allowance.seats[offer.seat] = true
+	e.planCancel = cancel
+	e.reserved += offer.Estimate
+	return offer, result, nil
+}
+
+// A panic inside an adapter is an uncertain request. Settle the reservation
+// exactly like a lost response, without exposing panic values to clients.
+func (offer planOffer) request(ctx context.Context, brief agent.GoalBrief) (draft agent.GoalDraft, err error) {
+	defer func() {
+		if recover() != nil {
+			draft = agent.GoalDraft{}
+			err = errors.New("planning adapter failed")
+		}
+	}()
+	return offer.client.Decompose(ctx, brief)
+}
+
+func (e *Engine) DecomposeGoal(ctx context.Context, req PlanRequest) (PlanResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, agent.GoalTimeoutSeconds*time.Second)
+	defer cancel()
+	offer, result, err := e.startPlan(ctx, cancel, req)
+	if err != nil || result.Replayed {
+		return result, err
+	}
+	start := time.Now()
+	draft, callErr := offer.request(ctx, req.GoalBrief)
+	steps := make([]GoalStep, len(draft.Steps))
+	for i, s := range draft.Steps {
+		steps[i] = GoalStep(s)
+	}
+	plan, invalid := normalizePlan(GoalRequest{Repo: req.Repo, Title: req.Title, Description: req.Description, Steps: steps})
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.day()
+	p := &e.db.Plans[0]
+	p.Call.Time = now()
+	p.Call.Duration = time.Since(start).Milliseconds()
+	p.Call.Usage = draft.Usage.Normalized()
+	p.Call.Cost, p.Call.CacheReadUSD, p.Call.CacheWriteUSD = offer.role.charges(p.Call.Usage)
+	p.Estimated = draft.Estimated
+	if p.Call.Usage == (agent.Usage{}) {
+		// A lost reply is not proof that a generation was free.
+		p.Estimated, p.Call.Cost = true, p.Estimate
+	}
+	p.Call.Status = "failed"
+	if callErr == nil && invalid == nil {
+		p.Call.Status = "ok"
+		p.Steps = plan.Steps
+	}
+	e.db.Spent += p.Call.Cost
+	e.trackRepoSpend(p.Repo, p.Call.Cost)
+	e.settleRole(planClaim, p.Call, p.Estimate)
+	e.releaseRoles(planClaim)
+	e.releaseModelLocked(offer.seat)
+	e.planCancel = nil
+	e.reserved = max(0, e.reserved-p.Estimate)
+	if len(e.active) == 0 {
+		e.reserved = 0
+	}
+	if e.save() != nil {
+		return PlanResult{}, errors.New("规划结果未能写入，调度已暂停。请核对服务商账单，切勿换键重复提交")
+	}
+	return e.planResult(*p, false)
+}
+
+func (e *Engine) planResult(p planReceipt, replayed bool) (PlanResult, error) {
+	switch p.Call.Status {
+	case "running":
+		return PlanResult{}, errors.New("该规划正在生成，请稍后使用相同请求查询")
+	case "ok":
+		steps := slices.Clone(p.Steps)
+		for i := range steps {
+			steps[i].DependsOn = slices.Clone(steps[i].DependsOn)
+		}
+		return PlanResult{Steps: steps, Provider: p.Call.Provider, Model: p.Call.Model, Cost: p.Call.Cost, Estimated: p.Estimated, Replayed: replayed, Remaining: max(0, e.cfg.Daily-e.db.Today)}, nil
+	default:
+		basis := "按用量"
+		if p.Estimated {
+			basis = "按估算"
+		}
+		return PlanResult{}, fmt.Errorf("规划未返回可用结果，%s记录 $%.6f，未创建任务。请核对规划记录和账单，原请求不会重复调用", basis, p.Call.Cost)
+	}
+}

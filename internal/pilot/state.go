@@ -66,6 +66,7 @@ type Task struct {
 	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
+	Plans         []planReceipt                `json:"goal_plans,omitempty"`
 	BulkReceipts  []bulkReceipt                `json:"bulk_receipts,omitempty"`
 	Inbox         map[string]InboxPreference   `json:"inbox,omitempty"`
 	InboxPausedAt time.Time                    `json:"inbox_paused_at,omitzero"`
@@ -102,6 +103,7 @@ type Models interface {
 }
 type Tester func(context.Context, string, []string, map[string]string) (string, error)
 type Engine struct {
+	planCancel     context.CancelFunc
 	revisionPulse  revisionPulse
 	webhookEnabled bool
 	allowance      allowanceState
@@ -184,6 +186,7 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 	}
 	e.db.Schema = stateSchema
 	e.day()
+	e.recoverPlan()
 	if err = e.restoreRepoSpend(); err != nil {
 		guard.Close()
 		return nil, err
@@ -224,6 +227,9 @@ func (e *Engine) save() error {
 		observability.Record(observability.StorageFailed)
 		e.fault = err
 		e.db.Paused = true
+		if e.planCancel != nil {
+			e.planCancel()
+		}
 		for _, cancel := range e.active {
 			cancel()
 		}
@@ -276,6 +282,7 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 		repos = append(repos, r.Name)
 	}
 	public := e.db
+	public.Plans = nil
 	public.BulkReceipts = nil
 	public.History = nil
 	public.Inbox = nil
@@ -323,7 +330,7 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 		}
 	}
 	return dashboardView{
-		State: public, RepoLimits: loads, Workers: e.cfg.Workers, Running: len(e.active),
+		State: public, RepoLimits: loads, Workers: e.cfg.Workers, Running: e.runningCount(),
 		Daily: e.cfg.Daily, Limit: e.cfg.PRs, Budget: e.cfg.Budget, Repos: repos,
 		StorageFault: e.fault != nil, Reserved: e.reserved, AttemptUSD: prices.maximum(visible),
 		Scanners: e.cfg.Scanners, Approval: e.cfg.Approval, Actions: actions,

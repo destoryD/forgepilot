@@ -8,6 +8,8 @@ type MetricSnapshot struct {
 	Spent, Reserved, Budget, OldestQueuedSeconds                    float64
 	Tasks                                                           map[string]int
 	Simulated, OK, Failed                                           int
+	PlanningInterrupted, PlanningEstimated                          int
+	PlanningEstimatedUSD                                            float64
 	InputTokens, OutputTokens, DurationSeconds                      float64
 	CacheReadTokens, CacheWriteTokens                               float64
 }
@@ -21,7 +23,7 @@ func (e *Engine) Metrics() MetricSnapshot {
 	m := MetricSnapshot{
 		Ready: e.fault == nil && !e.runnerDown, Paused: e.db.Paused,
 		StorageFault: e.fault != nil, RunnerConfigured: e.runnerProbe != nil, RunnerDown: e.runnerDown,
-		Demo: e.db.Mode == "demo", Workers: e.cfg.Workers, Active: len(e.active),
+		Demo: e.db.Mode == "demo", Workers: e.cfg.Workers, Active: e.runningCount(),
 		Budget: e.cfg.Budget, Reserved: e.reserved, TaskLimit: e.cfg.Daily, PRLimit: e.cfg.PRs,
 		Tasks: map[string]int{
 			"queued": 0, "running": 0, "testing": 0, "reviewing": 0,
@@ -32,6 +34,16 @@ func (e *Engine) Metrics() MetricSnapshot {
 	if e.db.Day == at.Format("2006-01-02") {
 		m.DailyTasks, m.DailyPRs, m.Spent = e.db.Today, e.db.PRs, e.db.Spent
 	}
+	for _, p := range e.db.Plans {
+		if p.Estimated {
+			m.PlanningEstimated++
+			m.PlanningEstimatedUSD += p.Call.Cost
+		}
+		if p.Call.Status == "interrupted" {
+			m.PlanningInterrupted++
+		}
+		m.addCall(p.Call)
+	}
 	for _, t := range e.db.Tasks {
 		if _, known := m.Tasks[t.Status]; known {
 			m.Tasks[t.Status]++
@@ -40,25 +52,28 @@ func (e *Engine) Metrics() MetricSnapshot {
 			m.OldestQueuedSeconds = max(m.OldestQueuedSeconds, at.Sub(t.Updated).Seconds())
 		}
 		for i := range t.Calls {
-			call := &t.Calls[i]
-			switch call.Status {
-			case "ok":
-				m.OK++
-			case "failed":
-				m.Failed++
-			case "simulated":
-				m.Simulated++
-				continue
-			default:
-				continue
-			}
-			u := call.Usage.Normalized()
-			m.InputTokens += float64(u.Input)
-			m.OutputTokens += float64(u.Output)
-			m.CacheReadTokens += float64(u.CacheRead)
-			m.CacheWriteTokens += float64(u.CacheWrite)
-			m.DurationSeconds += float64(max(0, call.Duration)) / 1000
+			m.addCall(t.Calls[i])
 		}
 	}
 	return m
+}
+
+func (m *MetricSnapshot) addCall(call CallRecord) {
+	switch call.Status {
+	case "ok":
+		m.OK++
+	case "failed":
+		m.Failed++
+	case "simulated":
+		m.Simulated++
+		return
+	default:
+		return
+	}
+	u := call.Usage.Normalized()
+	m.InputTokens += float64(u.Input)
+	m.OutputTokens += float64(u.Output)
+	m.CacheReadTokens += float64(u.CacheRead)
+	m.CacheWriteTokens += float64(u.CacheWrite)
+	m.DurationSeconds += float64(max(0, call.Duration)) / 1000
 }

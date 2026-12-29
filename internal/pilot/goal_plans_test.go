@@ -1,0 +1,309 @@
+package pilot
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"forgepilot/internal/agent"
+)
+
+type planFixture struct {
+	*recorder
+	requests atomic.Int32
+	run      func(context.Context) (agent.GoalDraft, error)
+}
+
+func (p *planFixture) ValidateGoalBrief(b agent.GoalBrief) error {
+	return new(agent.Client).ValidateGoalBrief(b)
+}
+func (p *planFixture) Decompose(ctx context.Context, _ agent.GoalBrief) (agent.GoalDraft, error) {
+	p.requests.Add(1)
+	if p.run != nil {
+		return p.run(ctx)
+	}
+	return agent.GoalDraft{
+		Steps: []agent.GoalStep{{Title: "Design"}, {Title: "Implement", DependsOn: []int{1}}},
+		Usage: agent.Usage{Input: 200, Output: 80, CacheRead: 50, CacheWrite: 25},
+	}, nil
+}
+
+func openPlanning(t *testing.T, dir string, f *planFixture) *Engine {
+	t.Helper()
+	cfg := Defaults()
+	cfg.Mode, cfg.Model, cfg.Data, cfg.Endpoint = "live", "writer", dir, "https://example.invalid/v1"
+	cfg.InputPrice, cfg.OutputPrice = 1, 2
+	cfg.Team = &AgentTeam{Planner: OptionalAgent{Enabled: true, Profile: agent.Profile{Model: "planner", DailyUSD: 3, MaxTokens: 1024, CacheReadPrice: .5, CacheWritePrice: 2, Concurrency: 1}}}
+	cfg.Repos = []Repo{{Name: "test/project", Base: "main", Image: "test", Command: []string{"test"}, Paths: []string{"src/"}, DailyUSD: 4}}
+	e, err := Open(cfg, f, f, func(context.Context, string, []string, map[string]string) (string, error) { return "", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	return e
+}
+
+func planningRequest(t *testing.T, e *Engine) PlanRequest {
+	t.Helper()
+	input := PlanInput{Repo: e.cfg.Repos[0].Name, GoalBrief: agent.GoalBrief{Title: "private request title", Description: "do not put the brief into history"}}
+	q, err := e.PreviewPlan(input)
+	if err != nil || q.Revision == "" || q.Provider != "default" || q.Model != "planner" || q.Estimate != float64((8192+2656)*2+1024*2)/1e6 {
+		t.Fatal(q, err)
+	}
+	return PlanRequest{PlanInput: input, Revision: q.Revision, Key: "sample-idempotent-plan", Confirm: true}
+}
+
+func TestGoalPlanningReceiptRestartAndScope(t *testing.T) {
+	f := &planFixture{recorder: &recorder{}}
+	dir := t.TempDir()
+	e := openPlanning(t, dir, f)
+	req := planningRequest(t, e)
+	if f.requests.Load() != 0 || len(e.db.Plans) > 0 {
+		t.Fatal("preview ran the planner")
+	}
+	got, err := e.DecomposeGoal(t.Context(), req)
+	if err != nil || got.Replayed || got.Estimated || got.Cost != .00036 || len(got.Steps) != 2 {
+		t.Fatal(got, err)
+	}
+	got.Steps[1].DependsOn[0] = 2
+	got.Steps[0].Title = "tamper"
+	if len(e.db.Tasks)+len(e.db.Goals)+len(f.publications) != 0 || e.db.Today != 0 || e.db.Spent != got.Cost || e.db.RoleSpend["planner"] != got.Cost || e.db.RepoSpend["test/project"] != got.Cost {
+		t.Fatal("charge and admission must be separate")
+	}
+	if len(e.db.Access.Audit) != 1 || e.db.Access.Audit[0].Action != "goal.plan" {
+		t.Fatal("missing planning authorization")
+	}
+	if m := e.Metrics(); m.OK != 1 || m.Active != 0 || m.InputTokens != 200 || m.CacheWriteTokens != 25 || m.OutputTokens != 80 {
+		t.Fatal(m)
+	}
+	body, _ := e.View()
+	history, _ := json.Marshal(e.PlanHistory())
+	raw, _ := os.ReadFile(e.path)
+	for _, s := range []string{req.Key, req.Title, req.Description} {
+		if bytes.Contains(raw, []byte(s)) {
+			t.Fatal("raw brief or key in state")
+		}
+	}
+	for _, b := range [][]byte{body, history} {
+		if bytes.Contains(b, []byte("Implement")) || bytes.Contains(b, []byte("goal_plans")) || bytes.Contains(b, []byte("key_digest")) {
+			t.Fatal("private draft or receipt revealed")
+		}
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restored := openPlanning(t, dir, f)
+	full, err := restored.StateView(AdminEntry(), "report", "")
+	if err != nil || !bytes.Contains(full.Body, []byte("planning_calls")) || bytes.Contains(full.Body, []byte("Implement")) {
+		t.Fatal("root report")
+	}
+	delegated, err := restored.StateView(AccessEntry{ID: "viewer", Role: "viewer", Scope: "all"}, "report", full.ETag)
+	if err != nil || delegated.Body == nil || full.ETag == delegated.ETag || bytes.Contains(delegated.Body, []byte("planning_calls")) {
+		t.Fatal("delegated report leaked plan")
+	}
+	restored.db.Paused = true
+	remembered, err := restored.LookupPlan(req.PlanInput)
+	if err != nil || !remembered.Replayed || len(remembered.Steps) != 2 {
+		t.Fatal("lost draft lookup", err)
+	}
+	changed := req.PlanInput
+	changed.Description += " different"
+	if _, err := restored.LookupPlan(changed); err == nil {
+		t.Fatal("lookup accepted different brief")
+	}
+	restored.db.Paused = false
+	replay, err := restored.DecomposeGoal(t.Context(), req)
+	if err != nil || !replay.Replayed || replay.Steps[1].DependsOn[0] != 1 || replay.Steps[0].Title != "Design" || restored.db.Spent != got.Cost || f.requests.Load() != 1 {
+		t.Fatal(replay, err)
+	}
+	req.Title = "new request"
+	if _, err = restored.DecomposeGoal(t.Context(), req); err == nil || f.requests.Load() != 1 {
+		t.Fatal("key not bound")
+	}
+	req.Key = "fresh-idempotent-key"
+	if _, err = restored.DecomposeGoal(t.Context(), req); err == nil || f.requests.Load() != 1 {
+		t.Fatal("stale preview")
+	}
+}
+
+func TestGoalPlanningAdmissionAndCancellation(t *testing.T) {
+	started := make(chan struct{})
+	f := &planFixture{recorder: &recorder{}, run: func(ctx context.Context) (agent.GoalDraft, error) {
+		close(started)
+		<-ctx.Done()
+		return agent.GoalDraft{}, ctx.Err()
+	}}
+	e := openPlanning(t, t.TempDir(), f)
+	req := planningRequest(t, e)
+	e.cfg.Workers = 1
+	if _, err := e.DecomposeGoal(t.Context(), req); err == nil {
+		t.Fatal("configuration changed")
+	}
+	req = planningRequest(t, e)
+	q, _ := e.PreviewPlan(req.PlanInput)
+	if err := e.Create(req.Repo, "waiting", ""); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := e.DecomposeGoal(ctx, req); done <- err }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("request rejected %v", err)
+	case <-time.After(4 * time.Second):
+		t.Fatal("planner never started")
+	}
+	if _, _, ok := e.claim(t.Context()); ok {
+		t.Fatal("double-dispatched worker")
+	}
+	if m := e.Metrics(); m.Active != 1 || m.Reserved != q.Estimate || m.Spent != 0 {
+		t.Fatal(m)
+	}
+	e.mu.Lock()
+	load, role := e.currentRepoLoad()[req.Repo], e.dailyCommitted("planner")
+	seat := e.allowance.available(&modelSeat{slot: "planner", roleLimit: 1})
+	e.mu.Unlock()
+	if load.Running != 1 || role != q.Estimate || load.Reserved != q.Estimate || seat {
+		t.Fatal(load, role, seat)
+	}
+	if _, err := e.DecomposeGoal(t.Context(), req); err == nil || !strings.Contains(err.Error(), "生成") {
+		t.Fatal(err)
+	}
+	other := req
+	other.Key = "another-idempotency-key"
+	if _, err := e.DecomposeGoal(t.Context(), other); err == nil {
+		t.Fatal("concurrent charge")
+	}
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("cancelled plan succeeded")
+	}
+	if m := e.Metrics(); m.Active != 0 || m.Reserved != 0 || m.Spent != q.Estimate || m.Failed != 1 {
+		t.Fatal(m)
+	}
+	if _, err := e.DecomposeGoal(t.Context(), req); err == nil || f.requests.Load() != 1 || len(e.allowance.claims)+len(e.allowance.seats) != 0 {
+		t.Fatal("duplicate charge or leaked hold")
+	}
+}
+
+func TestGoalPlanningCrashConsumesEstimateOnce(t *testing.T) {
+	dir := t.TempDir()
+	f := &planFixture{recorder: &recorder{}}
+	e := openPlanning(t, dir, f)
+	req := planningRequest(t, e)
+	ctx, cancel := context.WithCancel(t.Context())
+	offer, _, err := e.startPlan(ctx, cancel, req)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		e = openPlanning(t, dir, f)
+		if _, err := e.DecomposeGoal(t.Context(), req); err == nil || f.requests.Load() != 0 {
+			t.Fatal("replayed interrupted request")
+		}
+		h := e.PlanHistory()
+		if m := e.Metrics(); m.PlanningEstimatedUSD != offer.Estimate || m.PlanningInterrupted != 1 || m.PlanningEstimated != 1 || m.Failed != 0 {
+			t.Fatal("incorrect recovery metrics", m)
+		}
+		if len(h) != 1 || h[0].Call.Status != "interrupted" || !h[0].Estimated || offer.Estimate != e.db.Spent || e.db.Spent != e.db.RoleSpend["planner"] || e.db.Spent != e.db.RepoSpend[req.Repo] {
+			t.Fatal(h, e.db.Spent)
+		}
+		if err := e.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.db.Plans[0].Steps = []GoalStep{{Title: "unexpected"}}
+	b, _ := json.Marshal(e.db)
+	if CheckState("live", bytes.NewReader(b)) == nil {
+		t.Fatal("corrupt interrupted receipt accepted")
+	}
+}
+
+func TestGoalPlanningBudgetAndInvalidResults(t *testing.T) {
+	f := &planFixture{recorder: &recorder{}}
+	e := openPlanning(t, t.TempDir(), f)
+	req := planningRequest(t, e)
+	for _, change := range []func(*PlanRequest){
+		func(r *PlanRequest) { r.Confirm = false },
+		func(r *PlanRequest) { r.Key = "bad" },
+		func(r *PlanRequest) { r.Description = "new" },
+		func(r *PlanRequest) { r.Title = "password: private-value" },
+		func(r *PlanRequest) { r.Repo = "other/project" },
+	} {
+		invalid := req
+		change(&invalid)
+		if _, err := e.DecomposeGoal(t.Context(), invalid); err == nil {
+			t.Fatal("invalid request")
+		}
+	}
+	for _, set := range []func(float64){
+		func(v float64) { e.db.RoleSpend = map[string]float64{"planner": 3 * v} },
+		func(v float64) { e.db.RepoSpend = map[string]float64{req.Repo: 4 * v} },
+		func(v float64) { e.reserved = e.cfg.Budget * v },
+	} {
+		set(1)
+		if _, err := e.DecomposeGoal(t.Context(), req); err == nil {
+			t.Fatal("unfunded call")
+		}
+		set(0)
+	}
+	if f.requests.Load() != 0 || e.db.Spent != 0 || len(e.db.Plans) != 0 {
+		t.Fatal("rejections charged")
+	}
+	f.run = func(context.Context) (agent.GoalDraft, error) {
+		return agent.GoalDraft{Steps: []agent.GoalStep{{Title: "circular", DependsOn: []int{1}}}, Usage: agent.Usage{Output: 500}}, nil
+	}
+	if _, err := e.DecomposeGoal(t.Context(), req); err == nil || e.db.Spent != .001 {
+		t.Fatal("bad plan admitted or unbilled")
+	}
+	f.run = func(context.Context) (agent.GoalDraft, error) {
+		return agent.GoalDraft{Usage: agent.Usage{Input: 12500000}}, errors.New("private failure")
+	}
+	req.Key = "new-key-for-failure"
+	if _, err := e.DecomposeGoal(t.Context(), req); err == nil || strings.Contains(err.Error(), "private failure") || math.Abs(e.db.Spent-12.501) > 1e-10 {
+		t.Fatal("overage or error handling")
+	}
+	req.Key = "rejected-because-over"
+	if _, err := e.DecomposeGoal(t.Context(), req); err == nil || f.requests.Load() != 2 {
+		t.Fatal("overage ignored")
+	}
+}
+
+func TestGoalPlanningPanicSettlesOnce(t *testing.T) {
+	f := &planFixture{recorder: &recorder{}, run: func(context.Context) (agent.GoalDraft, error) {
+		panic("private model details")
+	}}
+	e := openPlanning(t, t.TempDir(), f)
+	req := planningRequest(t, e)
+	for i := 0; i < 2; i++ {
+		if _, err := e.DecomposeGoal(t.Context(), req); err == nil || strings.Contains(err.Error(), "private") {
+			t.Fatal(err)
+		}
+	}
+	if m := e.Metrics(); m.Active != 0 || m.Reserved != 0 || m.PlanningEstimated != 1 || m.PlanningEstimatedUSD != m.Spent || m.Failed != 1 || f.requests.Load() != 1 {
+		t.Fatal("panic leaked a reservation or lost a charge", m)
+	}
+}
+
+func TestGoalPlanningStorageFailurePreventsSend(t *testing.T) {
+	f := &planFixture{recorder: &recorder{}}
+	e := openPlanning(t, t.TempDir(), f)
+	req := planningRequest(t, e)
+	e.path = t.TempDir()
+	if _, err := e.DecomposeGoal(t.Context(), req); err == nil || f.requests.Load() != 0 || e.fault == nil || len(e.db.Plans) != 0 || e.runningCount() != 0 || e.reserved != 0 {
+		t.Fatal("planning not stopped by storage failure")
+	}
+}

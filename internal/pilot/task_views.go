@@ -111,6 +111,7 @@ type reportLedger struct {
 }
 
 type reportView struct {
+	Planning   *[]PlanRecord           `json:"planning_calls,omitempty"`
 	View       string                  `json:"view"`
 	Mode       string                  `json:"mode"`
 	Day        string                  `json:"day"`
@@ -122,6 +123,15 @@ type reportView struct {
 
 func (e *Engine) reportLocked(actor AccessEntry) reportView {
 	out := reportView{View: "report", Mode: e.db.Mode, Day: e.db.Day, Repos: []string{}, RepoLimits: map[string]reportLedger{}, Tasks: []reportTask{}}
+	if e.showPlanning(actor) {
+		plans := make([]PlanRecord, 0, len(e.db.Plans))
+		for _, p := range e.db.Plans {
+			if p.Call.Status != "running" {
+				plans = append(plans, p.PlanRecord)
+			}
+		}
+		out.Planning = &plans
+	}
 	for _, r := range e.cfg.Repos {
 		if !actor.AllowsRepo(r.Name) {
 			continue
@@ -145,6 +155,10 @@ func (e *Engine) reportLocked(actor AccessEntry) reportView {
 	return out
 }
 
+func (e *Engine) showPlanning(actor AccessEntry) bool {
+	return actor.Role == "admin" && !actor.Restricted() && e.db.Mode == "live"
+}
+
 // Capture a snapshot under the same mutex as the SSE generation. Labels,
 // scanner choices, dependencies and file lists are replaced wholesale. Log and
 // call entries are append-only. The captured slice lengths remain immutable,
@@ -161,6 +175,11 @@ func (e *Engine) StateView(actor AccessEntry, view, prior string) (TaskView, err
 	e.day()
 	tag := actor.ViewTag(e.revisionPulse.tag)
 	out := TaskView{StateTag: tag, ETag: `"` + view + "." + strings.Trim(tag, `"`) + `"`}
+	// Global delegates and root share the same stream. Only the root
+	// report includes private planning calls, so its validator must differ.
+	if view == "report" && e.showPlanning(actor) {
+		out.ETag = `"admin.report.` + strings.Trim(tag, `"`) + `"`
+	}
 	var value any
 	if prior != out.ETag {
 		if view == "summary" {

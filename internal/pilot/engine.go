@@ -127,7 +127,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.day()
-	if e.fault != nil || e.runnerDown || e.db.Paused || ctx.Err() != nil || len(e.active) >= e.cfg.Workers {
+	if e.fault != nil || e.runnerDown || e.db.Paused || ctx.Err() != nil || e.runningCount() >= e.cfg.Workers {
 		return nil, Task{}, false
 	}
 	e.repoLoad = e.currentRepoLoad()
@@ -210,6 +210,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	current.reservation = 0
 	if len(e.active) == 0 {
 		e.reserved = 0
+		if e.planCancel != nil {
+			e.reserved = e.db.Plans[0].Estimate
+		}
 	}
 	interrupted := false
 	// Clear invalidated patches only while moving out of publishing. A save
