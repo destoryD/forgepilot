@@ -222,6 +222,12 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 			e.reserved = e.db.Plans[0].Estimate
 		}
 	}
+	// All parallel roles have now returned. Settle only this task's remaining
+	// intents, even if the worker's context was cancelled during the request.
+	if len(e.db.Inflight) > 0 && errors.Is(err, errAdapterPanic) && e.settleInterruptedCalls(current) {
+		e.save()
+		return
+	}
 	interrupted := false
 	// Clear invalidated patches only while moving out of publishing. A save
 	// between the remote reply and this lock must retain a replayable journal.

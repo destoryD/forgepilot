@@ -16,9 +16,11 @@ import (
 const maxInflightCalls = 64 * 7
 
 const interruptedCallPrefix = "进程中断，"
+const adapterPanicPrefix = "模型适配器异常，"
 
 func (t *Task) interruptedCall() bool {
-	return len(t.Calls) > 0 && t.Calls[len(t.Calls)-1].Estimated && strings.HasPrefix(t.Error, interruptedCallPrefix)
+	return len(t.Calls) > 0 && t.Calls[len(t.Calls)-1].Estimated &&
+		(strings.HasPrefix(t.Error, interruptedCallPrefix) || strings.HasPrefix(t.Error, adapterPanicPrefix))
 }
 
 // A receipt authorizes no external action. It records one potentially billed
@@ -171,14 +173,28 @@ func (e *Engine) validateInflight() error {
 // save: the next atomic replacement contains every charge and no intents.
 // If startup fails before it commits, the old snapshot is recovered afresh.
 func (e *Engine) recoverCalls() {
+	e.settleInterruptedCalls(nil)
+}
+
+// Startup owns the whole registry. A live worker holds e.mu and owns only
+// its task, after the wave has drained and released its reservations.
+func (e *Engine) settleInterruptedCalls(worker *Task) bool {
 	if len(e.db.Inflight) == 0 {
-		return
+		return false
+	}
+	tasks, prefix := e.db.Tasks, interruptedCallPrefix
+	if worker != nil {
+		tasks, prefix = []*Task{worker}, adapterPanicPrefix
 	}
 	groups := make(map[string][]callIntent)
-	for _, c := range e.db.Inflight {
+	e.db.Inflight = slices.DeleteFunc(e.db.Inflight, func(c callIntent) bool {
+		if worker != nil && c.TaskID != worker.ID {
+			return false
+		}
 		groups[c.TaskID] = append(groups[c.TaskID], c)
-	}
-	for _, t := range e.db.Tasks {
+		return true
+	})
+	for _, t := range tasks {
 		items := groups[t.ID]
 		if len(items) == 0 {
 			continue
@@ -198,7 +214,7 @@ func (e *Engine) recoverCalls() {
 				e.db.RoleSpend[c.Slot] += c.Estimate
 			}
 		}
-		msg := fmt.Sprintf(interruptedCallPrefix+"%d 次模型调用的实际费用未知，按 $%.6f 估算。", len(items), total)
+		msg := fmt.Sprintf("%s%d 次模型调用的实际费用未知，按 $%.6f 估算。", prefix, len(items), total)
 		if t.Status == "cancelled" {
 			t.move("cancelled", msg+"任务保持取消，请核对服务商账单。")
 		} else {
@@ -208,5 +224,5 @@ func (e *Engine) recoverCalls() {
 		e.finishAttempt(t, nil, true)
 		a.Failure = "模型调用结算前中断，费用按估算记录"
 	}
-	e.db.Inflight = nil
+	return len(groups) != 0
 }

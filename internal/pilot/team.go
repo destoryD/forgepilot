@@ -374,6 +374,24 @@ type planner interface {
 	Plan(context.Context, agent.Task) (agent.Plan, error)
 }
 
+var errAdapterPanic = errors.New("模型适配器异常")
+
+// Restrict recovery to the adapter callback, including parallel role calls.
+// Never format the panic value or intercept engine, accounting or storage faults.
+func requestModel(client Models, fn func(Models) (agent.Usage, error)) (usage agent.Usage, err error) {
+	returned := false
+	defer func() {
+		if !returned {
+			// Even panic(nil) with GODEBUG=panicnil=1 is not a response.
+			_ = recover()
+			err = errAdapterPanic
+		}
+	}()
+	usage, err = fn(client)
+	returned = true
+	return
+}
+
 // Every call is bound to the immutable dispatch snapshot. Approval replays
 // bypass this path entirely. Never expose prompts, source or keys in the trace.
 func (e *Engine) invoke(ctx context.Context, t Task, r role, fn func(Models) (agent.Usage, error)) error {
@@ -424,7 +442,12 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 	start := time.Now()
 	var usage agent.Usage
 	if err = ctx.Err(); err == nil {
-		usage, err = fn(client)
+		usage, err = requestModel(client, fn)
+		if err == errAdapterPanic {
+			// Keep this intent durable until all siblings have returned.
+			// No fallback, no intermediate save that could requeue this task.
+			return err
+		}
 	}
 	usage = usage.Normalized()
 	rec.Duration = time.Since(start).Milliseconds()
