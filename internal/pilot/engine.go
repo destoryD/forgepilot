@@ -249,6 +249,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 
 type result struct {
 	review          *reviewCandidate
+	unsent          *unsentCorrection
 	observed        string
 	repetition      repeatState
 	obsoleteJournal bool
@@ -272,6 +273,8 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.day()
+	// Capture the worker deadline before releasing our own context.
+	resolve := res.unsent != nil && sub.Err() == nil
 	e.active[t.ID]()
 	delete(e.active, t.ID)
 	e.releaseRoles(t.ID)
@@ -297,6 +300,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 			e.save()
 			return
 		}
+	}
+	if resolve && e.finishUnsentCorrection(t, current, *res.unsent) {
+		return
 	}
 	interrupted := false
 	// Clear invalidated patches only while moving out of publishing. A save

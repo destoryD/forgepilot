@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"time"
 
 	"forgepilot/internal/forge"
 )
@@ -165,6 +167,9 @@ func (e *Engine) publish(ctx context.Context, t Task, pub forge.Publication, res
 		return nil
 	}
 	pr, err := e.forge.PublishTracked(ctx, pub, checkpoint, save)
+	if errors.Is(err, forge.ErrPublicationConflict) && stored.Stage == "ready" && pub.ExpectedPR > 0 {
+		res.unsent = e.checkUnsentCorrection(ctx, t, stored)
+	}
 	// Once a ref write could have occurred, even an obsolete base must
 	// never cause a new proposal or discard the current journal.
 	obsolete := errors.Is(err, forge.ErrBaseChanged) || errors.Is(err, forge.ErrNoProgress)
@@ -185,4 +190,63 @@ func (e *Engine) publish(ctx context.Context, t Task, pub forge.Publication, res
 	}
 	res.pr = pr
 	return nil
+}
+
+// A closed original PR is different from a successful publication. Only a
+// ready proof guarantees no ref write was attempted for this correction.
+type unsentCorrection struct {
+	proof forge.PublicationProof
+	state string
+}
+
+func (e *Engine) checkUnsentCorrection(ctx context.Context, t Task, proof forge.PublicationProof) *unsentCorrection {
+	r, ok := t.dispatch.repo(t.Repo)
+	if !ok || ctx.Err() != nil || !t.binding.valid() || t.Number <= 0 || !validPullSHA(t.Head) || t.Base != r.Base {
+		return nil
+	}
+	sub, stop := context.WithTimeout(ctx, time.Duration(t.dispatch.Workflow.effective().PollTimeout)*time.Second)
+	defer stop()
+	s, err := e.readPullIdentity(sub, r, t.Number)
+	if err != nil || sub.Err() != nil || s.State != "closed" && s.State != "merged" ||
+		s.Failed || s.Conflict || s.ChangesRequested || s.MergeabilityUnknown ||
+		!t.binding.matches(s) || s.HeadSHA != t.Head || s.HeadRef != t.Branch || s.BaseRef != t.Base || !validPullSHA(s.BaseSHA) {
+		return nil
+	}
+	return &unsentCorrection{proof, s.State}
+}
+
+// Caller holds the worker completion lock. Keep the original PR identity,
+// published files and call charges. Never attribute the new patch to it.
+func (e *Engine) finishUnsentCorrection(job Task, t *Task, result unsentCorrection) bool {
+	p, ok := e.db.Pending[job.ID]
+	a := e.openAttempt(job.ID)
+	if !ok || e.fault != nil || e.db.needsReview() || t.Status != "publishing" || t.Attempt != job.Attempt ||
+		a == nil || a.Attempt != job.Attempt || e.disabled(t.Repo) || e.hideTaskContent(t, nil) ||
+		t.Repo != job.Repo || t.Base != job.Base || t.Branch != job.Branch || t.Head != job.Head || t.Number != job.Number ||
+		e.db.Bindings[t.ID] != job.binding || result.proof.Stage != "ready" || e.db.Proofs[t.ID] != result.proof ||
+		t.JournalDigest != result.proof.Digest || digest(p) != t.JournalDigest || !job.binding.admits(p, result.proof) {
+		return false
+	}
+	old, record := *t, *a
+	t.Logs = slices.Clone(t.Logs)
+	delete(e.db.Pending, t.ID)
+	delete(e.db.Proofs, t.ID)
+	t.JournalDigest, t.Diff, t.Feedback, t.Error = "", "", "", ""
+	t.Next = time.Time{}
+	t.Files = slices.Clone(t.PathInfo.Published)
+	t.Summary = "原 PR 已关闭，本轮返修未发布"
+	if result.state == "merged" {
+		t.Summary = "原 PR 已合并，本轮返修未发布"
+	}
+	t.move(result.state, t.Summary)
+	if !a.Hidden && len(a.Files) > 0 {
+		a.Summary = t.Summary
+	}
+	e.finishAttempt(t, nil, false)
+	if e.save() != nil {
+		*t, *a = old, record
+		e.db.Pending[t.ID], e.db.Proofs[t.ID] = p, result.proof
+		return false
+	}
+	return true
 }

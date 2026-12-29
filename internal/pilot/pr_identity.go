@@ -36,6 +36,10 @@ type IdentityConfirmation struct {
 	Confirmed bool   `json:"confirmed"`
 }
 
+func validPullSHA(value string) bool {
+	return legacyHead.MatchString(value) && value != strings.Repeat("0", 40)
+}
+
 func (e *Engine) identityStage(t *Task) string {
 	if e.db.Mode != "live" || t.Number <= 0 || t.Head == "" || t.PR == "" {
 		return ""
@@ -70,7 +74,7 @@ func (e *Engine) legacyTargetLocked(id string) (IdentityPreview, Repo, error) {
 	}
 	t := e.find(id)
 	if t == nil || e.fault != nil || e.active[id] != nil || e.identityStage(t) != "legacy" || e.disabled(t.Repo) ||
-		!legacyHead.MatchString(t.Head) || t.Head == strings.Repeat("0", 40) || t.Branch == t.Base ||
+		!validPullSHA(t.Head) || t.Branch == t.Base ||
 		!forge.ValidTarget(t.Repo, t.Branch) || e.hideTaskContent(t, nil) ||
 		!strings.EqualFold(t.PR, fmt.Sprintf("https://github.com/%s/pull/%d", t.Repo, t.Number)) {
 		return IdentityPreview{}, Repo{}, errLegacyPR
@@ -84,6 +88,17 @@ func (e *Engine) legacyTargetLocked(id string) (IdentityPreview, Repo, error) {
 	return info, r, nil
 }
 
+// The GitHub client validates the pull, refs and terminal evidence without
+// loading reviews, comments or CI. Other Forge adapters expose only Status.
+func (e *Engine) readPullIdentity(ctx context.Context, r Repo, number int) (forge.Status, error) {
+	if reader, ok := e.forge.(interface {
+		PullIdentity(context.Context, string, int) (forge.Status, error)
+	}); ok {
+		return reader.PullIdentity(ctx, r.Name, number)
+	}
+	return e.statusForPaths(ctx, r, number)
+}
+
 func (e *Engine) checkIdentity(ctx context.Context, id string, confirm *IdentityConfirmation) (IdentityPreview, error) {
 	e.mu.Lock()
 	target, r, err := e.legacyTargetLocked(id)
@@ -94,14 +109,7 @@ func (e *Engine) checkIdentity(ctx context.Context, id string, confirm *Identity
 	}
 	sub, stop := context.WithTimeout(ctx, timeout)
 	defer stop()
-	var s forge.Status
-	if reader, ok := e.forge.(interface {
-		PullIdentity(context.Context, string, int) (forge.Status, error)
-	}); ok {
-		s, err = reader.PullIdentity(sub, target.Repo, target.Number)
-	} else {
-		s, err = e.statusForPaths(sub, r, target.Number)
-	}
+	s, err := e.readPullIdentity(sub, r, target.Number)
 	if until := githubRetryAt(err); !until.IsZero() {
 		return IdentityPreview{}, &forge.RateLimitError{RetryAt: until}
 	}
