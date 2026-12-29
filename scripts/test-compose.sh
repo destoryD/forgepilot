@@ -72,6 +72,7 @@ def request(path, *, auth=False, post=None, expected=200):
 for path in ("/healthz", "/readyz"):
     assert request(path)["status"] == "ok", path
 request("/api/state", expected=401)
+request("/api/v1/schedules", expected=401)
 request("/api/settings", expected=401)
 request("/api/v1/providers", expected=401)
 request("/api/config/validate", post={}, expected=401)
@@ -135,7 +136,7 @@ if mode == "demo" and "scan" in sys.argv:
     assert settings["revision"] != patch["revision"]
 state = request("/api/state", auth=True)
 assert state["mode"] == mode and not state["storage_fault"]
-assert state["schema_version"] == 9 and "inflight_calls" not in state and "publication_proofs" not in state
+assert state["schema_version"] == 10 and "inflight_calls" not in state and "publication_proofs" not in state
 assert "pr_bindings" not in state and "review_candidates" not in state
 assert not state.get("restore_required") and "restore_review" not in state
 if mode == "live":
@@ -216,6 +217,7 @@ python3 -I -B - "${dc[@]}" <<'PY'
 import http.client
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -293,10 +295,33 @@ api("inbox", {"action": "mute", "kind": "budget"}, session)
 api("inbox", {"action": "mute", "kind": "merged"})
 delegated = api("access/tokens", {"name": "Compose", "role": "viewer", "days": 1})["token"]
 private.append(delegated)
+# Keep the plan disabled. The persistence checks must not depend on the
+# current minute or enqueue additional tasks during the existing smoke test.
+plan = {"action":"create", "repo":"demo/checkout", "source":"todo",
+        "cron":"13 4 * * 1", "enabled":False, "max_new_tasks":10000}
+api("v1/schedules", token=delegated, status=403)
+api("schedules", plan, session, 403)
+plan_id = api("v1/schedules", plan)["id"]
+
+def check_limit(value):
+    board = api("v1/schedules")
+    row, = board["schedules"]
+    assert board["scan_limit"] == 3 and row["id"] == plan_id and row["available"] and not row["enabled"]
+    assert row.get("max_new_tasks", 0) == value and row["effective_limit"] == min(value or 3, 3)
+    assert row["last_added"] == 0 and "last_minute" not in row
+    assert re.fullmatch("[0-9a-f]{64}", row["revision"])
+    return row["revision"]
+
+change = {"action":"limit", "id":plan_id, "max_new_tasks":0, "revision":check_limit(10000), "confirm_live":True}
+assert api("schedules", change)["id"] == plan_id
+api("v1/schedules", dict(change, max_new_tasks=1), status=409)
+assert api("v1/schedules", dict(change, max_new_tasks=1, revision=check_limit(0)))["id"] == plan_id
+check_limit(1)
 assert_private_logs()
 before = compose("ps", "-q", "forgepilot")
 compose("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "120")
 assert compose("ps", "-q", "forgepilot") != before
+check_limit(1)
 api("access/me", token=session, status=401)
 api("access/me", token=delegated)
 session = login()
@@ -313,7 +338,10 @@ with tempfile.TemporaryDirectory() as directory:
     source = backup.read_bytes()
     assert not any(v.encode() in source for v in private), "plaintext credentials in backup"
     snapshot = json.loads(source)
-    assert snapshot["schema_version"] == 9 and user in snapshot["inbox"]
+    assert snapshot["schema_version"] == 10 and user in snapshot["inbox"]
+    schedule, = snapshot["schedules"]
+    assert schedule["id"] == plan_id and schedule["max_new_tasks"] == 1
+    assert "revision" not in schedule and "effective_limit" not in schedule
     agents = snapshot["settings"]["values"]["agents"]
     assert agents["main"]["rate_limit_retries"] == 2 and agents["specialists"][0]["retry_delay_seconds"] == 60
     assert snapshot["settings"]["values"]["workflow"]["goal_context_files"] == 8
@@ -335,7 +363,9 @@ with tempfile.TemporaryDirectory() as directory:
     assert backup.read_bytes() == source
     compose("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "120")
     restored = json.loads(compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/demo.json"))
-    assert restored["paused"] and restored["schema_version"] == 9 and "restore_review" not in restored
+    assert restored["paused"] and restored["schema_version"] == 10 and "restore_review" not in restored
+    assert restored["schedules"] == snapshot["schedules"]
+    check_limit(1)
     assert restored["settings"]["values"]["agents"] == agents
     assert restored["settings"]["values"]["workflow"]["pause_review_failure"] is True
     assert restored["settings"]["values"]["workflow"]["goal_context_files"] == 8
@@ -370,7 +400,7 @@ def check(data, expected, label, flag="-check-state"):
     assert result.returncode == expected, (label, result.returncode)
 
 state = fixtures["inflight_snapshot"]()
-for version, expected in ((9, 0), (8, 0), (7, 0), (6, 0), (5, 0), (4, 0), (3, 1)):
+for version, expected in ((11, 1), (10, 0), (9, 0), (8, 0), (7, 0), (6, 0), (5, 0), (4, 0), (3, 1)):
     state["schema_version"] = version
     check(state, expected, ("in-flight fixture", version))
 state["schema_version"] = 4
@@ -381,11 +411,23 @@ for extra in (b'"schema_version":3', b'"INFLIGHT_CALLS":[]', b'"extra":{"id":0,"
                             input=ambiguous, capture_output=True)
     assert result.returncode == 1, (extra, result.returncode)
 print("Offline checker rejected ambiguous snapshots")
-for version in (5, 6, 7, 8, 9):
+for version in (5, 6, 7, 8, 9, 10):
     check(dict(fixtures["account_snapshot"](), schema_version=version), 0, ("account fixture", version))
 for index, data in enumerate(fixtures["invalid_account_snapshots"]()):
     check(data, 1, ("invalid account fixture", index))
 print("Offline checker validated account fixtures")
+
+schedule = fixtures["schedule_snapshot"]
+for mode in ("demo", "live"):
+    for version in (9, 10):
+        check(schedule(mode, version), 0, ("inherited schedule limit", mode, version))
+    for limit in (0, 1, 10000):
+        check(schedule(mode, max_new_tasks=limit), 0, ("schedule limit", mode, limit))
+for index, data in enumerate(fixtures["invalid_schedule_snapshots"]()):
+    check(data, 1, ("invalid schedule limit", index))
+for index, data in enumerate(fixtures["invalid_scan_limit_snapshots"]()):
+    check(data, 1, ("invalid current or historical scan limit", index))
+print("Offline checker validated schedule limits, old schemas and restore wrappers")
 
 retry_state = fixtures["retry_snapshot"]()
 for stage in ("plan", "code", "review"):
@@ -469,15 +511,15 @@ review_flag = "-check-restore-review"
 ops = fixtures["ops"]
 for state in (dict(mode="live", paused=False, tasks=[]), fixtures["inflight_snapshot"](),
               fixtures["live_upgrade_snapshot"](),
-              review(True),
+              review(True), schedule(version=9), schedule(max_new_tasks=2),
               publication("awaiting_approval"), publication("ready"), dict(publication("patch"), schema_version=7),
               bound()):
     source = json.dumps(state).encode()
     restored = json.loads(ops.restore_bytes(state, source))
-    assert restored["schema_version"] == 9 and restored["restore_source_schema"] == state.get("schema_version", 0)
+    assert restored["schema_version"] == 10 and restored["restore_source_schema"] == state.get("schema_version", 0)
     check(state, 1, "missing restore review", review_flag)
     check(restored, 0, "live restore review", review_flag)
-    for envelope in (7, 8):
+    for envelope in (7, 8, 9):
         if restored["restore_source_schema"] <= envelope:
             check(dict(restored, schema_version=envelope), 0, "legacy restore envelope", review_flag)
     check(dict(restored, paused=False), 1, "unsafe restore unpause", review_flag)
@@ -486,7 +528,8 @@ del post_migration["restore_source_schema"]
 check(post_migration, 0, "migrated review", review_flag)
 check(dict(post_migration, schema_version=6), 1, "unsafe review on old schema")
 check(dict(state, restore_source_schema=7), 1, "unbound restore wrapper")
-for version in (True, None, "6", 0.0, 5, -1, 7, 10):
+check(dict(restored, schema_version=9, restore_source_schema=10), 1, "newer source in older wrapper", review_flag)
+for version in (True, None, "6", 0.0, 5, -1, 7, 11):
     check(dict(restored, restore_source_schema=version), 1, ("invalid restore source", version), review_flag)
 for field in ("id", "source_sha256", "restored_at", "spent_usd", "webhooks", "interrupted_calls"):
     incomplete = dict(restored["restore_review"])
@@ -746,7 +789,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert review["required"] and re.fullmatch("[0-9a-f]{32}", review["id"])
     assert review["source_sha256"] == hashlib.sha256(raw).hexdigest()
     stored = json.loads(compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/live.json"))
-    assert stored["schema_version"] == 9 and "restore_source_schema" not in stored and "restore_review" in stored
+    assert stored["schema_version"] == 10 and "restore_source_schema" not in stored and "restore_review" in stored
     for view in ("state", "state?view=summary"):
         state = api(view)
         assert state["paused"] and state["restore_required"] and "restore_review" not in state

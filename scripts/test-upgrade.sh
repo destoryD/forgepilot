@@ -17,6 +17,8 @@ case "$(git -C "$baseline" rev-parse HEAD)" in
   10b2d69d01365c69de393fa0d110b3e507f139a4) release=1.19.0; schema=8 ;;
   50401158b21c7a82a0cb13e311637d5c6d00828d) release=1.20.0; schema=8 ;;
   946dfd0582c982d37c35fba0c51504c4a7298b03) release=1.21.0; schema=9 ;;
+  e133d34e6f8eb63f5a7a667133ae112b6ff4e8c6) release=1.22.0; schema=9 ;;
+  4c42a8fae07a01a9927bc680952cf669babcb4c5) release=1.23.0; schema=9 ;;
   *) echo 'Expected a pinned ForgePilot release listed in scripts/test-upgrade.sh' >&2; exit 1 ;;
 esac
 
@@ -75,6 +77,7 @@ exercise() {
 import http.client
 import json
 from pathlib import Path
+import re
 import secrets
 import sys
 
@@ -121,15 +124,39 @@ if schema < 5 and phase in ("migrated", "upgraded"):
     assert user["username"] == "migration" and user["status"] == "invited"
 if phase == "remigrated":
     assert api("users")["users"] == []
-if phase in ("context-enabled", "context-history"):
-    settings = api("settings")
-    if phase == "context-enabled":
-        api("settings", {"revision": settings["revision"], "values": {"workflow": {"goal_context_files": 4}}})
-        assert api("settings")["config"]["workflow"]["goal_context_files"] == 4
+if schema == 9:
+    # The original 1.21 -> 1.22 same-schema checks run from the pinned
+    # 1.22 script. Here the old binary writes a real plan with no local cap.
+    path = Path("../schedule-id")
+    if phase == "seed":
+        plan = {"action": "create", "repo": "demo/checkout", "source": "todo",
+                "cron": "7 4 * * 1", "enabled": False}
+        path.write_text(api("schedules", plan)["id"])
+        workflow = {"scan_limit": 5}
+        if release != "1.21.0":
+            workflow["goal_context_files"] = 4
+        api("settings", {"revision": api("settings")["revision"], "values": {"workflow": workflow}})
+    workflow = api("settings")["config"]["workflow"]
+    assert workflow["scan_limit"] == 5
+    if release != "1.21.0":
+        assert workflow["goal_context_files"] == 4
+    board = api("schedules")
+    row, = board["schedules"]
+    assert row["id"] == path.read_text() and row["available"] and not row["enabled"]
+    assert row["source"] == "todo" and row["cron"] == "7 4 * * 1" and row["last_added"] == 0
+    if phase in ("seed", "restored"):
+        assert "max_new_tasks" not in row and "effective_limit" not in row
     else:
-        previous = settings["versions"][0]["id"]
-        api("settings", {"revision": settings["revision"], "rollback": previous})
-        assert not (api("settings")["config"].get("workflow") or {}).get("goal_context_files")
+        assert board["scan_limit"] == 5 and re.fullmatch("[0-9a-f]{64}", row["revision"])
+        cap = 2 if phase == "upgraded" else 0
+        assert row.get("max_new_tasks", 0) == cap and row["effective_limit"] == (cap or 5)
+        if phase == "migrated":
+            change = {"action": "limit", "id": row["id"], "revision": row["revision"],
+                      "max_new_tasks": 2, "confirm_live": True}
+            assert api("schedules", change)["id"] == row["id"]
+            api("schedules", dict(change, max_new_tasks=3), expected=409)
+            updated, = api("schedules")["schedules"]
+            assert updated["revision"] != row["revision"] and updated["max_new_tasks"] == updated["effective_limit"] == 2
 key, actor_id, task_id = json.loads(proof.read_text())
 if schema >= 5:
     # All proof material stays under the private temporary directory and
@@ -185,7 +212,7 @@ else:
     else:
         assert actor["scope"] == "all" and not actor.get("repositories")
     state = api("state", token=key)
-assert state["schema_version"] == (schema if phase in ("seed", "restored") else 9)
+assert state["schema_version"] == (schema if phase in ("seed", "restored") else 10)
 assert state["mode"] == "demo" and state["paused"] and not state["storage_fault"]
 assert "publication_proofs" not in state and "pr_bindings" not in state and "review_candidates" not in state
 assert not state.get("restore_required") and "restore_review" not in state
@@ -209,6 +236,7 @@ original = json.loads(Path(sys.argv[1]).read_bytes())
 restored = json.loads(sys.stdin.buffer.read())
 assert original["access"]["audit"] and restored["access"]["audit"] == original["access"]["audit"]
 assert not restored["access"].get("tokens") and not restored["access"].get("users")
+assert original.get("schedules") == restored.get("schedules")
 if sys.argv[2] != "1.14.0":
     settings = original["settings"]
     assert settings["values"]["repo_policies"]
@@ -233,57 +261,17 @@ backup=(backups/demo-*.json)
 [[ ${#backup[@]} == 1 ]]
 deploy verify "${backup[0]}"
 exercise migrated
-if [[ $release == 1.21.0 ]]; then
-  # Schema 9 did not change. The old checker accepts an unknown workflow
-  # field, so exercise the same target with the new capability probe.
-  container=$(compose ps -q forgepilot)
-  for phase in context-enabled context-history; do
-    exercise "$phase"
-    compose exec -T forgepilot cat /var/lib/forgepilot/demo.json >"$tmp/context.json"
-    old_check <"$tmp/context.json"
-    isolated python3 -B -I - "$current" "$rollback" "$tmp/context.json" "$phase" <<'PY'
-import runpy, sys
-from pathlib import Path
-ops = runpy.run_path("scripts/maintenance.py")
-current, previous, path, phase = sys.argv[1:]
-raw = Path(path).read_bytes()
-state = ops["snapshot"](raw, "demo")
-entries = list(ops["goal_context_records"](state))
-assert entries == [("workflow", {"goal_context_files": 4}, None)]
-active = state["settings"]["values"].get("workflow") or {}
-assert ("goal_context_files" in active) == (phase == "context-enabled")
-args = ("demo", raw, state, b'{"mode":"demo"}')
-ops["validate_image"](current, *args)
-try:
-    ops["validate_image"](previous, *args)
-except ValueError as error:
-    assert "Cannot verify goal context support" in str(error)
-else:
-    raise AssertionError("1.21 silently accepted the new goal context field")
-PY
-    if deploy rollback >"$tmp/rollback.log" 2>&1; then exit 1; fi
-    grep -Fq 'Online settings or their history changed' "$tmp/rollback.log"
-    [[ $(compose ps -q forgepilot) == "$container" && $(image_id) == "$current" ]]
-  done
-  exercise upgraded
-  deploy down
-  deploy restore "${backup[0]}"
-  deploy rollback
-  [[ $(image_id) == "$previous" ]]
-  check_restored_registry
-  exercise restored
-  deploy up
-  exercise remigrated
-  echo "ForgePilot $release same-schema goal context and settings history protection passed."
-  exit 0
-fi
 compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | cmp - "${backup[0]}"
 
-# Both the deployment guard and the actual old binary must reject schema 9.
+# Both the deployment guard and the actual old binary must reject schema 10.
 container=$(compose ps -q forgepilot)
 if deploy rollback >"$tmp/rollback.log" 2>&1; then exit 1; fi
 grep -Fq 'Schema mismatch.' "$tmp/rollback.log"
 [[ $(compose ps -q forgepilot) == "$container" && $(image_id) == "$current" ]]
+if (( schema == 9 )); then
+  compose up -d --no-build --pull never --force-recreate --wait --wait-timeout 120 forgepilot
+  [[ $(compose ps -q forgepilot) != "$container" && $(image_id) == "$current" ]]
+fi
 exercise upgraded
 old_check <"${backup[0]}"
 compose exec -T forgepilot cat /var/lib/forgepilot/demo.json >"$tmp/upgraded.json"
@@ -312,7 +300,7 @@ deploy up
 exercise remigrated
 compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | old_check
 if (( schema >= 6 )); then
-  # A schema-6/7/8 backup is wrapped in schema 9 before first startup. The old
+  # A schema-6 through schema-9 backup is wrapped in schema 10 before first startup. The old
   # binary must reject the resulting bytes even with its normal checker.
   isolated python3 -I -B - "$schema" >"$tmp/live-review.json" <<'PY'
 import json, runpy, sys
@@ -346,7 +334,7 @@ PY
     check_live "$(image_id)" -check-restore-review
   fi
 fi
-if [[ $release == 1.17.0 || $release == 1.18.0 || $release == 1.19.0 || $release == 1.20.0 ]]; then
+if [[ $release == 1.17.0 ]] || (( schema >= 7 )); then
   # Offline only. Exercise the actual restore helper and volume lock against
   # pinned images and a synthetic upgrade checkpoint. Never start live mode.
   isolated docker image tag "$(image_id)" "$saved"
@@ -417,7 +405,7 @@ current = ops.snapshot(guarded, "live")
 older = ops.snapshot(legacy, "live")
 review = current.pop("restore_review")
 assert review["source_sha256"] == ops.digest(source)
-assert current["schema_version"] == 9 and current["restore_source_schema"] == before["schema_version"]
+assert current["schema_version"] == 10 and current["restore_source_schema"] == before["schema_version"]
 current["schema_version"] = current.pop("restore_source_schema")
 if before["schema_version"] >= 7:
     previous = older.pop("restore_review")
