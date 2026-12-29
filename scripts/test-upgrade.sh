@@ -16,6 +16,7 @@ case "$(git -C "$baseline" rev-parse HEAD)" in
   815a7de32d5a98f2ed2211b3a444864292a123dc) release=1.18.0; schema=7 ;;
   10b2d69d01365c69de393fa0d110b3e507f139a4) release=1.19.0; schema=8 ;;
   50401158b21c7a82a0cb13e311637d5c6d00828d) release=1.20.0; schema=8 ;;
+  946dfd0582c982d37c35fba0c51504c4a7298b03) release=1.21.0; schema=9 ;;
   *) echo 'Expected a pinned ForgePilot release listed in scripts/test-upgrade.sh' >&2; exit 1 ;;
 esac
 
@@ -120,6 +121,15 @@ if schema < 5 and phase in ("migrated", "upgraded"):
     assert user["username"] == "migration" and user["status"] == "invited"
 if phase == "remigrated":
     assert api("users")["users"] == []
+if phase in ("context-enabled", "context-history"):
+    settings = api("settings")
+    if phase == "context-enabled":
+        api("settings", {"revision": settings["revision"], "values": {"workflow": {"goal_context_files": 4}}})
+        assert api("settings")["config"]["workflow"]["goal_context_files"] == 4
+    else:
+        previous = settings["versions"][0]["id"]
+        api("settings", {"revision": settings["revision"], "rollback": previous})
+        assert not (api("settings")["config"].get("workflow") or {}).get("goal_context_files")
 key, actor_id, task_id = json.loads(proof.read_text())
 if schema >= 5:
     # All proof material stays under the private temporary directory and
@@ -223,6 +233,50 @@ backup=(backups/demo-*.json)
 [[ ${#backup[@]} == 1 ]]
 deploy verify "${backup[0]}"
 exercise migrated
+if [[ $release == 1.21.0 ]]; then
+  # Schema 9 did not change. The old checker accepts an unknown workflow
+  # field, so exercise the same target with the new capability probe.
+  container=$(compose ps -q forgepilot)
+  for phase in context-enabled context-history; do
+    exercise "$phase"
+    compose exec -T forgepilot cat /var/lib/forgepilot/demo.json >"$tmp/context.json"
+    old_check <"$tmp/context.json"
+    isolated python3 -B -I - "$current" "$rollback" "$tmp/context.json" "$phase" <<'PY'
+import runpy, sys
+from pathlib import Path
+ops = runpy.run_path("scripts/maintenance.py")
+current, previous, path, phase = sys.argv[1:]
+raw = Path(path).read_bytes()
+state = ops["snapshot"](raw, "demo")
+entries = list(ops["goal_context_records"](state))
+assert entries == [("workflow", {"goal_context_files": 4}, None)]
+active = state["settings"]["values"].get("workflow") or {}
+assert ("goal_context_files" in active) == (phase == "context-enabled")
+args = ("demo", raw, state, b'{"mode":"demo"}')
+ops["validate_image"](current, *args)
+try:
+    ops["validate_image"](previous, *args)
+except ValueError as error:
+    assert "Cannot verify goal context support" in str(error)
+else:
+    raise AssertionError("1.21 silently accepted the new goal context field")
+PY
+    if deploy rollback >"$tmp/rollback.log" 2>&1; then exit 1; fi
+    grep -Fq 'Online settings or their history changed' "$tmp/rollback.log"
+    [[ $(compose ps -q forgepilot) == "$container" && $(image_id) == "$current" ]]
+  done
+  exercise upgraded
+  deploy down
+  deploy restore "${backup[0]}"
+  deploy rollback
+  [[ $(image_id) == "$previous" ]]
+  check_restored_registry
+  exercise restored
+  deploy up
+  exercise remigrated
+  echo "ForgePilot $release same-schema goal context and settings history protection passed."
+  exit 0
+fi
 compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | cmp - "${backup[0]}"
 
 # Both the deployment guard and the actual old binary must reject schema 9.

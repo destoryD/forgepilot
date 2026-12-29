@@ -80,6 +80,64 @@ def invalid_retry_snapshots():
         yield dict(state, goal_plans=[receipt])
 
 
+def goal_context_snapshot():
+    """A dependent goal step after a merged PR. IDs mirror Go's JSON field order."""
+    def digest(value):
+        return ops.digest(json.dumps(value, separators=(",", ":")).encode())
+
+    at = "2026-01-01T00:00:00Z"
+    plan = {"repo": "sample/offline", "title": "Example",
+            "steps": [{"title": "Library"}, {"title": "Client", "depends_on": [1]}]}
+    goal = dict(plan, base="main", created_at=at, id=digest(["goal", "main", plan])[:16])
+    tasks = []
+    for i, step in enumerate(plan["steps"]):
+        key = digest(["goal-task", goal["id"], i])
+        tasks.append({"id": key[:16], "key": key, "repo": goal["repo"], "base": "main", "branch": "fp/"+key[:16],
+                      "source": "goal", "goal_id": goal["id"], "title": step["title"], "attempt": 1, "max_attempts": 3,
+                      "description": f"长期目标 · Example\n本次只完成任务 {i+1}/2 · {step['title']}"})
+    parent, child = tasks
+    parent.update(status="merged", pr_number=7, pr_url="https://github.com/sample/offline/pull/7", head="a"*40)
+    child.update(status="failed", depends_on=[parent["id"]],
+                 agent_calls=[{"time": at, "attempt": 1, "provider": "default", "name": "Writer", "model": "offline",
+                               "stage": "code", "status": "failed", "goal_context_files": 8}])
+    return dict(STATE, mode="live", schema_version=9, tasks=tasks, goals=[goal])
+
+
+def context_settings(count, history=False):
+    entry = {"values": {"workflow": {"goal_context_files": count}}}
+    return {"history": [entry]} if history else entry
+
+
+def context_plan(count):
+    receipt = retry_plan()
+    del receipt["call"]["rate_limit_retries"]
+    receipt["call"]["goal_context_files"] = count
+    return receipt
+
+
+def invalid_goal_context_snapshots():
+    state = goal_context_snapshot()
+    parent, child = state["tasks"]
+    call, = child["agent_calls"]
+    blank = dict(STATE, schema_version=9, tasks=[])
+    for history in (False, True):
+        yield dict(blank, schema_version=8, settings=context_settings(0, history))
+        for bad in (None, True, 1.0, "1", -1, 9):
+            yield dict(blank, settings=context_settings(bad, history))
+    yield dict(state, schema_version=8)
+    yield dict(state, mode="demo")
+    for dependencies in ([], [None], [""]):
+        yield dict(state, tasks=[parent, dict(child, depends_on=dependencies)])
+    yield dict(state, tasks=[parent, dict(child, source="manual")])
+    # A first step is a valid goal task but cannot have inherited context.
+    yield dict(state, tasks=[dict(parent, agent_calls=[call]), dict(child, agent_calls=[])])
+    for override in ({"stage": "review"}, {"stage": "goal"}, {"status": "simulated"}, {"status": "interrupted"},
+                     {"GOAL_CONTEXT_FILES": 1}, *[{"goal_context_files": n} for n in (None, False, 0.0, "2", -1, 9)]):
+        yield dict(state, tasks=[parent, dict(child, agent_calls=[dict(call, **override)])])
+    for bad in (None, True, 0.0, "0", -1, 1, 9):
+        yield dict(blank, mode="live", goal_plans=[context_plan(bad)])
+
+
 def publication_snapshot(stage="create", correction=False):
     """ASCII-only fixture in forge.Publication field order, shared with -check-state."""
     correction = correction or stage == "patch"
@@ -913,6 +971,8 @@ class Snapshots(unittest.TestCase):
         self.assertIn("review_source_attempt", ops.FIELD_SPECS["pilot.Task"])
         self.assertIn("review_source_attempt", ops.FIELD_SPECS["pilot.AttemptRecord"])
         self.assertIn("pause_review_failure", ops.FIELD_SPECS["pilot.Workflow"])
+        self.assertIn("goal_context_files", ops.FIELD_SPECS["pilot.Workflow"])
+        self.assertIn("goal_context_files", ops.FIELD_SPECS["pilot.CallRecord"])
         self.assertEqual(set(ops.FIELD_SPECS["pilot.PullIdentity"]), {"repo_id", "pr_id"})
         self.assertTrue({"expectedrepoid", "expectedprid"} <= ops.FIELD_SPECS["forge.Publication"].keys())
         self.assertEqual(set(ops.FIELD_SPECS["pilot.RestoreReview"]),
@@ -964,6 +1024,52 @@ class Snapshots(unittest.TestCase):
             with self.subTest(i=i), self.assertRaises(ValueError):
                 d.restore(self.external_snapshot(raw))
         self.assertFalse(self.path.exists())
+
+    def test_goal_context_backup_preserves_workflow_call_and_plan_counts(self):
+        state = goal_context_snapshot()
+        state["goal_plans"] = [context_plan(0)]
+        call, = state["tasks"][1]["agent_calls"]
+        for history in (False, True):
+            for stage in ("code", "plan"):
+                for fallback in (False, True):
+                    for count in (0, 1, 8):
+                        state["settings"] = context_settings(count, history)
+                        call.update(goal_context_files=count, stage=stage, status="ok" if fallback else "failed",
+                                    fallback=fallback)
+                        raw = json.dumps(state).encode()
+                        path = ops.backup(raw, "live")
+                        restored = ops.snapshot(ops.restore_bytes(ops.verify(path, "live"), raw), "live")
+                        for key in ("tasks", "goals", "settings", "goal_plans"):
+                            self.assertEqual(restored[key], state[key])
+                        self.assertEqual(len(list(ops.goal_context_records(restored))), 3)
+
+    def test_invalid_goal_context_fails_before_backup_or_restore(self):
+        d = object.__new__(ops.Deployment)
+        for i, state in enumerate(invalid_goal_context_snapshots()):
+            raw = json.dumps(state).encode()
+            d.mode = state["mode"]
+            with self.subTest(i=i), self.assertRaises(ValueError):
+                ops.backup(raw, d.mode)
+            with self.subTest(i=i), self.assertRaises(ValueError):
+                d.restore(self.external_snapshot(raw))
+        self.assertFalse(self.path.exists())
+
+    def test_legacy_calls_allow_zero_without_enabling_goal_context(self):
+        for mode in ("demo", "live"):
+            state = dict(retry_snapshot(), mode=mode)
+            call, = state["tasks"][0]["agent_calls"]
+            del call["rate_limit_retries"]
+            call["goal_context_files"] = 0
+            self.assertEqual(ops.snapshot(json.dumps(state).encode(), mode), state)
+            self.assertTrue(any(ops.goal_context_records(state)))
+
+    def test_goal_context_uses_original_restore_schema(self):
+        for state in (goal_context_snapshot(), dict(STATE, mode="live", schema_version=9, tasks=[],
+                                                   settings=context_settings(0, history=True))):
+            wrapped = json.loads(ops.restore_bytes(state, json.dumps(state).encode()))
+            wrapped["restore_source_schema"] = 8
+            with self.assertRaisesRegex(ValueError, "goal context"):
+                ops.snapshot(json.dumps(wrapped).encode(), "live")
 
     def test_policy_backup_preserves_clears_and_historical_references(self):
         state = account_snapshot()
@@ -1207,6 +1313,53 @@ class Compatibility(unittest.TestCase):
         self.d.restore(path)
         configs = [c.args[2] for c in self.probe.call_args_list if "-check -config" in c.args[1]]
         self.assertEqual(configs, [ops.RETRY_PROBE, b'{"mode":"demo"}'])
+        self.assertEqual(json.loads(self.run.call_args.kwargs["data"])["settings"], state["settings"])
+
+    def reject_goal_context(self, image, command, data=None):
+        if data == ops.GOAL_CONTEXT_PROBE:
+            raise ValueError("unsupported workflow option")
+        return self.inspect(image, command, data)
+
+    def test_goal_context_call_alone_blocks_rollback_before_downtime(self):
+        before = dict(STATE, mode="live", schema_version=9, tasks=[])
+        self.live_checkpoint(before)
+        self.running = self.new
+        self.probe.side_effect = self.reject_goal_context
+        for state in (goal_context_snapshot(), dict(before, goal_plans=[context_plan(0)])):
+            self.d.current.return_value = json.dumps(state).encode()
+            with self.assertRaisesRegex(ValueError, "goal context support"):
+                self.d.rollback()
+            self.run.assert_not_called()
+            self.d.start.assert_not_called()
+        # No special probe for a goal task without context, or an unrelated
+        # label using the field name. Preserve ordinary rollback.
+        state = goal_context_snapshot()
+        del state["tasks"][1]["agent_calls"][0]["goal_context_files"]
+        state["tasks"][1]["labels"] = ["goal_context_files"]
+        self.d.current.return_value = json.dumps(state).encode()
+        self.d.read_offline.return_value = self.d.current.return_value
+        self.run.side_effect = None
+        self.d.rollback()
+        self.d.start.assert_called_once()
+
+    def test_goal_context_restore_probes_history_even_for_zero(self):
+        self.d.offline = Mock(return_value=["mock"])
+        self.probe.side_effect = self.reject_goal_context
+        for history in (False, True):
+            for count in (0, 8):
+                state = dict(STATE, schema_version=9, tasks=[], settings=context_settings(count, history))
+                path = ops.backup(json.dumps(state).encode(), "demo")
+                with self.assertRaisesRegex(ValueError, "goal context support"):
+                    self.d.restore(path)
+                self.assertEqual(self.probe.call_args.args[2], ops.GOAL_CONTEXT_PROBE)
+        self.run.assert_not_called()
+        self.d.offline.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.probe.reset_mock()
+        self.d.read_offline.return_value = ops.restore_bytes(state)
+        self.d.restore(path)
+        configs = [c.args[2] for c in self.probe.call_args_list if "-check -config" in c.args[1]]
+        self.assertEqual(configs, [ops.GOAL_CONTEXT_PROBE, b'{"mode":"demo"}'])
         self.assertEqual(json.loads(self.run.call_args.kwargs["data"])["settings"], state["settings"])
 
     def test_workflow_delay_and_arbitrary_text_do_not_trigger_retry_probe(self):

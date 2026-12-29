@@ -120,6 +120,16 @@ def policy_overrides(state):
             yield values
 
 
+def model_calls(state):
+    # history[task][].calls is a total, not a list of individual requests.
+    for task in state["tasks"] or []:
+        for call in task.get("agent_calls") or []:
+            if call:
+                yield task, call
+    for plan in state.get("goal_plans", []):
+        yield None, plan["call"]
+
+
 def retry_records(state):
     # Profiles are embedded in optional roles and specialists. The workflow's
     # retry_delay_seconds controls task scheduling and has different bounds.
@@ -129,14 +139,9 @@ def retry_records(state):
         for profile in (*roles, *(team.get("specialists") or [])):
             if profile and ("rate_limit_retries" in profile or "retry_delay_seconds" in profile):
                 yield "profile", profile
-    # history[task][].calls is a total, not a list of individual requests.
-    for task in state["tasks"] or []:
-        for call in task.get("agent_calls") or []:
-            if call and "rate_limit_retries" in call:
-                yield "task", call
-    for plan in state.get("goal_plans", []):
-        if "rate_limit_retries" in plan["call"]:
-            yield "goal", plan["call"]
+    for task, call in model_calls(state):
+        if "rate_limit_retries" in call:
+            yield "task" if task else "goal", call
 
 
 def check_model_retries(state):
@@ -156,6 +161,37 @@ def check_model_retries(state):
 # Schema 8 predates these fields. Its original controller accepts state
 # containing them but rejects this configuration with unknown profile fields.
 RETRY_PROBE = b'{"mode":"demo","agents":{"main":{"rate_limit_retries":1,"retry_delay_seconds":2}}}'
+
+
+def goal_context_records(state):
+    # Include explicit zeros. A same-schema rollback must not silently drop
+    # an override or a recorded count, even if only a historical copy remains.
+    for values in settings_overrides(state):
+        workflow = values.get("workflow") or {}
+        if "goal_context_files" in workflow:
+            yield "workflow", workflow, None
+    for task, call in model_calls(state):
+        if "goal_context_files" in call:
+            yield "call", call, task
+
+
+def check_goal_context(state, version):
+    for kind, item, task in goal_context_records(state):
+        count = item["goal_context_files"]
+        require(type(count) is int and 0 <= count <= 8, "Invalid goal context file count")
+        if kind == "workflow":
+            require(version >= 9, "Unexpected goal context setting")
+        elif count:
+            dependencies = task and task.get("depends_on")
+            require(version >= 9 and state["mode"] == "live" and task and task.get("source") == "goal"
+                    and dependencies and all(isinstance(dep, str) and dep for dep in dependencies)
+                    and item.get("stage") in ("plan", "code")
+                    and item.get("status") in ("ok", "failed"), "Unexpected goal context files")
+
+
+# The first schema-9 controller accepts unknown state fields. Its strict
+# config decoder can detect support without loading a historical workflow.
+GOAL_CONTEXT_PROBE = b'{"mode":"demo","workflow":{"goal_context_files":1}}'
 
 
 def check_repo_policies(rows):
@@ -492,6 +528,7 @@ def snapshot(raw, mode):
                     and plan["call"].get("status") in ("running", "ok", "failed", "interrupted")
                     for plan in plans), "Invalid goal planning receipts")
     check_model_retries(state)
+    check_goal_context(state, version)
     # Lightweight checks for offline verify. The installed binary checks the
     # full attempt history, role and fallback constraints before replacement.
     calls = state.get("inflight_calls", [])
@@ -613,6 +650,11 @@ def validate_image(image, mode, raw, state, config):
             probe(image, check, RETRY_PROBE)
         except ValueError as exc:
             raise ValueError("Cannot verify model retry support in the target image") from exc
+    if any(goal_context_records(state)):
+        try:
+            probe(image, check, GOAL_CONTEXT_PROBE)
+        except ValueError as exc:
+            raise ValueError("Cannot verify goal context support in the target image") from exc
     probe(image, check, config)
     values = (state.get("settings") or {}).get("values") or {}
     if values:
@@ -839,7 +881,7 @@ class Deployment:
         else:
             # Live checkpoints must never silently choose an older controller.
             image = image_id(self.helper) if guarded else self.recovery_image(source)
-            if any(policy_overrides(state)) or any(retry_records(state)):
+            if any(policy_overrides(state)) or any(retry_records(state)) or any(goal_context_records(state)):
                 if not guarded:
                     image = image_id(image or self.helper)
                 validate_image(image, self.mode, source, state, self.config_bytes())

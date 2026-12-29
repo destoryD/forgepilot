@@ -304,3 +304,19 @@ jobs:
         run: bash scripts/test-upgrade.sh .baseline/1.19
       - name: Upgrade a real 1.20 volume to schema 9 and retain review on explicit downgrade
         run: bash scripts/test-upgrade.sh .baseline/1.20
+
+  schema9:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the exact 1.21.0 release as an upgrade source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 946dfd0582c982d37c35fba0c51504c4a7298b03
+          path: .baseline/1.21
+          persist-credentials: false
+      - name: Upgrade a real 1.21 volume and verify same-schema goal context rollback protection
+        run: bash scripts/test-upgrade.sh .baseline/1.21

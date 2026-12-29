@@ -111,6 +111,9 @@ retry_profile = {"rate_limit_retries": 2, "retry_delay_seconds": 60}
 assert request("/api/config/validate", auth=True, post={**draft, "agents": {"main": retry_profile}})["message"]
 request("/api/config/validate", auth=True, post={**draft, "agents": {"main": {"rate_limit_retries": None}}}, expected=400)
 request("/api/config/validate", auth=True, post={**draft, "agents": {"planner": {"retry_delay_seconds": 1}}}, expected=409)
+assert request("/api/config/validate", auth=True, post={**draft, "workflow": {"goal_context_files": 8}})["message"]
+for invalid in (None, False, 1.5, 9):
+    request("/api/config/validate", auth=True, post={**draft, "workflow": {"goal_context_files": invalid}}, expected=400)
 request("/api/config/validate", auth=True, post={**draft, "workers": 0}, expected=409)
 if mode == "live":
     for name in ("FORGEPILOT_MODEL_KEY", "TEST_CRITIC_KEY"):
@@ -124,7 +127,7 @@ overrides = {"workers": 3, "daily_tasks": 17,
                         "planner": {"enabled": True, "model": "advisor", "rate_limit_retries": 1},
                         "reviewer": {"model": "critic"}, "repair": {"enabled": False},
                         "specialists": [{"name": "Audit", "stage": "review", "enabled": False, **retry_profile}]},
-             "workflow": {"branch_group":"ci","scan_limit":3,"pause_review_failure":True}}
+             "workflow": {"branch_group":"ci","scan_limit":3,"pause_review_failure":True,"goal_context_files":8}}
 if mode == "demo" and "scan" in sys.argv:
     patch = {"revision": settings["revision"], "values": overrides}
     assert request("/api/settings", auth=True, post=patch)["message"]
@@ -199,6 +202,7 @@ else:
         assert [c["model"] for c in t["agent_calls"]] == ["advisor", "writer", "critic"]
         assert all(c["status"] == "simulated" and c["cost_usd"] == 0 for c in t["agent_calls"])
         assert all("rate_limit_retries" not in c for c in t["agent_calls"])
+        assert all("goal_context_files" not in c for c in t["agent_calls"])
     print(*sorted(t["id"] for t in tasks))
 PY
 }
@@ -312,6 +316,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert snapshot["schema_version"] == 9 and user in snapshot["inbox"]
     agents = snapshot["settings"]["values"]["agents"]
     assert agents["main"]["rate_limit_retries"] == 2 and agents["specialists"][0]["retry_delay_seconds"] == 60
+    assert snapshot["settings"]["values"]["workflow"]["goal_context_files"] == 8
     registry = snapshot["access"]
     saved = {u["id"]: u for u in registry["users"]}
     private.extend([saved[user]["salt"], saved[user]["password_digest"], saved[pending]["invite_digest"]])
@@ -333,6 +338,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert restored["paused"] and restored["schema_version"] == 9 and "restore_review" not in restored
     assert restored["settings"]["values"]["agents"] == agents
     assert restored["settings"]["values"]["workflow"]["pause_review_failure"] is True
+    assert restored["settings"]["values"]["workflow"]["goal_context_files"] == 8
     assert restored["access"]["audit"] == registry["audit"] and registry["audit"]
     assert not restored["access"].get("tokens") and not restored["access"].get("users")
     assert restored["inbox"] == {"root": snapshot["inbox"]["root"]}
@@ -395,6 +401,25 @@ for role in ("main", "reviewer", "repair", "planner", "specialists"):
 for index, data in enumerate(fixtures["invalid_retry_snapshots"]()):
     check(data, 1, ("invalid model retry snapshot", index))
 print("Offline checker validated model retry policies and counts")
+
+context = fixtures["goal_context_snapshot"]()
+context["goal_plans"] = [fixtures["context_plan"](0)]
+for stage in ("plan", "code"):
+    for fallback in (False, True):
+        for count, status in ((0, "ok"), (8, "failed")):
+            context["settings"] = fixtures["context_settings"](count, history=fallback)
+            context["tasks"][1]["agent_calls"][0].update(stage=stage, status=status, fallback=fallback,
+                                                        goal_context_files=count)
+            check(context, 0, ("goal context", stage, count, fallback))
+for index, data in enumerate(fixtures["invalid_goal_context_snapshots"]()):
+    check(data, 1, ("invalid goal context", index))
+for mode in ("demo", "live"):
+    ordinary = dict(fixtures["retry_snapshot"](), mode=mode)
+    call, = ordinary["tasks"][0]["agent_calls"]
+    del call["rate_limit_retries"]
+    call["goal_context_files"] = 0
+    check(ordinary, 0, ("legacy ordinary task with zero context", mode))
+print("Offline checker validated goal context settings and counts")
 
 publication = fixtures["publication_snapshot"]
 for stage in ("legacy", "ready", "ref", "create", "patch", "awaiting_approval"):
