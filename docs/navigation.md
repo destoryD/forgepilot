@@ -14,7 +14,8 @@
 
 | 用途 | 地址片段 | 可用角色 |
 | --- | --- | --- |
-| 任务看板、待审批、已提 PR、失败任务 | `#/tasks`、`#/approvals`、`#/prs`、`#/failed` | 所有 |
+| 任务看板、待审批、失败任务 | `#/tasks`、`#/approvals`、`#/failed` | 所有 |
+| [合并请求](github.md#查找关联的合并请求) | `#/prs` | 所有 |
 | 排队中、执行中、已结束、归档 | `#/queue`、`#/running`、`#/ended`、`#/archive` | 所有 |
 | 长期目标、运行报告、运行环境 | `#/goals`、`#/reports`、`#/system` | 所有 |
 | 项目知识库 | `#/knowledge` | 操作员、管理员 |

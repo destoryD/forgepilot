@@ -8,8 +8,9 @@
 | --- | --- |
 | `/api/state` 或 `/api/state?view=full` | 兼容原有完整响应，包括所有可见任务的公开详情 |
 | `/api/state?view=summary` | `view` 为 `summary`。保留看板顶层字段，包括仓库、调度、配额、`actions`、`task_estimates` 和 `inbox_events`。`tasks` 只含摘要，含归档任务 |
+| `/api/pulls` | 本地关联 PR，按任务计数。见[合并请求查询](#合并请求查询) |
 | `/api/tasks` | 服务端筛选、排序的摘要页。返回 `tasks`、`total`、`limit`、`next_cursor` |
-| `/api/tasks/{id}` | 单个任务对象，与完整响应中同一项一致。使用服务生成的 16 位小写十六进制 ID。任务不存在或仓库未授权时统一返回 404 |
+| `/api/tasks/{id}` | 单个任务对象，除完整响应中的公开内容外，按权限增加身份、发布进度、重审等详情专用字段。使用服务生成的 16 位小写十六进制 ID。任务不存在或仓库未授权时统一返回 404 |
 | `/api/state?view=report` | `view` 为 `report`。只含模式、UTC 日期、今日支出、可用仓库、仓库支出和报表所需任务及调用记录。限定仓库身份的今日支出是授权仓库账本之和 |
 
 摘要每条包含 `id`、`title`、`repo`、`source`、`status`、`archived`、`prioritized`、`attempt`、`max_attempts`、`created_at`、`updated_at`、`next_run`、`pr_number`、`pr_url`、`cost_usd`。可选字段有 `paused`、`labels`、`goal_id`、`depends_on` 和 `issue_number`。审批、复制任务和查看补丁都须先读取最新详情。
@@ -43,6 +44,23 @@ GET /api/v1/tasks?repo=demo%2Fcheckout&status=queued&paused=true&archived=false&
 `total` 统计授权和筛选后的全部匹配项。空结果含 `tasks: []`。`next_cursor` 为空字符串表示已到末页。服务器只保留当前页及一个用于判断下一页的候选项，计算总数仍需扫描历史。其内存开销不会随任务的补丁或日志大小增加。
 
 游标绑定身份、筛选条件、排序、页大小和当前状态版本。状态变化、服务重启、改动筛选条件或切换账号后，原游标可能返回 409。客户端应丢弃之前拼接的页面，从第一页重新读取，避免错页或重复。持续繁忙时可先查看单页，或缩小筛选范围。服务端不保存长时间冻结的历史快照。
+
+## 合并请求查询
+
+`GET /api/v1/pulls?repo=owner%2Frepo&status=attention&archived=all&q=%23314&limit=25` 检索该仓库中需关注且匹配 `#314` 的本地任务，包括已归档记录。请求只读取本地状态。
+
+| 参数 | 范围 |
+|---|---|
+| repo | 可选，完整仓库名，精确匹配 |
+| status | all、tracking、attention、merged、closed，默认 all。见[分组规则](github.md#查找关联的合并请求) |
+| archived | all、true、false，默认 all |
+| q | 最多 160 个 Unicode 字符，无控制字符。去除两端空白后按子串匹配脱敏标题、任务 ID、仓库、来源、带 # 的 PR 号和 Issue 号，不区分大小写。空白视为无关键词 |
+| limit | 1 至 100，默认 25 |
+| cursor | 原样传上一页的 next_cursor。返回空串表示结束 |
+
+响应包含 `mode`、`limit`、`total`、`next_cursor`、`counts` 和 `pulls`。每个任务最多一行，同一 PR 关联两项任务时会有两行。`counts` 先应用权限、仓库、归档和搜索条件，返回全部五个分组的条数。`total` 只计所选分组。每行包含 `id, repo, title, source, status, group, archived, pr_number, updated_at`，可能另有 `issue_number, pr_identity, pr_url`。status 保留任务原状态。演示可没有 PR 号或链接。
+
+按更新时间、任务编号依次倒序。翻页时保持登录身份、过滤条件与页大小不变。快照变化、重启或混用任务列表游标会返回 409，此时从第一页重新读取。非法参数返回 400。未授权或受历史路径限制的记录不参与统计。不要在 URL 中输入秘密，代理可能保留查询字符串。
 
 ## 缓存和权限
 

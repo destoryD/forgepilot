@@ -90,6 +90,8 @@
 
 1.24.0 通过 Go 全量、三轮专项、Windows 全量竞态、两轮回环 TCP、84 项 Python 测试、545 个 Go CLI 离线场景、299 组 Go 与 Python 对照及 4 组备份恢复。Edge 桌面及手机完成真实临时服务限额编辑与冲突验收。1.21、1.22、1.23 三套旧程序各跑五阶段演示升级及回退，容器和卷操作模拟。Linux AMD64 和 ARM64 两程序交叉构建与 Bash 语法检查通过。远程推送受限，Linux Docker、ARM64 运行及真实外部调用待验。
 
+1.25.0 通过 Go 全量、三轮专项、Windows 竞态、两轮回环 TCP、84 项 Python、545 个离线 CLI 场景以及 Linux 双架构交叉构建和部署脚本语法检查。Edge 实际打开模拟 PR 和暂停实仓卷的失败任务，核对请求用浏览器拦截，另以 Go 测试验证服务端。单机合成 1,000 条记录时，首 25 条约 0.4 毫秒，关键词检索约 2.3 毫秒。远程推送受限，Linux Docker、ARM64 运行及真实外部调用待验。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -143,7 +145,8 @@
 | 长期目标 | 分阶段交付 | 部分 | 手工、清单和模型拆分 | 依赖图 | 目标与任务 | goals/preview、goals/plan | 并发、重启 | 随仓库变化跨轮调整 | P1 | 预览不入队，前置 PR 合并再派发 | TestPreviewOutline、TestGoalLiveRequiresMergedPR |
 | 仓库与发现 | Issue、CI、FIXME | 部分 | 多仓向导 | 七类来源 | 仓库限额 | scan | 受控 GitHub | OAuth、自动发现、依赖更新 | P1 | 不重复创建，文档任务不能改实现 | TestDiscoveryDocumentationBoundary、TestCIScanner |
 | 返修前核对 | CI 重跑、审查撤销、排队期间合并 | 已有 | 重试确认、任务详情、执行历史 | 当前反馈复查、混合条件与人工处理 | 格式 6 可选字段 | sync、retry、attempts | 模拟 GitHub、并发、重启及 Edge | 读取次数增加，实际平台额度待验 | P0 | 过时反馈不触发付费，人工意图只用一次，合并证据不全不解锁目标 | TestPublishedPRIdentityAndDependentAdmission、TestRepairChecksBeforeSpend、TestRepairWaitRevalidation、TestStatusRechecksBeforeRepair |
-| PR 跟踪 | 反馈返修 | 部分 | 手动同步 | 轮询与对账 | 分支、SHA、PR | sync | 仿真 | 关闭、自动合并和汇总 | P1 | 人工改动时停止写入 | TestPublicationReconciliation |
+| PR 跟踪 | 批量维护、查找归档任务 | 部分 | 合并请求、详情 | 本地分组、过滤、分页、轮询 | 任务、分支、SHA、PR | pulls、sync | HTTP、权限、浏览器、千条分页 | 只覆盖本地关联记录，远端关闭与自动合并未开放 | P1 | 搜索和统计不暴露受限历史，错链退为纯文本 | TestPullQueryHTTP、TestPullQueryOrder、scripts/test-pulls.cjs |
+| 失败返修核对 | 原 PR 已由维护者合并 | 已有 | 核对原 PR | 复核权限与数字身份、持久化终态 | 格式 10 原字段 | sync check_failed | 竞态、重启、模拟 GitHub、浏览器 | 需要原提交不变且身份已核实，未连实仓 | P0 | 无额外模型调用、PR 写入或尝试，合并才解锁目标 | TestSyncFailedPRTerminal、TestSyncFailedPRHTTP、scripts/test-publication-volume.cjs |
 | 看板与详情 | 跟踪执行 | 部分 | 调用分析、日志、Diff | 按需查询 | 8 轮及 100 次调用 | state/attempts | 浏览器、重启 | 长期费用汇总、历史截断 | P1 | 真实任务刷新、历史权限与移动端操作 | scripts/test-ui.cjs、TestAttemptLifecycleAndReadScope |
 | 凭据轮换 | 服务商限流 | 已有 | 导出变量名 | 拒绝后换钥 | 部署秘密 | models/diagnostics | 协议模拟 | 切换统计不跨重启 | P1 | 不把密钥值带入导出和日志 | TestModelPoolsAccountingAndFallback |
 | GitHub Webhook | 触发仓库复查 | 已有 | 部署侧配置 | 签名、有界重试 | 最多 256 条 | hooks/github | 模拟 | 无实仓投递验证 | P1 | 重复信号不重排，拒绝伪造 | internal/web/webhook_test.go |

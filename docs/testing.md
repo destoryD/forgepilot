@@ -4,6 +4,10 @@
 
 ## 可复现实验
 
+1.25 运行 `go test -count=3 -run 'PullQuery|PullPagination|FailedPR|TaskQuery' ./internal/pilot ./internal/web`，覆盖分组与路径过滤、旧游标、角色权限、核对期间状态改变、回滚、归档、重启和依赖解锁。运行 `go test -run '^$' -bench BenchmarkPullQuery -benchmem ./internal/pilot` 测量 1,000 条本地记录分页与搜索。仅反映当前机器的内存查询和 JSON 编码。
+
+浏览器脚本 `test-ui.cjs` 验证真实演示 PR。`test-pulls.cjs` 读取实际空列表后拦截列表 GET 测试 26 条样本、分页冲突、错链和移动布局。`test-publication-volume.cjs` 使用真实暂停卷读取失败任务和权限，浏览器拦截核对 POST。服务端提交与 GitHub 协议由 `TestSyncFailedPRHTTP` 在本地独立验证。
+
 1.24 运行 `go test -count=3 -run TestSchedule ./internal/pilot ./internal/web`，对照重复 Issue、全局上限、计划上限、手动扫描、同分钟计划顺序、执行后移除、写入故障回滚、权限、并发修改和重启。旧格式 9 卷按字节验证备份。实仓浏览器用[暂停临时服务](../scripts/test-schedule-limits.cjs)检验创建、调整、其他管理员覆盖、移动深色和重新读取。运行中状态及全局 0 的展示使用本地响应模拟。
 
 1.23 执行 `go test -count=3 -run 'PublicationOverlap|WorkflowScanPublishAndSync|UnsentCorrection' ./internal/pilot ./internal/web`。检查并发批准、活动任务争用、文件与目录冲突、发布中断、路径隐藏、角色撤销、存储失败及重启。浏览器主脚本使用 [界面用例](../scripts/test-publication-overlap.cjs) 注入权限与边界响应，另由[临时卷用例](../scripts/test-overlap-volume.cjs) 在暂停的实仓进程中提交真实 HTTP 审批，核实重叠变化、旧确认失效、审计与重启后的阻止状态。该临时卷不派发任务，不调用 GitHub 或模型。

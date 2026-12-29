@@ -28,6 +28,7 @@
 | GET /api/goals/plan/history | 仅管理员。返回 plans 数组，包含 repo、estimate_usd、estimated 和 call，不返回输入、草稿或幂等键 |
 | GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |
 | GET /api/state?view=report | [报表数据](reports.md)，按授权仓库返回任务统计与调用记录 |
+| GET /api/pulls | [关联 PR 分页与统计](task-queries.md#合并请求查询)，支持 repo、status、q、archived、limit、cursor。读取本地记录，不请求 GitHub |
 | GET /api/tasks | [分页查询](task-queries.md)，支持 repo、source、status、q、label、archived、paused、sort、limit 和 cursor。快照变化返回 409 |
 | GET /api/tasks/{id} | 读取单项任务的公开详情，保留当前仓库与路径过滤。无权访问的仓库和不存在的任务均返回 404。可见的未完成发布可含 `publication_stage`，不返回私有进度或回执 |
 | GET /api/events | 受保护的 SSE 变更提醒。仅包含快照标识，使用下方的刷新规则 |
@@ -60,7 +61,7 @@
 | POST /api/tasks/{id}/labels | `{"labels":["P1","结算"]}` 替换任务标签，空数组清空。详见 [任务控制](task-controls.md) |
 | POST /api/batch | `{"ids":["任务 ID"],"action":"archive"}`，支持 cancel、retry、prioritize、archive、restore、pause 和 resume，最多 200 项 |
 | POST /api/decide | `{"id":"任务 ID","approval_id":"当前审批 ID","decision":"approve"}`，有[文件重叠](#发布文件重叠)时须额外确认。退回时使用 reject 并填写 feedback |
-| POST /api/sync | `{"id":"任务 ID"}`，主动检查该 PR 最新状态，按反馈可能触发返修。已取消的返修任务只跟踪经分支与提交核实的关闭或合并，不再触发返修 |
+| POST /api/sync | `{"id":"任务 ID"}`，主动检查该 PR 最新状态，按反馈可能触发返修。已取消的返修任务只跟踪经分支与提交核实的关闭或合并，不再触发返修。另可显式指定 `check_failed:true` [核对失败返修的原 PR](#核对失败返修的原-pr) |
 | GET /api/settings/versions/{id} | 管理员预览历史版本。ID 来自 settings.versions，返回当前 revision 与 changes，只有差异字段 |
 | POST /api/settings（回滚） | `{"revision":"预览时版本","rollback":"历史版本 ID"}`，不能同时提交 reset 或 values |
 | GET /api/goals | [目标和进度](goals.md)，包含仓库、剩余任务数、等待依赖、费用、步骤状态 |
@@ -82,6 +83,19 @@
 | POST /api/access/tokens | `{"name":"发布值班","role":"approver","days":7,"repositories":["org/repo"]}`。省略 repositories 授予全部仓库。返回 entry 与一次性显示的 token。支持 viewer、operator、approver，有效期 1–365 天 |
 | POST /api/access/tokens/{id}/revoke | `{}` 撤销指定委派令牌，重复撤销有效记录安全 |
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
+
+## 核对失败返修的原 PR
+
+仅操作员或管理员在授权仓库中使用。先读取 `GET /api/tasks/{id}`。只有返回 `can_check_failed_pr: true` 时才显示按钮。失败任务必须满足实仓、原 PR 身份已绑定、分支与路径授权仍匹配、没有待审批、未完成写入或运行中尝试。归档状态不影响该权限。还原核对期间禁止使用。
+
+```http
+POST /api/v1/sync
+Content-Type: application/json
+
+{"id":"0123456789abcdef","check_failed":true}
+```
+
+返回 200 时读取 `message`，随后重新获取详情判断实际状态。PR 仍开放时也会成功，保留任务失败状态。参数必须为布尔值，显式 null、重复或错误类型返回 400。状态变化、目标不匹配、冷却期间或写盘失败等返回 409，重新读取任务后处理。省略开关或传 false 沿用普通同步，可能启动返修。旧版不支持新字段，客户端不能在出错后自动去掉该字段再次提交。
 
 ## 发布文件重叠
 
