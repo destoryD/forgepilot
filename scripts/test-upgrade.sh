@@ -11,7 +11,9 @@ case "$(git -C "$baseline" rev-parse HEAD)" in
   8246be75e0b20136a90df662f89104881f22ac7e) release=1.12.0; schema=4 ;;
   2b369a256bd36e7fdf4eb483eee1938fe7d602bc) release=1.14.0; schema=5 ;;
   74230df0602c5aeafd658b32595afc957fa0b831) release=1.15.0; schema=5 ;;
-  *) echo 'Expected a pinned ForgePilot 1.5.0, 1.8.0, 1.11.0, 1.12.0, 1.14.0 or 1.15.0 checkout' >&2; exit 1 ;;
+  e464a8147bd62b91c0bceb19cb46d5b5b1925823) release=1.16.0; schema=6 ;;
+  cdbf40b834d0ef24ed92e22e6c258bab19094e64) release=1.17.0; schema=6 ;;
+  *) echo 'Expected a pinned ForgePilot release listed in scripts/test-upgrade.sh' >&2; exit 1 ;;
 esac
 
 tmp=$(mktemp -d /tmp/forgepilot-upgrade.XXXXXXXXXX)
@@ -36,9 +38,11 @@ image_id() { isolated docker inspect -f '{{.Image}}' "$(compose ps -q forgepilot
 
 cd "$tmp/old"
 image="$project-forgepilot:latest"
+saved="$project-forgepilot:candidate"
+runner="$project-runner:legacy"
 existing=$(isolated docker ps -aq --filter "label=com.docker.compose.project=$project")
 [[ -z $existing ]] || exit 1
-for resource in "image $image" "volume ${project}_data" "network ${project}_default"; do
+for resource in "image $image" "image $saved" "image $runner" "volume ${project}_data" "network ${project}_default"; do
   if isolated docker "${resource%% *}" inspect "${resource#* }" >/dev/null 2>&1; then
     echo 'Unexpected pre-existing upgrade test resource' >&2
     exit 1
@@ -48,7 +52,7 @@ cleanup() {
   local result=$?
   set +e
   compose down --volumes || result=1
-  for ref in "$image" "${rollback:-}"; do
+  for ref in "$image" "$saved" "$runner" "${rollback:-}" "${runner_rollback:-}"; do
     if [[ -n $ref ]] && isolated docker image inspect "$ref" >/dev/null 2>&1; then
       isolated docker image rm "$ref" >/dev/null || result=1
     fi
@@ -115,7 +119,7 @@ if phase == "remigrated":
     assert api("users")["users"] == []
 
 key, actor_id, task_id = json.loads(proof.read_text())
-if schema == 5:
+if schema >= 5:
     # All proof material stays under the private temporary directory and
     # outside both build contexts. Never put credentials in logs or argv.
     account = Path("../account.json")
@@ -139,13 +143,13 @@ if schema == 5:
         actor = api("access/me", token=session)
         assert actor["id"] == member and actor["session"] and actor["role"] == "viewer"
         assert actor["scope"] == "selected" and actor["repositories"] == ["demo/checkout"]
-    if release == "1.15.0" and phase == "seed":
+    if release != "1.14.0" and phase == "seed":
         # Preserve both the active policy and the earlier revision.
         for limit in (3, 2):
             row = {"repo": "demo/checkout", "require_approval": True, "manual_ci": True, "max_files": limit}
             api("settings", {"revision": api("settings")["revision"], "values": {"repo_policies": [row]}})
     policies = api("settings")["config"].get("repo_policies")
-    if release == "1.15.0":
+    if release != "1.14.0":
         row, = policies
         assert row["repo"] == "demo/checkout" and row["require_approval"] and row["manual_ci"] and row["max_files"] == 2
     else:
@@ -164,9 +168,10 @@ else:
     else:
         assert actor["scope"] == "all" and not actor.get("repositories")
     state = api("state", token=key)
-assert state["schema_version"] == (schema if phase in ("seed", "restored") else 6)
+assert state["schema_version"] == (schema if phase in ("seed", "restored") else 7)
 assert state["mode"] == "demo" and state["paused"] and not state["storage_fault"]
 assert "publication_proofs" not in state
+assert not state.get("restore_required") and "restore_review" not in state
 task, = state["tasks"]
 assert task["id"] == task_id and task["labels"] == labels
 assert task["status"] == "queued" and task["paused"] and task["attempt"] == 0
@@ -187,7 +192,7 @@ original = json.loads(Path(sys.argv[1]).read_bytes())
 restored = json.loads(sys.stdin.buffer.read())
 assert original["access"]["audit"] and restored["access"]["audit"] == original["access"]["audit"]
 assert not restored["access"].get("tokens") and not restored["access"].get("users")
-if sys.argv[2] == "1.15.0":
+if sys.argv[2] != "1.14.0":
     settings = original["settings"]
     assert settings["values"]["repo_policies"]
     assert any((row["values"] or {}).get("repo_policies") for row in settings["history"])
@@ -213,7 +218,7 @@ deploy verify "${backup[0]}"
 exercise migrated
 compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | cmp - "${backup[0]}"
 
-# Both the deployment guard and the actual old binary must reject schema 6.
+# Both the deployment guard and the actual old binary must reject schema 7.
 container=$(compose ps -q forgepilot)
 if deploy rollback >"$tmp/rollback.log" 2>&1; then exit 1; fi
 grep -Fq 'Schema mismatch.' "$tmp/rollback.log"
@@ -238,11 +243,107 @@ isolated docker image rm "$image" >/dev/null
 deploy restore "${backup[0]}"
 deploy rollback
 [[ $(image_id) == "$previous" ]]
-if [[ $schema == 5 ]]; then check_restored_registry; fi
+if (( schema >= 5 )); then check_restored_registry; fi
 exercise restored
 compose exec -T forgepilot sh -ec 'cat /var/lib/forgepilot/demo.json.before-restore-*.v"$1".bak' \
   check "$schema" | cmp - "${backup[0]}"
 deploy up
 exercise remigrated
 compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | old_check
+if (( schema == 6 )); then
+  # A schema-6 backup is wrapped in schema 7 before first startup. The old
+  # binary must reject the resulting bytes even with its normal checker.
+  isolated python3 -I -B - >"$tmp/live-review.json" <<'PY'
+import runpy, sys
+ops = runpy.run_path("scripts/maintenance.py")
+raw = b'{"mode":"live","schema_version":6,"tasks":[],"paused":false}'
+sys.stdout.buffer.write(ops["restore_bytes"](ops["snapshot"](raw, "live"), raw))
+PY
+  check_live() {
+    isolated docker run --rm -i --network=none --read-only --pull=never --log-driver=none \
+      --cap-drop=ALL --security-opt=no-new-privileges "$1" "$2" live <"$tmp/live-review.json"
+  }
+  check_live "$(image_id)" -check-restore-review
+  for flag in -check-state -check-restore-review; do
+    if check_live "$rollback" "$flag" >/dev/null 2>&1; then
+      echo "Legacy controller accepted a protected restore with $flag" >&2
+      exit 1
+    else
+      [[ $? == 1 ]]
+    fi
+  done
+fi
+if [[ $release == 1.17.0 ]]; then
+  # Offline only. Exercise the actual restore helper and volume lock against
+  # pinned images and a synthetic upgrade checkpoint. Never start live mode.
+  isolated docker image tag "$(image_id)" "$saved"
+  deploy down
+  git -C "$repo" archive HEAD -- compose.live.yaml | tar -xf - -C "$tmp/new"
+  isolated docker build --target runner --label "forgepilot.upgrade.test=$project" -t "$runner" "$tmp/old"
+  runner_id=$(isolated docker image inspect -f '{{.Id}}' "$runner")
+  [[ $runner_id =~ ^sha256:[0-9a-f]{64}$ ]]
+  tag="forgepilot-rollback:${runner_id#sha256:}"
+  if isolated docker image inspect "$tag" >/dev/null 2>&1; then exit 1; fi
+  runner_rollback=$tag
+  isolated docker image tag "$runner_id" "$runner_rollback"
+  cat >config.json <<'JSON'
+{
+  "mode":"live","scan_minutes":0,"scanners":[],
+  "model_endpoint":"https://model.invalid/v1","model":"offline",
+  "input_per_million_usd":1,"output_per_million_usd":2,
+  "repositories":[{"name":"sample/offline","base":"main","paths":["src/"],
+                   "test_image":"alpine:3.22","test_command":["sh","check.sh"]}]
+}
+JSON
+  isolated python3 -I -B - "$previous" "$runner_id" <<'PY'
+import json, os, runpy, sys
+from pathlib import Path
+fixtures = runpy.run_path("scripts/test-maintenance.py")
+ops = fixtures["ops"]
+raw = json.dumps(fixtures["live_upgrade_snapshot"](manual_repair=False)).encode()
+path = ops.backup(raw, "live")
+project = os.environ["COMPOSE_PROJECT_NAME"]
+controller, runner = sys.argv[1:]
+release = {"schema": 6, "images": {"forgepilot": controller, "runner": runner},
+           "backup": str(path), "secrets": False, "controller_sha256": ops.controller_hash(controller),
+           "config_sha256": ops.digest(Path("config.json").read_bytes()), "backup_sha256": ops.digest(raw)}
+ops.write_private(ops.BACKUPS / f"rollback-{project}-live.json", json.dumps(release).encode())
+PY
+  live=(backups/live-*.json)
+  [[ ${#live[@]} == 1 && -s ${live[0]} ]]
+  live_restore() { isolated FORGEPILOT_DOCKER_GID=0 sh scripts/deploy.sh live restore "$@"; }
+  read_mount() {
+    isolated docker run --rm --network=none --read-only --pull=never --log-driver=none --no-healthcheck \
+      --cap-drop=ALL --security-opt=no-new-privileges --user=10001:10001 --entrypoint=/bin/sh \
+      --mount "type=volume,src=${project}_data,dst=/data,readonly" "$rollback" -ec "$1"
+  }
+  # Even for a matching backup an old installed controller must fail closed
+  # before the restore creates a lock or writes any live data.
+  isolated docker image tag "$previous" "$image"
+  if live_restore "${live[0]}" >"$tmp/reject.log" 2>&1; then exit 1; fi
+  grep -Fq 'Live restore review check failed.' "$tmp/reject.log"
+  read_mount 'test ! -e /data/live.json && test ! -e /data/live.lock'
+  isolated docker image tag "$saved" "$image"
+  live_restore "${live[0]}"
+  read_mount 'cat /data/live.json' >"$tmp/guarded.json"
+  live_restore "${live[0]}" --legacy-restore
+  read_mount 'cat /data/live.json' >"$tmp/legacy.json"
+  isolated python3 -I -B - "${live[0]}" "$tmp/guarded.json" "$tmp/legacy.json" <<'PY'
+import runpy, sys
+from pathlib import Path
+ops = runpy.run_path("scripts/test-maintenance.py")["ops"]
+source, guarded, legacy = (Path(name).read_bytes() for name in sys.argv[1:])
+before = ops.snapshot(source, "live")
+current = ops.snapshot(guarded, "live")
+older = ops.snapshot(legacy, "live")
+assert current.pop("restore_review")["source_sha256"] == ops.digest(source)
+assert current["schema_version"] == 7 and current["restore_source_schema"] == before["schema_version"] == 6
+current["schema_version"] = current.pop("restore_source_schema")
+assert current == older and "restore_review" not in older and older["paused"]
+assert older["tasks"] == before["tasks"] and older["history"] == before["history"]
+assert older["access"] == {"tokens": [], "audit": before["access"]["audit"]}
+assert set(older["inbox"]) == {"root"}
+print("Offline live restore blocked the old controller and distinguished protected and legacy restores")
+PY
+fi
 echo "ForgePilot $release upgrade, rollback guards and repeat migration passed."

@@ -7,6 +7,9 @@ umask 077
 usage() {
   printf '%s\n' 'Usage: sh scripts/deploy.sh demo|live [up|status|logs|down|backup|upgrade|rollback] [--secrets]' \
     '       sh scripts/deploy.sh demo|live verify|restore FILE [--secrets]' \
+    '       sh scripts/deploy.sh live restore FILE --legacy-restore [--secrets]' \
+    'Legacy restore bypasses review only for an exact, paused pre-7 upgrade backup.' \
+    'Pending publications, manual repairs or active webhooks require a normal live restore.' \
     'Before upgrade or rollback, pause scheduling and wait for tasks and model calls to finish.' \
     'Rollback checks the original configuration, state schema, online settings and history.' \
     'For incompatible changes, preserve current data and restore the matching upgrade backup offline.' >&2
@@ -21,7 +24,12 @@ case "$action" in
   up|status|logs|down|backup|upgrade|rollback) ;;
   restore|verify)
     file=${3:-}
-    [ -n "$file" ] && [ "$file" != --secrets ] || usage
+    [ -n "$file" ] && [ "$file" != --secrets ] && [ "$file" != --legacy-restore ] || usage
+    if [ "${4:-}" = --legacy-restore ]; then
+      [ "$mode" = live ] && [ "$action" = restore ] || usage
+      action=legacy-restore
+      shift
+    fi
     shift ;;
   *) usage ;;
 esac
@@ -62,7 +70,7 @@ compose() {
   if [ "$secrets" = --secrets ]; then set -- -f compose.secrets.yaml "$@"; fi
   if [ "$mode" = live ]; then set -- -f compose.live.yaml "$@"; fi
   case "$action" in
-    backup|upgrade|restore|rollback) python3 -I scripts/maintenance.py "$mode" "$action" "$file" -f compose.yaml "$@" ;;
+    backup|upgrade|restore|legacy-restore|rollback) python3 -I scripts/maintenance.py "$mode" "$action" "$file" -f compose.yaml "$@" ;;
     *) docker compose -f compose.yaml "$@" ;;
   esac
 }
@@ -76,5 +84,5 @@ case "$action" in
   status) compose ps ;;
   logs) compose logs --tail=120 ;;
   down) compose down ;;
-  backup|upgrade|restore|rollback) compose ;;
+  backup|upgrade|restore|legacy-restore|rollback) compose ;;
 esac

@@ -125,7 +125,8 @@ if mode == "demo" and "scan" in sys.argv:
     assert settings["revision"] != patch["revision"]
 state = request("/api/state", auth=True)
 assert state["mode"] == mode and not state["storage_fault"]
-assert state["schema_version"] == 6 and "inflight_calls" not in state and "publication_proofs" not in state
+assert state["schema_version"] == 7 and "inflight_calls" not in state and "publication_proofs" not in state
+assert not state.get("restore_required") and "restore_review" not in state
 if mode == "live":
     assert not state["tasks"], "demo tasks leaked into live state"
     assert not settings["overrides"] and not settings["changes"], "demo settings leaked into live"
@@ -294,7 +295,7 @@ with tempfile.TemporaryDirectory() as directory:
     source = backup.read_bytes()
     assert not any(v.encode() in source for v in private), "plaintext credentials in backup"
     snapshot = json.loads(source)
-    assert snapshot["schema_version"] == 6 and user in snapshot["inbox"]
+    assert snapshot["schema_version"] == 7 and user in snapshot["inbox"]
     registry = snapshot["access"]
     saved = {u["id"]: u for u in registry["users"]}
     private.extend([saved[user]["salt"], saved[user]["password_digest"], saved[pending]["invite_digest"]])
@@ -313,7 +314,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert backup.read_bytes() == source
     compose("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "120")
     restored = json.loads(compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/demo.json"))
-    assert restored["paused"] and restored["schema_version"] == 6
+    assert restored["paused"] and restored["schema_version"] == 7 and "restore_review" not in restored
     assert restored["access"]["audit"] == registry["audit"] and registry["audit"]
     assert not restored["access"].get("tokens") and not restored["access"].get("users")
     assert restored["inbox"] == {"root": snapshot["inbox"]["root"]}
@@ -339,13 +340,13 @@ import sys
 
 fixtures = runpy.run_path("scripts/test-maintenance.py")
 
-def check(data, expected, label):
-    result = subprocess.run([*sys.argv[1:], "exec", "-T", "forgepilot", "forgepilot", "-check-state", data["mode"]],
+def check(data, expected, label, flag="-check-state"):
+    result = subprocess.run([*sys.argv[1:], "exec", "-T", "forgepilot", "forgepilot", flag, data["mode"]],
                             input=json.dumps(data).encode(), capture_output=True, timeout=30)
     assert result.returncode == expected, (label, result.returncode)
 
 state = fixtures["inflight_snapshot"]()
-for version, expected in ((6, 0), (5, 0), (4, 0), (3, 1)):
+for version, expected in ((7, 0), (6, 0), (5, 0), (4, 0), (3, 1)):
     state["schema_version"] = version
     check(state, expected, ("in-flight fixture", version))
 state["schema_version"] = 4
@@ -356,7 +357,7 @@ for extra in (b'"schema_version":3', b'"INFLIGHT_CALLS":[]', b'"extra":{"id":0,"
                             input=ambiguous, capture_output=True)
     assert result.returncode == 1, (extra, result.returncode)
 print("Offline checker rejected ambiguous snapshots")
-for version in (5, 6):
+for version in (5, 6, 7):
     check(dict(fixtures["account_snapshot"](), schema_version=version), 0, ("account fixture", version))
 for index, data in enumerate(fixtures["invalid_account_snapshots"]()):
     check(data, 1, ("invalid account fixture", index))
@@ -384,6 +385,30 @@ for status in ("closed", "merged"):
     terminal["tasks"][0]["pr_number"] += 1
     check(terminal, 1, ("mismatched PR", status))
 print("Offline checker validated publication proofs and journal digests")
+
+review_flag = "-check-restore-review"
+ops = fixtures["ops"]
+for state in (dict(mode="live", paused=False, tasks=[]), fixtures["inflight_snapshot"](),
+              fixtures["live_upgrade_snapshot"](),
+              publication("awaiting_approval"), publication("ready"), dict(publication("patch"), schema_version=7)):
+    source = json.dumps(state).encode()
+    restored = json.loads(ops.restore_bytes(state, source))
+    assert restored["schema_version"] == 7 and restored["restore_source_schema"] == state.get("schema_version", 0)
+    check(state, 1, "missing restore review", review_flag)
+    check(restored, 0, "live restore review", review_flag)
+    check(dict(restored, paused=False), 1, "unsafe restore unpause", review_flag)
+post_migration = dict(restored)
+del post_migration["restore_source_schema"]
+check(post_migration, 0, "migrated review", review_flag)
+check(dict(post_migration, schema_version=6), 1, "unsafe review on old schema")
+check(dict(state, restore_source_schema=7), 1, "unbound restore wrapper")
+for version in (True, None, "6", 0.0, 5, -1, 8):
+    check(dict(restored, restore_source_schema=version), 1, ("invalid restore source", version), review_flag)
+for field in ("id", "source_sha256", "restored_at", "spent_usd", "webhooks", "interrupted_calls"):
+    incomplete = dict(restored["restore_review"])
+    del incomplete[field]
+    check(dict(restored, restore_review=incomplete), 1, ("missing review field", field), review_flag)
+print("Offline checker enforced restore review on old and current live states")
 PY
 
 echo 'Checking read-only file credentials'
@@ -570,4 +595,94 @@ wait_ready 503
 "${dc[@]}" start runner
 wait_ready 200
 check_dashboard live
+
+echo 'Checking a paused live restore with no tasks, scans or external services'
+python3 -I -B - "${dc[@]}" <<'PY'
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+dc = sys.argv[1:]
+root = os.environ["FORGEPILOT_TOKEN"]
+project = dc[dc.index("--project-name") + 1]
+
+def api(path, data=None, token=root, expected=200):
+    conn = http.client.HTTPConnection("127.0.0.1", int(os.environ["FORGEPILOT_PORT"]), timeout=10)
+    conn.request("GET" if data is None else "POST", "/api/v1/" + path,
+                 None if data is None else json.dumps(data),
+                 {"Content-Type": "application/json", "Authorization": "Bearer " + token})
+    response = conn.getresponse()
+    raw = response.read()
+    conn.close()
+    assert response.status == expected, (path, response.status)
+    if expected == 200:
+        return json.loads(raw)
+
+def compose(*args):
+    p = subprocess.run([*dc, *args], capture_output=True, timeout=180)
+    assert p.returncode == 0, ("Compose failed", args[0])
+    return p.stdout
+
+def deploy(*args, reject=False):
+    # The helper uses the matching project and socket from this test only.
+    # No inherited Compose files, .env, backup metadata or upgrade images.
+    env = {k: v for k, v in os.environ.items() if k.startswith("FORGEPILOT_") or k in ("PATH", "HOME")}
+    env["COMPOSE_PROJECT_NAME"] = project
+    p = subprocess.run(["sh", "scripts/deploy.sh", "live", *args, "--secrets"], cwd=directory, env=env,
+                       capture_output=True, timeout=180)
+    assert root.encode() not in p.stdout + p.stderr
+    if reject:
+        assert p.returncode == 1 and b"Legacy restore requires" in p.stderr
+    else:
+        assert p.returncode == 0, ("live operation failed", args[0])
+
+with tempfile.TemporaryDirectory() as directory:
+    Path(directory, "scripts").mkdir()
+    for file in ("compose.yaml", "compose.live.yaml", "compose.secrets.yaml", "scripts/maintenance.py",
+                 "scripts/deploy.sh", "scripts/state-fields.json"):
+        shutil.copyfile(file, Path(directory, file))
+    assert not api("restore-review")["required"] and not api("state")["tasks"]
+    deploy("backup")
+    backup, = Path(directory, "backups").glob("live-*.json")
+    raw = backup.read_bytes()
+    assert not json.loads(raw)["paused"]
+    compose("down")
+    deploy("restore", backup, "--legacy-restore", reject=True)
+    deploy("restore", backup)
+    assert backup.read_bytes() == raw
+    compose("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "120")
+    review = api("restore-review")
+    assert review["required"] and re.fullmatch("[0-9a-f]{32}", review["id"])
+    assert review["source_sha256"] == hashlib.sha256(raw).hexdigest()
+    stored = json.loads(compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/live.json"))
+    assert stored["schema_version"] == 7 and "restore_source_schema" not in stored and "restore_review" in stored
+    for view in ("state", "state?view=summary"):
+        state = api(view)
+        assert state["paused"] and state["restore_required"] and "restore_review" not in state
+        assert review["id"] not in json.dumps(state) and review["source_sha256"] not in json.dumps(state)
+    api("pause", {"paused": False}, expected=409)
+    confirm = {"id": review["id"], "github_checked": True, "billing_checked": True, "queue_checked": True}
+    wrong = ("0" if review["id"][0] != "0" else "1") + review["id"][1:]
+    api("restore-review", dict(confirm, id=wrong), expected=409)
+    operator = api("access/tokens", {"name": "Restore test", "role": "operator", "days": 1})["token"]
+    api("restore-review", token=operator, expected=403)
+    api("restore-review", confirm, operator, 403)
+    api("pause", {"paused": False}, operator, 409)
+    compose("up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate",
+            "--wait", "--wait-timeout", "120", "forgepilot")
+    assert api("restore-review")["id"] == review["id"]
+    api("restore-review", confirm)
+    assert not api("restore-review")["required"]
+    state = api("state")
+    assert state["paused"] and not state.get("restore_required") and not state["tasks"]
+    api("pause", {"paused": False})
+    assert not api("state")["paused"]
+PY
 echo 'Compose smoke tests passed'

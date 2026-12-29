@@ -13,7 +13,7 @@ from pathlib import Path
 
 BACKUPS = Path("backups")
 DATA = "/var/lib/forgepilot"
-CURRENT_SCHEMA = 6
+CURRENT_SCHEMA = 7
 CONFIG = "/etc/forgepilot/config.json"
 PROOFS = ("controller_sha256", "config_sha256", "backup_sha256")
 ACTIVE = {"running", "testing", "reviewing", "publishing"}
@@ -232,15 +232,53 @@ def check_publication_proofs(state, version, pending, by_id):
                     "Invalid publication marker or operation")
 
 
+def source_schema(state):
+    return state.get("restore_source_schema", state.get("schema_version", 0))
+
+
+def check_restore_review(state):
+    # The envelope blocks pre-review controllers before the first startup.
+    # After startup the controller only retains the review, not the envelope.
+    if "restore_source_schema" in state:
+        version = state["restore_source_schema"]
+        require("restore_review" in state and type(version) is int and 0 <= version <= 7,
+                "Invalid restore source schema")
+    if "restore_review" not in state:
+        return
+    review = state["restore_review"]
+    require(state["mode"] == "live" and state.get("paused") is True and isinstance(review, dict)
+            and state.get("schema_version") == 7, "Restore review requires a paused schema-7 live snapshot")
+    check_fields(review, "pilot.RestoreReview", strict=True)
+    for field, size in (("id", 32), ("source_sha256", 64)):
+        value = review.get(field)
+        require(isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{size}}}", value), "Invalid restore identifier")
+    stamp = review.get("restored_at")
+    require(isinstance(stamp, str) and re.fullmatch("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp)
+            and stamp != "0001-01-01T00:00:00Z", "Invalid restore time")
+    try:
+        datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as exc:
+        raise ValueError("Invalid restore time") from exc
+    for field in ("webhooks", "interrupted_calls"):
+        n = review.get(field)
+        require(type(n) is int and 0 <= n < 2**63, "Invalid restore count")
+    amount = review.get("spent_usd")
+    require(type(amount) in (int, float) and 0 <= amount <= sys.float_info.max, "Invalid restore spend")
+
+
 def snapshot(raw, mode):
     state = read_json(raw)
     require(isinstance(state, dict) and state.get("mode") == mode,
             "Invalid snapshot or mode mismatch")
     check_fields(state, "pilot.State")
+    check_restore_review(state)
     for values in policy_overrides(state):
         check_repo_policies(values["repo_policies"])
     version = state.get("schema_version", 0)
     require(type(version) is int and 0 <= version <= CURRENT_SCHEMA, "Unsupported snapshot schema")
+    # Enforce all versioned constraints on the original payload, not the
+    # envelope. Retain the wire version for rollback and compatibility checks.
+    version = source_schema(state)
     registry = state.get("access", {})
     require(isinstance(registry, dict), "Invalid access registry")
     entries = registry.get("tokens")
@@ -396,7 +434,8 @@ def validate_image(image, mode, raw, state, config):
     # deployment and the effective settings separately with this exact image.
     base = read_json(config)
     require(isinstance(base, dict) and base.get("mode", "demo") == mode, "Configuration mode mismatch")
-    probe(image, "exec forgepilot -check-state " + mode, raw)
+    check_state = "-check-restore-review" if "restore_review" in state else "-check-state"
+    probe(image, f"exec forgepilot {check_state} {mode}", raw)
     check = "umask 077; cat > /tmp/config.json; exec forgepilot -check -config /tmp/config.json"
     probe(image, check, config)
     values = (state.get("settings") or {}).get("values") or {}
@@ -412,7 +451,7 @@ def validate_image(image, mode, raw, state, config):
         probe(image, check, b'{"mode":"demo","repo_policies":[]}')
 
 
-def restore_bytes(state):
+def restore_bytes(state, source=None, *, legacy=False):
     # Revocations since the backup are unknowable. Never restore delegated
     # authority. Keep the audit trail and the built-in admin's preferences.
     state = dict(state, paused=True)
@@ -423,6 +462,27 @@ def restore_bytes(state):
     if inbox is not None and "root" in inbox:
         state["inbox"] = {"root": inbox["root"]}
     state.pop("inbox_paused_at", None)
+    if state["mode"] == "live" and not legacy:
+        # Bind to the exact source file, not a re-encoding of the JSON.
+        require(isinstance(source, bytes), "Missing original restore bytes")
+        # An old controller must reject even a pre-migration live restore.
+        # Preserve the first source version across repeated offline restores.
+        state["restore_source_schema"] = source_schema(state)
+        state["schema_version"] = 7
+        webhooks = state.get("webhooks") or []
+        require(all(isinstance(item, dict) for item in webhooks), "Invalid webhook record")
+        state["restore_review"] = {
+            "id": secrets.token_hex(16), "source_sha256": digest(source),
+            "restored_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "webhooks": sum(item.get("status") in ("pending", "running") for item in webhooks),
+            "interrupted_calls": len(state.get("inflight_calls", [])) +
+                                 sum(p["call"]["status"] == "running" for p in state.get("goal_plans", [])),
+            "spent_usd": state.get("spent_usd", 0),
+        }
+        check_restore_review(state)
+        if state["tasks"]:
+            state["tasks"] = [dict(task, approval_id=secrets.token_hex(32))
+                              if task["status"] == "awaiting_approval" else task for task in state["tasks"]]
     return (json.dumps(state, ensure_ascii=False, allow_nan=False) + "\n").encode()
 
 
@@ -472,15 +532,15 @@ tmp=$(mktemp .restore-XXXXXX)
 trap 'rm -f "$tmp"' EXIT
 cat > "$tmp"
 test "$(sha256sum "$tmp" | cut -d ' ' -f 1)" = "$2"
-forgepilot -check-state "$1" < "$tmp" >/dev/null 2>&1 || { echo 'Image rejected snapshot' >&2; exit 1; }
+forgepilot "$4" "$1" < "$tmp" >/dev/null 2>&1 || { echo 'Image rejected snapshot' >&2; exit 1; }
 if [ -e "$file" ]; then
     test -f "$file" && test ! -L "$file" || exit 1
     ln "$file" "$3"
     echo "Previous snapshot preserved in the volume as $3"
 fi
-if [ "$4" -lt "$5" ] && [ -e "$file.v$4.bak" ]; then
+if [ "$4" != "-check-restore-review" ] && [ "$5" -lt "$6" ] && [ -e "$file.v$5.bak" ]; then
     # The next legacy migration must get its own exact copy.
-    mv "$file.v$4.bak" "$3.v$4.bak"
+    mv "$file.v$5.bak" "$3.v$5.bak"
 fi
 sync
 mv "$tmp" "$file"
@@ -564,27 +624,75 @@ class Deployment:
         require(controller_hash(image) == release["controller_sha256"], "Previous controller changed")
         return image
 
-    def restore(self, path):
+    def legacy_image(self, source, state):
+        # Only an explicit, paused cross-version downgrade may omit review.
+        # Check that the exact paired controller and runner are still usable
+        # before replacing any volume bytes. Never infer this from a tag.
+        require(self.mode == state["mode"] == "live" and state.get("schema_version", 0) < 7
+                and "restore_review" not in state and not state.get("pending")
+                and not any(t.get("manual_repair") for t in state["tasks"] or [])
+                and all(isinstance(h, dict) and h.get("status") not in ("pending", "running")
+                        for h in state.get("webhooks") or []),
+                "Legacy restore requires a pre-7 live checkpoint without pending publications, "
+                "manual repairs, active webhooks or restore review")
+        idle(state)
+        release = self.read_release()
+        require(release["schema"] == state.get("schema_version", 0)
+                and release.get("backup_sha256") == digest(source),
+                "Legacy restore requires the exact last upgrade checkpoint")
+        original, _ = self.upgrade_backup(release)
+        require(original == source, "Upgrade checkpoint differs")
+        config = self.config_bytes()
+        require(digest(config) == release["config_sha256"], "Restore the original deployment configuration")
+        for image in release["images"].values():
+            pinned_image(image)
+        image = release["images"]["forgepilot"]
+        require(controller_hash(image) == release["controller_sha256"], "Previous controller changed")
+        validate_image(image, self.mode, source, state, config)
+        return image
+
+    def restore(self, path, *, legacy=False):
         source, state = verified_snapshot(path, self.mode)
-        image = self.recovery_image(source)
-        if any(policy_overrides(state)):
-            # Use the same immutable image for preflight, restore and readback.
-            image = image_id(image or self.helper)
-            validate_image(image, self.mode, source, state, self.config_bytes())
-        elif state.get("publication_proofs") or "users" in state.get("access", {}):
-            # Validate original journal digests and account relationships
-            # before any writable mount. RESTORE checks sanitized bytes again.
-            if state.get("publication_proofs"):
-                image = image_id(image or self.helper)
-            probe(image or self.helper, "exec forgepilot -check-state " + self.mode, source)
-        raw = restore_bytes(state)
-        if state.get("access") is not None:
-            print("Delegated tokens, accounts and invitations cleared. Reissue access after verification.")
+        guarded = self.mode == "live" and not legacy
+        if legacy:
+            image = self.legacy_image(source, state)
+            print("WARNING: legacy restore has no recovery review. Check GitHub and provider bills manually.",
+                  file=sys.stderr)
+        else:
+            # Live checkpoints must never silently choose an older controller.
+            image = image_id(self.helper) if guarded else self.recovery_image(source)
+            if any(policy_overrides(state)):
+                if not guarded:
+                    image = image_id(image or self.helper)
+                validate_image(image, self.mode, source, state, self.config_bytes())
+            elif guarded or "users" in state.get("access", {}):
+                # Validate original approval IDs, journals and accounts before
+                # rotating IDs or removing credentials.
+                probe(image or self.helper, "exec forgepilot -check-state " + self.mode, source)
+        raw = restore_bytes(state, source, legacy=legacy)
+        checker = "-check-restore-review" if guarded else "-check-state"
+        if guarded:
+            # Old binaries can silently discard an unknown field even when
+            # -check-state succeeds. Require the dedicated command by ID.
+            try:
+                probe(image, "exec forgepilot -check-restore-review live", raw)
+            except ValueError as exc:
+                raise ValueError("Live restore review check failed. Use a current image supporting "
+                                 "-check-restore-review and verify the snapshot.") from exc
+            # A tag changed during the probe could start an older controller
+            # that accepts the original schema but silently drops the review.
+            require(image_id(self.helper) == image, "Controller image changed during live restore")
         previous = f"{self.mode}.json.before-restore-{secrets.token_hex(6)}"
         run(*self.offline(writable=True, image=image), RESTORE, "restore", self.mode, digest(raw), previous,
-            str(state.get("schema_version", 0)), str(CURRENT_SCHEMA), data=raw)
+            checker, str(source_schema(state)), str(CURRENT_SCHEMA), data=raw)
         require(self.read_offline(image) == raw, "Restored bytes did not match")
-        print("Restored and verified with scheduling paused. Check GitHub before resuming.")
+        if state.get("access") is not None:
+            print("Delegated tokens, accounts and invitations cleared. Reissue access after verification.")
+        if guarded:
+            print("Live snapshot restored and paused. Review GitHub, approvals and billing as administrator "
+                  "before resuming. Start only a controller supporting restore review.")
+        else:
+            print("Restored and verified with scheduling paused. Check GitHub before resuming.")
 
     def read_offline(self, image=None):
         return output(*self.offline(image=image), 'cat "$1"', "read", f"{DATA}/{self.mode}.json")
@@ -641,17 +749,21 @@ class Deployment:
                         for k in PROOFS), "Invalid rollback evidence")
         return release
 
-    def rollback(self):
-        release = self.read_release()
+    def upgrade_backup(self, release):
         path = Path(release["backup"])
         require(path.parent == BACKUPS and path.name.startswith(self.mode + "-") and path.suffix == ".json"
                 and not path.is_symlink() and not Path(str(path) + ".sha256").is_symlink(),
                 "Invalid upgrade backup path")
         original, before = verified_snapshot(path, self.mode)
         require(before.get("schema_version", 0) == release["schema"], "Upgrade backup schema changed")
-        known = "backup_sha256" in release
-        if known:
+        if "backup_sha256" in release:
             require(digest(original) == release["backup_sha256"], "Upgrade backup changed")
+        return original, before
+
+    def rollback(self):
+        release = self.read_release()
+        original, before = self.upgrade_backup(release)
+        known = "backup_sha256" in release
         def pinned_services():
             return {name: {"image": pinned_image(image)} for name, image in release["images"].items()}
 
@@ -669,7 +781,7 @@ class Deployment:
 
         def preflight(raw):
             state = self.check_rollback(raw, release)
-            if not same_binary and raw != original and raw != restore_bytes(before):
+            if not same_binary and raw != original and raw != restore_bytes(before, legacy=True):
                 require(known, "Legacy rollback metadata. Restore the verified upgrade backup first.")
                 compatible_state(state, before)
             validate_image(target, self.mode, raw, state, config)
@@ -690,9 +802,19 @@ class Deployment:
     def check_rollback(self, raw, release):
         state = snapshot(raw, self.mode)
         idle(state)
-        require(type(release["schema"]) is int and state.get("schema_version", 0) == release["schema"],
-                f"Schema mismatch. Back up current data and explicitly restore {release['backup']} "
-                "before retrying rollback.")
+        if type(release["schema"]) is not int or state.get("schema_version", 0) != release["schema"]:
+            advice = ("Review GitHub and billing before restoring the exact upgrade backup with --legacy-restore. "
+                      "Pending publications, manual repairs and active webhooks require the current controller."
+                      if self.mode == "live" and type(release["schema"]) is int and release["schema"] < 7
+                      else f"Explicitly restore {release['backup']} before retrying rollback.")
+            raise ValueError("Schema mismatch. Back up current data. " + advice)
+        if self.mode == "live" and release["schema"] < 7:
+            require("restore_review" not in state, "Older controllers cannot enforce live restore review")
+            if release["schema"] < 6:
+                pending = state.get("pending", {})
+                require(not any(t["id"] in pending and t["status"] != "awaiting_approval"
+                                for t in state["tasks"] or []),
+                        "Older controllers cannot safely replay unverified pending publications")
         return state
 
     @staticmethod
@@ -728,8 +850,8 @@ def main(mode, action, path, *compose_args):
     deployment = Deployment(mode, compose_args)
     if action == "backup":
         backup(deployment.current(), mode)
-    elif action == "restore":
-        deployment.restore(Path(path))
+    elif action in ("restore", "legacy-restore"):
+        deployment.restore(Path(path), legacy=action == "legacy-restore")
     elif action == "upgrade":
         deployment.upgrade()
     elif action == "rollback":
