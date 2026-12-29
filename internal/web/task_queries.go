@@ -43,6 +43,8 @@ func writeTaskView(w http.ResponseWriter, v pilot.TaskView, err error) {
 		reply(w, 400, "error", err.Error())
 	case errors.Is(err, pilot.ErrNoTask):
 		reply(w, 404, "error", err.Error())
+	case errors.Is(err, pilot.ErrAccountCredentials):
+		reply(w, 401, "error", "登录状态已变化，请重新登录")
 	case errors.Is(err, pilot.ErrStaleTaskCursor):
 		reply(w, 409, "error", err.Error())
 	case err != nil:
@@ -68,6 +70,18 @@ func queryLimit(q url.Values) (int, bool) {
 }
 
 func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
+	mux.HandleFunc("GET /api/pulls", func(w http.ResponseWriter, r *http.Request) {
+		q, ok := queryParams(r, "repo", "status", "q", "archived", "limit", "cursor")
+		n, valid := queryLimit(q)
+		if !ok || !valid {
+			reply(w, 400, "error", pilot.ErrInvalidTaskQuery.Error())
+			return
+		}
+		view, err := e.QueryPulls(identity(r), pilot.PullQuery{
+			Repo: q.Get("repo"), Status: q.Get("status"), Q: q.Get("q"), Archived: q.Get("archived"), Cursor: q.Get("cursor"), Limit: n,
+		}, r.Header.Get("If-None-Match"))
+		writeTaskView(w, view, err)
+	})
 	mux.HandleFunc("GET /api/logs", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := queryParams(r, "repo", "task", "agent", "kind", "q", "limit", "cursor")
 		n, valid := queryLimit(q)

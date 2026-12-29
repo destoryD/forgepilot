@@ -106,35 +106,62 @@ func pageCursor(id, binding string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(id)) + "." + digest([]string{binding, id})
 }
 
+func (e *Engine) pageAnchor(actor AccessEntry, cursor, binding string) (*Task, error) {
+	if cursor == "" {
+		return nil, nil
+	}
+	key, hash, ok := strings.Cut(cursor, ".")
+	id, err := base64.RawURLEncoding.Strict().DecodeString(key)
+	if !ok || err != nil || len(id) == 0 || !accessDigest.MatchString(hash) {
+		return nil, ErrInvalidTaskQuery
+	}
+	if pageCursor(string(id), binding) != cursor {
+		return nil, ErrStaleTaskCursor
+	}
+	after := e.find(string(id))
+	if after == nil || !actor.AllowsRepo(after.Repo) {
+		return nil, ErrStaleTaskCursor
+	}
+	return after, nil
+}
+
+// Count all matches but retain only the best limit+1 pointers. At most
+// 101 entries move on insertion. Never sort or copy the entire history.
+func (q TaskQuery) keepRow(rows []*Task, t, after *Task) []*Task {
+	if after != nil && q.compare(t, after) <= 0 {
+		return rows
+	}
+	if len(rows) == cap(rows) && q.compare(rows[len(rows)-1], t) <= 0 {
+		return rows
+	}
+	i, _ := slices.BinarySearchFunc(rows, t, q.compare)
+	if len(rows) < cap(rows) {
+		rows = rows[:len(rows)+1]
+	}
+	copy(rows[i+1:], rows[i:len(rows)-1])
+	rows[i] = t
+	return rows
+}
+
 func (e *Engine) taskPageLocked(actor AccessEntry, q TaskQuery, prior string) (TaskView, *taskPage, error) {
 	e.day()
 	tag := actor.ViewTag(e.revisionPulse.tag)
 	cursor := q.Cursor
 	q.Cursor = ""
 	binding := digest([]any{tag, actor.ID, q})
-	var after *Task
 	checked := goalVisibility{}
-	if cursor != "" {
-		key, hash, ok := strings.Cut(cursor, ".")
-		id, err := base64.RawURLEncoding.Strict().DecodeString(key)
-		if !ok || err != nil || len(id) == 0 || !accessDigest.MatchString(hash) {
-			return TaskView{}, nil, ErrInvalidTaskQuery
-		}
-		if pageCursor(string(id), binding) != cursor {
-			return TaskView{}, nil, ErrStaleTaskCursor
-		}
-		after = e.find(string(id))
-		if after == nil || !actor.AllowsRepo(after.Repo) || !q.matches(e, after, checked) {
-			return TaskView{}, nil, ErrStaleTaskCursor
-		}
+	after, err := e.pageAnchor(actor, cursor, binding)
+	if err != nil {
+		return TaskView{}, nil, err
+	}
+	if after != nil && !q.matches(e, after, checked) {
+		return TaskView{}, nil, ErrStaleTaskCursor
 	}
 	out := TaskView{StateTag: tag, ETag: `"tasks.` + digest([]string{binding, cursor}) + `"`}
 	if out.ETag == prior {
 		return out, nil, nil
 	}
 
-	// Count all matches but retain only the best limit+1 pointers. At most
-	// 101 entries move on insertion. Never sort or copy the entire history.
 	page := &taskPage{Limit: q.Limit}
 	rows := make([]*Task, 0, q.Limit+1)
 	for _, t := range e.db.Tasks {
@@ -142,18 +169,7 @@ func (e *Engine) taskPageLocked(actor AccessEntry, q TaskQuery, prior string) (T
 			continue
 		}
 		page.Total++
-		if after != nil && q.compare(t, after) <= 0 {
-			continue
-		}
-		if len(rows) == cap(rows) && q.compare(rows[len(rows)-1], t) <= 0 {
-			continue
-		}
-		i, _ := slices.BinarySearchFunc(rows, t, q.compare)
-		if len(rows) < cap(rows) {
-			rows = rows[:len(rows)+1]
-		}
-		copy(rows[i+1:], rows[i:len(rows)-1])
-		rows[i] = t
+		rows = q.keepRow(rows, t, after)
 	}
 	if len(rows) > q.Limit {
 		rows = rows[:q.Limit]
