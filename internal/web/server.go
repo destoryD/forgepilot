@@ -19,6 +19,17 @@ import (
 //go:embed static/*
 var content embed.FS
 
+// A malformed explicit mode must never turn a read-only PR check into a
+// normal sync that can schedule repairs. encoding/json accepts null as false.
+type failedPRCheck bool
+
+func (mode *failedPRCheck) UnmarshalJSON(raw []byte) error {
+	if string(raw) == "null" {
+		return fmt.Errorf("check_failed must be a boolean")
+	}
+	return json.Unmarshal(raw, (*bool)(mode))
+}
+
 func reply(w http.ResponseWriter, status int, key, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
@@ -111,7 +122,10 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 		OverlapRevision        string `json:"overlap_revision"`
 		OverlapConfirmed       bool   `json:"overlap_confirmed"`
 	}
-	type syncInput struct{ ID string }
+	type syncInput struct {
+		ID          string
+		CheckFailed failedPRCheck `json:"check_failed,omitempty"`
+	}
 	type createInput struct{ Repo, Title, Description string }
 	type scanInput struct{ Source, Repo string }
 	bind := func(path string, makeInput func() (any, func(*http.Request) (string, error))) {
@@ -184,6 +198,9 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 		return &p, func(r *http.Request) (string, error) {
 			if p.ID == "" {
 				return "", fmt.Errorf("缺少任务编号")
+			}
+			if p.CheckFailed {
+				return e.SyncTaskPR(r.Context(), identity(r), p.ID)
 			}
 			return "已同步 GitHub 最新状态", e.SyncPRs(r.Context(), p.ID)
 		}

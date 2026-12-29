@@ -251,6 +251,7 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	overlap := e.overlapDetailLocked(actor, t)
 	stage := e.db.Proofs[t.ID].Stage
 	identity := e.identityStage(&task)
+	canCheck := (actor.Role == "admin" || actor.Role == "operator") && e.canCheckFailedPR(t, nil) && e.canSyncTaskLocked(actor, t)
 	if task.JournalDigest == "" || stage == "ready" {
 		stage = ""
 	}
@@ -259,12 +260,13 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	publicTextCache{}.task(&task)
 	body, err := json.Marshal(struct {
 		Task
-		Stage    string              `json:"publication_stage,omitempty"`
-		Identity string              `json:"pr_identity,omitempty"`
-		Review   *ReviewRetryQuote   `json:"review_retry,omitempty"`
-		Goal     *GoalContextInfo    `json:"goal_context,omitempty"`
-		Overlap  *PublicationOverlap `json:"publication_overlap,omitempty"`
-	}{task, stage, identity, review, goal, overlap})
+		Stage            string              `json:"publication_stage,omitempty"`
+		Identity         string              `json:"pr_identity,omitempty"`
+		Review           *ReviewRetryQuote   `json:"review_retry,omitempty"`
+		Goal             *GoalContextInfo    `json:"goal_context,omitempty"`
+		Overlap          *PublicationOverlap `json:"publication_overlap,omitempty"`
+		CanCheckFailedPR bool                `json:"can_check_failed_pr,omitempty"`
+	}{task, stage, identity, review, goal, overlap, canCheck})
 	if err != nil {
 		return TaskView{}, err
 	}
