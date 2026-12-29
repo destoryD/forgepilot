@@ -70,6 +70,7 @@ async function liveCatalog(page,config,data,token,snap) {
       env:{...env,FORGEPILOT_TOKEN:token,FORGEPILOT_TOKEN_FILE:"",FORGEPILOT_GITHUB_TOKEN:"fake-github",
         FORGEPILOT_GITHUB_TOKEN_FILE:"",FORGEPILOT_MODEL_KEY:"fake-model",FORGEPILOT_MODEL_KEY_FILE:"",
         FORGEPILOT_PROVIDER_SECONDARY_KEY:providerKey,FORGEPILOT_PROVIDER_SECONDARY_KEY_FILE:"",
+        FORGEPILOT_WEBHOOK_SECRET:"",FORGEPILOT_WEBHOOK_SECRET_FILE:"",
         FORGEPILOT_MODEL_KEY_2:randomBytes(25).toString("hex"),FORGEPILOT_MODEL_KEY_2_FILE:"",
         FORGEPILOT_PROVIDER_SECONDARY_KEY_2:standbyKey,FORGEPILOT_PROVIDER_SECONDARY_KEY_2_FILE:""},
       windowsHide:true,stdio:"inherit"
@@ -371,6 +372,33 @@ async function main() {
     for (const task of report.tasks) {
       for(const field of ["title","description","logs","diff","feedback","error"]) assert.ok(!(field in task));
     }
+    await visible("#report-repositories");
+    await visible("#report-merge-rate");
+    await click("#report-usage");
+    await visible("#report-calls");
+    const chooseLabel=async (selector,fragment)=>{
+      const label=(await page.locator(selector+" option").allTextContents()).find(x=>x.includes(fragment));
+      assert.ok(label,"no filter matching "+fragment);
+      await page.selectOption(selector,{label});
+    };
+    await chooseLabel("#report-model","check-v1");
+    await chooseLabel("#report-agent","返修");
+    assert.equal(await page.isDisabled("#report-export"),true);
+    await chooseLabel("#report-agent","接口兼容性");
+    assert.equal(await page.isEnabled("#report-export"),true);
+    await visible("#report-coverage");
+    await snap("report-usage");
+    const [usageFile]=await Promise.all([page.waitForEvent("download"),click("#report-export")]);
+    const callSummary=JSON.parse(fs.readFileSync(await usageFile.path(),"utf8"));
+    assert.equal(callSummary.basis,"retained_call_completion");
+    assert.ok(callSummary.metrics.calls>0);
+    assert.equal(callSummary.metrics.calls,callSummary.metrics.simulated);
+    assert.equal(callSummary.period.today_usd,0);
+    assert.ok(!/writer-v2|reviewer-v2|agent_calls|description|feedback/.test(JSON.stringify(callSummary)));
+    await page.setViewportSize({width:375,height:800});
+    await layout("#pilot-report");
+    await snap("mobile-report-usage");
+    await click("#report-overview");
     await click("#report-close");
     console.log("Report filters and redacted download verified");
     await page.setViewportSize({width:375,height:800});

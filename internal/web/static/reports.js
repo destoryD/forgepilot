@@ -4,171 +4,389 @@
   const DAY = 86400000;
   const day = t => Math.floor(Date.parse(t) / DAY);
   const date = n => new Date(n * DAY).toISOString().slice(0,10);
-  const usd = n => "$" + n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
+  const usd = n => n > 0 && n < .000001 ? "＜$0.000001" :
+    "$" + n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
   const pct = (n,total) => total ? (100*n/total).toFixed(1)+"%" : "—";
+  const amount = n => Number.isFinite(n) && n >= 0 ? n : 0;
+  const count = n => n.toLocaleString("en-US");
+  const latency = ms => ms == null ? "—" : ms < 1000 ? Math.round(ms)+" ms" : (ms/1000).toFixed(2)+" s";
+  const escape = s => String(s).replace(/[&<>"']/g, c =>
+    ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"})[c]);
   const sourceNames = new Map(Object.entries({
-    manual:"手动创建", issue:"GitHub Issue", todo:"代码待办", ci:"持续集成",
-    duplicate:"重复代码", missing_test:"缺失测试"
+    manual:"手动创建", issue:"GitHub Issue", todo:"代码待办", ci:"持续集成", goal:"长期目标",
+    duplicate:"重复代码", missing_test:"缺失测试", missing_doc:"缺失文档", fixme:"修复标记"
   }));
   const statusNames = new Map(Object.entries({
     queued:"排队中", running:"编码中", testing:"测试中", reviewing:"审查中", publishing:"发布中",
     awaiting_approval:"待审批", pr_open:"已提 PR", merged:"已合并", closed:"已关闭", failed:"失败", cancelled:"已取消"
   }));
+  const stages = new Map([["code","编码"],["review","审查"],["plan","规划"]]);
+  const pullKey = t => t.repo.toLowerCase()+"#"+t.pr_number;
+  const sumCost = rows => rows.reduce((total,r) => total + r.cost_usd,0);
 
-  // Whitelist at the boundary. Neither the report nor downloads need to retain
-  // patch contents, messages, issue text, branch names, tokens or file paths.
-  function summary(t) {
-    return {
-      id:t.id, repo:t.repo, source:t.source, status:t.status, archived:!!t.archived,
-      created_at:t.created_at, updated_at:t.updated_at, attempt:t.attempt,
-      cost_usd:t.cost_usd || 0, pr_number:t.pr_number || null
-    };
-  }
-
-  function counts(tasks, key, names) {
-    const grouped = new Map();
-    for (const t of tasks) {
-      const name = names.get(t[key]) || "其他";
-      grouped.set(name, (grouped.get(name) || 0) + 1);
+  // Keep the report independent of future refreshes and of the original task
+  // object. In particular, never copy the patch, prompts, logs, URLs or keys.
+  function snapshotOf(state) {
+    const snapshot = new Date(typeof lastSync === "number" ? lastSync : Date.now()).toISOString();
+    const recordedDay = day(state.day);
+    const end = Number.isFinite(recordedDay) ? recordedDay : day(snapshot), demo = state.mode === "demo";
+    const history = [], calls = [], issues = [];
+    const repos = new Map(), models = new Map(), agents = new Map(), latest = new Map();
+    function repository(name) {
+      const key = name.toLowerCase();
+      if (!repos.has(key)) repos.set(key,name);
+      return repos.get(key);
     }
-    return [...grouped].sort((a,b) => b[1]-a[1]);
-  }
+    for (const name of state.repositories || []) repository(name);
+    const ledger = new Map([["",state.spent_usd]]);
+    for (const [name,load] of Object.entries(state.repo_limits || {})) ledger.set(repository(name),load.spent_usd);
 
-  function prs(tasks, demo) {
-    if (demo) return [["模拟草稿",tasks.filter(t => t.status==="pr_open").length]];
-    const latest = new Map();
-    for (const t of tasks) {
-      if (!t.pr_number) continue;
-      const key = t.repo.toLowerCase()+"#"+t.pr_number;
-      if (!latest.has(key) || Date.parse(latest.get(key).updated_at) < Date.parse(t.updated_at)) latest.set(key,t);
+    for (const t of state.tasks || []) {
+      const repo = repository(t.repo);
+      const summary = {
+        id:t.id, repo:t.repo, source:t.source, status:t.status, archived:!!t.archived,
+        created_at:t.created_at, updated_at:t.updated_at, attempt:t.attempt,
+        cost_usd:amount(t.cost_usd), pr_number:t.pr_number || null
+      };
+      const created = day(t.created_at);
+      if (Number.isFinite(created) && created <= end && !t.created_at.startsWith("0001-")) {
+        history.push({repo,day:created,summary});
+      } else issues.push({repo,noDate:true});
+      if (t.pr_number) {
+        const key = pullKey(t), prior = latest.get(key);
+        const at = Date.parse(t.updated_at) || 0;
+        if (!prior || at > prior.at) latest.set(key,{at,status:t.status});
+        else if (at === prior.at && t.status !== prior.status) prior.status = "unknown";
+      }
+      const records = t.agent_calls || [];
+      let omitted = 0, tracked = 0;
+      for (const r of records) {
+        const completed = day(r.time);
+        if (!Number.isFinite(completed) || completed > end || r.time.startsWith("0001-") ||
+            !["ok","failed","simulated"].includes(r.status)) {
+          omitted++;
+          continue;
+        }
+        const model = JSON.stringify([r.provider || "",r.model || ""]);
+        const agent = JSON.stringify([r.stage || "",r.name || ""]);
+        models.set(model,(r.provider || "未知服务商")+" / "+(r.model || "未知模型"));
+        agents.set(agent,(stages.get(r.stage) || "其他")+" / "+(r.name || "未知角色"));
+        const cost = r.status === "simulated" ? 0 : amount(r.cost_usd);
+        tracked += cost;
+        calls.push({repo,day:completed,task:t.id,model,agent,cost_usd:cost,status:r.status,
+          fallback:!!r.fallback,ms:Number.isFinite(r.duration_ms) && r.duration_ms>=0 ? r.duration_ms : null,
+          input:amount(r.usage?.prompt_tokens),output:amount(r.usage?.completion_tokens)});
+      }
+      const capped = records.length >= 100;
+      const mismatch = Math.abs(tracked-summary.cost_usd) > 1e-10 * Math.max(1,tracked);
+      if (capped || omitted || mismatch) issues.push({repo,capped,omitted,mismatch});
     }
-    const names = new Map([["merged","已合并"],["closed","关闭未合并"],["pr_open","待合并"]]);
-    const totals = new Map(counts([...latest.values()],"status",names));
-    return [...names.values(),"其他"].map(name => [name === "其他" ? "状态待确认" : name,totals.get(name)||0]);
+    return {snapshot,end,month:day(date(end).slice(0,7)+"-01"),demo,history,calls,issues,
+      repos,models,agents,latest,ledger,offline:document.getElementById("network")?.hidden===false};
   }
 
-  function distribution(title, rows, description) {
+  function groups(rows,key) {
+    const index = new Map();
+    for (const row of rows) {
+      const id = key(row);
+      if (!index.has(id)) index.set(id,[]);
+      index.get(id).push(row);
+    }
+    return [...index].sort((a,b) => b[1].length-a[1].length);
+  }
+
+  function counts(tasks,key,names) {
+    return groups(tasks,t => names.get(t[key]) || "其他").map(([name,rows]) => [name,rows.length]);
+  }
+
+  function prs(tasks,s) {
+    if (s.demo) {
+      const total = tasks.filter(t => t.status==="pr_open").length;
+      return {total,rate:"—",rows:[["模拟草稿",total]]};
+    }
+    const keys = new Set(tasks.filter(t => t.pr_number).map(pullKey));
+    const totals = {merged:0,closed:0,pr_open:0};
+    for (const key of keys) {
+      const status = s.latest.get(key)?.status;
+      if (Object.hasOwn(totals,status)) totals[status]++;
+    }
+    const known = totals.merged+totals.closed+totals.pr_open;
+    return {total:keys.size, rate:pct(totals.merged,known), rows:[
+      ["已合并",totals.merged],["关闭未合并",totals.closed],["待合并",totals.pr_open],["状态待确认",keys.size-known]
+    ]};
+  }
+
+  function distribution(title,rows,description) {
     const total = rows.reduce((n,row)=>n+row[1],0);
     const bars = rows.map(([name,n]) => `<li><span>${name}</span><progress aria-label="${name}"
       max="${total||1}" value="${n}"></progress><b>${n}</b><small>${pct(n,total)}</small></li>`).join("");
     return `<section><h3>${title}</h3><ul class="rp-bars">${bars}</ul><p>${description}</p></section>`;
   }
 
-  function buckets(tasks, start, end) {
+  function buckets(rows,start,end) {
     const days = end-start+1;
     const width = Math.max(1,Math.ceil(days/30));
-    const groups = Array.from({length:Math.ceil(days/width)},(_,i) => {
-      const a = start + i*width, b = Math.min(end,a+width-1);
-      return {label:date(a)+(a===b ? "" : " 至 "+date(b)), total:0, failed:0};
+    const bins = Array.from({length:Math.ceil(days/width)},(_,i) => {
+      const from = start+i*width;
+      return {from_utc:date(from),through_utc:date(Math.min(end,from+width-1)),total:0,failed:0,cost_usd:0};
     });
-    for (const t of tasks) {
-      const group = groups[Math.floor((day(t.created_at)-start)/width)];
-      group.total++;
-      if (t.status==="failed") group.failed++;
+    for (const row of rows) {
+      const bin = bins[Math.floor((row.day-start)/width)];
+      bin.total++;
+      bin.cost_usd += row.cost_usd || 0;
+      if ((row.summary || row).status==="failed") bin.failed++;
     }
-    return groups;
+    return bins;
   }
 
-  function trend(tasks,start,end) {
-    const groups = buckets(tasks,start,end);
-    const max = Math.max(1,...groups.map(g=>g.total));
-    const bars = groups.map(({label,total,failed}) => {
-      const detail = `${label} · 创建 ${total} 项，当前失败 ${failed} 项`;
+  function trend(bins,cost=false) {
+    const max = Math.max(0,...bins.map(b=>cost ? b.cost_usd : b.total));
+    const bars = bins.map(({from_utc,through_utc,total,failed,cost_usd}) => {
+      const label = from_utc+(from_utc===through_utc ? "" : " 至 "+through_utc);
+      const detail = label + (cost ? ` · 记录 ${total} 次，费用 ${usd(cost_usd)}` : ` · 创建 ${total} 项，当前失败 ${failed} 项`);
+      const n = cost ? cost_usd : total;
       return `<button type="button" aria-label="${detail}" class="rp-column">
-        <span style="height:${total/max*100}%;min-height:${total?3:0}px">
-          <i style="height:${total?failed/total*100:0}%"></i></span></button>`;
+        <span style="height:${max ? 100*n/max : 0}%;min-height:${n?3:0}px">
+          <i style="height:${!cost && total ? failed/total*100 : 0}%"></i></span></button>`;
     }).join("");
-    return `<section class="rp-trend"><div class="rp-caption"><h3>任务创建趋势</h3>
-      <span>全部任务</span><span>其中当前失败</span></div>
-      <div class="rp-plot"><span>${max}</span>${bars}</div>
-      <div class="rp-axis"><span>${date(start)}</span><span>${start===end?"":date(end)}</span></div>
-      <p id="report-point" aria-live="polite"></p></section>`;
+    const start = bins[0].from_utc, end = bins[bins.length-1].through_utc;
+    return `<section class="rp-trend${cost ? " rp-cost" : ""}"><div class="rp-caption">
+      ${cost ? "<h3>调用费用趋势</h3><span>已记录费用 · USD</span>" :
+        "<h3>任务创建趋势</h3><span>全部任务</span><span>其中当前失败</span>"}</div>
+      <div class="rp-plot"><span>${cost ? usd(max) : max}</span>${bars}
+        ${cost && !max ? '<small class="rp-zero">所选调用的已记录费用为零</small>' : ""}
+      </div>
+      <div class="rp-axis"><span>${start}</span><span>${start===end?"":end}</span></div>
+      <p id="report-${cost?"cost-":""}point" aria-live="polite"></p></section>`;
   }
 
-  function overview(tasks,start,end,demo) {
-    if (!tasks.length) return `<section class="rp-empty"><h3>没有符合条件的任务</h3><p>请选择其他日期范围或仓库。</p></section>`;
-    const failed = tasks.filter(t=>t.status==="failed");
-    const pulls = prs(tasks,demo);
-    const total = pulls.reduce((n,row)=>n+row[1],0);
-    const stats = [
+  function stats(rows) {
+    return `<div class="rp-stats">${rows.map(([name,value,sub,id]) =>
+      `<div><span>${name}</span><strong${id?' id="report-'+id+'"':""}>${value}</strong><small>${sub}</small></div>`).join("")}</div>`;
+  }
+
+  function breakdown(id,title,headers,rows,description) {
+    if (!rows.length) return "";
+    const entries = rows.map(row => `<li>${row.map((value,i)=>
+      i ? `<span data-label="${headers[i]}">${escape(value)}</span>` : `<b>${escape(value)}</b>`).join("")}</li>`).join("");
+    return `<section id="report-${id}" class="rp-breakdown"><h3>${title}</h3>
+      <div class="rp-scroll" tabindex="0" aria-label="${title}">
+        <div>${headers.map(label=>"<span>"+label+"</span>").join("")}</div><ul>${entries}</ul>
+      </div><p>${description}</p></section>`;
+  }
+
+  function overview(s,rows,bins) {
+    if (!rows.length) return `<section class="rp-empty"><h3>没有符合条件的任务</h3><p>请选择其他日期范围或仓库。</p></section>`;
+    const tasks = rows.map(row=>row.summary);
+    const failures = list => list.filter(t=>t.status==="failed");
+    const failed = failures(tasks);
+    const pulls = prs(tasks,s);
+    const repoRows = groups(rows,row=>row.repo).map(([repo,items])=>{
+      const subset = items.map(row=>row.summary);
+      const p = prs(subset,s);
+      return [repo,items.length,failures(subset).length,p.total,p.rate,usd(sumCost(subset))];
+    });
+    return stats([
       ["任务总数",tasks.length,"含归档 "+tasks.filter(t=>t.archived).length+" 项"],
-      [demo?"模拟 PR":"关联 PR",total,demo?"未写入 GitHub":"已合并 "+pulls[0][1]+" 个"],
+      [s.demo?"模拟 PR":"关联 PR",pulls.total,`已合并率 <b id="report-merge-rate">${pulls.rate}</b>`],
       ["当前失败",failed.length,"占任务 "+pct(failed.length,tasks.length)],
-      ["累计费用",usd(tasks.reduce((sum,t)=>sum+t.cost_usd,0)),"所选任务全部尝试"]
-    ];
-    return `<div class="rp-stats">${stats.map(([name,value,sub]) =>
-      `<div><span>${name}</span><strong>${value}</strong><small>${sub}</small></div>`).join("")}</div>
-      ${trend(tasks,start,end)}
-      <div class="rp-panels">
+      ["任务累计费用",usd(sumCost(tasks)),"含所选任务的全部尝试"]
+    ]) + trend(bins) +
+      breakdown("repositories","仓库活跃度",["仓库","新建任务","当前失败",s.demo?"模拟 PR":"关联 PR","已合并率","累计费用"],
+        repoRows,"按所选时段新建的任务数排列，费用包括这些任务在其他日期的调用。") +
+      `<div class="rp-panels">
         ${distribution("任务来源",counts(tasks,"source",sourceNames),"同一任务的多次执行只计一次。")}
         ${distribution("任务状态",counts(tasks,"status",statusNames),"归档保留原有状态，比例以全部所选任务为分母。")}
-        ${distribution("PR 合并状态",pulls,demo ? "本地演示按模拟草稿任务计数，不产生真实合并。" :
-          "按仓库与编号去重，采用最新任务记录。返修等中间状态列为待确认。")}
+        ${distribution("PR 合并状态",pulls.rows,s.demo ? "本地演示按模拟草稿任务计数，不计算真实合并率。" :
+          "按仓库和编号去重，读取快照中该 PR 最新任务的状态。已合并率分母为已合并、关闭未合并与待合并之和，排除状态待确认。")}
         ${distribution("失败任务来源",counts(failed,"source",sourceNames),failed.length ?
           "按当前失败任务数计算占比，不含重试后成功的任务。" : "所选任务中没有当前失败的任务。")}
       </div>`;
   }
 
-  window.openPilotReport = state => {
-    if (!state || document.getElementById("pilot-report")) return;
-    const snapshot = new Date().toISOString();
-    const end = day(state.day || snapshot), demo = state.mode==="demo";
-    const history = (state.tasks || []).map(summary);
-    const repos = new Set([...(state.repositories || []),...history.map(t=>t.repo)]);
+  function summarizeCalls(rows) {
+    const live = rows.filter(c=>c.status!=="simulated");
+    const failed = live.filter(c=>c.status==="failed").length;
+    const ms = live.map(c=>c.ms).filter(n=>n!=null).sort((a,b)=>a-b);
+    return {
+      calls:rows.length, tasks:new Set(rows.map(c=>c.task)).size, simulated:rows.length-live.length,
+      live:live.length, failed, fallback:live.filter(c=>c.fallback).length,
+      failure_ratio:live.length ? failed/live.length : null,
+      duration_samples:ms.length,
+      mean_ms:ms.length ? ms.reduce((v,n)=>v+n,0)/ms.length : null,
+      p95_ms:ms.length ? ms[Math.ceil(ms.length*.95)-1] : null,
+      input_tokens:live.reduce((v,c)=>v+c.input,0), output_tokens:live.reduce((v,c)=>v+c.output,0),
+      no_tokens:live.filter(c=>!c.input && !c.output).length,cost_usd:sumCost(live)
+    };
+  }
+
+  function usageBreakdown(key,title,labels,rows) {
+    const details = groups(rows,c=>c[key]).map(([id,items])=>{
+      const m = summarizeCalls(items);
+      return [labels.get(id),m.calls,pct(m.failed,m.live),latency(m.mean_ms),
+        m.live ? count(m.input_tokens)+" / "+count(m.output_tokens) : "—",usd(m.cost_usd)];
+    });
+    return breakdown("by-"+key,title,[key==="model"?"服务商 / 模型":"阶段 / Agent","次数","失败率","平均耗时","输入 / 输出","费用"],
+      details,"按调用次数排序。备用模型和重试分别计入实际使用的模型、角色。");
+  }
+
+  function coverage(s,repo) {
+    const list = s.issues.filter(i=>!repo || i.repo===repo);
+    return {
+      max_calls_per_task:100,
+      tasks_at_cap:list.filter(i=>i.capped).length,
+      tasks_cost_mismatch:list.filter(i=>i.mismatch).length,
+      omitted_calls:list.reduce((n,i)=>n+(i.omitted||0),0),
+      omitted_tasks:list.filter(i=>i.noDate).length
+    };
+  }
+
+  function notes(c,usage,offline) {
+    const alerts = offline ? ["连接中断，显示上次同步的快照。"] : [];
+    if (usage) {
+      if (c.daily_mismatch) alerts.push("今日调用明细与当日调度计费不一致。");
+      if (c.tasks_at_cap) alerts.push(c.tasks_at_cap+" 个任务已达记录上限，早期调用可能被截断。");
+      if (c.omitted_calls) alerts.push(c.omitted_calls+" 条调用因时间或状态无效未计入。");
+      if (c.tasks_cost_mismatch) alerts.push(c.tasks_cost_mismatch+" 个任务的累计费用与留存记录不符，差额无法归属到模型或日期。");
+    } else if (c.omitted_tasks) alerts.push(c.omitted_tasks+" 个任务的创建时间无效，已排除。");
+    const info = usage ? "每个任务最多保留最近 100 条调用。费用按留存记录估算，旧记录可能不完整。" : "";
+    if (usage && (c.tasks_at_cap || c.omitted_calls || c.tasks_cost_mismatch)) alerts.unshift("当前仓库范围的历史记录存在缺口风险。");
+    return `<p id="report-coverage" ${alerts.length?'class="rp-warning"':""}>${alerts.join("")}${info}</p>`;
+  }
+
+  function usagePanel(s,rows,bins,metrics,period) {
+    const m = metrics;
+    const text = m.live ? count(m.input_tokens)+" / "+count(m.output_tokens) : "—";
+    const today = period.today_usd;
+    const ledger = period.daily_ledger_usd;
+    const context = ledger == null ? "已记录 · "+date(s.end) : "当日调度计费 "+usd(ledger);
+    const description = s.demo ? "演示只记录模拟调用，不产生模型用量。" :
+      "失败含审查未通过。平均耗时和 P95 取自 "+m.duration_samples+" 条实仓调用，不含调度排队。"+
+      (m.no_tokens ? "有 "+m.no_tokens+" 条调用没有正数 Token 记录，实际用量可能更高。" : "");
+    return stats([
+      ["调用记录",m.calls,"涉及 "+m.tasks+" 个任务","calls"],
+      ["平均耗时",latency(m.mean_ms),"P95 "+latency(m.p95_ms),"latency"],
+      ["调用失败率",pct(m.failed,m.live),"失败 "+m.failed+" / 实仓 "+m.live,"errors"],
+      ["输入 / 输出",text,"Token · 实仓调用","tokens"]
+    ]) + stats([
+      ["所选时段费用",usd(m.cost_usd),"含失败和重试","cost"],
+      ["今日费用",usd(today),context,"today"],
+      ["备用模型调用",m.fallback,"实仓调用 "+m.live+" 次","fallback"],
+      ["本月至今费用",usd(period.month_usd),date(s.month)+" 起","month"]
+    ]) +
+      `<p class="rp-description">今日和本月按快照日计算，应用仓库、模型和 Agent 筛选，独立于所选时段。${description}</p>` +
+      (m.calls ? trend(bins,true) +
+        usageBreakdown("model","模型用量",s.models,rows) +
+        usageBreakdown("agent","Agent 用量",s.agents,rows) :
+        '<section class="rp-empty"><h3>所选时段没有匹配的调用记录</h3><p>可调整时间范围、仓库、模型或 Agent。</p></section>');
+  }
+
+  function download(data,name) {
+    const file = new Blob([JSON.stringify(data,null,2)+"\n"],{type:"application/json"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(file);
+    a.download = name+".json";
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  }
+
+  function open(s) {
     const modal = document.createElement("dialog");
     modal.id = "pilot-report";
     modal.setAttribute("aria-labelledby","report-title");
     modal.innerHTML = `
       <header class="dialog-title"><h2 id="report-title">运行报告</h2>
-        <small>${demo ? "本地演示 · 模拟 PR" : "正式环境"}</small>
+        <small>${s.demo ? "本地演示 · 模拟 PR" : "正式环境"}</small>
         <button class="plain square" id="report-close" aria-label="关闭运行报告" autofocus>×</button>
       </header>
       <div class="rp-controls">
-        <select id="report-range" aria-label="创建时间范围">
-          <option value="7">近 7 天</option><option value="30">近 30 天</option><option value="all">全部时间</option>
+        <div class="rp-switch" role="group" aria-label="报告类型">
+          <button class="plain" id="report-overview" aria-controls="report-body">任务概览</button>
+          <button class="plain" id="report-usage" aria-controls="report-body">模型调用</button>
+        </div>
+        <select id="report-range" aria-label="时间范围">
+          <option value="7">近 7 天</option><option value="30">近 30 天</option>
+          <option value="month">本月至今</option><option value="all">全部时间</option>
         </select>
         <select id="report-repo" aria-label="选择仓库"><option value="">全部仓库</option></select>
-        <span>按创建日筛选 · UTC · 含归档</span>
+        <select id="report-model" aria-label="选择模型"><option value="">全部模型</option></select>
+        <select id="report-agent" aria-label="选择 Agent"><option value="">全部 Agent</option></select>
       </div>
       <div id="report-body" tabindex="0" aria-label="运行统计"></div>
-      <footer><span>打开时的快照 · ${snapshot.slice(0,16).replace("T"," ")} UTC</span>
-        <button class="btn" id="report-export" title="导出所选任务的摘要，不含代码、标题、描述或日志">导出 JSON</button>
+      <footer><span>同步快照 · ${s.snapshot.slice(0,16).replace("T"," ")} UTC</span>
+        <button class="btn" id="report-export">导出 JSON</button>
       </footer>`;
     const el = id => modal.querySelector("#report-"+id);
     const range = el("range"), repo = el("repo"), body = el("body");
-    for (const name of [...repos].sort()) repo.add(new Option(name,name));
-
+    const model = el("model"), agent = el("agent"), save = el("export");
+    for (const name of [...s.repos.values()].sort()) repo.add(new Option(name,name));
+    for (const [field,index] of [[model,s.models],[agent,s.agents]]) {
+      for (const [value,label] of [...index].sort((a,b)=>a[1].localeCompare(b[1]))) {
+        field.add(new Option(label,value));
+      }
+    }
+    let usage = false;
     function refresh() {
-      const days = range.value === "all" ? null : Number(range.value);
-      const eligible = history.filter(t => (!repo.value || t.repo===repo.value) && day(t.created_at)<=end);
-      const start = days ? end-days+1 : eligible.reduce((min,t)=>Math.min(min,day(t.created_at)),end);
-      const tasks = eligible.filter(t=>day(t.created_at)>=start);
-      body.innerHTML = overview(tasks,start,end,demo);
+      const {end,month,snapshot} = s;
+      el("overview").setAttribute("aria-pressed",String(!usage));
+      el("usage").setAttribute("aria-pressed",String(usage));
+      model.hidden = agent.hidden = !usage;
+
+      // Select calls by completion date even when the task was created in an
+      // earlier period. Never allocate an entire task's cost to one participant.
+      const eligible = (usage ? s.calls : s.history).filter(row=>
+        (!repo.value || row.repo===repo.value) && (!usage ||
+          (!model.value || row.model===model.value) && (!agent.value || row.agent===agent.value)));
+      const all = range.value==="all";
+      const days = all ? null : range.value==="month" ? end-month+1 : Number(range.value);
+      const start = all ? eligible.reduce((min,row)=>Math.min(min,row.day),end) : end-days+1;
+      const rows = eligible.filter(row=>row.day>=start);
+      const bins = buckets(rows,start,end);
+      const bounds = coverage(s,repo.value);
+      const data = {snapshot,mode:s.demo?"demo":"live",filter:{
+        repo:repo.value||null,days,from_utc:date(start),through_utc:date(end),include_archived:true
+      },coverage:bounds};
+      let content = "";
+      if (usage) {
+        const period = {
+          today_usd:sumCost(eligible.filter(c=>c.day===end)),
+          month_from_utc:date(month),month_usd:sumCost(eligible.filter(c=>c.day>=month)),
+          daily_ledger_usd:!agent.value && !model.value ? s.ledger.get(repo.value) ?? null : null
+        };
+        const metrics = summarizeCalls(rows);
+        bounds.daily_mismatch = period.daily_ledger_usd != null &&
+          Math.abs(period.daily_ledger_usd-period.today_usd)>1e-10*Math.max(1,period.today_usd);
+        // A custom model or agent name can be sensitive. The aggregate export
+        // records the applied dimensions without serializing those identifiers.
+        data.filter.model_filtered = !!model.value;
+        data.filter.agent_filtered = !!agent.value;
+        Object.assign(data,{basis:"retained_call_completion",metrics,period,trend:bins});
+        content = usagePanel(s,rows,bins,metrics,period);
+        save.title = "仅导出调用汇总与趋势，不含模型和角色名称、任务或调用原文";
+      } else {
+        Object.assign(data,{basis:"task_creation",tasks:rows.map(row=>row.summary)});
+        content = overview(s,rows,bins);
+        save.title = "导出所选任务摘要，不含代码、标题、描述、日志或模型调用";
+      }
+      body.innerHTML = `<p class="rp-period" role="status">${date(start)} 至 ${date(end)} UTC ·
+        按${usage?"调用完成":"任务创建"}日 · 含归档</p>`+notes(bounds,usage,s.offline)+content;
       body.scrollTop = 0;
       const bars = body.querySelectorAll(".rp-column");
       for (const bar of bars) {
         bar.onfocus = bar.onmouseenter = bar.onclick = () => {
           for (const b of bars) b.classList.toggle("active",bar===b);
-          el("point").textContent = bar.getAttribute("aria-label");
+          el(usage?"cost-point":"point").textContent = bar.getAttribute("aria-label");
         };
       }
       if (bars.length) bars[bars.length-1].onclick();
-      el("export").disabled = !tasks.length;
-      el("export").onclick = () => {
-        const data = {snapshot,mode:demo?"demo":"live",filter:{
-          repo:repo.value||null,days,from_utc:date(start),through_utc:date(end),include_archived:true
-        },tasks};
-        const file = new Blob([JSON.stringify(data,null,2)+"\n"],{type:"application/json"});
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(file);
-        a.download = "forgepilot-report-"+date(end)+".json";
-        a.click();
-        setTimeout(()=>URL.revokeObjectURL(a.href),1000);
-      };
+      save.disabled = !rows.length;
+      save.onclick = () => download(data,"forgepilot-"+(usage?"usage-":"report-")+date(end));
     }
     const close = () => modal.close();
     el("close").onclick = close;
-    repo.onchange = range.onchange = refresh;
+    el("overview").onclick = () => { usage = false; refresh(); };
+    el("usage").onclick = () => { usage = true; refresh(); };
+    repo.onchange = range.onchange = model.onchange = agent.onchange = refresh;
     window.addEventListener("forgepilot:logout",close);
     modal.addEventListener("close",() => {
       window.removeEventListener("forgepilot:logout",close);
@@ -177,5 +395,9 @@
     document.body.append(modal);
     refresh();
     modal.showModal();
+  }
+
+  window.openPilotReport = state => {
+    if (state && !document.getElementById("pilot-report")) open(snapshotOf(state));
   };
 })();
