@@ -124,6 +124,7 @@ func (e *Engine) visibleTaskPaths(tasks []*Task) []*Task {
 		item := *t
 		item.PathInfo = taskPathInfo{}
 		item.Repetition = repeatState{}
+		item.ReviewSource = e.visibleReviewSource(t, hidden)
 		if hidden {
 			item.ManualRepair = false
 			item.Title = hiddenTaskTitle

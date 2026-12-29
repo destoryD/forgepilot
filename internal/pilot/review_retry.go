@@ -1,0 +1,124 @@
+package pilot
+
+import (
+	"errors"
+	"maps"
+	"slices"
+	"time"
+)
+
+// ReviewRetryQuote contains no proposal bytes. Only the actor who requested
+// the current quote can accept it, and only while the task remains failed.
+type ReviewRetryQuote struct {
+	SourceAttempt int     `json:"source_attempt"`
+	BaseSHA       string  `json:"base_sha"`
+	EstimateUSD   float64 `json:"estimate_usd"`
+	Revision      string  `json:"revision,omitempty"`
+	Queued        bool    `json:"queued"`
+}
+
+type ReviewRetryInput struct {
+	Revision  string `json:"revision"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+func (e *Engine) reviewReady(t *Task, c reviewCandidate) bool {
+	r, ok := e.cfg.repo(t.Repo)
+	return ok && r.Base == t.Base && !e.disabled(t.Repo) && !e.hideTaskContent(t, nil) &&
+		!e.db.needsReview() && e.dependenciesMet(t) && c.matches(t) && e.reviewDataAllowed(t, c.Changes, r)
+}
+
+func (e *Engine) reviewQuoteLocked(actor AccessEntry, t *Task) *ReviewRetryQuote {
+	c, ok := e.db.ReviewCandidates[t.ID]
+	if !ok || e.fault != nil || (actor.Role != "admin" && actor.Role != "operator") || !actor.AllowsRepo(t.Repo) {
+		return nil
+	}
+	if _, current := e.currentActorLocked(actor); !current || !e.reviewReady(t, c) {
+		return nil
+	}
+	next := *t
+	next.ReviewSource = sourceAttempt(c.SourceAttempt)
+	choice := e.cfg.routeEstimates().forTask(&next, false)
+	if choice.Blocked {
+		return nil
+	}
+	q := &ReviewRetryQuote{SourceAttempt: c.SourceAttempt, BaseSHA: c.BaseSHA, EstimateUSD: choice.AttemptUSD}
+	switch t.Status {
+	case "queued":
+		if t.ReviewSource == 0 || c.AuthorizedRevision != e.revision() {
+			return nil
+		}
+		q.Queued = true
+	case "failed":
+		q.Revision = digest([]any{e.started, actor.ID, e.revision(), c.Digest, t.ID, t.Updated, choice})
+	default:
+		return nil
+	}
+	return q
+}
+
+// Re-read both the current grant and the immutable estimate under the claim
+// lock. The audit and the one-shot authorization share the same replacement.
+func (e *Engine) RetryReview(actor AccessEntry, id string, input ReviewRetryInput) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.db.needsReview() {
+		return ErrRestoreRequired
+	}
+	if !input.Confirmed || !accessDigest.MatchString(input.Revision) {
+		return errors.New("请先确认复测、独立审查与预计费用")
+	}
+	t := e.find(id)
+	if t == nil || !actor.AllowsRepo(t.Repo) {
+		return ErrNoTask
+	}
+	q := e.reviewQuoteLocked(actor, t)
+	if q == nil || q.Queued || q.Revision != input.Revision {
+		return errors.New("重审条件或预估费用已变化，请刷新任务后重新确认")
+	}
+	if err := e.checkAction(t, "retry", nil); err != nil {
+		return err
+	}
+	if e.retryConflict(map[string]*Task{id: t}) {
+		return duplicate
+	}
+	old, before := *t, e.db.ReviewCandidates[id]
+	t.Logs = slices.Clone(t.Logs)
+	c := before
+	c.AuthorizedRevision = e.revision()
+	e.db.ReviewCandidates[id] = c
+	t.Max = t.Attempt + 1
+	t.ReviewSource = sourceAttempt(t.Attempt)
+	t.Error, t.Next, t.Paused = "", time.Time{}, false
+	t.move("queued", "已确认重审费用，等待核对基准、复测和独立审查。发布仍需人工批准")
+	if err := e.saveAccess(e.accessCopy(), actor, "tasks.review-retry", digest(id)[:24]); err != nil {
+		*t = old
+		e.db.ReviewCandidates[id] = before
+		return err
+	}
+	return nil
+}
+
+// Invalidate every unclaimed paid decision before saving a changed
+// configuration, including a rollback to otherwise identical values.
+func (e *Engine) revokeQueuedReviews() (undo func()) {
+	if len(e.db.ReviewCandidates) == 0 {
+		return func() {}
+	}
+	prior := maps.Clone(e.db.ReviewCandidates)
+	updated := make(map[*Task]Task)
+	for _, t := range e.db.Tasks {
+		if t.ReviewSource == 0 {
+			continue
+		}
+		updated[t] = *t
+		t.Logs = slices.Clone(t.Logs)
+		e.invalidateReview(t, prior[t.ID])
+	}
+	return func() {
+		e.db.ReviewCandidates = prior
+		for t, old := range updated {
+			*t = old
+		}
+	}
+}

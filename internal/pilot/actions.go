@@ -2,6 +2,7 @@ package pilot
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"time"
 )
@@ -56,6 +57,13 @@ func (e *Engine) Batch(ids []string, action string) error {
 	}
 
 	original := e.db.Tasks
+	originalDrafts := e.db.ReviewCandidates
+	if len(originalDrafts) != 0 && (action == "cancel" || action == "archive" || action == "retry") {
+		e.db.ReviewCandidates = maps.Clone(originalDrafts)
+		for _, id := range ids {
+			delete(e.db.ReviewCandidates, id)
+		}
+	}
 	before := make([]Task, len(ids))
 	for i, id := range ids {
 		t := selected[id]
@@ -86,7 +94,7 @@ func (e *Engine) Batch(ids []string, action string) error {
 			t.Max = t.Attempt + 1 + e.cfg.Retries
 			// Keep prior review feedback. A billing alert is for the
 			// operator and should not become new model instructions.
-			if t.Error != "" && !t.interruptedCall() {
+			if _, saved := originalDrafts[id]; !saved && t.Error != "" && !t.interruptedCall() {
 				t.Feedback = t.Error
 			}
 			t.Error = ""
@@ -118,6 +126,7 @@ func (e *Engine) Batch(ids []string, action string) error {
 	}
 	if err := e.save(); err != nil {
 		e.db.Tasks = original
+		e.db.ReviewCandidates = originalDrafts
 		for i, id := range ids {
 			*selected[id] = before[i]
 		}

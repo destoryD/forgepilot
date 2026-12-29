@@ -132,7 +132,7 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 				case *scanInput:
 					allowed = actor.AllowsRepo(p.Repo)
 				default:
-					if path == "tasks/{id}/labels" || path == "tasks/{id}/{action}" {
+					if path == "tasks/{id}/review-retry" || path == "tasks/{id}/labels" || path == "tasks/{id}/{action}" {
 						allowed = e.AllowsTasks(actor, r.PathValue("id"))
 					}
 				}
@@ -197,6 +197,12 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 		}
 		return &p, func(r *http.Request) (string, error) {
 			return "任务标签已保存", e.SetTaskLabels(r.PathValue("id"), p.Labels)
+		}
+	})
+	bind("tasks/{id}/review-retry", func() (any, func(*http.Request) (string, error)) {
+		var p pilot.ReviewRetryInput
+		return &p, func(r *http.Request) (string, error) {
+			return "已排队复测和独立审查，发布仍需人工批准", e.RetryReview(identity(r), r.PathValue("id"), p)
 		}
 	})
 	bind("tasks/{id}/{action}", func() (any, func(*http.Request) (string, error)) {

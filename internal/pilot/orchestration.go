@@ -161,6 +161,9 @@ func (e *Engine) runReviewers(ctx context.Context, t Task, roles []role, req age
 			err := e.invoke(ctx, t, r, func(client Models) (agent.Usage, error) {
 				rev, err := client.Review(ctx, req, p)
 				if err != nil {
+					if agent.IsTransient(err) {
+						err = &temporaryReviewerError{err}
+					}
 					return rev.Usage, fmt.Errorf("审查失败: %w", err)
 				}
 				if !rev.Approved {

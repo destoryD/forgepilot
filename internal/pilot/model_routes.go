@@ -211,7 +211,7 @@ type TaskEstimate struct {
 	Blocked       bool    `json:"blocked,omitempty"`
 }
 
-type routeEstimate struct{ first, repair, cap float64 }
+type routeEstimate struct{ first, repair, reviewFirst, reviewRepair, cap float64 }
 type routeEstimates struct {
 	matches map[routeCondition]int
 	prices  []routeEstimate
@@ -230,14 +230,18 @@ func (c Config) routeEstimates() routeEstimates {
 	}
 	for i := range p.prices {
 		cfg := c.withModelRoute(i)
-		cost := func(repair bool) float64 {
-			var total float64
+		cost := func(repair bool) (total, review float64) {
 			for _, r := range cfg.attemptRoles(repair) {
-				total += r.estimate()
+				charge := r.estimate()
+				total += charge
+				if r.stage == "review" {
+					review += charge
+				}
 			}
-			return total
+			return
 		}
-		p.prices[i].first, p.prices[i].repair = cost(false), cost(true)
+		p.prices[i].first, p.prices[i].reviewFirst = cost(false)
+		p.prices[i].repair, p.prices[i].reviewRepair = cost(true)
 	}
 	return p
 }
@@ -264,18 +268,28 @@ func (p routeEstimates) forTask(t *Task, replay bool) TaskEstimate {
 	if replay {
 		return TaskEstimate{}
 	}
-	return p.selectRoute(t.Repo, t.Source, taskComplexity(t), t.Feedback != "")
+	return p.selectStage(t.Repo, t.Source, taskComplexity(t), t.Feedback != "", t.ReviewSource != 0 || t.reviewDraft != nil)
 }
 
 // No route may undercut a role's deployed price floor. The unmodified team
 // is therefore the least expensive candidate and never inherits a different
 // rule's provider. Keep the winning cap even if using that default team.
 func (p routeEstimates) selectRoute(repo, source, complexity string, repair bool) TaskEstimate {
+	return p.selectStage(repo, source, complexity, repair, false)
+}
+
+func (p routeEstimates) selectStage(repo, source, complexity string, repair, reviewOnly bool) TaskEstimate {
 	if repair || source == "ci" {
 		complexity = "complex"
 	}
 	index := p.match(repo, source, complexity)
 	cost := func(i int) float64 {
+		if reviewOnly {
+			if repair {
+				return p.prices[i].reviewRepair
+			}
+			return p.prices[i].reviewFirst
+		}
 		if repair {
 			return p.prices[i].repair
 		}

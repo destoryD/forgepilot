@@ -108,6 +108,7 @@
     "pr_rechecked": "",
     "replay": "",
     "review": "",
+    "review_source_attempt": "",
     "simulated": "",
     "started_at": "",
     "status": "",
@@ -339,6 +340,7 @@
     "repo_spend": "*",
     "restore_review": "pilot.RestoreReview",
     "restore_source_schema": "",
+    "review_candidates": "*pilot.reviewCandidate",
     "role_spend_usd": "*",
     "schedules": "[]pilot.Schedule",
     "schema_version": "",
@@ -387,6 +389,7 @@
     "repeat_failure": "pilot.repeatState",
     "repo": "",
     "reserved_pr": "",
+    "review_source_attempt": "",
     "source": "",
     "status": "",
     "summary": "",
@@ -424,6 +427,7 @@
     "manual_ci": "",
     "manual_conflict": "",
     "manual_review": "",
+    "pause_review_failure": "",
     "poll_timeout_seconds": "",
     "pr_body_suffix": "",
     "pr_title_prefix": "",
@@ -499,6 +503,13 @@
     "count": "",
     "signature": "",
     "stage": ""
+  },
+  "pilot.reviewCandidate": {
+    "authorized_revision": "",
+    "base_sha": "",
+    "changes": "*",
+    "digest": "",
+    "source_attempt": ""
   },
   "pilot.settingsVersion": {
     "id": "",

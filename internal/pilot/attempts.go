@@ -22,25 +22,26 @@ const (
 // AttemptRecord is an observation of one dispatch, never an instruction to
 // resume it. The publication journal remains the sole authority for replay.
 type AttemptRecord struct {
-	PRRechecked bool      `json:"pr_rechecked,omitempty"`
-	Estimated   bool      `json:"estimated,omitempty"`
-	Attempt     int       `json:"attempt"`
-	Started     time.Time `json:"started_at"`
-	Finished    time.Time `json:"finished_at,omitzero"`
-	Status      string    `json:"status"`
-	Replay      bool      `json:"replay,omitempty"`
-	Simulated   bool      `json:"simulated,omitempty"`
-	Decision    string    `json:"decision,omitempty"`
-	Cost        float64   `json:"cost_usd"`
-	Calls       int       `json:"calls"`
-	Files       []string  `json:"files,omitempty"`
-	Summary     string    `json:"summary,omitempty"`
-	Diff        string    `json:"diff,omitempty"`
-	Truncated   bool      `json:"truncated,omitempty"`
-	Hidden      bool      `json:"hidden,omitempty"`
-	Review      string    `json:"review,omitempty"`
-	Failure     string    `json:"failure,omitempty"`
-	PR          int       `json:"pr_number,omitempty"`
+	ReviewSource sourceAttempt `json:"review_source_attempt,omitempty"`
+	PRRechecked  bool          `json:"pr_rechecked,omitempty"`
+	Estimated    bool          `json:"estimated,omitempty"`
+	Attempt      int           `json:"attempt"`
+	Started      time.Time     `json:"started_at"`
+	Finished     time.Time     `json:"finished_at,omitzero"`
+	Status       string        `json:"status"`
+	Replay       bool          `json:"replay,omitempty"`
+	Simulated    bool          `json:"simulated,omitempty"`
+	Decision     string        `json:"decision,omitempty"`
+	Cost         float64       `json:"cost_usd"`
+	Calls        int           `json:"calls"`
+	Files        []string      `json:"files,omitempty"`
+	Summary      string        `json:"summary,omitempty"`
+	Diff         string        `json:"diff,omitempty"`
+	Truncated    bool          `json:"truncated,omitempty"`
+	Hidden       bool          `json:"hidden,omitempty"`
+	Review       string        `json:"review,omitempty"`
+	Failure      string        `json:"failure,omitempty"`
+	PR           int           `json:"pr_number,omitempty"`
 }
 
 // Called under the engine lock alongside each existing persistent transition.
@@ -262,6 +263,9 @@ func (e *Engine) validateAttempts() error {
 			return bad
 		}
 		for i, a := range records {
+			if a.ReviewSource != 0 && (e.db.Schema < 9 || e.db.Mode != "live" || a.Replay || a.Simulated || a.Attempt <= 1 || int(a.ReviewSource) != a.Attempt-1) {
+				return bad
+			}
 			if a.Attempt < 1 || a.Started.IsZero() || a.Calls < 0 || a.PR < 0 ||
 				a.Cost < 0 || math.IsNaN(a.Cost) || math.IsInf(a.Cost, 0) {
 				return bad

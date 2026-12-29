@@ -168,6 +168,18 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			estimates = e.cfg.routeEstimates()
 		}
 		_, replay := e.db.Pending[t.ID]
+		source := t.ReviewSource
+		var draft reviewCandidate
+		if source != 0 {
+			draft = e.db.ReviewCandidates[t.ID]
+			if replay || !e.reviewReady(t, draft) || draft.AuthorizedRevision != e.revision() {
+				e.invalidateReview(t, draft)
+				if e.save() != nil {
+					return nil, Task{}, false
+				}
+				continue
+			}
+		}
 		choice := estimates.forTask(t, replay)
 		if choice.Blocked {
 			// Stay queued with a visible estimate. Do not consume a worker,
@@ -180,6 +192,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		}
 		cfg, err := e.cfg.withModelRoute(choice.Route).withRepoPolicy(e.cfg.effectivePolicy(t.Repo))
 		if err != nil {
+			delete(e.db.ReviewCandidates, t.ID)
 			t.fail("仓库策略无法解析，请检查角色指令和模板")
 			if e.save() != nil {
 				return nil, Task{}, false
@@ -202,8 +215,15 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			message += fmt.Sprintf(" · 模型路由 #%d 超出单轮预估上限，使用默认角色配置", choice.MatchedRoute)
 		}
 		manualRepair := t.ManualRepair
+		if source != 0 {
+			message += fmt.Sprintf(" · 复测并重审第 %d 轮补丁", source)
+			delete(e.db.ReviewCandidates, t.ID)
+		}
 		t.move("running", message)
 		e.beginAttempt(t)
+		if source != 0 {
+			e.openAttempt(t.ID).ReviewSource = source
+		}
 		if e.save() != nil {
 			stop()
 			delete(e.active, t.ID)
@@ -212,6 +232,9 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			return nil, Task{}, false
 		}
 		job := *t
+		if source != 0 {
+			job.reviewDraft = &draft
+		}
 		job.binding = e.db.Bindings[t.ID]
 		job.ManualRepair = manualRepair
 		job.dispatch = &cfg
@@ -222,6 +245,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 }
 
 type result struct {
+	review          *reviewCandidate
 	observed        string
 	repetition      repeatState
 	obsoleteJournal bool
@@ -292,6 +316,15 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	}
 	switch {
 	case current.Status == "cancelled":
+	case res.review != nil && ctx.Err() == nil && (current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
+		// A storage or policy limit must never turn a manual stop into a
+		// new paid coding attempt, even when the patch cannot be retained.
+		if !e.retainReview(current, res.review) {
+			current.fail("独立审查服务暂不可用，未能保留补丁。请人工核对后决定是否从头重试")
+		}
+	case t.reviewDraft != nil && err != nil:
+		interrupted = ctx.Err() != nil
+		current.fail(err.Error())
 	case res.observed != "" && err == nil:
 		e.finishRepairObservation(current, res.observed)
 	case res.waiting != nil:
@@ -484,9 +517,18 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	}
 	req := agent.Task{Title: t.Title, Description: t.Description, Feedback: feedback, Files: visible, Paths: t.Files, Allowed: scopes}
 	path := cfg.route(t.Feedback != "")
-	p, err := e.draft(ctx, t, path, &req)
-	if err != nil {
-		return fmt.Errorf("生成补丁失败: %w", err)
+	var p agent.Proposal
+	if draft := t.reviewDraft; draft != nil {
+		if snap.SHA != draft.BaseSHA || !e.reviewDataAllowed(&t, draft.Changes, r) {
+			return errors.New("重审基准或授权范围已变化，请从头重试")
+		}
+		req.Feedback, req.Advice = "", ""
+		p = agent.Proposal{Summary: t.Summary, Changes: maps.Clone(draft.Changes)}
+	} else {
+		p, err = e.draft(ctx, t, path, &req)
+		if err != nil {
+			return fmt.Errorf("生成补丁失败: %w", err)
+		}
 	}
 	if err := checkDiscoveryPatch(t, snap.Files, p.Changes); err != nil {
 		return err
@@ -494,6 +536,9 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	diff, changed, err := measurePatch(cfg, r, snap.Files, p.Changes, "")
 	if err != nil {
 		return err
+	}
+	if t.reviewDraft != nil && diff != t.Diff {
+		return errors.New("重审补丁与原始变更不一致，请从头重试")
 	}
 	if err = e.stage(ctx, t.ID, "testing", "补丁已通过路径与规模检查，开始验证", &p, diff); err != nil {
 		return err
@@ -532,6 +577,9 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	}
 	verdict, err := e.inspect(ctx, t, path, req, p)
 	if err != nil {
+		if !demo && t.Number == 0 && ctx.Err() == nil && temporaryReviewFailure(err) {
+			res.review = &reviewCandidate{SourceAttempt: t.Attempt, BaseSHA: snap.SHA, Changes: p.Changes}
+		}
 		if rejects := rejectingRoles(err); ctx.Err() == nil && len(rejects) > 0 {
 			res.repetition = repeatedPatch(t, r, snap.SHA, p.Changes, "review", rejects)
 		}
@@ -576,7 +624,7 @@ func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string,
 	if err := e.verifyPublicationLimits(t.Repo, len(pub.Changes), changed, res); err != nil {
 		return err
 	}
-	if t.dispatch.Approval || e.cfg.effectivePolicy(t.Repo).Approval {
+	if t.reviewDraft != nil || t.dispatch.Approval || e.cfg.effectivePolicy(t.Repo).Approval {
 		if err := e.stageLocked(ctx, t.ID, "reviewing", verdict, nil, ""); err != nil {
 			return err
 		}

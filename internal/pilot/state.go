@@ -25,6 +25,8 @@ type Event struct {
 	Message string    `json:"message"`
 }
 type Task struct {
+	ReviewSource  sourceAttempt      `json:"review_source_attempt,omitempty"`
+	reviewDraft   *reviewCandidate   // consumed on dispatch, never a publication journal
 	binding       PullIdentity       // frozen at dispatch or sync, never in the task JSON
 	ManualRepair  bool               `json:"manual_repair,omitempty"`
 	repairCheck   *repairObservation // worker-local only, never used on journal replay
@@ -70,34 +72,35 @@ type Task struct {
 	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
-	Bindings      pullBindings                 `json:"pr_bindings,omitempty"`
-	RestoreSource restoreSchema                `json:"restore_source_schema,omitempty"`
-	RestoreReview RestoreReview                `json:"restore_review,omitzero"`
-	Proofs        publicationProofs            `json:"publication_proofs,omitempty"`
-	Inflight      []callIntent                 `json:"inflight_calls,omitempty"`
-	Plans         []planReceipt                `json:"goal_plans,omitempty"`
-	BulkReceipts  []bulkReceipt                `json:"bulk_receipts,omitempty"`
-	Inbox         map[string]InboxPreference   `json:"inbox,omitempty"`
-	InboxPausedAt time.Time                    `json:"inbox_paused_at,omitzero"`
-	History       map[string][]AttemptRecord   `json:"history,omitempty"`
-	Webhooks      []WebhookDelivery            `json:"webhooks,omitempty"`
-	Schedules     []Schedule                   `json:"schedules,omitempty"`
-	RoleSpend     map[string]float64           `json:"role_spend_usd,omitempty"`
-	RepoSpend     map[string]float64           `json:"repo_spend,omitempty"`
-	Knowledge     map[string]RepoIndex         `json:"knowledge,omitempty"`
-	Access        *AccessState                 `json:"access,omitempty"`
-	Goals         []Goal                       `json:"goals,omitempty"`
-	Schema        int                          `json:"schema_version"`
-	Settings      *preferences                 `json:"settings,omitempty"`
-	Pending       map[string]forge.Publication `json:"pending,omitempty"`
-	Mode          string                       `json:"mode"`
-	Paused        bool                         `json:"paused"`
-	Day           string                       `json:"day"`
-	Today         int                          `json:"today_tasks"`
-	PRs           int                          `json:"today_prs"`
-	Spent         float64                      `json:"spent_usd"`
-	Tasks         []*Task                      `json:"tasks"`
-	Scan          string                       `json:"last_scan"`
+	ReviewCandidates reviewCandidates             `json:"review_candidates,omitempty"`
+	Bindings         pullBindings                 `json:"pr_bindings,omitempty"`
+	RestoreSource    restoreSchema                `json:"restore_source_schema,omitempty"`
+	RestoreReview    RestoreReview                `json:"restore_review,omitzero"`
+	Proofs           publicationProofs            `json:"publication_proofs,omitempty"`
+	Inflight         []callIntent                 `json:"inflight_calls,omitempty"`
+	Plans            []planReceipt                `json:"goal_plans,omitempty"`
+	BulkReceipts     []bulkReceipt                `json:"bulk_receipts,omitempty"`
+	Inbox            map[string]InboxPreference   `json:"inbox,omitempty"`
+	InboxPausedAt    time.Time                    `json:"inbox_paused_at,omitzero"`
+	History          map[string][]AttemptRecord   `json:"history,omitempty"`
+	Webhooks         []WebhookDelivery            `json:"webhooks,omitempty"`
+	Schedules        []Schedule                   `json:"schedules,omitempty"`
+	RoleSpend        map[string]float64           `json:"role_spend_usd,omitempty"`
+	RepoSpend        map[string]float64           `json:"repo_spend,omitempty"`
+	Knowledge        map[string]RepoIndex         `json:"knowledge,omitempty"`
+	Access           *AccessState                 `json:"access,omitempty"`
+	Goals            []Goal                       `json:"goals,omitempty"`
+	Schema           int                          `json:"schema_version"`
+	Settings         *preferences                 `json:"settings,omitempty"`
+	Pending          map[string]forge.Publication `json:"pending,omitempty"`
+	Mode             string                       `json:"mode"`
+	Paused           bool                         `json:"paused"`
+	Day              string                       `json:"day"`
+	Today            int                          `json:"today_tasks"`
+	PRs              int                          `json:"today_prs"`
+	Spent            float64                      `json:"spent_usd"`
+	Tasks            []*Task                      `json:"tasks"`
+	Scan             string                       `json:"last_scan"`
 }
 type Forge interface {
 	BaseFailure(context.Context, string, string) (string, string, error)
@@ -210,6 +213,7 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 	e.recoverAttempts()
 	e.initializePublicationProofs()
 	e.db.initializeBindings()
+	e.initializeReviewCandidates()
 	e.quarantineRestoredWork()
 	if e.db.Schema < stateSchema && len(b) > 0 {
 		backupPath := e.path
@@ -313,6 +317,7 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 		repos = append(repos, r.Name)
 	}
 	public := e.db
+	public.ReviewCandidates = nil
 	public.Bindings = nil
 	public.RestoreReview = RestoreReview{}
 	public.Inflight = nil
@@ -385,6 +390,7 @@ func (t *Task) move(s, msg string) {
 		t.Repetition = repeatState{}
 	}
 	if s != "queued" {
+		t.ReviewSource = 0
 		t.Prioritized = false
 		t.ManualRepair = false
 	}

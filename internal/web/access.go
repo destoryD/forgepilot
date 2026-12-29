@@ -42,6 +42,9 @@ func scopedPath(path, action string) bool {
 		"/api/scan", "/api/sync", "/api/tasks", "/api/tasks/bulk", "/api/tasks/bulk/preview", "/api/decide", "/api/batch":
 		return true
 	}
+	if id, ok := strings.CutSuffix(path, "/review-retry"); ok {
+		return taskDetailPath(id)
+	}
 	return taskDetailPath(path) || strings.HasPrefix(action, "tasks.")
 }
 
@@ -88,6 +91,8 @@ func accessPolicy(r *http.Request) (scope, action string) {
 			id, action, found := strings.Cut(rest, "/")
 			if found && id != "" && id != "." && id != ".." {
 				switch action {
+				case "review-retry":
+					return "operator", "" // audit is atomic with the one-shot decision
 				case "cancel", "retry", "prioritize", "archive", "restore", "pause", "resume", "labels":
 					return "operator", "tasks." + action
 				}

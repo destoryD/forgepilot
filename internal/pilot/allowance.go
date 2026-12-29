@@ -70,6 +70,20 @@ func (c Config) attemptRoles(repair bool) []role {
 	return active
 }
 
+func (c Config) chargeableRoles(t *Task) []role {
+	roles := c.attemptRoles(t.Feedback != "")
+	if t.ReviewSource == 0 && t.reviewDraft == nil {
+		return roles
+	}
+	active := roles[:0]
+	for _, r := range roles {
+		if r.stage == "review" {
+			active = append(active, r)
+		}
+	}
+	return active
+}
+
 func (c Config) validateAllowances() error {
 	if c.ModelConcurrency < 0 || c.ModelConcurrency > 64 {
 		return errors.New("单模型并发数必须为 0–64")
@@ -114,7 +128,7 @@ func (e *Engine) exceedsRouteCap(t Task) bool {
 		return false
 	}
 	var projected float64
-	for _, role := range t.dispatch.attemptRoles(t.Feedback != "") {
+	for _, role := range t.dispatch.chargeableRoles(&t) {
 		hold := e.allowance.claims[t.ID][role.name]
 		if hold == nil {
 			return true
@@ -169,7 +183,7 @@ func (e *Engine) reserveRoles(t *Task, cfg Config) bool {
 		return false
 	}
 	claim := map[string]*roleHold{}
-	for _, r := range cfg.attemptRoles(t.Feedback != "") {
+	for _, r := range cfg.chargeableRoles(t) {
 		hold := &roleHold{slot: cfg.roleSlot(r.name), remaining: r.estimate()}
 		if hold.slot == "" {
 			return false

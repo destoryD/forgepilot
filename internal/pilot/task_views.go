@@ -59,18 +59,33 @@ func (t *Task) stats() taskStats {
 	return taskStats{t.ID, t.Repo, t.Source, t.Status, t.Archived, t.Attempt, t.Created, t.Updated, t.Cost, t.Number}
 }
 
+// A running review has consumed the queued intent. Show the provenance
+// from history without reintroducing an executable field into stored tasks.
+func (e *Engine) visibleReviewSource(t *Task, hidden bool) sourceAttempt {
+	if hidden {
+		return 0
+	}
+	if t.Status == "running" || t.Status == "testing" || t.Status == "reviewing" {
+		if a := e.openAttempt(t.ID); a != nil {
+			return a.ReviewSource
+		}
+	}
+	return t.ReviewSource
+}
+
 type taskSummary struct {
 	taskStats
-	Title       string    `json:"title"`
-	Paused      bool      `json:"paused,omitempty"`
-	Labels      []string  `json:"labels,omitempty"`
-	Prioritized bool      `json:"prioritized"`
-	Max         int       `json:"max_attempts"`
-	Next        time.Time `json:"next_run"`
-	PR          string    `json:"pr_url"`
-	GoalID      string    `json:"goal_id,omitempty"`
-	DependsOn   []string  `json:"depends_on,omitempty"`
-	IssueNumber int       `json:"issue_number,omitempty"`
+	Title        string        `json:"title"`
+	Paused       bool          `json:"paused,omitempty"`
+	Labels       []string      `json:"labels,omitempty"`
+	Prioritized  bool          `json:"prioritized"`
+	Max          int           `json:"max_attempts"`
+	Next         time.Time     `json:"next_run"`
+	PR           string        `json:"pr_url"`
+	GoalID       string        `json:"goal_id,omitempty"`
+	DependsOn    []string      `json:"depends_on,omitempty"`
+	IssueNumber  int           `json:"issue_number,omitempty"`
+	ReviewSource sourceAttempt `json:"review_source_attempt,omitempty"`
 }
 
 func (e *Engine) publicTitleLabels(t *Task, checked goalVisibility) (string, []string, bool) {
@@ -86,7 +101,7 @@ func (e *Engine) summarizeTask(t *Task, checked goalVisibility) taskSummary {
 	if hidden || publicText(pr) == privateText {
 		pr = ""
 	}
-	return taskSummary{t.stats(), title, t.Paused, labels, t.Prioritized, t.Max, t.Next, pr, t.GoalID, t.DependsOn, t.IssueNumber}
+	return taskSummary{t.stats(), title, t.Paused, labels, t.Prioritized, t.Max, t.Next, pr, t.GoalID, t.DependsOn, t.IssueNumber, e.visibleReviewSource(t, hidden)}
 }
 
 type summaryView struct {
@@ -231,6 +246,7 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 		return TaskView{}, ErrNoTask
 	}
 	task := *e.visibleTaskPaths([]*Task{t})[0]
+	review := e.reviewQuoteLocked(actor, t)
 	stage := e.db.Proofs[t.ID].Stage
 	identity := e.identityStage(&task)
 	if task.JournalDigest == "" || stage == "ready" {
@@ -241,9 +257,10 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	publicTextCache{}.task(&task)
 	body, err := json.Marshal(struct {
 		Task
-		Stage    string `json:"publication_stage,omitempty"`
-		Identity string `json:"pr_identity,omitempty"`
-	}{task, stage, identity})
+		Stage    string            `json:"publication_stage,omitempty"`
+		Identity string            `json:"pr_identity,omitempty"`
+		Review   *ReviewRetryQuote `json:"review_retry,omitempty"`
+	}{task, stage, identity, review})
 	if err != nil {
 		return TaskView{}, err
 	}
