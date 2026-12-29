@@ -67,6 +67,7 @@ func run() error {
 		return errors.New("set FORGEPILOT_TOKEN (at least 24 bytes) for live or non-loopback listeners")
 	}
 	gh := &forge.Client{}
+	var hookSecret string
 	ai := &agent.Client{}
 	test := c.Sandbox.Test
 	var sidecar *runner.Client
@@ -104,6 +105,16 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		hookSecret, err = secret("FORGEPILOT_WEBHOOK_SECRET")
+		if err != nil {
+			return err
+		}
+		if err = web.ValidateWebhookSecret(hookSecret); err != nil {
+			return err
+		}
+		if hookSecret != "" && (hookSecret == token || hookSecret == gh.Token || hookSecret == modelKey) {
+			return errors.New("use a dedicated webhook secret")
+		}
 		ai = &agent.Client{APIKey: modelKey, BaseURL: c.Endpoint, Model: c.Model, ReviewModel: c.Reviewer}
 		if sidecar == nil {
 			if _, err = exec.LookPath("docker"); err != nil {
@@ -124,6 +135,9 @@ func run() error {
 		return err
 	}
 	defer e.Close()
+	if hookSecret != "" {
+		e.EnableWebhooks()
+	}
 	e.SetProviderKeys(keys)
 	e.SetProviderPools(pools)
 	if sidecar != nil {
@@ -135,7 +149,7 @@ func run() error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	srv := &http.Server{Handler: web.Handler(e, token), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, WriteTimeout: 4 * time.Minute, MaxHeaderBytes: 16384, BaseContext: func(net.Listener) context.Context { return ctx }}
+	srv := &http.Server{Handler: web.Handler(e, token, hookSecret), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, WriteTimeout: 4 * time.Minute, MaxHeaderBytes: 16384, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan struct{})
 	go func() { e.Run(ctx); close(done) }()
 	failed := make(chan error, 1)

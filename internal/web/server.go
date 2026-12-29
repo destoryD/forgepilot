@@ -30,8 +30,9 @@ func reply(w http.ResponseWriter, status int, key, msg string) {
 	}
 	json.NewEncoder(w).Encode(body)
 }
-func Handler(e *pilot.Engine, token string) http.Handler {
+func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handler {
 	mux := http.NewServeMux()
+	githubWebhookRoutes(mux, e, webhookSecret...)
 	limits := newRequestLimits()
 	goalRoutes(mux, e)
 	knowledgeRoutes(mux, e)

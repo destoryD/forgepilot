@@ -62,6 +62,7 @@ type Task struct {
 	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
+	Webhooks  []WebhookDelivery            `json:"webhooks,omitempty"`
 	Schedules []Schedule                   `json:"schedules,omitempty"`
 	RoleSpend map[string]float64           `json:"role_spend_usd,omitempty"`
 	RepoSpend map[string]float64           `json:"repo_spend,omitempty"`
@@ -93,31 +94,32 @@ type Models interface {
 }
 type Tester func(context.Context, string, []string, map[string]string) (string, error)
 type Engine struct {
-	allowance     allowanceState
-	repoLoad      map[string]repoLoad
-	goalTasks     map[string]*Task
-	providerKeys  map[string]string
-	providerPools map[string]*agent.KeyPool
-	defaults      Config
-	started       time.Time
-	changed       chan struct{}
-	diagnosing    sync.Mutex
-	polling       sync.Mutex
-	cfg           Config
-	forge         Forge
-	models        Models
-	test          Tester
-	mu            sync.Mutex
-	scanning      sync.Mutex
-	db            State
-	dirlock       *os.File
-	path          string
-	active        map[string]context.CancelFunc
-	reserved      float64
-	fault         error
-	runnerProbe   func(context.Context) error
-	runnerDown    bool
-	delay         time.Duration
+	webhookEnabled bool
+	allowance      allowanceState
+	repoLoad       map[string]repoLoad
+	goalTasks      map[string]*Task
+	providerKeys   map[string]string
+	providerPools  map[string]*agent.KeyPool
+	defaults       Config
+	started        time.Time
+	changed        chan struct{}
+	diagnosing     sync.Mutex
+	polling        sync.Mutex
+	cfg            Config
+	forge          Forge
+	models         Models
+	test           Tester
+	mu             sync.Mutex
+	scanning       sync.Mutex
+	db             State
+	dirlock        *os.File
+	path           string
+	active         map[string]context.CancelFunc
+	reserved       float64
+	fault          error
+	runnerProbe    func(context.Context) error
+	runnerDown     bool
+	delay          time.Duration
 }
 
 func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
@@ -254,6 +256,7 @@ func (e *Engine) View() ([]byte, error) {
 	public.Knowledge = nil
 	public.Goals = nil
 	public.Schedules = nil
+	public.Webhooks = nil
 	public.Pending = nil // only the operator's diff, never the private replay data
 	actions := map[string][]string{}
 	for _, t := range e.db.Tasks {

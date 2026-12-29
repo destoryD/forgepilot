@@ -32,6 +32,9 @@ func (e *Engine) validateState() error {
 	if err := e.validateSchedules(); err != nil {
 		return err
 	}
+	if err := e.validateWebhooks(); err != nil {
+		return err
+	}
 	if s.Schema < 0 || s.Schema > stateSchema {
 		return fmt.Errorf("unsupported state schema %d, expected 0..%d", s.Schema, stateSchema)
 	}

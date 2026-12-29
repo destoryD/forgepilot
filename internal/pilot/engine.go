@@ -32,6 +32,9 @@ func (e *Engine) Run(ctx context.Context) {
 	spawn(func() { e.runSchedules(ctx) })
 	if e.defaults.Mode == "live" {
 		spawn(func() { e.schedule(ctx, false) })
+		if e.webhookEnabled {
+			spawn(func() { e.runWebhooks(ctx) })
+		}
 	}
 	// Create a worker only after claiming a job. claim enforces the current
 	// online concurrency cap, including when the cap decreases during a run.
