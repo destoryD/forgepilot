@@ -43,10 +43,35 @@
 | `timeout_seconds` | 1–1800，默认 180。任务剩余时间可能更短 |
 | `response_format` | 默认 json_object。text 省略该请求字段，依然严格解析返回的 JSON |
 | `input_per_million_usd` / `output_per_million_usd` | 每百万输入和输出 Token 的美元价格，分别覆盖全局单价。0 表示继承 |
+| `cache_read_per_million_usd` / `cache_write_per_million_usd` | 每百万缓存读取和写入 Token 的美元价格，范围 0–10 亿。留空或填 0 使用本路线普通输入价。Gemini 只支持读取 |
 
 输出上限、上下文和超时填 0 会恢复角色默认值。采样参数、超时、附加指令和服务商不会从其他角色继承。全局默认模型和默认价格仍是实仓必填项，旧配置可直接使用。
 
-费用预留按每个角色的 `context_kib × 1024 + 2656` 作为估算输入量，输出按该角色上限计算。主 Agent 与返修二选一，预留取两者较高值，再加所有启用的前置分析和审查。模型返回用量后按每个角色各自的单价结算。未返回用量时按字节估算。额度控制不能代替服务商账单和实际硬限额。
+费用预留按每个角色的 `context_kib × 1024 + 2656` 作为估算输入量，乘以普通输入、缓存读取、缓存写入三者中的最高单价。输出按该角色上限计算。备用模型独立计算一次预留额并加入本轮预算。主 Agent 与返修二选一，预留取两者较高值，再加所有启用的前置分析和审查。模型返回用量后按每个角色各自的单价结算。未返回用量时按字节估算。额度控制不能代替服务商账单和实际硬限额。
+
+### 为主备模型分别设置缓存价
+
+下面是 `agents.main` 的示例，使用假设的模型 ID 和单价。请按实际账单替换。切换服务商时，先检查高级参数和单价是否与新模型一致。
+
+```json
+{
+  "model": "writer",
+  "input_per_million_usd": 10,
+  "output_per_million_usd": 10,
+  "cache_read_per_million_usd": 2,
+  "cache_write_per_million_usd": 30,
+  "fallback": {
+    "provider": "",
+    "model": "standby",
+    "input_per_million_usd": 20,
+    "cache_read_per_million_usd": 4
+  }
+}
+```
+
+示例中的备用模型沿用角色的输出价 10，普通输入价为 20，缓存读取价为 4。备用写入价未设置，按备用输入价 20 结算。主路线的缓存价格不会传给备用模型。表单在选择备用路线后展示独立的备用缓存价格。生成参数则由主备共用，涉及 Anthropic 时，温度与 Top P 只能填写其中一项。
+
+任务详情中的 `agent_calls[].usage.prompt_tokens` 是包含缓存的输入总量。`usage.cache_read_tokens`、`usage.cache_write_tokens` 按可识别用量记录，金额分项 `cache_read_usd`、`cache_write_usd` 已计入 `cost_usd`。零值分项可以省略。各服务商字段与估算范围见[缓存用量与计费](providers.md#缓存用量与计费)。
 
 ## 多服务商和独立密钥
 

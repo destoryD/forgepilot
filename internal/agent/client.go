@@ -46,8 +46,10 @@ type Review struct {
 }
 
 type Usage struct {
-	Input  int `json:"prompt_tokens"`
-	Output int `json:"completion_tokens"`
+	Input      int `json:"prompt_tokens"`
+	Output     int `json:"completion_tokens"`
+	CacheRead  int `json:"cache_read_tokens,omitempty"`
+	CacheWrite int `json:"cache_write_tokens,omitempty"`
 }
 
 const (

@@ -39,6 +39,8 @@
     "main": {
       "model": "YOUR-MAIN-MODEL",
       "max_concurrency": 1,
+      "cache_read_per_million_usd": 0.5,
+      "cache_write_per_million_usd": 2.5,
       "daily_usd": 4,
       "attempt_usd": 1,
       "fallback": {

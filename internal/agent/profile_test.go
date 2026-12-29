@@ -153,7 +153,7 @@ func TestRoleProfilesAndAdviceIsolation(t *testing.T) {
 	}}
 	c := Client{Model: "writer", ReviewModel: "reviewer", BaseURL: "https://example.invalid/v1", HTTPClient: &http.Client{Transport: mock}}
 	plan, err := c.Plan(t.Context(), task)
-	if err != nil || plan.Advice != advice || plan.Usage != (Usage{42, 10}) {
+	if err != nil || plan.Advice != advice || plan.Usage != (Usage{Input: 42, Output: 10}) {
 		t.Fatal(plan, err)
 	}
 	task.Advice = plan.Advice
@@ -183,7 +183,7 @@ func TestPlanRejectsEditsAndInvalidAnswers(t *testing.T) {
 			fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":9,"completion_tokens":3}}`, answer)
 		}}}
 		p, err := c.Plan(t.Context(), Task{Files: map[string]string{"a": "old"}})
-		if err == nil || p.Advice != "" || p.Usage != (Usage{9, 3}) {
+		if err == nil || p.Advice != "" || p.Usage != (Usage{Input: 9, Output: 3}) {
 			t.Fatal("read-only or usage contract violated", err, p)
 		}
 	}

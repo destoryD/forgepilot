@@ -3,6 +3,7 @@ package pilot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -83,6 +84,16 @@ func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
 				fb.name += "备用"
 				roles = append(roles, fb)
 			}
+		}
+		cacheRates := 0
+		for _, r := range roles {
+			if r.profile.CacheReadPrice > 0 || r.profile.CacheWritePrice > 0 {
+				cacheRates++
+			}
+		}
+		m := e.Metrics()
+		if cacheRates != 0 || m.CacheReadTokens+m.CacheWriteTokens > 0 {
+			add("缓存计费", "ok", fmt.Sprintf("已启用的主备路线中，%d 条设置了缓存单价。留存实仓调用报告缓存读取 %.0f、写入 %.0f Token，均已计入输入。缺少细分或单价时按普通输入计费。目录查询不验证缓存命中。", cacheRates, m.CacheReadTokens, m.CacheWriteTokens))
 		}
 		seen := map[string]bool{}
 		nameOf := func(id string) string {

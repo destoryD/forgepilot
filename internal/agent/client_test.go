@@ -65,11 +65,11 @@ func TestProposeAndIndependentReview(t *testing.T) {
 	c := Client{BaseURL: "http://127.0.0.1/v1/", HTTPClient: &http.Client{Transport: mock}, Model: "writer", ReviewModel: "reviewer", APIKey: "sample"}
 	task := Task{Title: "Update values", Feedback: "test failure", Files: map[string]string{"billing.go": "a=1\nb=2\n", ".env": "unrelated credential"}}
 	p, err := c.Propose(context.Background(), task)
-	if err != nil || p.Usage != (Usage{12, 8}) || p.Changes["billing.go"] != "a=3\nb=4\n" || p.Changes["billing_test.go"] != "new test" || task.Files["billing.go"] != "a=1\nb=2\n" {
+	if err != nil || p.Usage != (Usage{Input: 12, Output: 8}) || p.Changes["billing.go"] != "a=3\nb=4\n" || p.Changes["billing_test.go"] != "new test" || task.Files["billing.go"] != "a=1\nb=2\n" {
 		t.Fatalf("proposal=%+v, err=%v", p, err)
 	}
 	r, err := c.Review(context.Background(), task, p)
-	if err != nil || r.Approved || r.Feedback != "add edge coverage" || r.Usage != (Usage{12, 8}) || calls != 2 {
+	if err != nil || r.Approved || r.Feedback != "add edge coverage" || r.Usage != (Usage{Input: 12, Output: 8}) || calls != 2 {
 		t.Fatalf("review=%+v, err=%v", r, err)
 	}
 }

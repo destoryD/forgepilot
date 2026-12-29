@@ -25,7 +25,8 @@
   const limit = 128*1024;
   const size = s => new TextEncoder().encode(s).length;
   const fieldNames = ["model","provider","fallback","prompt","max_tokens","context_kib","timeout_seconds","temperature","top_p",
-    "reasoning_effort","token_field","response_format","max_concurrency","daily_usd","attempt_usd","input_per_million_usd","output_per_million_usd"];
+    "reasoning_effort","token_field","response_format","max_concurrency","daily_usd","attempt_usd","input_per_million_usd","output_per_million_usd",
+    "cache_read_per_million_usd","cache_write_per_million_usd"];
   const check = (ok,text) => {if(!ok) throw new Error(text)};
   const record = (value,keys) => {
     check(value && typeof value==="object" && !Array.isArray(value) && Object.keys(value).every(k=>keys.includes(k)),
@@ -62,7 +63,7 @@
     if(optional) check(typeof p.enabled==="boolean","可选角色必须指定布尔值 enabled。");
     if(custom) check(typeof p.name==="string" && p.name.trim() && ["plan","review"].includes(p.stage),"请检查子 Agent 名称与执行阶段。");
     if(p.fallback!==undefined) {
-      record(p.fallback,["model","provider","input_per_million_usd","output_per_million_usd"]);
+      record(p.fallback,["model","provider","input_per_million_usd","output_per_million_usd","cache_read_per_million_usd","cache_write_per_million_usd"]);
       check(typeof p.fallback.model==="string" && p.fallback.model && typeof p.fallback.provider==="string","请明确指定备用模型与服务商。");
     }
     const primary = p.model || ((role==="reviewer" || p.stage==="review") && cfg.review_model) || team.main.model || cfg.model || "";
@@ -70,7 +71,7 @@
     for(const route of routes) {
       for(const [key,value] of Object.entries(route)) {
         if(["fallback","enabled","parallel","depends_on"].includes(key)) continue;
-        if(["temperature","top_p","max_tokens","context_kib","timeout_seconds","max_concurrency","daily_usd","attempt_usd","input_per_million_usd","output_per_million_usd"].includes(key)) {
+        if(["temperature","top_p","max_tokens","context_kib","timeout_seconds","max_concurrency","daily_usd","attempt_usd","input_per_million_usd","output_per_million_usd","cache_read_per_million_usd","cache_write_per_million_usd"].includes(key)) {
           check(Number.isFinite(value),"数值字段必须填写有效数字。");
           continue;
         }
@@ -81,6 +82,7 @@
       check(!route.provider || provider,"角色引用了未配置的服务商。请先在部署中配置同名服务商。");
       const protocol = provider ? provider.protocol : cfg.model_protocol;
       if(protocol==="gemini") {
+        check(!route.cache_write_per_million_usd,"Gemini 不提供缓存写入数量，请清空写入单价。");
         const model = route.model || primary;
         check(!model || /^(?:models\/)?[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(model),"Gemini 模型 ID 格式错误。");
       }

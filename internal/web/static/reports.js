@@ -72,10 +72,15 @@
         models.set(model,(r.provider || "未知服务商")+" / "+(r.model || "未知模型"));
         agents.set(agent,(stages.get(r.stage) || "其他")+" / "+(r.name || "未知角色"));
         const cost = r.status === "simulated" ? 0 : amount(r.cost_usd);
+        const input = amount(r.usage?.prompt_tokens);
+        const read = r.usage?.cache_read_tokens ?? 0, write = r.usage?.cache_write_tokens ?? 0;
+        const valid = Number.isSafeInteger(read) && Number.isSafeInteger(write) && read>=0 && write>=0 && read+write<=input;
         tracked += cost;
         calls.push({repo,day:completed,task:t.id,model,agent,cost_usd:cost,status:r.status,
           fallback:!!r.fallback,ms:Number.isFinite(r.duration_ms) && r.duration_ms>=0 ? r.duration_ms : null,
-          input:amount(r.usage?.prompt_tokens),output:amount(r.usage?.completion_tokens)});
+          input,output:amount(r.usage?.completion_tokens),
+          read:valid ? read : 0,write:valid ? write : 0,
+          readUSD:valid && read ? amount(r.cache_read_usd) : 0, writeUSD:valid && write ? amount(r.cache_write_usd) : 0});
       }
       const capped = records.length >= 100;
       const mismatch = Math.abs(tracked-summary.cost_usd) > 1e-10 * Math.max(1,tracked);
@@ -216,6 +221,8 @@
       mean_ms:ms.length ? ms.reduce((v,n)=>v+n,0)/ms.length : null,
       p95_ms:ms.length ? ms[Math.ceil(ms.length*.95)-1] : null,
       input_tokens:live.reduce((v,c)=>v+c.input,0), output_tokens:live.reduce((v,c)=>v+c.output,0),
+      cache_read_tokens:live.reduce((v,c)=>v+c.read,0), cache_write_tokens:live.reduce((v,c)=>v+c.write,0),
+      cache_read_usd:live.reduce((v,c)=>v+c.readUSD,0), cache_write_usd:live.reduce((v,c)=>v+c.writeUSD,0),
       no_tokens:live.filter(c=>!c.input && !c.output).length,cost_usd:sumCost(live)
     };
   }
@@ -273,8 +280,13 @@
       ["今日费用",usd(today),context,"today"],
       ["备用模型调用",m.fallback,"实仓调用 "+m.live+" 次","fallback"],
       ["本月至今费用",usd(period.month_usd),date(s.month)+" 起","month"]
+    ]) + stats([
+      ["缓存读取 / 写入",m.live ? count(m.cache_read_tokens)+" / "+count(m.cache_write_tokens) : "—","Token · 已含在输入中","cache-tokens"],
+      ["缓存费用",usd(m.cache_read_usd+m.cache_write_usd),"已含在所选时段费用中","cache-cost"],
+      ["读取费用",usd(m.cache_read_usd),"按调用时生效的单价","cache-read"],
+      ["写入费用",usd(m.cache_write_usd),"仅统计已报告的写入","cache-write"]
     ]) +
-      `<p class="rp-description">今日和本月按快照日计算，应用仓库、模型和 Agent 筛选，独立于所选时段。${description}</p>` +
+      `<p class="rp-description">今日和本月按快照日计算，应用仓库、模型和 Agent 筛选，独立于所选时段。缓存分项缺失时显示为零，输入仍按原价计费。${description}</p>` +
       (m.calls ? trend(bins,true) +
         usageBreakdown("model","模型用量",s.models,rows) +
         usageBreakdown("agent","Agent 用量",s.agents,rows) :

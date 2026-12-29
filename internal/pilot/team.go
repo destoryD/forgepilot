@@ -197,12 +197,35 @@ func (c Config) route(repair bool) route {
 	return path
 }
 func (r role) cost(u agent.Usage) float64 {
-	return (float64(max(u.Input, 0))*r.profile.InputPrice + float64(max(u.Output, 0))*r.profile.OutputPrice) / 1e6
+	total, _, _ := r.charges(u)
+	return total
+}
+
+func (r role) charges(u agent.Usage) (total, cacheRead, cacheWrite float64) {
+	u = u.Normalized()
+	p := r.profile
+	ordinary := u.Input - u.CacheRead - u.CacheWrite
+	read, write := p.CacheReadPrice, p.CacheWritePrice
+	if read == 0 {
+		read = p.InputPrice
+	}
+	if write == 0 {
+		write = p.InputPrice
+	}
+	cacheRead = float64(u.CacheRead) * read
+	cacheWrite = float64(u.CacheWrite) * write
+	input := float64(ordinary)*p.InputPrice + cacheRead + cacheWrite
+	if read == p.InputPrice && write == p.InputPrice {
+		input = float64(u.Input) * p.InputPrice
+	}
+	return (input + float64(u.Output)*p.OutputPrice) / 1e6, cacheRead / 1e6, cacheWrite / 1e6
 }
 func (r role) fallback() role {
 	f := r.profile.Fallback
 	r.profile.Fallback = nil
 	r.profile.Provider, r.profile.Model = f.Provider, f.Model
+	// Never apply a primary route's cache discount to the fallback.
+	r.profile.CacheReadPrice, r.profile.CacheWritePrice = f.CacheReadPrice, f.CacheWritePrice
 	if f.InputPrice > 0 {
 		r.profile.InputPrice = f.InputPrice
 	}
@@ -237,6 +260,9 @@ func (r role) callEstimate() float64 {
 			out = 1536
 		}
 	}
+	// The mix of uncached input, reads and writes is unknown at admission.
+	// Reserve every input token at the highest configured rate for this route.
+	r.profile.InputPrice = max(r.profile.InputPrice, r.profile.CacheReadPrice, r.profile.CacheWritePrice)
 	return r.cost(agent.Usage{Input: ctx*1024 + 2656, Output: out})
 }
 func (c Config) reservation() float64 {
@@ -295,17 +321,19 @@ func (e *Engine) clientFor(cfg Config, p agent.Profile) (Models, error) {
 }
 
 type CallRecord struct {
-	Fallback bool        `json:"fallback,omitempty"`
-	Time     time.Time   `json:"time"`
-	Attempt  int         `json:"attempt"`
-	Name     string      `json:"name"`
-	Stage    string      `json:"stage"`
-	Provider string      `json:"provider"`
-	Model    string      `json:"model"`
-	Usage    agent.Usage `json:"usage"`
-	Cost     float64     `json:"cost_usd"`
-	Duration int64       `json:"duration_ms"`
-	Status   string      `json:"status"`
+	Fallback      bool        `json:"fallback,omitempty"`
+	Time          time.Time   `json:"time"`
+	Attempt       int         `json:"attempt"`
+	Name          string      `json:"name"`
+	Stage         string      `json:"stage"`
+	Provider      string      `json:"provider"`
+	Model         string      `json:"model"`
+	Usage         agent.Usage `json:"usage"`
+	Cost          float64     `json:"cost_usd"`
+	CacheReadUSD  float64     `json:"cache_read_usd,omitempty"`
+	CacheWriteUSD float64     `json:"cache_write_usd,omitempty"`
+	Duration      int64       `json:"duration_ms"`
+	Status        string      `json:"status"`
 }
 
 // Settle before entering another stage. A lost worker can no longer erase
@@ -386,9 +414,10 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 	}
 	start := time.Now()
 	usage, err := fn(client)
+	usage = usage.Normalized()
 	rec.Duration = time.Since(start).Milliseconds()
 	rec.Usage = usage
-	rec.Cost = r.cost(usage)
+	rec.Cost, rec.CacheReadUSD, rec.CacheWriteUSD = r.charges(usage)
 	rec.Status = "ok"
 	if err != nil {
 		rec.Status = "failed"

@@ -50,7 +50,7 @@ func TestModelPoolSwitchOncePerKeyAndPreferSuccess(t *testing.T) {
 	}, third, last)
 	for range 2 {
 		got, err := c.Plan(t.Context(), Task{Files: map[string]string{"a": "x"}})
-		if err != nil || got.Advice != "ok" || got.Usage != (Usage{90, 6}) {
+		if err != nil || got.Advice != "ok" || got.Usage != (Usage{Input: 90, Output: 6}) {
 			t.Fatalf("request not completed once: %v", err)
 		}
 	}
@@ -90,7 +90,7 @@ func TestModelPoolNoUnsafeReplay(t *testing.T) {
 			if err == nil || strings.Contains(err.Error(), "agent-private") || result.Advice != "" || n != tc.calls || IsTransient(err) != tc.transient || IsAuthError(err) != tc.auth {
 				t.Fatalf("bad classification or leakage: calls=%d", n)
 			}
-			if tc.code == 200 && result.Usage != (Usage{42, 2}) {
+			if tc.code == 200 && result.Usage != (Usage{Input: 42, Output: 2}) {
 				t.Fatal("discarded recorded use")
 			}
 		})

@@ -9,6 +9,7 @@ type MetricSnapshot struct {
 	Tasks                                                           map[string]int
 	Simulated, OK, Failed                                           int
 	InputTokens, OutputTokens, DurationSeconds                      float64
+	CacheReadTokens, CacheWriteTokens                               float64
 }
 
 // Metrics reads a consistent view under the scheduler mutex. Unlike View it
@@ -51,8 +52,11 @@ func (e *Engine) Metrics() MetricSnapshot {
 			default:
 				continue
 			}
-			m.InputTokens += float64(max(0, call.Usage.Input))
-			m.OutputTokens += float64(max(0, call.Usage.Output))
+			u := call.Usage.Normalized()
+			m.InputTokens += float64(u.Input)
+			m.OutputTokens += float64(u.Output)
+			m.CacheReadTokens += float64(u.CacheRead)
+			m.CacheWriteTokens += float64(u.CacheWrite)
 			m.DurationSeconds += float64(max(0, call.Duration)) / 1000
 		}
 	}

@@ -108,9 +108,9 @@ func TestMetricsRestoredSnapshot(t *testing.T) {
 	}
 	first := task("private-one", "failed")
 	first.Calls = []pilot.CallRecord{
-		{Status: "ok", Name: "private-agent", Model: "private-model", Duration: 1200, Usage: agent.Usage{Input: 5, Output: 4}},
-		{Status: "failed", Provider: "private-provider", Duration: 800, Usage: agent.Usage{Input: 7, Output: 1}},
-		{Status: "simulated", Duration: 100, Usage: agent.Usage{Input: 9, Output: 8}},
+		{Status: "ok", Name: "private-agent", Model: "private-model", Duration: 1200, Usage: agent.Usage{Input: 5, Output: 4, CacheRead: 2, CacheWrite: 1}},
+		{Status: "failed", Provider: "private-provider", Duration: 800, Usage: agent.Usage{Input: 7, Output: 1, CacheRead: 4}},
+		{Status: "simulated", Duration: 100, Usage: agent.Usage{Input: 9, Output: 8, CacheWrite: 9}},
 	}
 	state := pilot.State{Mode: "demo", Schema: 1, Day: time.Now().UTC().Format("2006-01-02"), Spent: 1.5,
 		Tasks: []*pilot.Task{first, task("private-two", "merged"), task("private-three", "cancelled")}}
@@ -130,6 +130,7 @@ func TestMetricsRestoredSnapshot(t *testing.T) {
 	for key, expected := range map[string]float64{
 		"agent_calls{outcome=\"ok\"}": 1, "agent_calls{outcome=\"failed\"}": 1, "agent_calls{outcome=\"simulated\"}": 1,
 		"model_tokens{direction=\"input\"}": 12, "model_tokens{direction=\"output\"}": 5,
+		"model_cache_tokens{operation=\"read\"}": 6, "model_cache_tokens{operation=\"write\"}": 1,
 		"agent_call_mean_duration_seconds": 1, "agent_call_failure_ratio": 0.5,
 		"task_failure_ratio": 0.5, "daily_spent_usd": 1.5, "daily_budget_usd": cfg.Budget, "reserved_usd": 0,
 	} {

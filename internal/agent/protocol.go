@@ -74,8 +74,13 @@ func (p Profile) ValidateFor(protocol string) error {
 			return errors.New("anthropic requires response_format to be empty or text")
 		}
 	}
-	if protocol == "gemini" && p.Model != "" && !geminiID.MatchString(ModelID(protocol, p.Model)) {
-		return errors.New("gemini needs an ID or models/ID with only letters, digits, dots, dashes and underscores")
+	if protocol == "gemini" {
+		if p.CacheWritePrice > 0 {
+			return errors.New("gemini generateContent does not report cache write tokens")
+		}
+		if p.Model != "" && !geminiID.MatchString(ModelID(protocol, p.Model)) {
+			return errors.New("gemini needs an ID or models/ID with only letters, digits, dots, dashes and underscores")
+		}
 	}
 	return nil
 }
@@ -100,7 +105,7 @@ func (openAI) generate(p Profile, spec promptSpec, user string) (string, any) {
 
 func (openAI) answer(b []byte) (string, Usage, error) {
 	var wire struct {
-		Usage   Usage
+		Usage   chatUsage
 		Choices []struct {
 			Finish  string `json:"finish_reason"`
 			Message struct {
@@ -111,14 +116,16 @@ func (openAI) answer(b []byte) (string, Usage, error) {
 			}
 		}
 	}
-	if json.Unmarshal(b, &wire) != nil || len(wire.Choices) != 1 {
-		return "", wire.Usage, errors.New("expected one chat completion")
+	err := json.Unmarshal(b, &wire)
+	u := wire.Usage.tokens()
+	if err != nil || len(wire.Choices) != 1 {
+		return "", u, errors.New("expected one chat completion")
 	}
 	choice := wire.Choices[0]
 	if choice.Finish != "" && choice.Finish != "stop" || choice.Message.Refusal != "" || len(choice.Message.ToolCalls) > 0 || choice.Message.FunctionCall != nil {
-		return choice.Message.Content, wire.Usage, errIncomplete
+		return choice.Message.Content, u, errIncomplete
 	}
-	return choice.Message.Content, wire.Usage, nil
+	return choice.Message.Content, u, nil
 }
 
 func (openAI) catalogQuery(string) url.Values { return nil }
@@ -163,16 +170,16 @@ func (anthropic) answer(b []byte) (string, Usage, error) {
 		Stop    string `json:"stop_reason"`
 		Content []struct{ Type, Text string }
 		Usage   struct {
-			Input   int `json:"input_tokens"`
-			Output  int `json:"output_tokens"`
-			Created int `json:"cache_creation_input_tokens"`
-			Read    int `json:"cache_read_input_tokens"`
+			Input   *int       `json:"input_tokens"`
+			Output  int        `json:"output_tokens"`
+			Created cacheCount `json:"cache_creation_input_tokens"`
+			Read    cacheCount `json:"cache_read_input_tokens"`
 		}
 	}
 	if json.Unmarshal(b, &wire) != nil {
 		return "", Usage{}, errIncomplete
 	}
-	u := Usage{Input: wire.Usage.Input + wire.Usage.Created + wire.Usage.Read, Output: wire.Usage.Output}
+	u := messageTokens(wire.Usage.Input, wire.Usage.Output, wire.Usage.Read, wire.Usage.Created)
 	var out strings.Builder
 	for _, block := range wire.Content {
 		switch block.Type {
@@ -258,13 +265,18 @@ func (gemini) answer(b []byte) (string, Usage, error) {
 		}
 		UsageMetadata struct {
 			PromptTokenCount, CandidatesTokenCount, ThoughtsTokenCount int
+			CachedContentTokenCount                                    cacheCount
 		}
 	}
 	if json.Unmarshal(b, &wire) != nil {
 		return "", Usage{}, errIncomplete
 	}
 	m := wire.UsageMetadata
-	u := Usage{Input: m.PromptTokenCount, Output: m.CandidatesTokenCount + m.ThoughtsTokenCount}
+	u := Usage{Input: m.PromptTokenCount, Output: tokenSum(m.CandidatesTokenCount, m.ThoughtsTokenCount)}
+	if !m.CachedContentTokenCount.invalid {
+		u.CacheRead = m.CachedContentTokenCount.value
+		u = u.Normalized()
+	}
 	if len(wire.Candidates) != 1 {
 		return "", u, errIncomplete
 	}

@@ -67,6 +67,9 @@ func metrics(e *pilot.Engine) http.HandlerFunc {
 		describe("model_tokens", "Tokens from retained live calls by direction.", "gauge")
 		fmt.Fprintf(&b, "forgepilot_model_tokens{direction=\"input\"} %g\n", m.InputTokens)
 		fmt.Fprintf(&b, "forgepilot_model_tokens{direction=\"output\"} %g\n", m.OutputTokens)
+		describe("model_cache_tokens", "Reported read/write subsets of retained live input tokens.", "gauge")
+		fmt.Fprintf(&b, "forgepilot_model_cache_tokens{operation=\"read\"} %g\n", m.CacheReadTokens)
+		fmt.Fprintf(&b, "forgepilot_model_cache_tokens{operation=\"write\"} %g\n", m.CacheWriteTokens)
 
 		gauge("go_goroutines", "Current Go goroutines.", runtime.NumGoroutine())
 		samples := []rt.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/cpu/classes/user:cpu-seconds"}}

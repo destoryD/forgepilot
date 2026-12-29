@@ -36,6 +36,10 @@
 .ag-body>p {margin:0}
 .ag-pair,.ag-triple {display:grid;gap:10px 14px;grid-template-columns:repeat(2,minmax(0,1fr))}
 .ag-triple {grid-template-columns:repeat(3,minmax(0,1fr))}
+.ag-body .ag-pair:has(label[hidden]) label:not([hidden]) {grid-column:1/-1}
+.ag-body .ag-triple:has(label[hidden]) {grid-template-columns:repeat(2,minmax(0,1fr))}
+.ag-body .ag-protocol {background:var(--subtle);padding:8px 11px;border-radius:7px}
+.ag-body input:disabled {color:var(--muted);background:var(--subtle);cursor:not-allowed}
 .ag-body label {display:grid;min-width:0;gap:5px;font-size:13px;font-weight:530;color:#3a455a}
 .ag-body :is(input,select,textarea) {
   width:100%;min-width:0;font-size:13px;line-height:1.6;font-weight:400;min-height:36px;
@@ -60,7 +64,7 @@
 .ag-action:not(:disabled):hover {background:#e9eef5;color:var(--ink)}
 .ag-action[data-action=remove] {color:#ad3620}
 @container (max-width:470px) {
-  .ag-triple,.ag-pair {grid-template-columns:minmax(0,1fr)}
+  .ag-triple,.ag-pair,.ag-body .ag-triple:has(label[hidden]) {grid-template-columns:minmax(0,1fr)}
   .ag-advanced-body,.ag-body {padding-inline:11px}
   .ag-agents :is(input,select,textarea) {font-size:16px}
   .ag-extra-head .btn {margin-left:0}

@@ -19,7 +19,9 @@
     temperature:["温度（0–2）",2],
     top_p:["Top P（0–1）",1],
     input_per_million_usd:["输入单价",1e9],
-    output_per_million_usd:["输出单价",1e9]
+    output_per_million_usd:["输出单价",1e9],
+    cache_read_per_million_usd:["缓存读取单价",1e9],
+    cache_write_per_million_usd:["缓存写入单价",1e9]
   };
   const options = {
     reasoning_effort:["推理强度",{"":"模型默认",minimal:"极简 · minimal",low:"低 · low",medium:"中 · medium",high:"高 · high",xhigh:"极高 · xhigh"}],
@@ -43,11 +45,13 @@
     const output = review ? 1536 : plan ? 2048 : 8192;
     const inputPrice = profile.input_per_million_usd || Number(config.input_per_million_usd) || 0;
     const outputPrice = profile.output_per_million_usd || Number(config.output_per_million_usd) || 0;
-    let cost = (((profile.context_kib || context)*1024 + 2656)*inputPrice +
+    const highest = route => Math.max(route.input_per_million_usd || inputPrice,
+      route.cache_read_per_million_usd || 0, route.cache_write_per_million_usd || 0);
+    let cost = (((profile.context_kib || context)*1024 + 2656)*highest(profile) +
       (profile.max_tokens || output)*outputPrice)/1e6;
     if (profile.fallback) {
       const f = profile.fallback;
-      cost += (((profile.context_kib || context)*1024 + 2656)*(f.input_per_million_usd || inputPrice) +
+      cost += (((profile.context_kib || context)*1024 + 2656)*highest(f) +
         (profile.max_tokens || output)*(f.output_per_million_usd || outputPrice))/1e6;
     }
     return {cost,context,output,model:profile.model || baseline || (config.mode==="demo" ? "内置样例" : "未指定"),
@@ -112,7 +116,9 @@
             <div class="ag-pair">${selector("token_field")}${selector("response_format")}</div>
             <p class="ag-protocol"></p>
             <div class="ag-pair">${number("input_per_million_usd")}${number("output_per_million_usd")}</div>
-            <p>每百万 Token 的美元单价。留空或填 0 继承全局默认单价。</p>
+            <p>每百万 Token 的美元单价。输入和输出留空或填 0 继承全局单价。</p>
+            <div class="ag-pair ag-cache">${number("cache_read_per_million_usd")}${number("cache_write_per_million_usd")}</div>
+            <p class="ag-cache-note"></p>
             <div class="ag-triple">${number("max_concurrency")}${number("daily_usd")}${number("attempt_usd")}</div>
             <p>预算单位为美元，须覆盖一次调用及其备用请求。角色并发最多 64。留空或填 0 不另设限制。</p>
             <div class="ag-pair">
@@ -123,6 +129,11 @@
               <label>备用输入单价<input data-fb="input_per_million_usd" type="number" min="0" max="1000000000" step="any" placeholder="继承角色单价"></label>
               <label>备用输出单价<input data-fb="output_per_million_usd" type="number" min="0" max="1000000000" step="any" placeholder="继承角色单价"></label>
             </div>
+            <div class="ag-pair ag-cache ag-cache-backup" hidden>
+              <label>备用缓存读取单价<input data-fb="cache_read_per_million_usd" type="number" min="0" max="1000000000" step="any" placeholder="使用备用输入单价"></label>
+              <label>备用缓存写入单价<input data-fb="cache_write_per_million_usd" type="number" min="0" max="1000000000" step="any" placeholder="使用备用输入单价"></label>
+            </div>
+            <p class="ag-cache-backup-note" hidden></p>
             <p>仅在超时、限流、网络或服务端故障时切换一次。两次请求都预留预算。备用服务商也将收到相同的代码和任务内容。</p>
             <label>附加系统指令<textarea data-key="prompt" rows="3" placeholder="补充角色关注点，请勿填入密钥或个人数据。"></textarea></label>
             <p class="ag-counter"></p>
@@ -179,9 +190,52 @@
     }
   }
 
+  function protocol(cfg,id) {
+    return (id ? cfg.model_providers?.find(v=>v.id===id)?.protocol : cfg.model_protocol) || "openai";
+  }
   function protocolSet(cfg,p) {
-    const protocol = id => (id ? cfg.model_providers?.find(v=>v.id===id)?.protocol : cfg.model_protocol) || "openai";
-    return new Set([protocol(p.provider),...(p.fallback?[protocol(p.fallback.provider)]:[])]);
+    return new Set([protocol(cfg,p.provider),...(p.fallback?[protocol(cfg,p.fallback.provider)]:[])]);
+  }
+
+  // Keep incompatible nonempty controls visible until the operator clears
+  // them. Changing a provider must not silently discard a saved setting.
+  function capabilities(card,cfg,p) {
+    const set = protocolSet(cfg,p), anth = set.has("anthropic"), gem = set.has("gemini");
+    for (const key of ["reasoning_effort","token_field"]) {
+      const el = control(card,key);
+      el.closest("label").hidden = (anth || gem) && !el.value;
+    }
+    const temp = control(card,"temperature"), top = control(card,"top_p");
+    temp.max = anth ? "1" : "2";
+    temp.closest("label").firstChild.nodeValue = anth ? "温度（0–1）" : "温度（0–2）";
+    temp.disabled = anth && !temp.value && !!top.value;
+    top.disabled = anth && !top.value && !!temp.value;
+    const format = control(card,"response_format");
+    format.options[0].text = anth ? set.size>1 ? "各协议默认" : "默认 · 文本" : "默认 · JSON";
+    format.querySelector('option[value="json_object"]').disabled = anth;
+    const hints = [];
+    if (set.size>1) hints.push("生成参数需同时兼容主备协议。");
+    if (anth) hints.push("温度与 Top P 只能选择一项，清空后可切换。Anthropic 由提示词约束 JSON。");
+    if (gem) hints.push("Gemini 使用 maxOutputTokens，模型 ID 可带 models/ 前缀。");
+    if (anth || gem) hints.push("请留空推理强度和输出上限字段。");
+    else hints.push("推理强度与输出上限字段依模型而定。不确定时保留默认值。");
+    hints.push("采样支持因型号而异，所有结果均需符合角色 JSON 格式。");
+    card.querySelector(".ag-protocol").textContent = [...set].join(" / ") + " · " + hints.join("");
+
+    const write = control(card,"cache_write_per_million_usd");
+    const readOnly = protocol(cfg,p.provider)==="gemini";
+    write.closest("label").hidden = readOnly && !write.value;
+    write.placeholder = control(card,"cache_read_per_million_usd").placeholder = "使用输入单价";
+    card.querySelector(".ag-cache-note").textContent =
+      (readOnly?"Gemini 只报告缓存读取。":"缓存读取和写入可分别定价。") +
+      "留空或填 0 使用普通输入单价。预留按最高输入单价计算。";
+    const backup = card.querySelector(".ag-cache-backup"), note = card.querySelector(".ag-cache-backup-note");
+    const backupWrite = backup.querySelector('[data-fb="cache_write_per_million_usd"]');
+    const backupReadOnly = protocol(cfg,p.fallback?.provider)==="gemini";
+    backup.hidden = note.hidden = !p.fallback;
+    backupWrite.closest("label").hidden = backupReadOnly && !backupWrite.value;
+    note.textContent = (backupReadOnly?"Gemini 只报告缓存读取。":"") +
+      "备用缓存单价独立设置，留空或填 0 使用备用模型的普通输入单价。";
   }
 
   async function catalog(card) {
@@ -225,7 +279,8 @@
     function validate() {
       firstInvalid = null;
       const names = new Set(["主 agent","规划","返修","审查"]);
-      const ids = (config().model_providers || []).map(p=>p.id);
+      const cfg = {...config(),agents:getValue()};
+      const ids = (cfg.model_providers || []).map(p=>p.id);
       let error = "";
       for (const card of cards()) {
         const role = card.dataset.role;
@@ -256,7 +311,7 @@
             } else if (key==="context_kib" && n>0 && n<8) problem(el,"上下文为 0 或 8–256 KiB。");
           }
         }
-        const cfg=config(), p=readCard(card), f=p.fallback;
+        const p=readCard(card), f=p.fallback;
         if(specialist(role)) window.ForgeOrchestration.validate(card,p,problem);
         for (const el of find(card,"[data-fb]")) {
           el.removeAttribute("aria-invalid");
@@ -266,7 +321,16 @@
           const input=card.querySelector('[data-fb="model"]');
           if (!f.model || f.model.trim()!==f.model || byteLength(f.model)>256) problem(input,"请填写有效的备用模型 ID，或清空所有备用字段。");
           if (f.provider && !ids.includes(f.provider)) problem(card.querySelector('[data-fb="provider"]'),"请重新选择备用服务商。");
-          if ((p.provider||"")===f.provider && resolve(cfg,role,p).model===f.model) problem(input,"备用模型与主模型重复。");
+          const normalize = id => protocol(cfg,p.provider)==="gemini" ? id.replace(/^models\//,"") : id;
+          if ((p.provider||"")===f.provider && normalize(resolve(cfg,role,p).model)===normalize(f.model)) problem(input,"备用模型与主模型重复。");
+        }
+        for (const [route,attr] of [[p,"data-key"],[f,"data-fb"]]) {
+          if (!route || protocol(cfg,route.provider)!=="gemini") continue;
+          const id = route.model || resolve(cfg,role,p).inherited;
+          if (id && !/^(?:models\/)?[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id))
+            problem(card.querySelector("["+attr+"=model]"),"请核对 Gemini 模型 ID，可使用 models/ 前缀。");
+          if (route.cache_write_per_million_usd)
+            problem(card.querySelector("["+attr+"=cache_write_per_million_usd]"),"Gemini 不提供缓存写入数量，请清空写入单价。");
         }
         const set = protocolSet(cfg,p);
         if (set.has("anthropic")) {
@@ -302,18 +366,7 @@
         providers(control(card,"provider"),cfg.model_providers);
         providers(card.querySelector('[data-fb="provider"]'),cfg.model_providers);
         const p = readCard(card);
-        const set=protocolSet(cfg,p), native=set.has("anthropic")||set.has("gemini");
-        for(const key of ["reasoning_effort","token_field"]) {
-          const el=control(card,key);
-          el.closest("label").hidden = native && !el.value;
-        }
-        control(card,"temperature").max = set.has("anthropic") ? "1" : "2";
-        control(card,"temperature").closest("label").firstChild.nodeValue=set.has("anthropic")?"温度（0–1）":"温度（0–2）";
-        const format=control(card,"response_format");
-        format.options[0].text=set.has("anthropic")?"默认 · 文本":"默认 · JSON";
-        format.querySelector('option[value="json_object"]').disabled=set.has("anthropic");
-        card.querySelector(".ag-protocol").textContent=[...set].join(" / ") + " · " +
-          (set.has("anthropic") ? "温度和 Top P 只填写一项。" : "")+"所有协议都需要模型按约定返回 JSON。";
+        capabilities(card,cfg,p);
         const resolved = resolve(cfg,role,p);
         if (!optional(role) || p.enabled) priced &&= resolved.priced;
         const name = p.name || roles[role][0];

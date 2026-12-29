@@ -1,0 +1,96 @@
+package agent
+
+import (
+	"encoding/json"
+	"math"
+)
+
+// Input always includes cache reads and writes. If the split is impossible,
+// preserve the total and charge it as ordinary input.
+func (u Usage) Normalized() Usage {
+	u.Input = max(u.Input, 0)
+	u.Output = max(u.Output, 0)
+	if u.CacheRead < 0 || u.CacheWrite < 0 || u.CacheRead > u.Input || u.CacheWrite > u.Input-u.CacheRead {
+		u.CacheRead, u.CacheWrite = 0, 0
+	}
+	return u
+}
+
+// A malformed optional counter must not erase ordinary billable tokens.
+type cacheCount struct {
+	value        int
+	set, invalid bool
+}
+
+func (c *cacheCount) UnmarshalJSON(raw []byte) error {
+	if c.set || c.invalid {
+		c.invalid = true
+		return nil
+	}
+	if string(raw) == "null" {
+		return nil
+	}
+	c.set = true
+	if json.Unmarshal(raw, &c.value) != nil || c.value < 0 {
+		c.value = 0
+		c.invalid = true
+	}
+	return nil
+}
+
+// Never decode a protocol response into the persisted Usage type. In
+// particular, undocumented flat fields cannot assign a cache discount.
+type chatUsage struct {
+	Input   int             `json:"prompt_tokens"`
+	Output  int             `json:"completion_tokens"`
+	Details json.RawMessage `json:"prompt_tokens_details"`
+	Hit     cacheCount      `json:"prompt_cache_hit_tokens"`
+	Miss    cacheCount      `json:"prompt_cache_miss_tokens"`
+}
+
+func (m chatUsage) tokens() Usage {
+	u := Usage{Input: m.Input, Output: m.Output}.Normalized()
+	var d struct {
+		Read  cacheCount `json:"cached_tokens"`
+		Write cacheCount `json:"cache_write_tokens"`
+	}
+	if len(m.Details) > 0 && json.Unmarshal(m.Details, &d) != nil {
+		return u
+	}
+	if d.Read.invalid || d.Write.invalid || m.Hit.invalid || m.Miss.invalid {
+		return u
+	}
+	// A DeepSeek cache hit is a second representation of the same subset.
+	// A miss on that service is not evidence of a billable cache write.
+	if m.Hit.set {
+		if d.Read.set && d.Read.value != m.Hit.value {
+			return u
+		}
+		d.Read = m.Hit
+	}
+	if m.Miss.set && (!d.Read.set || u.Input-d.Read.value != m.Miss.value) {
+		return u
+	}
+	u.CacheRead, u.CacheWrite = d.Read.value, d.Write.value
+	return u.Normalized()
+}
+
+func tokenSum(a, b int) int {
+	a, b = max(0, a), max(0, b)
+	if a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	return a + b
+}
+
+// Anthropic input_tokens excludes both cache categories.
+func messageTokens(input *int, output int, read, created cacheCount) Usage {
+	u := Usage{Output: output, Input: tokenSum(read.value, created.value)}
+	if input != nil {
+		u.Input = tokenSum(u.Input, *input)
+		if *input >= 0 && !read.invalid && !created.invalid {
+			u.CacheRead, u.CacheWrite = read.value, created.value
+		}
+	}
+	return u.Normalized()
+}

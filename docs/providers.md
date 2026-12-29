@@ -99,7 +99,28 @@
 
 原生协议均使用角色的 `max_tokens` 配置生成上限，`token_field` 和 `reasoning_effort` 保持空白。不同模型支持的输出规模可能更小。所有模式仍要求返回唯一、完整的角色 JSON 结果。带未知字段或重复字段的答案、截断输出和未完成的工具请求会被拒绝。模型返回的思考块不进入角色结果。
 
-用量缺失时使用字节估算。缓存读写按统一输入单价估算，未单独计算分级定价或网关附加费。遇到 HTTP 401 或 403 请先核对凭据及模型授权。遇到 429 请核对限额与请求频率。错误信息不会包含上游错误正文。
+用量缺失时使用字节估算。遇到 HTTP 401 或 403 请先核对凭据及模型授权。遇到 429 请核对限额与请求频率。错误信息不会包含上游错误正文。
+
+角色表单按当前适配器可传递的字段调整。主备模型共享生成参数，只有两条路线都能使用的选项才适合配置。已填写但不再兼容的字段会保留并提示清空。目录查询仅确认模型 ID，无法判断具体型号与账户的全部能力。部分 [Gemini 型号](https://ai.google.dev/api/generate-content) 可能忽略采样参数，不确定时请留空。
+
+## 缓存用量与计费
+
+缓存单价只用于核算服务商已报告的 Token。配置价格不会向请求添加缓存控制指令，也不会创建、预热或延长第三方缓存。
+
+| 协议与官方依据 | 输入总量 | 读取与写入 |
+|---|---|---|
+| [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) | `usage.prompt_tokens` | `usage.prompt_tokens_details` 下的 `cached_tokens` 和 `cache_write_tokens` 均已计入输入总量 |
+| [DeepSeek 兼容服务](https://api-docs.deepseek.com/guides/kv_cache/) | `usage.prompt_tokens` | `prompt_cache_hit_tokens` 计为读取。同一读取量只算一次。`prompt_cache_miss_tokens` 仅用于核对，不代表缓存写入 |
+| [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) | 将 `usage.input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens` 相加 | 后两项分别是读取和写入。嵌套的时长细分不再重复相加 |
+| [Gemini generateContent](https://ai.google.dev/api/generate-content) | `usageMetadata.promptTokenCount` | `cachedContentTokenCount` 是输入中已缓存的部分。此接口未提供可单列的写入量，因此不接受缓存写入单价 |
+
+普通输入量等于输入总量减去缓存读取和写入。读取和写入可以分别设置每百万 Token 的美元价格。某一项留空或填 0，按该路线的普通输入价计费。缓存细分缺失、不符合格式、彼此冲突或合计超过输入总量时，不使用未经确认的折扣。没有细分的兼容网关可继续使用普通输入单价。
+
+例子采用假设单价。输入总量 100，其中读取 40、写入 20、普通输入 40，输出 10。若普通输入、读取、写入和输出的单价依次为 10、2、30 和 10 美元，则本次费用为 `(40 × 10 + 40 × 2 + 20 × 30 + 10 × 10) ÷ 1,000,000 = 0.00118` 美元。读取与写入合计 0.00068 美元，已包含在总额中。
+
+每条路线使用一个读取价、一个写入价。不同缓存存续时间可能采用不同定价，详见 [OpenAI 缓存计费示例](https://developers.openai.com/api/docs/guides/prompt-caching/) 和 [Anthropic 缓存说明](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)。如混用多档时长，建议按适用的较高单价设置预算。存储时长、阶梯价格、折扣及网关附加费仍需核对账单。
+
+在「状态与诊断」里，可查看设置了缓存单价的启用路线数和留存实仓调用的读取、写入总数。没有相关配置或记录时省略此项。调用报表支持按模型和角色筛选。JSON 统计包含 `cache_read_tokens`、`cache_write_tokens`、`cache_read_usd` 和 `cache_write_usd`。Prometheus 的 `forgepilot_model_cache_tokens` 按 `operation="read"` 和 `operation="write"` 两组提供留存调用计数。缓存计数已经包含在输入总量内，不能再次相加。升级前的旧调用不会按新价格追溯重算。
 
 ## 验证边界
 

@@ -12,10 +12,12 @@ import (
 // Fallback names an explicit second route. An empty provider selects the
 // default deployment. Runtime authorization and cost reservation belong to pilot.
 type Fallback struct {
-	Provider    string  `json:"provider"`
-	Model       string  `json:"model"`
-	InputPrice  float64 `json:"input_per_million_usd,omitempty"`
-	OutputPrice float64 `json:"output_per_million_usd,omitempty"`
+	Provider        string  `json:"provider"`
+	Model           string  `json:"model"`
+	InputPrice      float64 `json:"input_per_million_usd,omitempty"`
+	OutputPrice     float64 `json:"output_per_million_usd,omitempty"`
+	CacheReadPrice  float64 `json:"cache_read_per_million_usd,omitempty"`
+	CacheWritePrice float64 `json:"cache_write_per_million_usd,omitempty"`
 }
 
 var fallbackProviderID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
@@ -23,23 +25,25 @@ var fallbackProviderID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 // Profile is a per-role override. Routing and billing belong to the caller;
 // Client uses only the generation, timeout, context and prompt settings.
 type Profile struct {
-	Model          string    `json:"model,omitempty"`
-	Provider       string    `json:"provider,omitempty"`
-	Fallback       *Fallback `json:"fallback,omitempty"`
-	Prompt         string    `json:"prompt,omitempty"`
-	MaxTokens      int       `json:"max_tokens,omitempty"`
-	ContextKiB     int       `json:"context_kib,omitempty"`
-	Timeout        int       `json:"timeout_seconds,omitempty"`
-	Temperature    *float64  `json:"temperature,omitempty"`
-	TopP           *float64  `json:"top_p,omitempty"`
-	Reasoning      string    `json:"reasoning_effort,omitempty"`
-	TokenField     string    `json:"token_field,omitempty"`
-	ResponseFormat string    `json:"response_format,omitempty"`
-	Concurrency    int       `json:"max_concurrency,omitempty"`
-	DailyUSD       float64   `json:"daily_usd,omitempty"`
-	AttemptUSD     float64   `json:"attempt_usd,omitempty"`
-	InputPrice     float64   `json:"input_per_million_usd,omitempty"`
-	OutputPrice    float64   `json:"output_per_million_usd,omitempty"`
+	Model           string    `json:"model,omitempty"`
+	Provider        string    `json:"provider,omitempty"`
+	Fallback        *Fallback `json:"fallback,omitempty"`
+	Prompt          string    `json:"prompt,omitempty"`
+	MaxTokens       int       `json:"max_tokens,omitempty"`
+	ContextKiB      int       `json:"context_kib,omitempty"`
+	Timeout         int       `json:"timeout_seconds,omitempty"`
+	Temperature     *float64  `json:"temperature,omitempty"`
+	TopP            *float64  `json:"top_p,omitempty"`
+	Reasoning       string    `json:"reasoning_effort,omitempty"`
+	TokenField      string    `json:"token_field,omitempty"`
+	ResponseFormat  string    `json:"response_format,omitempty"`
+	Concurrency     int       `json:"max_concurrency,omitempty"`
+	DailyUSD        float64   `json:"daily_usd,omitempty"`
+	AttemptUSD      float64   `json:"attempt_usd,omitempty"`
+	InputPrice      float64   `json:"input_per_million_usd,omitempty"`
+	OutputPrice     float64   `json:"output_per_million_usd,omitempty"`
+	CacheReadPrice  float64   `json:"cache_read_per_million_usd,omitempty"`
+	CacheWritePrice float64   `json:"cache_write_per_million_usd,omitempty"`
 }
 
 func validName(s string) bool {
@@ -75,7 +79,8 @@ func (p Profile) Validate() error {
 	if p.TopP != nil && !inRange(*p.TopP, 1) {
 		return errors.New("top_p must be between 0 and 1")
 	}
-	if !inRange(p.InputPrice, 1e9) || !inRange(p.OutputPrice, 1e9) {
+	if !inRange(p.InputPrice, 1e9) || !inRange(p.OutputPrice, 1e9) ||
+		!inRange(p.CacheReadPrice, 1e9) || !inRange(p.CacheWritePrice, 1e9) {
 		return errors.New("prices must be between 0 and 1e9 USD per million tokens")
 	}
 	if f := p.Fallback; f != nil {
@@ -85,7 +90,8 @@ func (p Profile) Validate() error {
 		if f.Provider != "" && (f.Provider == "default" || !fallbackProviderID.MatchString(f.Provider)) {
 			return errors.New("fallback provider must be empty or a valid provider ID")
 		}
-		if !inRange(f.InputPrice, 1e9) || !inRange(f.OutputPrice, 1e9) {
+		if !inRange(f.InputPrice, 1e9) || !inRange(f.OutputPrice, 1e9) ||
+			!inRange(f.CacheReadPrice, 1e9) || !inRange(f.CacheWritePrice, 1e9) {
 			return errors.New("fallback prices must be between 0 and 1e9 USD per million tokens")
 		}
 	}

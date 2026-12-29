@@ -166,7 +166,12 @@ func TestNativePlanProposeAndReview(t *testing.T) {
 				c.Options.TopP = &topP
 			}
 			task := Task{Title: "request-text", Files: map[string]string{"a.go": "x", ".env": "private-env"}}
-			usage := Usage{20, 9}
+			usage := Usage{Input: 20, Output: 9}
+			if protocol == "anthropic" {
+				usage.CacheRead, usage.CacheWrite = 6, 4
+			} else {
+				usage.CacheRead = 5
+			}
 			plan, err := c.Plan(t.Context(), task)
 			if err != nil || plan.Advice != "update x" || plan.Usage != usage {
 				t.Fatal("planner", plan, err)
@@ -282,7 +287,7 @@ func TestNativeFailureAndUsage(t *testing.T) {
 		mock := transport{func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, tc.wire) }}
 		c := Client{Protocol: tc.protocol, BaseURL: "https://test.invalid", APIKey: fixtureKey, Model: "model", HTTPClient: &http.Client{Transport: mock}}
 		review, err := c.Review(t.Context(), Task{}, Proposal{Changes: map[string]string{"a": "x"}})
-		if err == nil || IsTransient(err) || review.Approved || review.Usage != (Usage{5, 4}) || strings.Contains(err.Error(), fixtureKey) {
+		if err == nil || IsTransient(err) || review.Approved || review.Usage != (Usage{Input: 5, Output: 4}) || strings.Contains(err.Error(), fixtureKey) {
 			t.Fatalf("%s unexpected result %+v %v", tc.protocol, review, err)
 		}
 	}
