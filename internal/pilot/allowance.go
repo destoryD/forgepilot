@@ -104,6 +104,26 @@ type roleHold struct {
 	remaining, charged float64
 }
 
+var errRouteCap = errors.New("本轮已结算费用与剩余预留超出模型路由上限，已停止新的模型调用，请核对后手动重试")
+
+// Use the same order as the original quote to avoid floating-point drift at
+// an exact limit. A success releases its unused fallback estimate. Parallel
+// siblings and the in-progress call retain their reservations until settled.
+func (e *Engine) exceedsRouteCap(t Task) bool {
+	if t.routeCap == 0 {
+		return false
+	}
+	var projected float64
+	for _, role := range t.dispatch.attemptRoles(t.Feedback != "") {
+		hold := e.allowance.claims[t.ID][role.name]
+		if hold == nil {
+			return true
+		}
+		projected += hold.charged + hold.remaining
+	}
+	return projected > t.routeCap
+}
+
 type modelSeat struct {
 	slot, provider, model string
 	roleLimit, modelLimit int
@@ -268,6 +288,10 @@ func (e *Engine) waitModel(ctx context.Context, t Task, r role, limit time.Durat
 		if e.fault != nil || hold == nil || hold.slot != seat.slot {
 			e.mu.Unlock()
 			return nil, errors.New("模型调用缺少有效预留或存储不可用")
+		}
+		if e.exceedsRouteCap(t) {
+			e.mu.Unlock()
+			return nil, errRouteCap
 		}
 		// A model can report more than was reserved. Check the latest
 		// settlements after every slot wait, including before a fallback.

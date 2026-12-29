@@ -36,7 +36,7 @@ type dashboardView struct {
 	Approval      bool                    `json:"require_approval"`
 	Actions       map[string][]string     `json:"actions"`
 	InboxEvents   []InboxEvent            `json:"inbox_events"`
-	TaskEstimates map[string]taskEstimate `json:"task_estimates"`
+	TaskEstimates map[string]TaskEstimate `json:"task_estimates"`
 }
 
 // Keep report and list projections explicit. New fields in Task are private

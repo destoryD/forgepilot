@@ -110,9 +110,13 @@
   },
   "pilot.BulkTaskRow": {
     "attempt_usd": "",
+    "blocked": "",
+    "complexity": "",
     "duplicate_of": "",
     "error": "",
     "index": "",
+    "matched_route": "",
+    "max_attempt_usd": "",
     "route": "",
     "status": "",
     "task_id": ""
@@ -169,7 +173,9 @@
     "symbols": "[]pilot.Symbol"
   },
   "pilot.ModelRoute": {
+    "complexity": "",
     "main": "pilot.ModelTarget",
+    "max_attempt_usd": "",
     "repo": "",
     "reviewer": "pilot.ModelTarget",
     "source": ""
@@ -326,6 +332,14 @@
     "summary": "",
     "title": "",
     "updated_at": ""
+  },
+  "pilot.TaskEstimate": {
+    "attempt_usd": "",
+    "blocked": "",
+    "complexity": "",
+    "matched_route": "",
+    "max_attempt_usd": "",
+    "route": ""
   },
   "pilot.VersionInfo": {
     "id": "",

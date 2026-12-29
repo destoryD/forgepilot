@@ -77,10 +77,10 @@ func (s *State) validateBulkReceipts() error {
 		for i, row := range r.Items {
 			t := tasks[row.TaskID]
 			if t == nil || t.Source != "manual" || row.Index != i+1 || row.Error != "" ||
-				row.Route < 0 || row.Route > maxModelRoutes || !validCost(row.AttemptUSD) {
+				!row.TaskEstimate.validReceipt() {
 				return invalid
 			}
-			if row.Status != "created" && (row.Route != 0 || row.AttemptUSD != 0) {
+			if row.Status != "created" && row.TaskEstimate != (TaskEstimate{}) {
 				return invalid
 			}
 			if row.Status == "repeated" {
@@ -109,4 +109,24 @@ func (s *State) validateBulkReceipts() error {
 		}
 	}
 	return nil
+}
+
+// The frozen quote is advisory. Never resolve it against today's settings
+// when verifying an old receipt. Pre-complexity receipts had no route caps.
+func (q TaskEstimate) validReceipt() bool {
+	if q.Route < 0 || q.Route > maxModelRoutes || !validCost(q.AttemptUSD) ||
+		q.Complexity != "" && !slices.Contains(modelComplexities, q.Complexity) {
+		return false
+	}
+	if q.MaxAttemptUSD == 0 {
+		return q.MatchedRoute == 0 && !q.Blocked
+	}
+	if q.Complexity == "" || !validCost(q.MaxAttemptUSD) || q.MaxAttemptUSD > 1e9 ||
+		q.Blocked != (q.AttemptUSD > q.MaxAttemptUSD) {
+		return false
+	}
+	if q.MatchedRoute == 0 {
+		return q.Route > 0 && !q.Blocked
+	}
+	return q.Route == 0 && q.MatchedRoute > 0 && q.MatchedRoute <= maxModelRoutes
 }

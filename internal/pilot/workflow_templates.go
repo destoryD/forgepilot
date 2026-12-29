@@ -131,11 +131,12 @@ func (r workflowRecipe) apply(team AgentTeam) (AgentTeam, []string, error) {
 }
 
 type WorkflowPreviewRequest struct {
-	Revision string `json:"revision"`
-	Template string `json:"template"`
-	Repo     string `json:"repo"`
-	Source   string `json:"source"`
-	Values   fields `json:"values"`
+	Revision   string `json:"revision"`
+	Template   string `json:"template"`
+	Repo       string `json:"repo"`
+	Source     string `json:"source"`
+	Complexity string `json:"complexity,omitempty"`
+	Values     fields `json:"values"`
 }
 
 type WorkflowPreview struct {
@@ -157,6 +158,7 @@ type WorkflowPreview struct {
 	Repair   workflowAttempt `json:"repair"`
 }
 type workflowAttempt struct {
+	TaskEstimate
 	Reserved float64        `json:"reserved_usd"`
 	Waves    []workflowWave `json:"waves"`
 }
@@ -192,8 +194,9 @@ func previewRole(r role, demo bool) workflowRole {
 	return v
 }
 
-func previewAttempt(c Config, repair bool, reserved float64) (workflowAttempt, error) {
-	out := workflowAttempt{Reserved: reserved}
+func previewAttempt(c Config, repair bool, choice TaskEstimate) (workflowAttempt, error) {
+	out := workflowAttempt{TaskEstimate: choice, Reserved: choice.AttemptUSD}
+	c = c.withModelRoute(choice.Route)
 	task := Task{dispatch: &c}
 	if repair {
 		task.Feedback = "repair"
@@ -226,6 +229,11 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 	if _, ok := current.repo(req.Repo); !ok || !slices.Contains(modelSources, req.Source) {
 		return out, errors.New("请选择已部署仓库和有效任务来源")
 	}
+	if req.Complexity == "" {
+		req.Complexity = "standard"
+	} else if !slices.Contains(modelComplexities, req.Complexity) {
+		return out, errors.New("请选择有效的任务复杂度")
+	}
 	cfg, err := overlay(current, req.Values)
 	if err != nil {
 		return out, err
@@ -251,11 +259,11 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 		return out, err
 	}
 	prices := cfg.routeEstimates()
-	index := prices.match(req.Repo, req.Source)
-	cfg = cfg.withModelRoute(index)
+	first := prices.selectRoute(req.Repo, req.Source, req.Complexity, false)
+	repair := prices.selectRoute(req.Repo, req.Source, req.Complexity, true)
 	out = WorkflowPreview{
 		Revision: revision, Template: req.Template, Repo: req.Repo, Source: req.Source,
-		Mode: cfg.Mode, Route: index, Agents: cfg.team(), Changes: changes, Warnings: []string{}, Approval: cfg.Approval,
+		Mode: cfg.Mode, Route: first.Route, Agents: cfg.team(), Changes: changes, Warnings: []string{}, Approval: cfg.Approval,
 	}
 	warn := func(line string) { out.Warnings = append(out.Warnings, line) }
 	if len(changes) > 0 {
@@ -277,11 +285,19 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 		out.Test.Kind = "docker"
 		out.Test.Timeout = cfg.Workflow.effective().TestTimeout
 	}
-	out.First, err = previewAttempt(cfg, false, prices.prices[index].first)
+	for i, choice := range []TaskEstimate{first, repair} {
+		phase := []string{"首次执行", "返修"}[i]
+		if choice.Blocked {
+			warn(fmt.Sprintf("%s的默认角色组仍超出路由 #%d 单轮预估上限，任务会留在队列中等待调整。", phase, choice.MatchedRoute))
+		} else if choice.MatchedRoute != 0 {
+			warn(fmt.Sprintf("%s超出路由 #%d 单轮预估上限，改用默认角色组。", phase, choice.MatchedRoute))
+		}
+	}
+	out.First, err = previewAttempt(cfg, false, first)
 	if err != nil {
 		return WorkflowPreview{}, err
 	}
-	out.Repair, err = previewAttempt(cfg, true, prices.prices[index].repair)
+	out.Repair, err = previewAttempt(cfg, true, repair)
 	if err != nil {
 		return WorkflowPreview{}, err
 	}

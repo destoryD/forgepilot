@@ -35,6 +35,7 @@ type Task struct {
 	DependsOn     []string     `json:"depends_on,omitempty"`
 	Calls         []CallRecord `json:"agent_calls,omitempty"`
 	dispatch      *Config      // immutable, per-attempt snapshot on the worker's copy only
+	routeCap      float64      // frozen winning cap, including a return to default profiles
 	ApprovalID    string       `json:"approval_id,omitempty"`
 	reservation   float64
 	ID            string    `json:"id"`
@@ -317,9 +318,10 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 	}
 	actions := map[string][]string{}
 	prices := e.cfg.routeEstimates()
-	estimates := map[string]taskEstimate{}
+	estimates := map[string]TaskEstimate{}
 	for _, t := range public.Tasks {
-		if t.Status == "queued" {
+		// Route metadata can reveal the length of redacted requirements.
+		if t.Status == "queued" && !e.hideTaskContent(t) {
 			_, replay := e.db.Pending[t.ID]
 			estimates[t.ID] = prices.forTask(t, replay)
 		}

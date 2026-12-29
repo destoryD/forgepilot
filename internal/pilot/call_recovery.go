@@ -106,6 +106,10 @@ func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec 
 	if e.fault != nil || e.db.Mode != "live" || pending || hold == nil || a == nil || len(e.db.Inflight) >= maxInflightCalls {
 		return empty, errors.New("模型调用缺少有效预留或存储不可用")
 	}
+	// A parallel sibling may have settled while the client was resolved.
+	if e.exceedsRouteCap(t) {
+		return empty, errRouteCap
+	}
 	intent := callIntent{TaskID: t.ID, Repo: t.Repo, Attempt: rec.Attempt, AttemptStarted: a.Started, Started: now(),
 		Name: rec.Name, Slot: hold.slot, Stage: rec.Stage, Provider: rec.Provider, Model: rec.Model, Fallback: rec.Fallback, Estimate: estimate}
 	if !intent.belongsTo(current, a) || intent.conflicts(e.db.Inflight) {

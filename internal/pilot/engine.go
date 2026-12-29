@@ -145,6 +145,11 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		}
 		_, replay := e.db.Pending[t.ID]
 		choice := estimates.forTask(t, replay)
+		if choice.Blocked {
+			// Stay queued with a visible estimate. Do not consume a worker,
+			// role reservation or attempt before settings permit execution.
+			continue
+		}
 		amount := choice.AttemptUSD
 		if !e.canDispatchRepo(t, amount) || amount > 0 && e.db.Spent+e.reserved+amount > e.cfg.Budget {
 			continue
@@ -162,6 +167,8 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		message := fmt.Sprintf("第 %d 次执行 · 获取 %s 快照", t.Attempt, t.Base)
 		if choice.Route != 0 {
 			message += fmt.Sprintf(" · 模型路由 #%d", choice.Route)
+		} else if choice.MatchedRoute != 0 {
+			message += fmt.Sprintf(" · 模型路由 #%d 超出单轮预估上限，使用默认角色配置", choice.MatchedRoute)
 		}
 		t.move("running", message)
 		e.beginAttempt(t)
@@ -174,6 +181,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		}
 		job := *t
 		job.dispatch = &cfg
+		job.routeCap = choice.MaxAttemptUSD
 		return sub, job, true
 	}
 	return nil, Task{}, false
@@ -249,6 +257,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		} else {
 			current.move("pr_open", fmt.Sprintf("已发布草稿 PR #%d · 等待审查", current.Number))
 		}
+	case errors.Is(err, errRouteCap):
+		// A concurrent shutdown must not turn a known overage into a retry.
+		current.fail(err.Error())
 	case ctx.Err() != nil && current.Status != "publishing":
 		interrupted = true
 		// A paid model request consumes its attempt even if graceful shutdown

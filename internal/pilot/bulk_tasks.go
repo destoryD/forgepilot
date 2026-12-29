@@ -38,13 +38,12 @@ type BulkTaskRequest struct {
 }
 
 type BulkTaskRow struct {
-	Index       int     `json:"index"`
-	Status      string  `json:"status"`
-	TaskID      string  `json:"task_id,omitempty"`
-	DuplicateOf int     `json:"duplicate_of,omitempty"`
-	Error       string  `json:"error,omitempty"`
-	Route       int     `json:"route"`
-	AttemptUSD  float64 `json:"attempt_usd"`
+	Index       int    `json:"index"`
+	Status      string `json:"status"`
+	TaskID      string `json:"task_id,omitempty"`
+	DuplicateOf int    `json:"duplicate_of,omitempty"`
+	Error       string `json:"error,omitempty"`
+	TaskEstimate
 }
 
 type BulkTaskResult struct {
@@ -145,8 +144,8 @@ func (e *Engine) planBulkTasks(items []BulkTaskItem, labelErrors []error, skip b
 		}
 		repo, _ := e.cfg.repo(item.Repo)
 		p.bases[i] = repo.Base
-		choice := prices.forTask(&Task{Repo: item.Repo, Source: "manual"}, false)
-		row.Status, row.Route, row.AttemptUSD = "ready", choice.Route, choice.AttemptUSD
+		row.TaskEstimate = prices.forTask(&Task{Repo: item.Repo, Source: "manual", Title: item.Title, Description: item.Description}, false)
+		row.Status = "ready"
 		res.Creatable++
 	}
 	if res.Error == "" {

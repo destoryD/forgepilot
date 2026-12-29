@@ -1,10 +1,13 @@
 package pilot
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"forgepilot/internal/agent"
 )
@@ -13,10 +16,41 @@ import (
 // the corresponding price floor. Other profile fields are not part of this
 // schema, so a rule cannot override an approval, quota or fallback.
 type ModelRoute struct {
-	Repo     string       `json:"repo,omitempty"`
-	Source   string       `json:"source,omitempty"`
-	Main     *ModelTarget `json:"main,omitempty"`
-	Reviewer *ModelTarget `json:"reviewer,omitempty"`
+	Repo          string       `json:"repo,omitempty"`
+	Source        string       `json:"source,omitempty"`
+	Complexity    string       `json:"complexity,omitempty"`
+	MaxAttemptUSD float64      `json:"max_attempt_usd,omitempty"`
+	Main          *ModelTarget `json:"main,omitempty"`
+	Reviewer      *ModelTarget `json:"reviewer,omitempty"`
+}
+
+// A JSON null would silently erase a condition or cap in an ordinary Go
+// string/float field. Also reject nonzero amounts too small for float64:
+// rounding one of them to zero would mean "unlimited" instead of "blocked".
+func (r *ModelRoute) UnmarshalJSON(b []byte) error {
+	type rule ModelRoute
+	var input struct {
+		rule
+		Class json.RawMessage `json:"complexity"`
+		Limit json.RawMessage `json:"max_attempt_usd"`
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&input); err != nil {
+		return err
+	}
+	if input.Class != nil && (string(input.Class) == "null" || json.Unmarshal(input.Class, &input.Complexity) != nil) {
+		return errors.New("invalid model route complexity")
+	}
+	if input.Limit != nil {
+		mantissa, _, _ := strings.Cut(strings.ToLower(string(input.Limit)), "e")
+		if string(input.Limit) == "null" || json.Unmarshal(input.Limit, &input.MaxAttemptUSD) != nil ||
+			input.MaxAttemptUSD == 0 && strings.ContainsAny(mantissa, "123456789") {
+			return errors.New("invalid model route max_attempt_usd")
+		}
+	}
+	*r = ModelRoute(input.rule)
+	return nil
 }
 
 type ModelTarget struct {
@@ -34,7 +68,25 @@ const maxModelRoutes = 32
 
 var modelSources = []string{"manual", "goal", "issue", "ci", "todo", "fixme", "missing_doc", "duplicate", "missing_test"}
 
-type routeCondition struct{ repo, source string }
+var modelComplexities = []string{"simple", "standard", "complex"}
+
+type routeCondition struct{ repo, source, complexity string }
+
+// The title and description are untrusted. Only their stored lengths
+// influence the decision, never keywords, instructions, or model output.
+func taskComplexity(t *Task) string {
+	if t.Feedback != "" || t.Source == "ci" || len(t.DependsOn) >= 2 {
+		return "complex"
+	}
+	chars := utf8.RuneCountInString(t.Title) + utf8.RuneCountInString(t.Description)
+	if chars >= 600 {
+		return "complex"
+	}
+	if chars <= 80 && len(t.DependsOn) == 0 {
+		return "simple"
+	}
+	return "standard"
+}
 
 func (m *ModelTarget) apply(p agent.Profile) agent.Profile {
 	if m == nil {
@@ -93,12 +145,18 @@ func (c Config) validateModelRoutes(check func(string, agent.Profile) error) err
 	seen := map[routeCondition]bool{}
 	base := c.route(false)
 	for i, rule := range c.ModelRoutes {
-		k := routeCondition{rule.Repo, rule.Source}
+		k := routeCondition{rule.Repo, rule.Source, rule.Complexity}
 		switch {
-		case rule.Repo == "" && rule.Source == "":
-			return fmt.Errorf("模型路由 %d 至少需要指定仓库或任务来源", i+1)
+		case k == (routeCondition{}):
+			return fmt.Errorf("模型路由 %d 至少需要指定仓库、任务来源或复杂度", i+1)
 		case rule.Source != "" && !slices.Contains(modelSources, rule.Source):
 			return fmt.Errorf("模型路由 %d 的任务来源无效", i+1)
+		case rule.Complexity != "" && !slices.Contains(modelComplexities, rule.Complexity):
+			return fmt.Errorf("模型路由 %d 的复杂度必须为 simple、standard 或 complex", i+1)
+		case rule.Source == "ci" && rule.Complexity != "" && rule.Complexity != "complex":
+			return fmt.Errorf("模型路由 %d 的 CI 任务始终为复杂，请选择 complex 或留空", i+1)
+		case !validCost(rule.MaxAttemptUSD) || rule.MaxAttemptUSD > 1e9:
+			return fmt.Errorf("模型路由 %d 的单轮预估上限应为 0 至 10 亿美元，0 表示不额外限制", i+1)
 		case rule.Main == nil && rule.Reviewer == nil:
 			return fmt.Errorf("模型路由 %d 至少需要设置主模型或审查模型", i+1)
 		case seen[k]:
@@ -141,12 +199,19 @@ func (c Config) withModelRoute(index int) Config {
 	return c
 }
 
-type taskEstimate struct {
-	AttemptUSD float64 `json:"attempt_usd"`
-	Route      int     `json:"route"`
+// TaskEstimate describes the next dispatch. If the winning rule exceeds its
+// price limit, MatchedRoute retains that rule and Route becomes zero. Blocked
+// means even the base profile's AttemptUSD cannot pass the same limit.
+type TaskEstimate struct {
+	AttemptUSD    float64 `json:"attempt_usd"`
+	Route         int     `json:"route"`
+	Complexity    string  `json:"complexity,omitempty"`
+	MaxAttemptUSD float64 `json:"max_attempt_usd,omitempty"`
+	MatchedRoute  int     `json:"matched_route,omitempty"`
+	Blocked       bool    `json:"blocked,omitempty"`
 }
 
-type routeEstimate struct{ first, repair float64 }
+type routeEstimate struct{ first, repair, cap float64 }
 type routeEstimates struct {
 	matches map[routeCondition]int
 	prices  []routeEstimate
@@ -157,7 +222,8 @@ type routeEstimates struct {
 func (c Config) routeEstimates() routeEstimates {
 	p := routeEstimates{matches: make(map[routeCondition]int, len(c.ModelRoutes)), prices: make([]routeEstimate, len(c.ModelRoutes)+1)}
 	for i, r := range c.ModelRoutes {
-		p.matches[routeCondition{r.Repo, r.Source}] = i + 1
+		p.matches[routeCondition{r.Repo, r.Source, r.Complexity}] = i + 1
+		p.prices[i+1].cap = r.MaxAttemptUSD
 	}
 	if c.Mode == "demo" {
 		return p
@@ -171,44 +237,77 @@ func (c Config) routeEstimates() routeEstimates {
 			}
 			return total
 		}
-		p.prices[i] = routeEstimate{first: cost(false), repair: cost(true)}
+		p.prices[i].first, p.prices[i].repair = cost(false), cost(true)
 	}
 	return p
 }
 
 // A single winner overrides its explicitly selected roles. Narrower rules
 // never inherit unspecified targets from a broader matching rule.
-func (p routeEstimates) match(repo, source string) int {
-	if index := p.matches[routeCondition{repo, source}]; index > 0 {
-		return index
+func (p routeEstimates) match(repo, source, complexity string) int {
+	if len(p.matches) == 0 {
+		return 0
 	}
-	if index := p.matches[routeCondition{repo, ""}]; index > 0 {
-		return index
+	for _, key := range [...]routeCondition{
+		{repo, source, complexity}, {repo, source, ""},
+		{repo, "", complexity}, {repo, "", ""},
+		{"", source, complexity}, {"", source, ""}, {"", "", complexity},
+	} {
+		if index := p.matches[key]; index > 0 {
+			return index
+		}
 	}
-	return p.matches[routeCondition{"", source}]
+	return 0
 }
 
-func (p routeEstimates) forTask(t *Task, replay bool) taskEstimate {
+func (p routeEstimates) forTask(t *Task, replay bool) TaskEstimate {
 	if replay {
-		return taskEstimate{}
+		return TaskEstimate{}
 	}
-	index := p.match(t.Repo, t.Source)
-	cost := p.prices[index].first
-	if t.Feedback != "" {
-		cost = p.prices[index].repair
+	return p.selectRoute(t.Repo, t.Source, taskComplexity(t), t.Feedback != "")
+}
+
+// No route may undercut a role's deployed price floor. The unmodified team
+// is therefore the least expensive candidate and never inherits a different
+// rule's provider. Keep the winning cap even if using that default team.
+func (p routeEstimates) selectRoute(repo, source, complexity string, repair bool) TaskEstimate {
+	if repair || source == "ci" {
+		complexity = "complex"
 	}
-	return taskEstimate{AttemptUSD: cost, Route: index}
+	index := p.match(repo, source, complexity)
+	cost := func(i int) float64 {
+		if repair {
+			return p.prices[i].repair
+		}
+		return p.prices[i].first
+	}
+	choice := TaskEstimate{Route: index, Complexity: complexity, AttemptUSD: cost(index), MaxAttemptUSD: p.prices[index].cap}
+	if choice.MaxAttemptUSD > 0 && choice.AttemptUSD > choice.MaxAttemptUSD {
+		choice.Route, choice.MatchedRoute, choice.AttemptUSD = 0, index, cost(0)
+		choice.Blocked = choice.AttemptUSD > choice.MaxAttemptUSD
+	}
+	return choice
 }
 
 func (p routeEstimates) forRepo(repo string) float64 {
-	// Include the default for legacy task sources not in modelSources.
-	base := p.prices[p.match(repo, "")]
+	// Even when a cap blocks every dispatch, validate the unmodified team.
+	base := p.prices[0]
 	amount := max(base.first, base.repair)
-	if len(p.matches) > 0 {
-		for _, source := range modelSources {
-			choice := p.prices[p.match(repo, source)]
-			amount = max(amount, choice.first, choice.repair)
+	if len(p.matches) == 0 {
+		return amount
+	}
+	include := func(source string) {
+		for _, complexity := range modelComplexities {
+			if source == "ci" && complexity != "complex" {
+				continue
+			}
+			amount = max(amount, p.selectRoute(repo, source, complexity, false).AttemptUSD)
 		}
+		amount = max(amount, p.selectRoute(repo, source, "complex", true).AttemptUSD)
+	}
+	include("") // legacy or unknown sources
+	for _, source := range modelSources {
+		include(source)
 	}
 	return amount
 }

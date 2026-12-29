@@ -44,7 +44,7 @@ func TestModelRoutePrecedenceAndIsolation(t *testing.T) {
 		{"demo/catalog", "manual", 0, "original", "partner", "original"},
 		{"demo/checkout", "legacy", 3, "repo-main", "", "repo-judge"},
 	} {
-		got := prices.match(tc.repo, tc.source)
+		got := prices.match(tc.repo, tc.source, "standard")
 		cfg := e.cfg.withModelRoute(got)
 		path := cfg.route(false)
 		if got != tc.index || path.writer.profile.Model != tc.writer || path.writer.profile.Provider != tc.provider || path.after[0].profile.Model != tc.reviewer {
@@ -148,11 +148,11 @@ func TestModelRouteBudgetScopes(t *testing.T) {
 	}
 }
 
-func routeSnapshot(t *testing.T, e *Engine, id string) taskEstimate {
+func routeSnapshot(t *testing.T, e *Engine, id string) TaskEstimate {
 	t.Helper()
 	b, err := e.View()
 	var v struct {
-		Estimates map[string]taskEstimate `json:"task_estimates"`
+		Estimates map[string]TaskEstimate `json:"task_estimates"`
 	}
 	if err != nil || json.Unmarshal(b, &v) != nil {
 		t.Fatal("cannot read estimate")
@@ -203,7 +203,7 @@ func TestModelRouteConditionalRolesAndApproval(t *testing.T) {
 	if err := e.Decide(job.ID, job.ApprovalID, "approve", ""); err != nil {
 		t.Fatal(err)
 	}
-	if routeSnapshot(t, e, job.ID) != (taskEstimate{}) {
+	if routeSnapshot(t, e, job.ID) != (TaskEstimate{}) {
 		t.Fatal("routed approval replay reserved a model")
 	}
 	paid := job.Cost
@@ -419,14 +419,14 @@ func TestModelRouteScopedEstimates(t *testing.T) {
 		actor := AccessEntry{Scope: "selected", Repositories: []string{repo}}
 		_, data, err := e.ViewFor(actor, "")
 		var view struct {
-			Estimates map[string]taskEstimate `json:"task_estimates"`
+			Estimates map[string]TaskEstimate `json:"task_estimates"`
 			Amount    float64                 `json:"attempt_usd"`
 		}
 		if err != nil || json.Unmarshal(data, &view) != nil {
 			t.Fatal("cannot read scoped estimates", err)
 		}
 		if repo == other.Name {
-			want := taskEstimate{AttemptUSD: base}
+			want := TaskEstimate{AttemptUSD: base, Complexity: "simple"}
 			if view.Amount != base || len(view.Estimates) != 1 || view.Estimates[e.db.Tasks[0].ID] != want {
 				t.Fatal("other repo visible or affecting scope", view)
 			}

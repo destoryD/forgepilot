@@ -110,6 +110,15 @@ if mode == "live":
     assert settings["config"] == settings["defaults"]
     assert settings["config"]["agents"]["reviewer"]["provider"] == "critic"
     assert settings["config"]["sandbox"]["slots"] == 1
+    quote = request("/api/v1/workflows/preview", auth=True, post={
+        "repo": "sample/offline", "revision": settings["revision"], "source": "manual",
+        "complexity": "simple", "values": {"model_routes": [
+            {"complexity": "simple", "main": {"model": "tiny"}, "max_attempt_usd": 0.0001},
+            {"complexity": "complex", "main": {"model": "complex-work"}}]}})
+    assert quote["first"]["blocked"] and quote["first"]["matched_route"] == 1
+    assert quote["first"]["route"] == 0 and quote["first"]["attempt_usd"] > 0.0001
+    assert quote["repair"]["route"] == 2 and quote["repair"]["complexity"] == "complex"
+    assert request("/api/settings", auth=True)["revision"] == settings["revision"]
 else:
     assert set(settings["overrides"]) == set(overrides) and len(settings["changes"]) == 1
     assert all(settings["config"][k] == v for k, v in overrides.items())
