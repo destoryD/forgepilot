@@ -11,20 +11,21 @@ import (
 // Workflow contains operator choices. Omitted fields retain defaults. An
 // explicit zero disables the repeated-failure guard.
 type Workflow struct {
-	PauseReviewFailure reviewPause `json:"pause_review_failure,omitempty"`
-	RepeatFailureLimit *int        `json:"repeat_failure_limit,omitempty"`
-	RetryDelay         int         `json:"retry_delay_seconds,omitempty"`
-	RetryCap           int         `json:"retry_cap_seconds,omitempty"`
-	ScanTimeout        int         `json:"scan_timeout_seconds,omitempty"`
-	PollTimeout        int         `json:"poll_timeout_seconds,omitempty"`
-	TestTimeout        int         `json:"test_timeout_seconds,omitempty"`
-	ScanLimit          int         `json:"scan_limit,omitempty"`
-	BranchGroup        string      `json:"branch_group,omitempty"`
-	TitlePrefix        string      `json:"pr_title_prefix,omitempty"`
-	BodySuffix         string      `json:"pr_body_suffix,omitempty"`
-	ManualCI           bool        `json:"manual_ci,omitempty"`
-	ManualReview       bool        `json:"manual_review,omitempty"`
-	ManualConflict     bool        `json:"manual_conflict,omitempty"`
+	GoalContextFiles   goalFileCount `json:"goal_context_files,omitempty"`
+	PauseReviewFailure reviewPause   `json:"pause_review_failure,omitempty"`
+	RepeatFailureLimit *int          `json:"repeat_failure_limit,omitempty"`
+	RetryDelay         int           `json:"retry_delay_seconds,omitempty"`
+	RetryCap           int           `json:"retry_cap_seconds,omitempty"`
+	ScanTimeout        int           `json:"scan_timeout_seconds,omitempty"`
+	PollTimeout        int           `json:"poll_timeout_seconds,omitempty"`
+	TestTimeout        int           `json:"test_timeout_seconds,omitempty"`
+	ScanLimit          int           `json:"scan_limit,omitempty"`
+	BranchGroup        string        `json:"branch_group,omitempty"`
+	TitlePrefix        string        `json:"pr_title_prefix,omitempty"`
+	BodySuffix         string        `json:"pr_body_suffix,omitempty"`
+	ManualCI           bool          `json:"manual_ci,omitempty"`
+	ManualReview       bool          `json:"manual_review,omitempty"`
+	ManualConflict     bool          `json:"manual_conflict,omitempty"`
 }
 
 var branchGroup = regexp.MustCompile("^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$")
@@ -32,6 +33,9 @@ var branchGroup = regexp.MustCompile("^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$")
 func (w *Workflow) validate() error {
 	if w == nil {
 		return nil
+	}
+	if w.GoalContextFiles > maxGoalContext {
+		return errGoalContextLimit
 	}
 	if n := w.repeatLimit(); n != 0 && (n < 2 || n > 9) {
 		return errors.New("相同补丁连续失败上限须为 2–9 次或 0（关闭）")

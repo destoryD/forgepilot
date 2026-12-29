@@ -108,30 +108,6 @@ func (c reviewCandidate) matches(t *Task) bool {
 }
 
 func (s *State) validateReviewCandidates() error {
-	if s.Settings != nil {
-		check := func(f fields) bool {
-			raw, ok := f["workflow"]
-			if !ok {
-				return true
-			}
-			var w struct {
-				Pause json.RawMessage `json:"pause_review_failure"`
-			}
-			if json.Unmarshal(raw, &w) != nil {
-				return false
-			}
-			var flag reviewPause
-			return w.Pause == nil || s.Schema >= 9 && json.Unmarshal(w.Pause, &flag) == nil
-		}
-		if !check(s.Settings.Values) {
-			return errReviewStorage
-		}
-		for _, v := range s.Settings.History {
-			if !check(v.Values) {
-				return errReviewStorage
-			}
-		}
-	}
 	if s.ReviewCandidates != nil && (s.Mode != "live" || s.Schema < 9 || len(s.ReviewCandidates) > maxReviewCandidates) {
 		return errReviewStorage
 	}

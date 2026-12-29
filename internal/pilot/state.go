@@ -26,6 +26,7 @@ type Event struct {
 }
 type Task struct {
 	ReviewSource  sourceAttempt      `json:"review_source_attempt,omitempty"`
+	goalPaths     []string           // worker-local list of authorized direct dependency paths
 	reviewDraft   *reviewCandidate   // consumed on dispatch, never a publication journal
 	binding       PullIdentity       // frozen at dispatch or sync, never in the task JSON
 	ManualRepair  bool               `json:"manual_repair,omitempty"`

@@ -59,6 +59,7 @@ func hiddenCalls(calls []CallRecord) []CallRecord {
 	out := slices.Clone(calls)
 	for i := range out {
 		c := &out[i]
+		c.GoalContextFiles = 0
 		c.Name, c.Provider, c.Model, c.Stage = privateText, privateText, privateText, ""
 		switch c.Status {
 		case "ok", "failed", "simulated":

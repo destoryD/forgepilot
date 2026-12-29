@@ -247,6 +247,7 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	}
 	task := *e.visibleTaskPaths([]*Task{t})[0]
 	review := e.reviewQuoteLocked(actor, t)
+	goal, _ := e.goalContextLocked(t)
 	stage := e.db.Proofs[t.ID].Stage
 	identity := e.identityStage(&task)
 	if task.JournalDigest == "" || stage == "ready" {
@@ -260,7 +261,8 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 		Stage    string            `json:"publication_stage,omitempty"`
 		Identity string            `json:"pr_identity,omitempty"`
 		Review   *ReviewRetryQuote `json:"review_retry,omitempty"`
-	}{task, stage, identity, review})
+		Goal     *GoalContextInfo  `json:"goal_context,omitempty"`
+	}{task, stage, identity, review, goal})
 	if err != nil {
 		return TaskView{}, err
 	}

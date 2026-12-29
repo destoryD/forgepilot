@@ -148,6 +148,7 @@
     "duration_ms": "",
     "estimated": "",
     "fallback": "",
+    "goal_context_files": "",
     "model": "",
     "name": "",
     "provider": "",
@@ -424,6 +425,7 @@
   },
   "pilot.Workflow": {
     "branch_group": "",
+    "goal_context_files": "",
     "manual_ci": "",
     "manual_conflict": "",
     "manual_review": "",

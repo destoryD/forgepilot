@@ -235,6 +235,9 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		if source != 0 {
 			job.reviewDraft = &draft
 		}
+		if !replay && source == 0 {
+			_, job.goalPaths = e.goalContextLocked(t)
+		}
 		job.binding = e.db.Bindings[t.ID]
 		job.ManualRepair = manualRepair
 		job.dispatch = &cfg
@@ -525,7 +528,9 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		req.Feedback, req.Advice = "", ""
 		p = agent.Proposal{Summary: t.Summary, Changes: maps.Clone(draft.Changes)}
 	} else {
+		req.DependencyPaths = t.currentGoalPaths(visible)
 		p, err = e.draft(ctx, t, path, &req)
+		req.DependencyPaths = nil // independent review uses only the proposed changes
 		if err != nil {
 			return fmt.Errorf("生成补丁失败: %w", err)
 		}

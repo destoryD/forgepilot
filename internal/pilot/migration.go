@@ -74,6 +74,10 @@ func (e *Engine) validateState() error {
 		}
 		seen[t.ID] = true
 		for _, c := range t.Calls {
+			if c.GoalContextFiles != 0 && (s.Schema < 9 || s.Mode != "live" || t.Source != "goal" || len(t.DependsOn) == 0 ||
+				c.GoalContextFiles > maxGoalContext || (c.Status != "ok" && c.Status != "failed") || (c.Stage != "plan" && c.Stage != "code")) {
+				return errors.New("unexpected goal context file count")
+			}
 			if c.RateLimitRetries != 0 && (s.Mode != "live" || c.Fallback || (c.Status != "ok" && c.Status != "failed") ||
 				(c.Stage != "plan" && c.Stage != "code" && c.Stage != "review")) {
 				return errors.New("unexpected model retry count")
@@ -135,6 +139,9 @@ func (e *Engine) validateState() error {
 		return err
 	}
 	if err := s.validateBindings(); err != nil {
+		return err
+	}
+	if err := s.validateWorkflowFields(); err != nil {
 		return err
 	}
 	if err := s.validateReviewCandidates(); err != nil {

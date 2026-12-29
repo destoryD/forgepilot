@@ -332,6 +332,7 @@ func (e *Engine) clientFor(cfg Config, p agent.Profile) (Models, error) {
 }
 
 type CallRecord struct {
+	GoalContextFiles goalFileCount    `json:"goal_context_files,omitempty"`
 	RateLimitRetries agent.RetryCount `json:"rate_limit_retries,omitempty"`
 	Estimated        bool             `json:"estimated,omitempty"`
 	Fallback         bool             `json:"fallback,omitempty"`
@@ -474,6 +475,11 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 	rec.Duration = time.Since(start).Milliseconds()
 	rec.Usage = usage
 	rec.RateLimitRetries, rec.Usage.RateLimitRetries = usage.RateLimitRetries, 0
+	if n := usage.GoalContextFiles; n > 0 && n <= len(t.goalPaths) && (r.stage == "plan" || r.stage == "code") &&
+		cfg.Workflow != nil && n <= int(cfg.Workflow.GoalContextFiles) {
+		rec.GoalContextFiles = goalFileCount(n)
+	}
+	rec.Usage.GoalContextFiles = 0
 	rec.Estimated = usage.Estimated
 	rec.Usage.Estimated = false
 	rec.Cost, rec.CacheReadUSD, rec.CacheWriteUSD = r.charges(usage)
