@@ -118,6 +118,12 @@ if mode == "live":
     assert quote["first"]["blocked"] and quote["first"]["matched_route"] == 1
     assert quote["first"]["route"] == 0 and quote["first"]["attempt_usd"] > 0.0001
     assert quote["repair"]["route"] == 2 and quote["repair"]["complexity"] == "complex"
+    roles = request("/api/v1/agents/prompts/preview", auth=True, post={
+        "revision": settings["revision"], "values": {
+            "prompt_templates": [{"id": "shared", "name": "Common rules", "body": "Keep {{task}} literal."}],
+            "agents": {**settings["config"]["agents"], "main": {"prompt_template": "shared", "prompt": "Review."}}}})
+    assert roles["roles"][0]["prompt"] == "Keep {{task}} literal.\n\nReview."
+    assert roles["roles"][0]["bytes"] == len(roles["roles"][0]["prompt"].encode())
     assert request("/api/settings", auth=True)["revision"] == settings["revision"]
 else:
     assert set(settings["overrides"]) == set(overrides) and len(settings["changes"]) == 1

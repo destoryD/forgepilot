@@ -11,7 +11,7 @@ permissions:
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -187,6 +187,14 @@ jobs:
           persist-credentials: false
       - name: Upgrade a real 1.8 volume and verify schema 4 rollback protection
         run: bash scripts/test-upgrade.sh .baseline/1.8
+      - name: Check out the exact 1.11.0 release as an upgrade source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: a1a4600be4ceb08c8c04f96367d0652d8710b693
+          path: .baseline/1.11
+          persist-credentials: false
+      - name: Keep compatible work across 1.11 and reject unsafe same-schema rollbacks
+        run: bash scripts/test-upgrade.sh .baseline/1.11
       - name: Check Linux ARM64 cross-built server and runner binaries
         run: |
           set -euo pipefail

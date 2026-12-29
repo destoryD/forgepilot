@@ -152,6 +152,7 @@ class Snapshots(unittest.TestCase):
         self.assertEqual(ops.verify(path, "demo"), state)
         deployment = object.__new__(ops.Deployment)
         deployment.mode = "demo"
+        deployment.release = self.path / "rollback.json"
         deployment.offline = Mock(return_value=["mock"])
         deployment.read_offline = Mock()
         with patch.object(ops, "run") as run:
@@ -200,6 +201,7 @@ class Snapshots(unittest.TestCase):
         path = ops.backup(json.dumps(dict(STATE, paused=False)).encode(), "demo")
         deployment = object.__new__(ops.Deployment)
         deployment.mode = "demo"
+        deployment.release = self.path / "rollback.json"
         deployment.offline = Mock(return_value=["mock"])
         deployment.read_offline = Mock(return_value=RAW)
         with patch.object(ops, "run") as run:
@@ -234,6 +236,7 @@ class Snapshots(unittest.TestCase):
         path = ops.backup(raw, "live")
         deployment = object.__new__(ops.Deployment)
         deployment.mode = "live"
+        deployment.release = self.path / "rollback.json"
         deployment.current = Mock(return_value=raw)
         deployment.offline = Mock(return_value=["mock"])
         deployment.read_offline = Mock()
@@ -286,6 +289,7 @@ class Snapshots(unittest.TestCase):
         path = ops.backup(json.dumps(source).encode(), "demo")
         deployment = object.__new__(ops.Deployment)
         deployment.mode = "demo"
+        deployment.release = self.path / "rollback.json"
         deployment.offline = Mock(return_value=["mock"])
         deployment.read_offline = Mock()
         with patch.object(ops, "run") as run:
@@ -331,6 +335,263 @@ class Snapshots(unittest.TestCase):
                 deployment.upgrade()
             self.assertEqual(run.call_args.args[-1], "build")
         deployment.start.assert_not_called()
+
+
+class Compatibility(unittest.TestCase):
+    """Run the full image-switch logic with fake Docker and a real backup directory."""
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "backups"
+        self.fake("BACKUPS", self.path)
+        self.old = "sha256:" + "1" * 64
+        self.new = "sha256:" + "2" * 64
+        self.running = self.old
+        self.previous_hash = "a" * 64
+        self.next_hash = "b" * 64
+        self.original = dict(STATE, schema_version=4, access={"tokens": [{"scope": "all"}]},
+                             settings={"base": "original", "values": {"workers": 2},
+                                       "history": [{"values": {"daily_tasks": 3}}]})
+        self.raw = json.dumps(self.original).encode()
+        d = self.d = object.__new__(ops.Deployment)
+        d.mode, d.secrets, d.helper = "demo", False, "project-forgepilot"
+        d.compose = ["docker", "compose"]
+        d.release = self.path / "rollback-project-demo.json"
+        d.containers = Mock(return_value={"forgepilot": "container"})
+        d.current = Mock(return_value=self.raw)
+        d.read_offline = Mock(return_value=self.raw)
+        d.start = Mock()
+        self.run = self.fake("run", Mock())
+        self.fake("output", self.output)
+        self.probe = self.fake("probe", Mock(side_effect=self.inspect))
+
+    def fake(self, attr, value):
+        patcher = patch.object(ops, attr, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return value
+
+    def output(self, *args):
+        if args[-3:] == ("ps", "-q", "forgepilot"):
+            return b"container" if self.running else b""
+        if args[-1] == "container":
+            return self.running.encode()
+        if args[-1] == self.d.helper:
+            return self.new.encode()
+        if args[-1] == ops.rollback_tag(self.old):
+            return self.old.encode()
+        self.fail("unexpected docker operation")
+
+    def inspect(self, image, command, data=None):
+        if command.startswith("sha256sum"):
+            return (self.next_hash if image == self.new else self.previous_hash).encode()
+        self.assertIn("forgepilot -check", command)
+        self.assertTrue(data)
+        return b""
+
+    def upgrade(self):
+        self.d.upgrade()
+        self.running = self.new
+        self.d.start.reset_mock()
+        self.run.reset_mock()
+        self.probe.reset_mock()
+        return self.d.read_release()
+
+    def change(self, **fields):
+        raw = json.dumps(dict(self.original, **fields)).encode()
+        self.d.current.return_value = self.d.read_offline.return_value = raw
+
+    def test_different_binaries_can_keep_new_tasks_and_billing(self):
+        release = self.upgrade()
+        self.assertEqual(release["backup_sha256"], ops.digest(self.raw))
+        self.assertEqual(release["controller_sha256"], self.previous_hash)
+        self.assertEqual(release["config_sha256"], ops.digest(self.d.config_bytes()))
+        self.change(tasks=[*STATE["tasks"], {"id": "new", "status": "failed"}], spent_usd=1.5,
+                    history={"new": [{"status": "failed", "cost_usd": 1.5}]})
+        self.d.rollback()
+        self.d.start.assert_called_once()
+        self.assertIn(ops.rollback_tag(self.old).encode(), self.d.start.call_args.args[1])
+        self.assertEqual(sum("-check-state" in c.args[1] for c in self.probe.call_args_list), 2)
+        self.assertEqual(len(list(self.path.glob("demo-*.json"))), 2)
+
+    def test_changed_settings_history_or_unknown_fields_stop_before_downtime(self):
+        self.upgrade()
+        for values in ({"prompt_templates": [{"id": "new", "body": "private"}]},
+                       {"model_routes": [{"complexity": "high", "max_attempt_usd": 0.75}]},
+                       {"agents": {"main": {"prompt_template": "new"}}}):
+            for settings in ({"base": "original", "values": values},
+                             {"base": "original", "values": {}, "history": [{"values": values}]}):
+                self.change(settings=settings)
+                with self.assertRaisesRegex(ValueError, "Online settings"):
+                    self.d.rollback()
+        self.change(unknown_feature={"mode": "new"})
+        with self.assertRaisesRegex(ValueError, "Unrecognized"):
+            self.d.rollback()
+        self.change(bulk_receipts=[{"result": {"items": [{"complexity": "high"}]}}])
+        with self.assertRaisesRegex(ValueError, "routing fields"):
+            self.d.rollback()
+        self.run.assert_not_called()
+        self.d.start.assert_not_called()
+
+    def test_cleared_settings_with_known_history_can_roll_back(self):
+        self.upgrade()
+        self.change(settings={"base": "original", "values": {},
+                              "history": [{"values": {"workers": 2}}, {"values": {"daily_tasks": 3}}]})
+        self.d.rollback()
+        self.d.start.assert_called_once()
+
+    def test_active_policy_cannot_be_replaced_by_a_historical_one(self):
+        self.upgrade()
+        for settings in ({"base": "original", "values": {"daily_tasks": 3}},
+                         {"base": "other", "values": {"workers": 2}},
+                         {"base": "original", "values": {"workers": 2},
+                          "history": [{"values": {"workers": 3}}]}):
+            self.change(settings=settings)
+            with self.assertRaisesRegex(ValueError, "Online settings"):
+                self.d.rollback()
+        self.run.assert_not_called()
+        self.d.start.assert_not_called()
+
+    def test_same_binary_with_a_different_image_label_preserves_new_settings(self):
+        self.next_hash = self.previous_hash
+        self.upgrade()
+        self.change(settings={"base": "original", "values": {"workers": 3}})
+        self.d.rollback()
+        self.d.start.assert_called_once()
+        self.assertTrue(any("config" in c.args[1] and json.loads(c.args[2]).get("workers") == 3
+                            for c in self.probe.call_args_list if len(c.args) == 3))
+
+    def test_old_binary_must_accept_state_and_configuration_before_stop(self):
+        self.upgrade()
+        for check in ("-check-state", "-check -config"):
+            def refuse(image, command, data=None):
+                if check in command:
+                    raise ValueError("incompatible")
+                return self.inspect(image, command, data)
+            self.probe.side_effect = refuse
+            with self.assertRaisesRegex(ValueError, "incompatible"):
+                self.d.rollback()
+        self.run.assert_not_called()
+        self.d.start.assert_not_called()
+
+    def test_bad_candidate_never_stops_the_running_service(self):
+        self.probe.side_effect = [self.previous_hash.encode(), ValueError("incompatible")]
+        with self.assertRaisesRegex(ValueError, "incompatible"):
+            self.d.upgrade()
+        self.assertFalse(any(c.args[-1] == "stop" for c in self.run.call_args_list))
+        self.d.start.assert_not_called()
+        self.assertFalse(self.d.release.exists())
+
+    def test_retag_during_preflight_stops_before_downtime(self):
+        with patch.object(ops, "image_id", side_effect=[self.new, self.old, self.old]):
+            with self.assertRaisesRegex(ValueError, "Candidate image changed"):
+                self.d.upgrade()
+        self.assertFalse(any(c.args[-1] == "stop" for c in self.run.call_args_list))
+        self.upgrade()
+        with patch.object(ops, "image_id", side_effect=[self.old, self.new]):
+            with self.assertRaisesRegex(ValueError, "Rollback image ID changed"):
+                self.d.rollback()
+        self.run.assert_not_called()
+        self.d.start.assert_not_called()
+
+    def test_final_state_change_rechecked_before_switch(self):
+        self.upgrade()
+        self.d.read_offline.return_value = json.dumps(dict(
+            self.original, settings={"values": {"workers": 5}})).encode()
+        with self.assertRaisesRegex(ValueError, "Online settings"):
+            self.d.rollback()
+        self.run.assert_called_once_with(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+
+    def test_corrupt_rollback_record_does_not_block_separate_restore(self):
+        self.upgrade()
+        self.d.release.write_bytes(b"{}")
+        other = dict(self.original, spent_usd=3)
+        backup = ops.backup(json.dumps(other).encode(), "demo")
+        self.d.read_offline.return_value = ops.restore_bytes(other)
+        self.d.offline = Mock(return_value=["mock"])
+        self.d.restore(backup)
+        self.d.offline.assert_called_once_with(writable=True, image=None)
+        self.assertEqual(self.run.call_args.kwargs["data"], ops.restore_bytes(other))
+
+    def test_live_config_uses_actual_mount_for_baseline_and_bind_source_for_candidate(self):
+        original = b'{"mode":"live","workers":1}'
+        updated = b'{"mode":"live","workers":2}'
+        path = self.path.parent / "config.json"
+        path.write_bytes(updated)
+        compose = {"name": "project", "volumes": {"data": {"name": "project_data"}}, "services": {
+            "forgepilot": {"volumes": [{"type": "bind", "source": str(path),
+                                        "target": ops.CONFIG, "read_only": True}]}}}
+        with patch.object(ops, "output", side_effect=[json.dumps(compose).encode(), original]) as output:
+            live = ops.Deployment("live", ["-f", "compose.yaml", "-f", "compose.live.yaml"])
+            self.assertEqual(live.config_bytes(mounted=True), original)
+            self.assertEqual(output.call_args.args[-3:], ("forgepilot", "cat", ops.CONFIG))
+            self.assertEqual(live.config_bytes(), updated)
+        live_state = dict(self.original, mode="live", settings={"values": {"workers": 3}})
+        raw = json.dumps(live_state).encode()
+        ops.validate_image(self.new, "live", raw, live_state, updated)
+        self.assertEqual(self.probe.call_args_list[0].args[2], raw)
+        self.assertEqual(self.probe.call_args_list[1].args[2], updated)
+        self.assertEqual(json.loads(self.probe.call_args_list[2].args[2]), {"mode": "live", "workers": 3})
+        for values in ({"workers": None}, {"mode": "demo"}):
+            bad = dict(live_state, settings={"values": values})
+            with self.assertRaises(ValueError):
+                ops.validate_image(self.new, "live", json.dumps(bad).encode(), bad, updated)
+
+    def test_failed_upgrade_can_restore_exact_checkpoint_with_previous_image(self):
+        self.d.start.side_effect = RuntimeError("new image failed")
+        with self.assertRaisesRegex(RuntimeError, "new image failed"):
+            self.d.upgrade()
+        release = self.d.read_release()
+        self.d.start = Mock()
+        self.running = None
+        self.d.offline = Mock(return_value=["mock"])
+        self.d.read_offline.return_value = ops.restore_bytes(self.original)
+        self.d.restore(Path(release["backup"]))
+        self.d.offline.assert_called_once_with(writable=True, image=ops.rollback_tag(self.old))
+        self.d.rollback()
+        self.d.start.assert_called_once()
+        self.d.read_offline.assert_called_with(ops.rollback_tag(self.old))
+
+    def test_replaced_backup_or_configuration_is_not_evidence(self):
+        release = self.upgrade()
+        self.d.config_bytes = Mock(return_value=b'{"mode":"demo","workers":4}')
+        with self.assertRaisesRegex(ValueError, "original deployment configuration"):
+            self.d.rollback()
+        path = Path(release["backup"])
+        path.write_bytes(self.raw + b" ")
+        Path(str(path) + ".sha256").write_text(ops.digest(path.read_bytes()), encoding="ascii")
+        with self.assertRaisesRegex(ValueError, "backup changed"):
+            self.d.rollback()
+        self.run.assert_not_called()
+        self.d.start.assert_not_called()
+
+    def test_legacy_release_requires_the_exact_or_restored_backup(self):
+        release = self.upgrade()
+        for key in ops.PROOFS:
+            del release[key]
+        self.d.release.write_text(json.dumps(release))
+        self.change(spent_usd=1)
+        with self.assertRaisesRegex(ValueError, "Legacy"):
+            self.d.rollback()
+        self.run.assert_not_called()
+        self.d.current.return_value = self.d.read_offline.return_value = ops.restore_bytes(self.original)
+        self.d.rollback()
+        self.d.start.assert_called_once()
+
+    def test_private_image_probe_has_no_mounts_or_credentials(self):
+        # Use the real implementation rather than the Docker simulation.
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        with patch.object(script.subprocess, "run", return_value=Mock(returncode=1, stderr=b"private")) as run:
+            with self.assertRaisesRegex(ValueError, "Target image") as raised:
+                script.probe(self.old, "exec forgepilot -check-state live", b"private")
+            self.assertNotIn("private", str(raised.exception))
+            args, = run.call_args.args
+            self.assertTrue({"--network=none", "--read-only", "--pull=never", "--log-driver=none"} <= set(args))
+            self.assertFalse(any(a.startswith(("-v", "--volume", "--mount", "--env", "-e")) for a in args if a != "-ec"))
+            self.assertNotIn("private", " ".join(args))
+            self.assertEqual(run.call_args.kwargs["input"], b"private")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,8 @@ usage() {
   printf '%s\n' 'Usage: sh scripts/deploy.sh demo|live [up|status|logs|down|backup|upgrade|rollback] [--secrets]' \
     '       sh scripts/deploy.sh demo|live verify|restore FILE [--secrets]' \
     'Before upgrade or rollback, pause scheduling and wait for tasks and model calls to finish.' \
-    'Rollback requires the same state schema. Restore a verified backup offline to change schemas.' >&2
+    'Rollback checks the original configuration, state schema, online settings and history.' \
+    'For incompatible changes, preserve current data and restore the matching upgrade backup offline.' >&2
   exit 2
 }
 

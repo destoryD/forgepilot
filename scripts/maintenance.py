@@ -13,6 +13,8 @@ from pathlib import Path
 BACKUPS = Path("backups")
 DATA = "/var/lib/forgepilot"
 CURRENT_SCHEMA = 4
+CONFIG = "/etc/forgepilot/config.json"
+PROOFS = ("controller_sha256", "config_sha256", "backup_sha256")
 ACTIVE = {"running", "testing", "reviewing", "publishing"}
 SERVICES = {"demo": ("forgepilot",), "live": ("forgepilot", "runner")}
 
@@ -52,7 +54,7 @@ FIELD_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZſK", "abcdefghijklmnopq
 # needed on the host. A stale manifest fails the Go release tests.
 def field_specs():
     records = read_json(Path(__file__).with_name("state-fields.json").read_bytes())
-    records["rollback"] = dict.fromkeys(("images", "schema", "backup", "secrets"), "")
+    records["rollback"] = dict.fromkeys(("images", "schema", "backup", "secrets", *PROOFS), "")
     return {kind: {name.translate(FIELD_FOLD): (name, child) for name, child in row.items()}
             for kind, row in records.items()}
 
@@ -60,7 +62,7 @@ def field_specs():
 FIELD_SPECS = field_specs()
 
 
-def check_fields(value, kind, depth=0):
+def check_fields(value, kind, depth=0, strict=False):
     """Check canonical struct names. Never fold paths or user mapping keys."""
     require(depth <= 128, "Invalid JSON nesting")
     if value is None:
@@ -72,7 +74,7 @@ def check_fields(value, kind, depth=0):
     if isinstance(value, list):
         child = kind[2:] if kind.startswith("[]") else ""
         for item in value:
-            check_fields(item, child, depth+1)
+            check_fields(item, child, depth+1, strict)
     if not isinstance(value, dict):
         return
     fields = FIELD_SPECS.get(kind)
@@ -81,10 +83,11 @@ def check_fields(value, kind, depth=0):
         child = dynamic
         if fields:
             match = fields.get(key) or fields.get(key.translate(FIELD_FOLD))
+            require(not strict or match is not None, "Unrecognized persistent field. Verify the upgrade backup.")
             if match is not None:
                 require(key == match[0], "Noncanonical JSON field")
                 child = match[1]
-        check_fields(item, child, depth+1)
+        check_fields(item, child, depth+1, strict)
 
 
 def snapshot(raw, mode):
@@ -186,11 +189,15 @@ def write_private(path, raw):
         name.unlink(missing_ok=True)
 
 
-def verify(path, mode):
+def verified_snapshot(path, mode):
     raw = path.read_bytes()
     require(Path(str(path) + ".sha256").read_text(encoding="ascii").strip() == digest(raw),
             "Checksum mismatch")
-    return snapshot(raw, mode)
+    return raw, snapshot(raw, mode)
+
+
+def verify(path, mode):
+    return verified_snapshot(path, mode)[1]
 
 
 def backup(raw, mode):
@@ -212,6 +219,90 @@ def run(*args, data=None):
     subprocess.run(args, input=data, check=True)
 
 
+def probe(image, command, data=b""):
+    # Static commands only. Never start a service, mount the volume, supply
+    # credentials or expose old binaries' stderr in maintenance logs.
+    args = ["docker", "run", "--rm", "-i", "--pull=never", "--read-only", "--network=none",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=10001:10001",
+            "--log-driver=none", "--no-healthcheck", "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777",
+            "--entrypoint=/bin/sh", image, "-ec", command]
+    try:
+        result = subprocess.run(args, input=data, capture_output=True, timeout=120)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("Image verification timed out") from exc
+    require(result.returncode == 0, "Target image rejected the state or configuration, or failed to run")
+    return result.stdout
+
+
+def controller_hash(image):
+    value = probe(image, "sha256sum /usr/local/bin/forgepilot | cut -d ' ' -f 1").strip()
+    require(re.fullmatch(rb"[0-9a-f]{64}", value), "Cannot identify controller binary")
+    return value.decode("ascii")
+
+
+def validate_image(image, mode, raw, state, config):
+    # -check-state deliberately does not execute restoreSettings. Validate the
+    # deployment and the effective settings separately with this exact image.
+    base = read_json(config)
+    require(isinstance(base, dict) and base.get("mode", "demo") == mode, "Configuration mode mismatch")
+    probe(image, "exec forgepilot -check-state " + mode, raw)
+    check = "umask 077; cat > /tmp/config.json; exec forgepilot -check -config /tmp/config.json"
+    probe(image, check, config)
+    values = (state.get("settings") or {}).get("values")
+    if values:
+        check_fields(values, "pilot.fields", strict=True)
+        require(all(v is not None for v in values.values()), "Invalid online settings")
+        effective = {**base, **values}
+        require(effective.get("mode", "demo") == mode, "Invalid online settings")
+        probe(image, check, json.dumps(effective, allow_nan=False).encode())
+
+
+def restore_bytes(state):
+    # Revocations since the backup are unknowable. Never restore delegated
+    # authority. Keep the audit trail and the built-in admin's preferences.
+    state = dict(state, paused=True)
+    if "access" in state:
+        state["access"] = dict(state["access"], tokens=[])
+    inbox = state.pop("inbox", None)
+    if inbox is not None and "root" in inbox:
+        state["inbox"] = {"root": inbox["root"]}
+    state.pop("inbox_paused_at", None)
+    return (json.dumps(state, ensure_ascii=False, allow_nan=False) + "\n").encode()
+
+
+def compatible_state(state, before):
+    # Different controller binaries can share a schema but interpret overrides
+    # differently. Only reuse policies already known to the target or cleared
+    # ones. Compare canonical JSON, not Python's equality (True == 1).
+    check_fields(state, "pilot.State", strict=True)
+    def policy(entry):
+        require(isinstance(entry, dict), "Invalid settings history")
+        return digest(json.dumps(entry.get("values") or {}, sort_keys=True, allow_nan=False).encode())
+
+    current, original = state.get("settings") or {}, before.get("settings") or {}
+    active = {policy(original), policy({})}
+    known = active | {policy(v) for v in original.get("history") or []}
+    require(policy(current) in active and
+            all(policy(v) in known for v in current.get("history") or []) and
+            (not current.get("values") and not current.get("history") or current.get("base") == original.get("base")),
+            "Online settings or their history changed. Preserve current data and restore the upgrade backup.")
+
+    # New bulk rows can contain extra routing controls even after a reset.
+    # Derive the set of quote fields from the generated manifest.
+    def quotes(data):
+        keys = set()
+        for receipt in data.get("bulk_receipts") or []:
+            require(isinstance(receipt, dict) and isinstance(receipt.get("result"), dict)
+                    and isinstance(receipt["result"].get("items"), list), "Invalid batch receipt")
+            for row in receipt["result"]["items"]:
+                require(isinstance(row, dict), "Invalid batch receipt item")
+                keys.update(row.keys() & FIELD_SPECS["pilot.TaskEstimate"].keys())
+        return keys
+
+    require(quotes(state) <= quotes(before),
+            "Unverified routing fields in batch receipts. Preserve current data and restore the upgrade backup.")
+
+
 # Only positional values are passed to the shell. Verify complete input before
 # replacing the file. Keep a hard link to the prior inode even if it was corrupt.
 RESTORE = r"""
@@ -225,7 +316,7 @@ tmp=$(mktemp .restore-XXXXXX)
 trap 'rm -f "$tmp"' EXIT
 cat > "$tmp"
 test "$(sha256sum "$tmp" | cut -d ' ' -f 1)" = "$2"
-forgepilot -check-state "$1" < "$tmp"
+forgepilot -check-state "$1" < "$tmp" >/dev/null 2>&1 || { echo 'Image rejected snapshot' >&2; exit 1; }
 if [ -e "$file" ]; then
     test -f "$file" && test ! -L "$file" || exit 1
     ln "$file" "$3"
@@ -251,8 +342,22 @@ class Deployment:
         project = config["name"]
         require(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project), "Invalid Compose project")
         self.volume = config["volumes"]["data"]["name"]
-        self.helper = config["services"]["forgepilot"].get("image") or project + "-forgepilot"
+        service = config["services"]["forgepilot"]
+        self.helper = service.get("image") or project + "-forgepilot"
+        if self.mode == "live":
+            mounts = [v for v in service["volumes"] if v["target"] == CONFIG]
+            require(len(mounts) == 1 and mounts[0]["type"] == "bind" and mounts[0].get("read_only"),
+                    "Expected one read-only configuration bind mount")
+            self.config_path = Path(mounts[0]["source"])
         self.release = BACKUPS / f"rollback-{project}-{mode}.json"
+
+    def config_bytes(self, mounted=False):
+        if self.mode == "demo":
+            return b'{"mode":"demo"}'
+        if mounted:
+            return output(*self.compose, "exec", "-T", "forgepilot", "cat", CONFIG)
+        require(self.config_path.is_file(), "Missing deployment configuration")
+        return self.config_path.read_bytes()
 
     def containers(self):
         result = {}
@@ -274,7 +379,7 @@ class Deployment:
         self.containers()
         return output(*self.compose, "exec", "-T", "forgepilot", "cat", f"{DATA}/{self.mode}.json")
 
-    def offline(self, writable=False):
+    def offline(self, writable=False, image=None):
         require(not output(*self.compose, "ps", "-q", "forgepilot").strip(),
                 "Stop ForgePilot before restoring data")
         # Avoid silently creating a new volume for a misspelled project.
@@ -283,79 +388,137 @@ class Deployment:
                 "--pull=never", "--cap-drop=ALL", "--security-opt=no-new-privileges",
                 "--user=10001:10001", "--entrypoint=/bin/sh",
                 "--mount", f"type=volume,src={self.volume},dst={DATA}" + ("" if writable else ",readonly"),
-                self.helper, "-ec"]
+                image or self.helper, "-ec"]
+
+    def recovery_image(self, source):
+        # The new image may be unusable after a failed switch. An exact
+        # upgrade checkpoint can be restored with its pinned previous image.
+        if not self.release.is_file():
+            return None
+        try:
+            release = self.read_release()
+        except (OSError, ValueError):
+            # A stale rollback record must not block restoring a separate
+            # backup using the installed image and its normal validation.
+            print("Unusable rollback record. Using installed image for restore.", file=sys.stderr)
+            return None
+        if release.get("backup_sha256") != digest(source):
+            return None
+        image = pinned_image(release["images"]["forgepilot"])
+        require(controller_hash(image) == release["controller_sha256"], "Previous controller changed")
+        return image
 
     def restore(self, path):
-        state = verify(path, self.mode)
-        state["paused"] = True
-        # Revocations after a backup are unknowable. Never grant access based
-        # on a historical token registry, even for a previously trusted volume.
-        access = state.get("access")
-        if access is not None:
-            access["tokens"] = []
+        source, state = verified_snapshot(path, self.mode)
+        image = self.recovery_image(source)
+        raw = restore_bytes(state)
+        if state.get("access") is not None:
             print("Delegated tokens cleared. Reissue credentials after verifying restored state.")
-        # Keep only the built-in administrator's preferences. The restored
-        # pause is a new notification even if the snapshot was already paused.
-        inbox = state.pop("inbox", None)
-        if inbox is not None:
-            require(isinstance(inbox, dict), "Invalid inbox ownership")
-            if "root" in inbox:
-                state["inbox"] = {"root": inbox["root"]}
-        state.pop("inbox_paused_at", None)
-        raw = (json.dumps(state, ensure_ascii=False, allow_nan=False) + "\n").encode()
         previous = f"{self.mode}.json.before-restore-{secrets.token_hex(6)}"
-        run(*self.offline(writable=True), RESTORE, "restore", self.mode, digest(raw), previous,
+        run(*self.offline(writable=True, image=image), RESTORE, "restore", self.mode, digest(raw), previous,
             str(state.get("schema_version", 0)), str(CURRENT_SCHEMA), data=raw)
-        require(self.read_offline() == raw, "Restored bytes did not match")
+        require(self.read_offline(image) == raw, "Restored bytes did not match")
         print("Restored and verified with scheduling paused. Check GitHub before resuming.")
 
-    def read_offline(self):
-        return output(*self.offline(), 'cat "$1"', "read", f"{DATA}/{self.mode}.json")
+    def read_offline(self, image=None):
+        return output(*self.offline(image=image), 'cat "$1"', "read", f"{DATA}/{self.mode}.json")
 
     def upgrade(self):
         idle(snapshot(self.current(), self.mode))
+        prior_config = self.config_bytes(mounted=True)
         images = {}
-        for name, cid in self.containers().items():
+        containers = self.containers()
+        for name, cid in containers.items():
             image = output("docker", "inspect", "-f", "{{.Image}}", cid).decode().strip()
             run("docker", "image", "tag", image, rollback_tag(image))
             images[name] = image
         # Keep the old process available during the build, then snapshot its
         # final state after graceful shutdown. No automatic schema downgrade.
         run(*self.compose, "build")
-        idle(snapshot(self.current(), self.mode))
+        candidate = image_id(self.helper)
+        target = pinned_image(images["forgepilot"])
+        controller = controller_hash(target)
+        config = self.config_bytes()
+        current = self.current()
+        state = snapshot(current, self.mode)
+        idle(state)
+        validate_image(candidate, self.mode, current, state, config)
+        require(self.containers() == containers, "Deployment changed during the build")
+        require(image_id(self.helper) == candidate, "Candidate image changed")
+        require(self.config_bytes() == config, "Deployment configuration changed during upgrade")
         run(*self.compose, "stop")
-        raw = self.read_offline()
+        raw = self.read_offline(target)
         state = snapshot(raw, self.mode)
         path = backup(raw, self.mode)
         release = {"images": images, "schema": state.get("schema_version", 0),
-                   "backup": str(path), "secrets": self.secrets}
+                   "backup": str(path), "secrets": self.secrets, "controller_sha256": controller,
+                   "config_sha256": digest(prior_config), "backup_sha256": digest(raw)}
         write_private(self.release, json.dumps(release).encode())
         idle(state)
+        require(self.config_bytes() == config, "Deployment configuration changed during upgrade")
+        if raw != current:
+            validate_image(candidate, self.mode, raw, state, config)
+        require(image_id(self.helper) == candidate, "Candidate image changed")
         self.start(self.compose)
         print("Upgrade healthy. Scheduling remains paused until operator review.")
 
-    def rollback(self):
+    def read_release(self):
         release = read_json(self.release.read_bytes())
         check_fields(release, "rollback")
         require(isinstance(release, dict) and isinstance(release.get("images"), dict)
                 and type(release.get("schema")) is int and 0 <= release["schema"] <= CURRENT_SCHEMA
                 and isinstance(release.get("backup"), str), "Invalid rollback metadata")
         require(release.get("secrets") is self.secrets, "Use the original --secrets setting")
-        images = release["images"]
-        require(set(images) == set(SERVICES[self.mode]), "Rollback services differ")
-        overlay = {"services": {}}
-        for name, image in images.items():
-            tag = rollback_tag(image)
-            resolved = output("docker", "image", "inspect", "-f", "{{.Id}}", tag).decode().strip()
-            require(resolved == image, "Rollback image ID changed")
-            overlay["services"][name] = {"image": tag}
-        if output(*self.compose, "ps", "-q", "forgepilot").strip():
-            self.check_rollback(self.current(), release)
+        require(set(release["images"]) == set(SERVICES[self.mode]), "Rollback services differ")
+        if any(k in release for k in PROOFS):
+            require(all(isinstance(release.get(k), str) and re.fullmatch(r"[0-9a-f]{64}", release[k])
+                        for k in PROOFS), "Invalid rollback evidence")
+        return release
+
+    def rollback(self):
+        release = self.read_release()
+        path = Path(release["backup"])
+        require(path.parent == BACKUPS and path.name.startswith(self.mode + "-") and path.suffix == ".json"
+                and not path.is_symlink() and not Path(str(path) + ".sha256").is_symlink(),
+                "Invalid upgrade backup path")
+        original, before = verified_snapshot(path, self.mode)
+        require(before.get("schema_version", 0) == release["schema"], "Upgrade backup schema changed")
+        known = "backup_sha256" in release
+        if known:
+            require(digest(original) == release["backup_sha256"], "Upgrade backup changed")
+        def pinned_services():
+            return {name: {"image": pinned_image(image)} for name, image in release["images"].items()}
+
+        services = pinned_services()
+        target = services["forgepilot"]["image"]
+        config = self.config_bytes()
+        if known:
+            require(digest(config) == release["config_sha256"], "Restore the original deployment configuration")
+            require(controller_hash(target) == release["controller_sha256"], "Previous controller changed")
+        running = output(*self.compose, "ps", "-q", "forgepilot").decode().strip()
+        same_binary = False
+        if running and known:
+            image = output("docker", "inspect", "-f", "{{.Image}}", running).decode().strip()
+            same_binary = controller_hash(image) == release["controller_sha256"]
+
+        def preflight(raw):
+            state = self.check_rollback(raw, release)
+            if not same_binary and raw != original and raw != restore_bytes(before):
+                require(known, "Legacy rollback metadata. Restore the verified upgrade backup first.")
+                compatible_state(state, before)
+            validate_image(target, self.mode, raw, state, config)
+
+        if running:
+            preflight(self.current())
+            pinned_services()
+            require(self.config_bytes() == config, "Deployment configuration changed during rollback")
             run(*self.compose, "stop")
-        raw = self.read_offline()
-        self.check_rollback(raw, release)
+        raw = self.read_offline(target)
+        require(self.config_bytes() == config, "Deployment configuration changed during rollback")
+        preflight(raw)
         backup(raw, self.mode)
-        self.start([*self.compose, "-f", "-"], json.dumps(overlay).encode())
+        pinned_services()
+        self.start([*self.compose, "-f", "-"], json.dumps({"services": services}).encode())
         print("Previous images healthy. Review data and configuration before resuming.")
 
     def check_rollback(self, raw, release):
@@ -364,6 +527,7 @@ class Deployment:
         require(type(release["schema"]) is int and state.get("schema_version", 0) == release["schema"],
                 f"Schema mismatch. Back up current data and explicitly restore {release['backup']} "
                 "before retrying rollback.")
+        return state
 
     @staticmethod
     def start(command, data=None):
@@ -374,6 +538,18 @@ class Deployment:
 def rollback_tag(image):
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", image), "Invalid image ID")
     return "forgepilot-rollback:" + image[7:]
+
+
+def image_id(tag):
+    value = output("docker", "image", "inspect", "-f", "{{.Id}}", tag).decode().strip()
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", value), "Invalid image ID")
+    return value
+
+
+def pinned_image(image):
+    tag = rollback_tag(image)
+    require(image_id(tag) == image, "Rollback image ID changed")
+    return tag
 
 
 def main(mode, action, path, *compose_args):
