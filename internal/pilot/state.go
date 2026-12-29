@@ -67,6 +67,7 @@ type Task struct {
 	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
+	Proofs        publicationProofs            `json:"publication_proofs,omitempty"`
 	Inflight      []callIntent                 `json:"inflight_calls,omitempty"`
 	Plans         []planReceipt                `json:"goal_plans,omitempty"`
 	BulkReceipts  []bulkReceipt                `json:"bulk_receipts,omitempty"`
@@ -96,7 +97,7 @@ type Forge interface {
 	BaseFailure(context.Context, string, string) (string, string, error)
 	Issues(context.Context, string, string) ([]forge.Issue, error)
 	Snapshot(context.Context, string, string) (forge.Snapshot, error)
-	Publish(context.Context, forge.Publication) (forge.Pull, error)
+	PublishTracked(context.Context, forge.Publication, forge.PublicationProof, func(forge.PublicationProof) error) (forge.Pull, error)
 	Status(context.Context, string, int) (forge.Status, error)
 }
 type Models interface {
@@ -197,6 +198,7 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 		}
 	}
 	e.recoverAttempts()
+	e.initializePublicationProofs()
 	if e.db.Schema < stateSchema && len(b) > 0 {
 		if err = backupLegacy(e.path, e.db.Schema, b); err != nil {
 			guard.Close()
@@ -307,6 +309,7 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 	public.Schedules = nil
 	public.Webhooks = nil
 	public.Pending = nil // only the operator's diff, never the private replay data
+	public.Proofs = nil
 	loads := e.currentRepoLoad()
 	if actor.Restricted() {
 		public.Tasks = make([]*Task, 0)

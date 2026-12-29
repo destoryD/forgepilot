@@ -14,7 +14,9 @@ import (
 // A pre-v3 server cannot enforce repository grants. A pre-v4 server
 // cannot safely recover an interrupted paid task invocation. Pre-v5 servers
 // would silently drop accounts when rewriting the access registry.
-const stateSchema = 5
+// Pre-v6 servers cannot distinguish a remote write awaiting confirmation
+// from a verified patch which has not been sent yet.
+const stateSchema = 6
 
 // CheckState shares startup validation with the offline volume restore path.
 func CheckState(mode string, input io.Reader) error {
@@ -85,7 +87,7 @@ func (e *Engine) validateState() error {
 		if (t.Status == "awaiting_approval") != (t.ApprovalID != "") || !exists && (t.Status == "awaiting_approval" || t.Status == "publishing" && s.Mode == "live") {
 			return errors.New("missing approval or publication journal")
 		}
-		if exists && t.JournalDigest == "" {
+		if exists && t.JournalDigest == "" && s.Schema < 6 {
 			t.JournalDigest = digest(p)
 		}
 		if exists && t.JournalDigest != digest(p) || !exists && t.JournalDigest != "" {
@@ -100,6 +102,9 @@ func (e *Engine) validateState() error {
 		if !seen[id] {
 			return errors.New("orphaned publication journal")
 		}
+	}
+	if err := s.validatePublicationProofs(); err != nil {
+		return err
 	}
 	if err := validateRoleSpend(s.RoleSpend); err != nil {
 		return err

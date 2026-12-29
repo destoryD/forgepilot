@@ -33,7 +33,7 @@ func (f *flowRepository) Snapshot(context.Context, string, string) (forge.Snapsh
 	}, nil
 }
 
-func (f *flowRepository) Publish(_ context.Context, p forge.Publication) (forge.Pull, error) {
+func (f *flowRepository) PublishTracked(_ context.Context, p forge.Publication, _ forge.PublicationProof, _ func(forge.PublicationProof) error) (forge.Pull, error) {
 	f.published = append(f.published, p)
 	return forge.Pull{Number: 7, HeadSHA: strings.Repeat("b", 40), URL: "https://example.invalid/demo/app/pull/7"}, nil
 }

@@ -277,7 +277,7 @@ func TestAccountSchemaValidationAndV4Upgrade(t *testing.T) {
 	next := accessDemo(t, e.defaults)
 	defer next.Close()
 	copy, err := os.ReadFile(next.path + ".v4.bak")
-	if err != nil || !bytes.Equal(copy, old) || next.db.Schema != 5 || len(next.AccountList()) > 0 {
+	if err != nil || !bytes.Equal(copy, old) || next.db.Schema != stateSchema || stateSchema < 5 || len(next.AccountList()) > 0 {
 		t.Fatal("invalid v4 upgrade", err)
 	}
 	got, ok := next.AuthenticateToken(tok)

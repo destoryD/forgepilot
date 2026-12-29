@@ -200,13 +200,21 @@ func (c *Client) request(ctx context.Context, method, path, token string, body, 
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("GitHub %s %s returned HTTP %d", method, req.URL.Path, resp.StatusCode)
 	}
+	if checked, ok := dst.(*trackedResponse); ok {
+		if err := checked.checkResponse(method, resp); err != nil {
+			return err
+		}
+	}
 	limit := int64(16 << 20)
 	if download {
 		limit = maxArchive
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("GitHub %s response read failed", method)
 	}
 	if int64(len(b)) > limit {
 		return errors.New("GitHub response exceeds size limit")

@@ -173,6 +173,9 @@ func (e *Engine) checkAction(t *Task, action string, checked goalVisibility) err
 			return errTaskPathScope
 		}
 		if action == "retry" {
+			if e.db.Proofs[t.ID].Stage == "legacy" {
+				return errLegacyPublication
+			}
 			if active || !(t.Status == "failed" || t.Status == "cancelled" && !pending) {
 				return errors.New("只能重试已停止的失败或取消任务")
 			}

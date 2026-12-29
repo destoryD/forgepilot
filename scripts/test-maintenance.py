@@ -31,6 +31,72 @@ def inflight_snapshot():
     return dict(STATE, schema_version=4, mode="live", history=history, tasks=[task], inflight_calls=[call])
 
 
+def publication_snapshot(stage="create", correction=False):
+    """ASCII-only fixture in forge.Publication field order, shared with -check-state."""
+    correction = correction or stage == "patch"
+    journal = {"Repo": "test/checkout", "Base": "main", "BaseSHA": "1"*40,
+               "Branch": "forgepilot/abc", "Title": "Offline fixture", "Body": "Test publication",
+               "ExpectedHead": "2"*40 if correction else "", "ExpectedPR": 7 if correction else 0,
+               "PreparedAt": "2026-01-01T00:00:00Z", "Original": {"readme.md": "before\n"},
+               "Changes": {"readme.md": "after\n"}}
+    checksum = ops.digest(json.dumps(journal, separators=(",", ":")).encode())
+    task = {"id": "abc", "repo": journal["Repo"], "branch": journal["Branch"], "base": journal["Base"],
+            "head": journal["ExpectedHead"], "pr_number": journal["ExpectedPR"], "journal_digest": checksum,
+            "status": "queued", "attempt": 1, "max_attempts": 3}
+    state = dict(STATE, schema_version=6, mode="live", tasks=[task], pending={"abc": journal})
+    if stage == "awaiting_approval":
+        task.update(status=stage, approval_id="review")
+        return state
+    proof = {"stage": stage, "publication_digest": checksum}
+    if stage == "legacy":
+        task["status"] = "failed"
+        proof.update(repo_id=0, author_id=0, author_type="", head_sha="", tree_sha="")
+    elif stage != "ready":
+        proof.update(repo_id=8, author_id=9, author_type="Bot", head_sha="3"*40, tree_sha="4"*40)
+        if correction:
+            proof["pr_id"] = 10
+        if stage != "ref":
+            proof["marker"] = "5"*64
+    state["publication_proofs"] = {"abc": proof}
+    return state
+
+
+def invalid_publication_snapshots():
+    state = publication_snapshot()
+    proof = state["publication_proofs"]["abc"]
+    for version in range(6):
+        yield dict(state, schema_version=version)
+    yield dict(state, mode="demo")
+    yield dict(state, pending={})
+    yield dict(publication_snapshot("legacy"), tasks=state["tasks"])
+    yield dict(publication_snapshot("awaiting_approval"), publication_proofs={"abc": proof})
+    yield {k: v for k, v in state.items() if k != "publication_proofs"}
+    for registry in (None, [], {}, {"abc": None}, {"ABC": proof}, {"abc": proof, "other": proof}):
+        yield dict(state, publication_proofs=registry)
+    for change in ({"stage": ""}, {"stage": "ready"}, {"stage": "legacy"}, {"stage": "ref"},
+                   {"stage": "patch"}, {"publication_digest": "a"*64}, {"repo_id": 0},
+                   {"author_id": True}, {"pr_id": 2**63}, {"pr_id": 7}, {"author_type": "App"},
+                   {"tree_sha": "3"*40}, {"head_sha": "1"*40}, {"head_sha": "A"*40},
+                   {"marker": "A"*64}, {"marker": ""}, {"marker": None}, {"stage_extra": 1},
+                   {"STAGE": "ready"}):
+        yield dict(state, publication_proofs={"abc": dict(proof, **change)})
+    for value in ("", "A"*64, "a"*63):
+        yield dict(state, tasks=[dict(state["tasks"][0], journal_digest=value)],
+                   publication_proofs={"abc": dict(proof, publication_digest=value)})
+    for change in ({"pr_id": 0}, {"stage": "create"}, {"head_sha": "2"*40}, {"marker": ""}):
+        update = publication_snapshot("patch")
+        update["publication_proofs"]["abc"].update(change)
+        yield update
+
+
+def terminal_snapshot(status):
+    task = {"id": "abc", "repo": "test/checkout", "base": "main", "branch": "forgepilot/abc",
+            "status": status, "pr_number": 7, "attempt": 1, "max_attempts": 3}
+    row = {"status": status, "pr_number": 7, "attempt": 1, "started_at": "2026-01-01T00:00:00Z",
+           "finished_at": "2026-01-01T00:00:01Z"}
+    return dict(STATE, schema_version=6, mode="live", tasks=[task], history={"abc": [row]})
+
+
 def account_snapshot():
     """Only dummy digests. The same fixture is validated by the image in CI."""
     at = "2026-05-10T12:00:00.123456789Z"
@@ -104,7 +170,7 @@ class Snapshots(unittest.TestCase):
     def test_reject_invalid_backups(self):
         for raw in [b"{", b"{}", b'{"mode":"live","mode":"demo","tasks":null,"paused":true}',
                     *[json.dumps(dict(STATE, **fields)).encode() for fields in [
-                        {"schema_version": 6}, {"schema_version": True}, {"paused": 0},
+                        {"schema_version": 7}, {"schema_version": True}, {"paused": 0},
                         {"Schema_Version": 4}, {"Inflight_Calls": []}, {"schema_version": -1},
                         {"tasks": [dict(STATE["tasks"][0], Status="running")]},
                         {"schema_version": 2, "tasks": [{"id":"x","status":"running","paused":True}]},
@@ -312,7 +378,7 @@ class Snapshots(unittest.TestCase):
             self.assertEqual(restored["access"], {"tokens": [], "audit": state["access"]["audit"]})
             self.assertEqual(restored["inbox"], {"root": state["inbox"]["root"]})
             self.assertEqual(ops.verify(path, "demo"), state)
-            self.assertEqual(run.call_args.args[-2:], ("5", "5"))
+            self.assertEqual(run.call_args.args[-2:], ("5", "6"))
 
     def test_restore_preserves_inflight_calls_without_allowing_an_upgrade(self):
         state = inflight_snapshot()
@@ -335,7 +401,75 @@ class Snapshots(unittest.TestCase):
             run.side_effect = lambda *args, data: setattr(deployment.read_offline, "return_value", data)
             deployment.restore(path)
             self.assertEqual(json.loads(run.call_args.kwargs["data"]), state)
-            self.assertEqual(run.call_args.args[-2:], ("4", "5"))
+            self.assertEqual(run.call_args.args[-2:], ("4", "6"))
+
+    def test_publication_proofs_match_only_live_approved_journals(self):
+        for stage in ("ready", "legacy", "ref", "create", "patch", "awaiting_approval"):
+            with self.subTest(stage=stage):
+                state = publication_snapshot(stage)
+                raw = json.dumps(state).encode()
+                self.assertEqual(ops.verify(ops.backup(raw, "live"), "live"), state)
+                self.assertEqual(json.loads(ops.restore_bytes(state)), state)
+        state = publication_snapshot("ref", correction=True)
+        self.assertEqual(ops.snapshot(json.dumps(state).encode(), "live"), state)
+        del state["publication_proofs"]
+        for version in range(6):
+            for old in (dict(state, schema_version=version), dict(state, schema_version=version, publication_proofs={})):
+                self.assertEqual(ops.snapshot(json.dumps(old).encode(), "live"), old)
+
+    def test_invalid_publication_proofs_rejected_before_docker(self):
+        d = object.__new__(ops.Deployment)
+        d.offline, d.containers = Mock(), Mock()
+        for index, state in enumerate(invalid_publication_snapshots()):
+            d.mode = state["mode"]
+            raw = json.dumps(state).encode()
+            d.current = Mock(return_value=raw)
+            with self.subTest(index=index):
+                for action, args in ((ops.backup, (raw, d.mode)), (d.restore, (self.external_snapshot(raw),)),
+                                     (d.upgrade, ()), (d.check_rollback, (raw, {"schema": 6, "backup": "old"}))):
+                    with self.assertRaises(ValueError):
+                        action(*args)
+        d.offline.assert_not_called()
+        d.containers.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_terminal_publication_attempts_require_matching_tasks_and_schema_six(self):
+        for status in ("closed", "merged"):
+            state = terminal_snapshot(status)
+            self.assertEqual(ops.snapshot(json.dumps(state).encode(), "live"), state)
+            task, = state["tasks"]
+            row, = state["history"]["abc"]
+            for change in ({"schema_version": 5}, {"tasks": []}, {"tasks": [dict(task, status="queued")]},
+                           {"tasks": [dict(task, pr_number=8)]}, {"history": {"abc": [dict(row, pr_number=True)]}},
+                           {"history": {"abc": [dict(row, pr_number=0)]}}):
+                with self.subTest(status=status, change=change), self.assertRaises(ValueError):
+                    ops.snapshot(json.dumps(dict(state, **change)).encode(), "live")
+
+    def test_proof_restore_pins_and_checks_original_before_writable_mount(self):
+        state = publication_snapshot("patch")
+        raw = json.dumps(state).encode()
+        path = ops.backup(raw, "live")
+        d = object.__new__(ops.Deployment)
+        d.mode, d.helper = "live", "project-forgepilot"
+        d.release = self.path / "rollback.json"
+        d.offline = Mock(return_value=["mock"])
+        d.read_offline = Mock(return_value=ops.restore_bytes(state))
+        image = "sha256:" + "1"*64
+        with patch.object(ops, "image_id", return_value=image), patch.object(ops, "run") as run, \
+                patch.object(ops, "probe", side_effect=ValueError("journal changed")) as probe:
+            with self.assertRaisesRegex(ValueError, "journal changed"):
+                d.restore(path)
+            probe.assert_called_once_with(image, "exec forgepilot -check-state live", raw)
+            d.offline.assert_not_called()
+            run.assert_not_called()
+            probe.side_effect = None
+            d.restore(path)
+            d.offline.assert_called_once_with(writable=True, image=image)
+            d.read_offline.assert_called_once_with(image)
+            self.assertEqual(json.loads(run.call_args.kwargs["data"]), state)
+            self.assertEqual(run.call_args.args[-2:], ("6", "6"))
+            with self.assertRaisesRegex(ValueError, "Schema mismatch"):
+                d.check_rollback(raw, {"schema": 5, "backup": str(path)})
 
     def test_inflight_calls_cannot_be_hidden_in_a_legacy_or_mismatched_snapshot(self):
         state = inflight_snapshot()
@@ -349,7 +483,7 @@ class Snapshots(unittest.TestCase):
                 ops.snapshot(json.dumps(bad).encode(), bad["mode"])
 
     def test_wait_for_planning_calls_on_all_supported_live_schemas(self):
-        for version in (3, 4, 5):
+        for version in range(3, ops.CURRENT_SCHEMA + 1):
             state = dict(STATE, schema_version=version, mode="live", goal_plans=[{"call": {"status": "running"}}])
             with self.assertRaisesRegex(ValueError, "model calls"):
                 ops.idle(ops.snapshot(json.dumps(state).encode(), "live"))
@@ -358,6 +492,8 @@ class Snapshots(unittest.TestCase):
 
     def test_manifest_and_unknown_nesting(self):
         self.assertIn("inflight_calls", ops.FIELD_SPECS["pilot.State"])
+        self.assertIn("publication_proofs", ops.FIELD_SPECS["pilot.State"])
+        self.assertIn("publication_digest", ops.FIELD_SPECS["forge.PublicationProof"])
         self.assertIn("model_routes", ops.FIELD_SPECS["pilot.fields"])
         self.assertIn("repo_policies", ops.FIELD_SPECS["pilot.fields"])
         for bad in ({"history": []}, {"tasks": {}}, {"pending": []}):

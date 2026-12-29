@@ -252,6 +252,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	// between the remote reply and this lock must retain a replayable journal.
 	if res.obsoleteJournal {
 		delete(e.db.Pending, t.ID)
+		delete(e.db.Proofs, t.ID)
 		current.JournalDigest = ""
 	}
 	if err != nil && !res.permanent && current.Status != "cancelled" && ctx.Err() == nil {
@@ -268,6 +269,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		current.move("awaiting_approval", "检查已通过，等待操作员审阅补丁并批准发布")
 	case err == nil:
 		delete(e.db.Pending, t.ID)
+		delete(e.db.Proofs, t.ID)
 		current.JournalDigest = ""
 		current.Number = res.pr.Number
 		current.PR = res.pr.URL
@@ -279,6 +281,10 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		current.Error = ""
 		if e.cfg.Mode == "demo" {
 			current.move("pr_open", "演示草稿已就绪，未写入 GitHub")
+		} else if res.pr.Terminal == "merged" {
+			current.move("merged", fmt.Sprintf("已核对 PR #%d · 已合并", current.Number))
+		} else if res.pr.Terminal == "closed" {
+			current.move("closed", fmt.Sprintf("已核对 PR #%d · 已关闭", current.Number))
 		} else {
 			current.move("pr_open", fmt.Sprintf("已发布草稿 PR #%d · 等待审查", current.Number))
 		}
@@ -392,7 +398,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		if cfg.Mode == "demo" {
 			return nil
 		}
-		return e.publish(ctx, pending, res)
+		return e.publish(ctx, t, pending, res)
 	}
 	demo := cfg.Mode == "demo"
 	wait := func() error {
@@ -500,7 +506,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	if demo {
 		return nil
 	}
-	return e.publish(ctx, pub, res)
+	return e.publish(ctx, t, pub, res)
 }
 
 // Serialize the approval gate with settings changes and the transition to
@@ -525,24 +531,13 @@ func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string,
 	if e.cfg.Mode == "live" {
 		e.db.Pending[t.ID] = pub
 		e.find(t.ID).JournalDigest = digest(pub)
+		e.readyPublication(e.find(t.ID))
 	}
 	if err := e.stageLocked(ctx, t.ID, "publishing", verdict, nil, ""); err != nil {
 		delete(e.db.Pending, t.ID)
+		delete(e.db.Proofs, t.ID)
 		e.find(t.ID).JournalDigest = ""
 		return err
-	}
-	return nil
-}
-
-func (e *Engine) publish(ctx context.Context, pub forge.Publication, res *result) error {
-	var err error
-	res.pr, err = e.forge.Publish(ctx, pub)
-	if errors.Is(err, forge.ErrNoProgress) || errors.Is(err, forge.ErrPublicationConflict) {
-		res.permanent = true
-	}
-	res.obsoleteJournal = errors.Is(err, forge.ErrBaseChanged) || errors.Is(err, forge.ErrNoProgress)
-	if err != nil {
-		return fmt.Errorf("发布失败: %w", err)
 	}
 	return nil
 }

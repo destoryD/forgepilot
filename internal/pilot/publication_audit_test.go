@@ -14,7 +14,7 @@ type auditObsoletePublication struct {
 	rejection error
 }
 
-func (a auditObsoletePublication) Publish(context.Context, forge.Publication) (forge.Pull, error) {
+func (a auditObsoletePublication) PublishTracked(context.Context, forge.Publication, forge.PublicationProof, func(forge.PublicationProof) error) (forge.Pull, error) {
 	return forge.Pull{}, a.rejection
 }
 

@@ -48,6 +48,17 @@
     "Repo": "",
     "Title": ""
   },
+  "forge.PublicationProof": {
+    "author_id": "",
+    "author_type": "",
+    "head_sha": "",
+    "marker": "",
+    "pr_id": "",
+    "publication_digest": "",
+    "repo_id": "",
+    "stage": "",
+    "tree_sha": ""
+  },
   "pilot.AccessEntry": {
     "created_at": "",
     "expires_at": "",
@@ -301,6 +312,7 @@
     "mode": "",
     "paused": "",
     "pending": "*forge.Publication",
+    "publication_proofs": "*forge.PublicationProof",
     "repo_spend": "*",
     "role_spend_usd": "*",
     "schedules": "[]pilot.Schedule",

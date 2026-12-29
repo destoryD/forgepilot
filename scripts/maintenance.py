@@ -13,7 +13,7 @@ from pathlib import Path
 
 BACKUPS = Path("backups")
 DATA = "/var/lib/forgepilot"
-CURRENT_SCHEMA = 5
+CURRENT_SCHEMA = 6
 CONFIG = "/etc/forgepilot/config.json"
 PROOFS = ("controller_sha256", "config_sha256", "backup_sha256")
 ACTIVE = {"running", "testing", "reviewing", "publishing"}
@@ -193,6 +193,45 @@ def check_accounts(registry, version):
                     "Unexpected account invitation")
 
 
+def check_publication_proofs(state, version, pending, by_id):
+    # Proofs authorize retries only for live, already-approved journals.
+    # The target controller also recomputes the Go journal digest from the
+    # original payload. Never infer approval or manufacture a missing proof.
+    proofs = state.get("publication_proofs", {})
+    required = set()
+    if version >= 6 and state["mode"] == "live":
+        required = {key for key in pending if by_id[key]["status"] != "awaiting_approval"}
+    require(isinstance(proofs, dict) and proofs.keys() == required, "Missing or unexpected publication proof")
+    check_fields(proofs, "*forge.PublicationProof", strict=True)
+    for key, proof in proofs.items():
+        journal = pending[key]
+        require(isinstance(journal, dict) and isinstance(proof, dict), "Invalid publication proof")
+        stage, checksum = proof.get("stage"), proof.get("publication_digest")
+        require(isinstance(checksum, str) and re.fullmatch("[0-9a-f]{64}", checksum)
+                and checksum == by_id[key].get("journal_digest"), "Publication digest mismatch")
+        repo, author, pr = (proof.get(field, 0) for field in ("repo_id", "author_id", "pr_id"))
+        head, tree, kind, marker = (proof.get(field, "") for field in
+                                    ("head_sha", "tree_sha", "author_type", "marker"))
+        require(all(type(n) is int and 0 <= n < 2**63 for n in (repo, author, pr))
+                and all(isinstance(s, str) for s in (head, tree, kind, marker)), "Invalid publication proof fields")
+        if stage in ("ready", "legacy"):
+            require(not any((repo, author, pr, head, tree, kind, marker))
+                    and (stage != "legacy" or by_id[key]["status"] == "failed"), "Invalid publication checkpoint")
+            continue
+        expected = journal.get("ExpectedPR", 0)
+        prior = journal.get("ExpectedHead", "")
+        require(stage in ("ref", "create", "patch") and repo and author and kind in ("User", "Bot")
+                and re.fullmatch("[0-9a-f]{40}", head) and re.fullmatch("[0-9a-f]{40}", tree)
+                and head not in (tree, prior, journal.get("BaseSHA"))
+                and type(expected) is int and 0 <= expected < 2**63 and isinstance(prior, str)
+                and bool(pr) == bool(expected) == bool(prior), "Invalid publication proof identity")
+        if stage == "ref":
+            require(not marker, "Unexpected publication marker")
+        else:
+            require((stage == "patch") == bool(pr) and re.fullmatch("[0-9a-f]{64}", marker),
+                    "Invalid publication marker or operation")
+
+
 def snapshot(raw, mode):
     state = read_json(raw)
     require(isinstance(state, dict) and state.get("mode") == mode,
@@ -231,6 +270,17 @@ def snapshot(raw, mode):
         by_id[task["id"]] = task
     pending = state.get("pending", {})
     require(isinstance(pending, dict) and pending.keys() <= by_id.keys(), "Invalid pending publications")
+    check_publication_proofs(state, version, pending, by_id)
+    # A reconciled terminal PR is recorded directly on the completed
+    # attempt starting in v6. Do not confuse this with settings history.
+    for key, records in (state.get("history") or {}).items():
+        for row in records or []:
+            require(isinstance(row, dict), "Invalid task attempt")
+            if row.get("status") in ("merged", "closed"):
+                task, pr = by_id.get(key), row.get("pr_number")
+                require(version >= 6 and task and task["status"] == row["status"] and type(pr) is int
+                        and 0 < pr < 2**63 and type(task.get("pr_number")) is int and task["pr_number"] == pr,
+                        "Invalid terminal publication attempt")
     plans = state.get("goal_plans", [])
     require(isinstance(plans, list) and len(plans) <= 64 and (not plans or mode == "live" and version >= 3)
             and all(isinstance(plan, dict) and isinstance(plan.get("call"), dict)
@@ -521,9 +571,11 @@ class Deployment:
             # Use the same immutable image for preflight, restore and readback.
             image = image_id(image or self.helper)
             validate_image(image, self.mode, source, state, self.config_bytes())
-        elif "users" in state.get("access", {}):
-            # Validate the original account records and their relationships
-            # before removing them. RESTORE checks the sanitized bytes again.
+        elif state.get("publication_proofs") or "users" in state.get("access", {}):
+            # Validate original journal digests and account relationships
+            # before any writable mount. RESTORE checks sanitized bytes again.
+            if state.get("publication_proofs"):
+                image = image_id(image or self.helper)
             probe(image or self.helper, "exec forgepilot -check-state " + self.mode, source)
         raw = restore_bytes(state)
         if state.get("access") is not None:

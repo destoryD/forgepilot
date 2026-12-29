@@ -12,7 +12,7 @@ type publicationError struct {
 	err error
 }
 
-func (x publicationError) Publish(context.Context, forge.Publication) (forge.Pull, error) {
+func (x publicationError) PublishTracked(context.Context, forge.Publication, forge.PublicationProof, func(forge.PublicationProof) error) (forge.Pull, error) {
 	return forge.Pull{}, x.err
 }
 

@@ -164,7 +164,7 @@ func (e *Engine) finishAttempt(t *Task, err error, interrupted bool) {
 		a.Status = "cancelled"
 	case interrupted:
 		a.Status = "interrupted"
-	case t.Status == "pr_open":
+	case t.Status == "pr_open" || t.Status == "closed" || t.Status == "merged":
 		a.Status = t.Status
 		a.PR = t.Number
 	case t.Status == "awaiting_approval":
@@ -274,6 +274,10 @@ func (e *Engine) validateAttempts() error {
 				if i != len(records)-1 || !a.Finished.IsZero() || a.Attempt != t.Attempt || (t.Status != a.Status && t.Status != "cancelled") {
 					return bad
 				}
+			case "merged", "closed":
+				if e.db.Schema < 6 || a.PR <= 0 || a.PR != t.Number || a.Status != t.Status || a.Finished.Before(a.Started) {
+					return bad
+				}
 			case "retry", "failed", "interrupted", "cancelled", "pr_open", "awaiting_approval":
 				if a.Finished.Before(a.Started) {
 					return bad
@@ -284,7 +288,7 @@ func (e *Engine) validateAttempts() error {
 			if a.Decision != "" && (a.Status != "awaiting_approval" || (a.Decision != "approve" && a.Decision != "reject")) {
 				return bad
 			}
-			if (a.Replay && (a.Calls != 0 || a.Cost != 0 || a.Diff != "")) || (a.PR > 0 && a.Status != "pr_open") {
+			if (a.Replay && (a.Calls != 0 || a.Cost != 0 || a.Diff != "")) || (a.PR > 0 && a.Status != "pr_open" && a.Status != "merged" && a.Status != "closed") {
 				return bad
 			}
 			if len(a.Files) == 0 && (a.Diff != "" || a.Summary != "" || a.Review != "") {

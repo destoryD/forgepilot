@@ -230,10 +230,17 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 		return TaskView{}, ErrNoTask
 	}
 	task := *e.visibleTaskPaths([]*Task{t})[0]
+	stage := e.db.Proofs[t.ID].Stage
+	if task.JournalDigest == "" || stage == "ready" {
+		stage = ""
+	}
 	out := TaskView{StateTag: actor.ViewTag(e.revisionPulse.tag)}
 	e.mu.Unlock()
 	publicTextCache{}.task(&task)
-	body, err := json.Marshal(task)
+	body, err := json.Marshal(struct {
+		Task
+		Stage string `json:"publication_stage,omitempty"`
+	}{task, stage})
 	if err != nil {
 		return TaskView{}, err
 	}

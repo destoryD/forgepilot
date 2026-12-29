@@ -180,7 +180,7 @@ func (f *recorder) Issues(context.Context, string, string) ([]forge.Issue, error
 	return []forge.Issue{{Number: 9, Title: "fix y", Body: "expected behavior"}}, nil
 }
 func (f *recorder) Status(context.Context, string, int) (forge.Status, error) { return f.status, nil }
-func (f *recorder) Publish(_ context.Context, p forge.Publication) (forge.Pull, error) {
+func (f *recorder) PublishTracked(_ context.Context, p forge.Publication, _ forge.PublicationProof, _ func(forge.PublicationProof) error) (forge.Pull, error) {
 	f.publications = append(f.publications, p)
 	if f.loseResponse {
 		return forge.Pull{}, errors.New("transport interrupted")

@@ -141,9 +141,9 @@ type controlsForge struct {
 	beforePublish func(context.Context)
 }
 
-func (f controlsForge) Publish(ctx context.Context, p forge.Publication) (forge.Pull, error) {
+func (f controlsForge) PublishTracked(ctx context.Context, p forge.Publication, proof forge.PublicationProof, save func(forge.PublicationProof) error) (forge.Pull, error) {
 	f.beforePublish(ctx)
-	return f.recorder.Publish(ctx, p)
+	return f.recorder.PublishTracked(ctx, p, proof, save)
 }
 
 func TestTaskPausePreservesApprovalAndPublication(t *testing.T) {

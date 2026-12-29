@@ -46,6 +46,7 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 		t.Next = time.Time{}
 		t.Max++ // publication has its own dispatch, no additional model pass
 		t.move("queued", "人工已批准，等待发布已审阅的补丁")
+		e.readyPublication(t)
 	case "reject":
 		if feedback == "" {
 			return errors.New("退回时请填写修改意见")
@@ -64,6 +65,7 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 			record.Decision = ""
 		}
 		*t = before
+		delete(e.db.Proofs, id)
 		e.db.Pending[id] = pub
 		return errors.New("审批写入失败，调度已暂停")
 	}
