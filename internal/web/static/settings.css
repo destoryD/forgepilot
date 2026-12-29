@@ -101,6 +101,8 @@
 .pf-history,.pf-deltas {margin:0;list-style:none;padding:0 17px}
 .pf-history li,.pf-deltas li {padding:12px 0;font-size:13px}
 .pf-history li+li,.pf-deltas li+li {border-top:1px solid #e8ecf3}
+.pf-versions li {display:flex;align-items:center;justify-content:space-between;gap:10px;overflow-wrap:anywhere}
+.pf-versions button {flex-shrink:0}
 .pf-history time {font-size:12px;color:var(--pf-dim)}
 #pref-editor .pf-history li p {font-size:13px;color:var(--ink)}
 .pf-deltas b {font-weight:570}

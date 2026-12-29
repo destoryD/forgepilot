@@ -151,6 +151,10 @@
     const differences = overrides.length ? `<ul class="pf-deltas">${overrides.map(key =>
       `<li><b>${names[key][1]}</b>${comparison(key,setting(key,snapshot.defaults),setting(key))}</li>`).join("")}</ul>` :
       note("当前使用部署默认值。");
+    const versions = (snapshot.versions || []).map(({id,version,saved,message}) =>
+      `<li><div><b>版本 ${escape(version)}</b> · <time datetime="${escape(saved)}">${escape(when(saved))}</time>
+        <p>变更前 · ${escape(message)}</p></div>
+        <button type="button" class="btn" data-rollback="${escape(id)}">对比并回滚</button></li>`).join("");
     const history = (snapshot.changes || []).map(({time,message}) =>
       `<li><time datetime="${escape(time)}">${escape(when(time))}</time><p>${escape(message)}</p></li>`).join("");
     const sections = {
@@ -187,7 +191,10 @@
             : "只读访问 GitHub 和模型目录，不消耗生成额度。"}未保存的修改不参与检查。</p></div>
         <button type="button" class="btn" id="pref-run">${svg("checks")}运行诊断</button></div>
         <div id="pref-results" role="status"></div>`,
-      history: block("已覆盖的部署默认值",differences) +
+      history: block("可恢复版本", versions ?
+          '<ol class="pf-history pf-versions">'+versions+'</ol>' + note("保留最近 20 次变更前的设置。回滚会生成新版本。") :
+          note("下一次保存时将自动保留当前设置。")) +
+        block("已覆盖的部署默认值",differences) +
         block("近期操作",history ? `<ol class="pf-history">${history}</ol>` : note("尚无设置变更记录。"))
     };
     return Object.entries(pages).map(([id,[title,description]]) =>
@@ -318,6 +325,7 @@
       evaluate();
     };
     byId("run").onclick = diagnose;
+    for (const button of all("[data-rollback]")) button.onclick = () => preview(button.dataset.rollback);
     byId("wizard").onclick = () => {
       if (typeof window.openSetupWizard === "function") window.openSetupWizard();
       else message("实仓向导未加载。请刷新网页后重试。",true);
@@ -428,6 +436,7 @@
     byId("mobile").disabled = !snapshot;
     for (const tab of all("[data-page]")) tab.disabled = !snapshot;
     if (byId("run")) byId("run").disabled = checking;
+    for (const b of all("[data-rollback]")) b.disabled = locked;
   }
 
   function prompt(title, copy, action, fn, alternate) {
@@ -517,6 +526,34 @@
     } else commit();
   }
 
+  async function preview(versionID) {
+    const version = snapshot.versions.find(v => v.id === versionID);
+    if (!version || busy) return;
+    const id = generation;
+    busy = true;
+    updateControls();
+    message("正在对比版本…");
+    try {
+      const data = await window.pilotAPI("/api/settings/versions/" + encodeURIComponent(versionID));
+      if (!current(id)) return;
+      if (data.revision !== snapshot.revision) throw new Error("配置已更新，请重新加载后再对比。");
+      const items = Object.keys(data.changes).map(key =>
+        `<li><b>${escape(names[key]?.[1] || key)}</b>${comparison(key,setting(key),setting(key,data.changes))}</li>`).join("");
+      if (!items) return message("当前设置与这个版本相同。");
+      message("");
+      const warning = data.changes.require_approval === false ? "<p><strong>此版本将关闭发布前人工审批。</strong></p>" : "";
+      const draft = dirty() ? "<p>未保存的编辑将被丢弃。</p>" : "";
+      prompt("回滚到版本 " + version.version + "？",
+        "左侧为当前设置，右侧为目标设置。确认后立即生效，任务记录将保留。" + warning + draft +
+          '<ul class="pf-deltas">' + items + '</ul>',
+        "确认回滚", () => persist({revision:data.revision,rollback:versionID}));
+    } catch (err) {
+      if (current(id)) message(err.message,true);
+    } finally {
+      if (current(id)) { busy=false; updateControls(); }
+    }
+  }
+
   function restore() {
     const deltas = snapshot.overrides.map(key => `<li><b>${escape(names[key]?.[1] || key)}</b>${comparison(key,
       setting(key),setting(key,snapshot.defaults))}</li>`).join("");
@@ -578,7 +615,7 @@
         if (err.status === 409 || err.status === 412) {
           try {
             const latest = await window.pilotAPI("/api/settings");
-            if (current(id) && latest.revision !== snapshot.revision) conflict(latest,body.reset);
+            if (current(id) && latest.revision !== snapshot.revision) conflict(latest,body.reset || body.rollback);
           } catch (e) {
             if (current(id)) message("无法读取最新设置。请检查连接后再试。",true);
           }

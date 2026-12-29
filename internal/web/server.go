@@ -50,6 +50,15 @@ func Handler(e *pilot.Engine, token string) http.Handler {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		json.NewEncoder(w).Encode(e.Settings(token != ""))
 	})
+	mux.HandleFunc("GET /api/settings/versions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		preview, err := e.PreviewVersion(r.PathValue("id"))
+		if err != nil {
+			reply(w, 409, "error", err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		json.NewEncoder(w).Encode(preview)
+	})
 	mux.HandleFunc("POST /api/models", func(w http.ResponseWriter, r *http.Request) {
 		var p struct {
 			Provider string `json:"provider"`

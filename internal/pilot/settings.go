@@ -31,13 +31,25 @@ var liveEditable = map[string]string{
 }
 
 type fields map[string]json.RawMessage
+type VersionInfo struct {
+	ID      string    `json:"id"`
+	Version uint64    `json:"version"`
+	Saved   time.Time `json:"saved"`
+	Message string    `json:"message"`
+}
+type settingsVersion struct {
+	VersionInfo
+	Values fields `json:"values"`
+}
 type preferences struct {
-	Base    string  `json:"base"`
-	Values  fields  `json:"values"`
-	Version uint64  `json:"version"`
-	Changes []Event `json:"changes"`
+	History []settingsVersion `json:"history,omitempty"`
+	Base    string            `json:"base"`
+	Values  fields            `json:"values"`
+	Version uint64            `json:"version"`
+	Changes []Event           `json:"changes"`
 }
 type SettingsPatch struct {
+	Rollback string `json:"rollback,omitempty"`
 	Revision string `json:"revision"`
 	Values   fields `json:"values"`
 	Reset    bool   `json:"reset"`
@@ -53,12 +65,13 @@ type RuntimeInfo struct {
 	Version  string    `json:"version"`
 }
 type SettingsView struct {
-	Config    Config      `json:"config"`
-	Defaults  Config      `json:"defaults"`
-	Revision  string      `json:"revision"`
-	Changes   []Event     `json:"changes"`
-	Runtime   RuntimeInfo `json:"runtime"`
-	Overrides []string    `json:"overrides"`
+	Versions  []VersionInfo `json:"versions"`
+	Config    Config        `json:"config"`
+	Defaults  Config        `json:"defaults"`
+	Revision  string        `json:"revision"`
+	Changes   []Event       `json:"changes"`
+	Runtime   RuntimeInfo   `json:"runtime"`
+	Overrides []string      `json:"overrides"`
 }
 
 func (e *Engine) disabled(name string) bool { return slices.Contains(e.cfg.Disabled, name) }
@@ -72,7 +85,11 @@ func digest(v any) string {
 	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 func (e *Engine) revision() string {
-	return digest([]any{e.db.Settings.Version, e.cfg})
+	return versionID(e.db.Settings.Version, e.cfg)
+}
+func versionID(version uint64, cfg Config) string {
+	cfg.Listen, cfg.Data = "", ""
+	return digest([]any{version, cfg})
 }
 func (p *preferences) record(msg string) {
 	p.Version++
@@ -127,6 +144,7 @@ func (e *Engine) restoreSettings() error {
 	}
 	if p.Base != hash {
 		p.Base = hash
+		p.History = nil // Old overrides must never be replayed onto a different deployment.
 		if len(p.Values) > 0 {
 			p.Values = nil
 			e.db.Paused = true
@@ -159,7 +177,11 @@ func (e *Engine) Settings(auth bool) SettingsView {
 		}
 	}
 	p := e.db.Settings
-	return SettingsView{e.cfg, e.defaults, e.revision(), p.Changes, info, slices.Sorted(maps.Keys(p.Values))}
+	versions := make([]VersionInfo, 0, len(p.History))
+	for _, v := range p.History {
+		versions = append(versions, v.VersionInfo)
+	}
+	return SettingsView{versions, e.cfg, e.defaults, e.revision(), p.Changes, info, slices.Sorted(maps.Keys(p.Values))}
 }
 
 func configFields(c Config) fields {
@@ -168,6 +190,46 @@ func configFields(c Config) fields {
 	_ = json.Unmarshal(b, &f)
 	return f
 }
+func (e *Engine) rollbackTarget(id string) (Config, uint64, error) {
+	for _, v := range e.db.Settings.History {
+		if v.ID != id {
+			continue
+		}
+		c, err := overlay(e.defaults, v.Values)
+		if err != nil || versionID(v.Version, c) != id {
+			return Config{}, 0, errors.New("历史配置与当前部署不兼容")
+		}
+		return c, v.Version, nil
+	}
+	return Config{}, 0, errors.New("配置版本不存在或已过期")
+}
+
+type VersionPreview struct {
+	Revision string `json:"revision"`
+	Changes  fields `json:"changes"`
+}
+
+// Preview contains only changed policy fields. The client confirms by ID,
+// never by sending a possibly stale replacement configuration.
+func (e *Engine) PreviewVersion(id string) (VersionPreview, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c, _, err := e.rollbackTarget(id)
+	if err != nil {
+		return VersionPreview{}, err
+	}
+	before, after := configFields(e.cfg), configFields(c)
+	keys := maps.Clone(before)
+	maps.Copy(keys, after)
+	diff := fields{}
+	for key := range keys {
+		if fieldName(key, e.cfg.Mode == "live") != "" && !bytes.Equal(before[key], after[key]) {
+			diff[key] = after[key]
+		}
+	}
+	return VersionPreview{e.revision(), diff}, nil
+}
+
 func (e *Engine) UpdateSettings(req SettingsPatch) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -177,11 +239,23 @@ func (e *Engine) UpdateSettings(req SettingsPatch) error {
 	if req.Revision != e.revision() {
 		return errors.New("设置已被其他操作更新，请重新加载后修改")
 	}
-	if req.Reset == (len(req.Values) > 0) {
+	if req.Rollback != "" {
+		if req.Reset || len(req.Values) != 0 {
+			return errors.New("回滚不能同时提交其他修改")
+		}
+	} else if req.Reset == (len(req.Values) > 0) {
 		return errors.New("请提交修改或选择恢复默认值")
 	}
 	candidate := e.defaults
-	if !req.Reset {
+	prefix := "更新了"
+	if req.Rollback != "" {
+		cfg, version, err := e.rollbackTarget(req.Rollback)
+		if err != nil {
+			return err
+		}
+		candidate = cfg
+		prefix = fmt.Sprintf("回滚到版本 %d · ", version)
+	} else if !req.Reset {
 		cfg, err := overlay(e.cfg, req.Values)
 		if err != nil {
 			return err
@@ -205,11 +279,13 @@ func (e *Engine) UpdateSettings(req SettingsPatch) error {
 	if len(changed) == 0 {
 		return nil
 	}
-	prefix := "更新了"
 	if req.Reset {
 		prefix = "恢复部署默认值 · "
 	}
-	p.record(prefix + strings.Join(changed, "、"))
+	message := prefix + strings.Join(changed, "、")
+	previous := settingsVersion{VersionInfo{e.revision(), p.Version, now(), message}, e.db.Settings.Values}
+	p.History = append([]settingsVersion{previous}, p.History[:min(19, len(p.History))]...)
+	p.record(message)
 	prev := e.db.Settings
 	e.db.Settings = &p
 	if err := e.save(); err != nil {
