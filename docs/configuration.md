@@ -28,6 +28,8 @@
 
 ## 角色与工作流
 
+角色和 fallback 可分别配置 cache_read_per_million_usd 和 cache_write_per_million_usd，以每百万缓存 Token 美元计。各自为 0 或省略时按该路线普通输入单价，Gemini 仅支持读取。预留时取该路线三种输入单价的最高值。见 [缓存计费](providers.md)。
+
 [定时扫描](schedules.md) 由管理员单独维护，独立于 scan_minutes。两个机制都遵守启用的扫描器、仓库范围、任务去重、暂停与额度限制。默认无 Cron 计划。
 
 - agents.main 与 reviewer 分别为编码和独立审查。planner、repair 另带 enabled，默认关闭。specialists 最多 6 个，name 唯一且不超过 64 字节，stage 为 plan 或 review，enabled 控制启用。when 为 first、repair 或空。parallel 控制并行，depends_on 指向同阶段之前的角色名称。见 [编排规则](orchestration.md)。

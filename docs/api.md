@@ -49,6 +49,8 @@
 
 ## 客户端约定
 
+tasks[].paused 表示单项暂停，缺省为 false。顶层 paused 仍表示整个调度器暂停。tasks[].labels 为本地分类数组。agent_calls 中的 usage.cache_read_tokens、usage.cache_write_tokens 是 prompt_tokens 的子集，cache_read_usd 和 cache_write_usd 均已计入 cost_usd。零值或旧记录可能省略这些字段。
+
 GET /api/state 返回 ETag。再次读取时通过 If-None-Match 提交上次标识，版本未变化返回 304 无响应体。每次重启都会更新标识。GET /api/events 为 text/event-stream，使用带 Authorization 请求头的 fetch 读取，不在 URL 中传令牌。连接开始和状态变更时发送 state 事件，data 为包含双引号的 ETag。收到新标识时重新请求状态。委派身份被撤销或过期时发送 expired 并断开，清除本地会话。服务最多接受 64 个事件流，每 12 秒心跳，单连接最长 90 秒。客户端应支持重连和条件轮询，事件可能合并，无逐条重放保证。
 
 可选的 [GitHub 事件入口](webhooks.md) 使用 `POST /hooks/github` 和独立签名，不使用控制台 Bearer，不提供 v1 别名。默认关闭。

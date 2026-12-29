@@ -11,7 +11,8 @@
 - [ ] P0 真实模型计费与第三方权限需要授权的测试账户、仓库和费用上限。没有发起真实生成或写入测试 PR。
 - [x] P0 修复发布结果与日志并发写入、结算超额后继续请求、改投基准后释放依赖的问题。四项 TestAudit 回归通过。
 - [x] P1 接入多密钥、签名事件队列、调用分析、执行历史、实时状态和站内通知。外部通知通道未发送。
-- [ ] P1 完善工作流模板、任务复制、独立暂停、标签、模型路由和长期目标的自动拆解。
+- [x] P1 复制、单项与批量暂停、标签、结构化清单拆分，缓存计价与角色参数按协议联动。
+- [ ] P1 完善工作流模板、模型路由、仓库策略与非结构化需求的自动规划。
 - [ ] P2 扩展项目级身份、存储、分页、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -19,6 +20,8 @@
 [1.3 调度与控制台构建](https://github.com/destoryD/forgepilot/commit/d7daa40c52c7c8c3692f8d3822b66cfa979b33fe/checks) 在 GitHub 上的 Windows Go 1.24、Ubuntu race 与 Docker 沙箱、Chrome dashboard、Compose smoke 全部通过。结果仅适用于该提交。操作细节和 20 个验收路径见 [测试指南](docs/testing.md)。
 
 [1.4 发布与额度回归](https://github.com/destoryD/forgepilot/commit/3b7b0398d24d12c58e43ef48bbcd7e35e2ca469d/checks) 的四项工作流检查均通过。后续站内订阅和权限恢复另行回归。
+
+[1.5 控制台与迁移测试](https://github.com/destoryD/forgepilot/commit/06a3445b905d65f8e1535729ddfcbba65d78c405/checks) 已通过四项检查。Compose 验证了排队中的单项暂停与标签经镜像升级、回滚、备份还原后仍保留，格式 1 测试样例也成功迁移到 2。
 
 ## 功能矩阵
 
@@ -28,17 +31,18 @@
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 状态恢复 | 容器重建 | 已有 | 故障提示 | 单写锁与校验 | 格式 1 备份 | state | 重启 | 整库快照写入 | P0 | 拒绝未知版本并保留原数据 | TestStateUpgradeAndRecovery |
 | 设置 | 参数误改 | 已有 | 比较与回滚 | 并发版本 | 20 版 | settings | 重启及浏览器 | 不能跨部署强行回滚 | P0 | 拒绝过期请求 | TestRollbackAndPreview |
-| 预算 | 控制支出 | 部分 | 在线限额 | 四级准入 | 即时结算 | state/settings | 跨日和取消 | 缺少缓存独立计价、上游未报用量 | P0 | 中断后保留已计费用 | TestCallSurvivesInterruptedAttempt、TestAllowancePaidShutdownConsumesAttempt |
+| 预算 | 控制支出 | 部分 | 在线限额 | 四级准入 | 即时结算 | state/settings | 跨日和取消 | 上游未报用量可能有偏差 | P0 | 中断后保留已计费用 | TestCallSurvivesInterruptedAttempt、TestAllowancePaidShutdownConsumesAttempt |
 | 服务商 | 按角色选模型 | 部分 | 向导和目录 | 三协议、主备 | 部署文件 | models | 回环测试 | 成本路由、能力发现、真实权限 | P0 | 协议正确、拒绝串钥 | TestNativePlanProposeAndReview、TestFailoverAndNativeReview |
 | 沙箱 | 执行不可信测试 | 已有 | 向导 | 私有套接字 | 部署资源限制 | 内部 | Linux 容器 | 需要隔离主机 | P0 | 断网并限制命令，失败阻止发布 | TestRunnerDocker、TestLinuxSandbox |
 | 发布 | 维护一个 PR | 部分 | 详情 | App/PAT 与重放 | 完整发布日志 | sync | 丢响应 | 签名提交分支和实仓未验 | P0 | 保留人工编辑，复用原 PR | TestPublicationRecovery、TestManagedBodyKeepsHumanEdits |
 | 审批 | 核对差异 | 已有 | 退回和批准 | 独立权限 | 待发布内容 | decide | 模拟与浏览器 | 实仓待验 | P0 | 旧审批失效，批准不重调模型 | TestApprovalReplayAndPRRevision |
 | Linux | 独立服务器 | 部分 | 向导 | 控制面和执行器 | 命名卷 | 就绪 | 演示升级恢复 | ARM64 仅交叉构建 | P0 | 重建与回滚后保留任务 | .github/workflows/compose.yml |
+| 缓存计价 | 主备路线按量计费 | 已有 | 角色与报表 | 协议归一化 | 用量与费用 | settings/metrics | 模拟 | 无主动缓存或实账核对 | P0 | 不重复计价 | TestCacheAccountingHistoryAndDiagnostics |
 | 角色管理 | 组织多角色 | 部分 | 复制、模板、导入导出 | 四个固定槽和六个自定义槽 | 配置历史 | settings | 协议、浏览器 | 模板按阶段执行，非独立工具，费用随槽位 | P1 | 调用使用已保存模型及价格 | TestTeamDispatchReviewVetoAndRepair |
 | 工作流 | 独立质量复核 | 部分 | 依赖和路线预览 | 并行、条件、重试 | 配置和调用记录 | settings | 并发 | 子工作流、任意节点恢复及映射 | P1 | 否决阻断、并发可取消 | TestOrchestrationParallelCallsAndVeto |
-| 任务中心 | 批量运维 | 部分 | 筛选、优先、归档 | 互斥、重试 | 队列 | tasks/batch | 浏览器及重启 | 标签、任务复制、单项暂停 | P1 | 整批预检、重启保序 | TestBatchChecksAllBeforeCancel、TestPrioritizeSurvivesRestart |
+| 任务中心 | 批量运维 | 部分 | 标签、复制、暂停和筛选 | 互斥、重试 | 格式 2 | tasks/batch | 浏览器及重启 | 按阶段重试与服务端分页 | P1 | 暂停保留退避与依赖 | TestTaskPauseRespectsDelayPriorityAndRestart、TestTaskPauseAtomicBatchAndDuplicates |
 | 定时扫描 | 周期发现 | 已有 | 计划管理 | UTC 五段 Cron | 先记分钟 | schedules | 取消及重启 | 不补跑错过时段 | P1 | 同分钟去重、手动暂停有效 | TestScheduleInterruptedClaimAndBusyScan |
-| 长期目标 | 分阶段交付 | 部分 | 手工拆解与进度 | 依赖图 | 目标与任务 | goals | 并发、重启 | 自动拆解与跨轮计划调整 | P1 | 前置 PR 合并再派发 | TestGoalLiveRequiresMergedPR |
+| 长期目标 | 分阶段交付 | 部分 | 手工与清单拆分 | 依赖图 | 目标与任务 | goals/preview | 并发、重启 | 自由文本规划和跨轮调整 | P1 | 预览不入队，前置 PR 合并再派发 | TestPreviewOutline、TestGoalLiveRequiresMergedPR |
 | 仓库与发现 | Issue、CI、FIXME | 部分 | 多仓向导 | 七类来源 | 仓库限额 | scan | 受控 GitHub | OAuth、自动发现、依赖更新 | P1 | 不重复创建，文档任务不能改实现 | TestDiscoveryDocumentationBoundary、TestCIScanner |
 | PR 跟踪 | 反馈返修 | 部分 | 手动同步 | 轮询与对账 | 分支、SHA、PR | sync | 仿真 | 关闭、自动合并和汇总 | P1 | 人工改动时停止写入 | TestPublicationReconciliation |
 | 看板与详情 | 跟踪执行 | 部分 | 调用分析、日志、Diff | 按需查询 | 8 轮及 100 次调用 | state/attempts | 浏览器、重启 | 长期费用汇总、历史截断 | P1 | 真实任务刷新、历史权限与移动端操作 | scripts/test-ui.cjs、TestAttemptLifecycleAndReadScope |

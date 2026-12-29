@@ -61,6 +61,8 @@ node scripts/test-ui.cjs
 
 ## 验收门槛
 
+1.5 使用 `go test -count=1 -run 'Outline|Cache|TaskPause|TaskLabels|TaskControl|UpgradeV1' ./...`。Compose 演练检查标签和单项暂停，用单独构造的格式 1 样例验证重新启动后格式为 2，任务保留且卷内有来源备份。维护脚本测试验证格式不匹配时拒绝降级。
+
 补充回归使用 `go test -count=1 -run 'Audit|Webhook|Inbox|Attempt|ModelPool|EventStream|ViewSince' ./...`。检查并发保存与发布结果的顺序、确认超支后的阻断、PR 改投基准、签名和投递去重、站内偏好隔离、执行历史、密钥切换、事件撤权和重启版本失效。浏览器另用独立 API 请求暂停和恢复，检查页面的实时通知和 304 响应。Webhook 始终使用合成请求。
 
 性能基线使用 `go test -run '^$' -bench BenchmarkDashboard -benchmem -benchtime=150ms ./internal/pilot`，比较 100 和 1000 个归档任务的完整序列化及无变化的条件检查。Windows amd64、i5-12600KF 上一次 1000 任务结果为完整快照约 3.38 毫秒和 5.08 MB 分配，未变化约 65 纳秒和 16 B 分配。数据仅衡量内存内的状态读取，未含 HTTP、磁盘和浏览器开销，未测试多节点。

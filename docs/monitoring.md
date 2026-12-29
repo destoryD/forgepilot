@@ -45,6 +45,8 @@ scrape_configs:
 
 ## 排查顺序
 
+使用 `forgepilot_model_cache_tokens{operation="read"}` 或 `operation="write"` 查看已保留调用的缓存 Token 分项。这两项已包含在总输入中。排队总数包含单项暂停的任务，排查积压时请结合看板筛选器。
+
 | PromQL 示例 | 建议处理 |
 |---|---|
 | `up{job="forgepilot"} == 0` | 确认网络、令牌、端口、代理和主进程 |
