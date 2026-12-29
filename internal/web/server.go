@@ -37,6 +37,7 @@ func Handler(e *pilot.Engine, token string) http.Handler {
 		}
 		reply(w, http.StatusOK, "status", "ok")
 	})
+	mux.HandleFunc("GET /api/metrics", metrics(e))
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		b, err := e.View()
 		if err != nil {
