@@ -1,0 +1,31 @@
+#login,#password-dialog {max-height:92dvh;overflow:auto;overscroll-behavior:contain}
+#login .account-switch {
+  margin:18px 22px 0;background:var(--subtle);display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));padding:4px;gap:2px;border-radius:10px;
+}
+#login .account-switch button {
+  background:none;border:none;color:var(--nav-text);border-radius:8px;
+  font-size:13px;font-weight:550;min-height:36px;padding:5px;
+}
+#login .account-switch [aria-pressed=true] {
+  color:var(--nav-active);background:var(--nav-paper);box-shadow:0 1px 4px #15203515;
+}
+#login-message,#login-error {margin:14px 22px 0;overflow-wrap:anywhere}
+#login-message {padding:10px 12px;border-radius:8px;background:var(--nav-hover);font-size:13px}
+#login .muted,#password-dialog .muted {font-size:13px}
+#login .body,#password-dialog .body {gap:13px}
+#login input,#password-dialog input {width:100%}
+#account-username {overflow-wrap:anywhere}
+#account-session .account-tools {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#account-session .btn {font-size:13px;min-height:36px;padding-inline:12px}
+#account-session .banner {margin:12px 0 0}
+#logout-all-prompt .account-tools {margin-top:10px;justify-content:end}
+@media(max-width:520px) {
+  #login .account-switch {margin:14px 14px 0}
+  #login-message,#login-error {margin-inline:14px}
+  #login .account-switch button {font-size:12px}
+  #login :is(input,select),#password-dialog input {font-size:16px}
+  #login footer .btn {width:100%}
+  #password-dialog footer {flex-wrap:wrap}
+  #password-dialog .btn,#system footer .btn {padding-inline:10px;font-size:13px}
+}

@@ -9,6 +9,9 @@
   };
   const actions = {
     "token.create":"创建令牌", "token.revoke":"撤销令牌", tasks:"创建任务", batch:"批量操作",
+    "account.invite":"邀请用户","account.update":"修改用户","account.reset":"重新邀请","account.disable":"停用账户",
+    "account.activate":"激活账户","account.login":"账户登录","account.logout":"退出会话",
+    "account.logout_all":"退出全部会话","account.password":"修改密码",
     "tasks.bulk":"批量创建任务",
     "tasks.cancel":"取消任务", "tasks.retry":"重新执行", "tasks.prioritize":"调整优先级",
     "tasks.pause":"暂停单项", "tasks.resume":"恢复排队", "tasks.labels":"编辑任务标签",
@@ -29,6 +32,7 @@
       <div class="access-bar">
         <div class="access-switch">
           <button id="access-tokens-tab" type="button" aria-pressed="true">访问令牌</button>
+          <button id="access-users-tab" type="button" aria-pressed="false">本地账户</button>
           <button id="access-audit-tab" type="button" aria-pressed="false">操作审计</button>
         </div>
         <button class="plain" type="button" id="access-refresh">刷新</button>
@@ -73,8 +77,9 @@
         </div>
         <ul class="access-rows" id="access-list"></ul>
       </section>
+      <section id="access-users" hidden aria-label="本地账户"></section>
       <section id="access-history" hidden>
-        <p class="muted">保留最近 500 条记录。令牌操作记录保存结果，其他记录仅表示写入请求通过授权。时间按本地时区显示。</p>
+        <p class="muted">保留最近 500 条记录。令牌和账户操作记录保存结果，其他记录仅表示写入请求通过授权。时间按本地时区显示。</p>
         <ul class="access-rows" id="access-audit"></ul>
       </section>
       <div class="access-bar" id="access-pages" hidden>
@@ -86,7 +91,12 @@
       </div>
     </div>`;
   document.body.append(dialog);
-  let data, pending, page = 1, history = false, busy = false, epoch = 0;
+  let data, pending, page = 1, history = false, userView=false, busy = false, epoch = 0;
+  const users=window.ForgeUsers.mount(byId("access-users"),{roles,help,format,
+    setBusy:value=>{
+      for (const button of dialog.querySelectorAll(".access-switch button,#access-refresh")) button.disabled=value;
+    }
+  });
   const count = 10;
   const form = byId("access-form"), token = byId("access-token");
   function message(text, error = false) {
@@ -107,6 +117,8 @@
   }
   function wipe() {
     epoch++;
+    users.reset();
+    userView=false;
     busy = history = false;
     page = 1;
     data = undefined;
@@ -122,7 +134,9 @@
   }
   function disabled(value) {
     busy = value;
-    for(const el of dialog.querySelectorAll("button:not(#access-close), #access-form :is(input, select)")) el.disabled = value;
+    for(const el of dialog.querySelectorAll("button:not(#access-close), #access-form :is(input, select)")) {
+      if (!el.closest("#access-users")) el.disabled = value;
+    }
     if(!busy) {
       byId("access-mint").disabled = !!token.value;
       byId("access-prev").disabled = page <= 1;
@@ -192,10 +206,16 @@
     if (!list.childElementCount) list.append(element("span","暂无启用的仓库，请先配置仓库。","muted"));
   }
   function draw() {
-    byId("access-tokens-tab").setAttribute("aria-pressed",String(!history));
+    byId("access-tokens-tab").setAttribute("aria-pressed",String(!history && !userView));
+    byId("access-users-tab").setAttribute("aria-pressed",String(userView));
     byId("access-audit-tab").setAttribute("aria-pressed",String(history));
-    byId("access-tokens").hidden = history;
+    byId("access-tokens").hidden = history || userView;
+    byId("access-users").hidden = !userView;
     byId("access-history").hidden = !history;
+    if (userView) {
+      byId("access-pages").hidden=true;
+      return;
+    }
     drawScope();
     if(!data) return;
     form.hidden = !data.managed;
@@ -232,23 +252,32 @@
       if(request===epoch) disabled(false);
     }
   }
-  function switchView(next) {
-    if(!history && next && token.value) {
+  function switchView(next,accounts=false) {
+    if (busy || next===history && accounts===userView) return;
+    if(token.value) {
       message("请先保存令牌并清除明文。",true);
       token.focus();
       return;
     }
+    if (userView && !users.canLeave()) return;
+    const returnFromUsers=userView;
+    if (returnFromUsers) users.reset();
     cancel();
+    message("");
     history = next;
+    userView=accounts;
     page = 1;
     draw();
+    if (userView) users.refresh();
+    else if (returnFromUsers) refresh();
   }
   byId("access-role").onchange = byId("access-scope").onchange = drawScope;
   byId("access-tokens-tab").onclick = () => switchView(false);
+  byId("access-users-tab").onclick = () => switchView(false,true);
   byId("access-audit-tab").onclick = () => switchView(true);
   byId("access-prev").onclick = () => {cancel(); page--; draw()};
   byId("access-next").onclick = () => {cancel(); page++; draw()};
-  byId("access-refresh").onclick = () => {cancel(); refresh()};
+  byId("access-refresh").onclick = () => {cancel(); if (userView) users.refresh(); else refresh();};
   byId("access-dismiss").onclick = () => {clearKey(); message(""); byId("access-name").focus()};
   byId("access-copy").onclick = async () => {
     try {
@@ -297,15 +326,16 @@
     });
   };
   function close(event) {
-    if(busy || (token.value && !window.confirm("关闭后将无法再次查看完整令牌，确定关闭吗？"))) {
+    if(busy || userView && !users.canLeave() || (token.value && !window.confirm("关闭后将无法再次查看完整令牌，确定关闭吗？"))) {
       event.preventDefault();
       return;
     }
+    users.reset();
     clearKey();
     dialog.close();
   }
   dialog.oncancel = close;
-  dialog.onclose = wipe;
+  dialog.onclose = () => {if (!dialog.open) wipe();};
   byId("access-close").onclick = close;
   byId("access-open").addEventListener("click",() => {
     wipe();

@@ -448,7 +448,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await stop(live);
       const volume=path.join(data,"live.json");
       const interrupted=JSON.parse(fs.readFileSync(volume,"utf8"));
-      assert.equal(interrupted.schema_version,4);
+      assert.equal(interrupted.schema_version,5);
       assert.equal(interrupted.tasks?.length||0,0);
       const id="feeddad000000001",repo=config.repositories[0],when=new Date().toISOString();
       interrupted.paused=true;
@@ -1359,6 +1359,7 @@ async function main() {
     await click("#access-audit-tab");
     await visible("#access-audit");
     await snap("mobile-audit");
+    await require("./test-accounts.cjs")({browser,page,url,snap,layout,contrast,errors});
     await click("#access-close");
     await click("#logout");
     await visible("#login[open]");
@@ -1372,7 +1373,9 @@ async function main() {
     await liveCatalog(page,compatible,compatData,token,snap);
     assert.deepEqual(errors,[]);
   } catch(e) {
-    await snap("failure").catch(()=>{});
+    // Keep temporary passwords, invitation codes and access tokens out of artifacts.
+    if(page && env.UI_SHOTS) await page.screenshot({path:path.join(env.UI_SHOTS,"failure.png"),
+      mask:[page.locator("input,textarea")]}).catch(()=>{});
     if(page)console.error((await page.locator("dialog[open]").allTextContents()).join(" ").slice(-460));
     throw e;
   } finally {

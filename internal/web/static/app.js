@@ -92,7 +92,7 @@ function notify(message, isError = false) {
   toastTimer = setTimeout(() => toast.hidden = true, 4200);
 }
 
-function lock() {
+function lock(message="",bad=false) {
   stopEvents();
   stateTag = "";
   summaryTag = "";
@@ -133,6 +133,7 @@ function lock() {
   $("confirm-copy").textContent = "";
   $("confirm-action").onclick = null;
   $("scope").textContent = "等待登录";
+  accounts.reset(message,bad);
   renderSystem();
   if (!$("login").open) $("login").showModal();
   window.ForgeNavigation?.refresh({state,role:accessRole});
@@ -153,8 +154,9 @@ async function resource(path, body, signal, cache) {
     signal: signal ? AbortSignal.any([signal,timeout]) : timeout, cache: "no-store", redirect:"error"
   });
   if (res.status === 401) {
-    if (session === sessionID) lock();
-    throw new Error("令牌无效，请重新输入。");
+    const reason="会话或令牌已失效，请重新登录。";
+    if (session === sessionID) lock(token?reason:"",!!token);
+    throw Object.assign(new Error(reason),{status:401});
   }
   const etag=res.headers.get("ETag") || "";
   const tag=res.headers.get("X-State-Tag") || "";
@@ -267,6 +269,7 @@ async function refresh(login = false) {
       accessRole=who.role;
       accessName=who.name;
       scopedAccess=who.scope==="selected";
+      accounts.identity(who);
     }
     if (requestID !== id) return;
     stateTag=tag;
@@ -286,7 +289,7 @@ async function refresh(login = false) {
     probe();
     startEvents();
   } catch (e) {
-    if (login) {
+    if (login && id===requestID) {
       token = "";
       $("login-error").textContent = e.message;
       $("login-error").hidden = false;
@@ -951,17 +954,11 @@ $("create-form").onsubmit = event => {
   });
 };
 
-$("login-form").onsubmit = async event => {
-  event.preventDefault();
-  token = $("token").value.trim();
-  $("token").value = "";
-  $("login-error").hidden = true;
-  if (event.submitter) event.submitter.disabled = true;
+const accounts=window.ForgeAccounts.mount({api,lock,connect:async credential=>{
+  token=credential;
   await refresh(true);
-  if (event.submitter) event.submitter.disabled = false;
-};
-$("login").oncancel = e => e.preventDefault();
-$("logout").onclick = lock;
+  return token===credential && !!state && !$("login").open;
+}});
 for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();
 document.addEventListener("keydown", e => {
   if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey &&
@@ -990,7 +987,7 @@ async function startEvents() {
     if(token) headers.Authorization="Bearer "+token;
     const result=await fetch("/api/events",{headers,signal:controller.signal,redirect:"error",cache:"no-store"});
     if(session!==sessionID || eventStream!==controller) return;
-    if(result.status===401){lock();return;}
+    if(result.status===401){lock("会话或令牌已失效，请重新登录。",true);return;}
     if(!result.ok || !result.headers.get("Content-Type")?.startsWith("text/event-stream")) return;
     const reader=result.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer="";
@@ -1002,7 +999,7 @@ async function startEvents() {
       const messages=buffer.split("\n\n");
       buffer=messages.pop();
       for(const msg of messages){
-        if(msg.startsWith("event: expired\n")){lock();return;}
+        if(msg.startsWith("event: expired\n")){lock("会话或令牌已失效，请重新登录。",true);return;}
         if(msg.startsWith("event: state\ndata: ")){
           connected=true;
           controller.active=true;

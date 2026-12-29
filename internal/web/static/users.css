@@ -1,0 +1,48 @@
+#access-users {--ua-ok:#11684c;--ua-bad:#ab3024;--ua-pending:#965708;overflow-wrap:anywhere}
+[data-theme=dark] #access-users {--ua-ok:#98efcc;--ua-bad:#ffb2a6;--ua-pending:#fbd389}
+#access-users :is(.muted,.banner,#user-message,#user-invite-until) {font-size:13px;margin:0}
+#user-form,#user-issued,#user-confirmation {
+  display:grid;min-width:0;gap:12px;padding:15px;border-radius:11px;border:1px solid var(--line);
+}
+#user-form {background:var(--nav-canvas)}
+#user-issued {background:#f0faf7;border-color:#b2e0d1;color:var(--ua-ok)}
+[data-theme=dark] #user-issued {background:#153632;border-color:#2c6356}
+#user-message {color:var(--ua-ok)}
+#user-message.ua-error {color:var(--ua-bad)}
+#access-users h3 {font-size:15px}
+#access-users .ua-tools,#access-users .ua-pair {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:12px;
+}
+#access-users .ua-pair {grid-template-columns:repeat(2,minmax(0,1fr))}
+#access-users :is(input:not([type=checkbox]),select) {width:100%;min-height:40px}
+#access-users input:read-only:not(#user-invite-code) {background:var(--subtle);color:var(--muted)}
+#access-users label {min-width:0}
+#user-invite-code {font:13px/1.4 var(--mono)}
+#user-grants {margin:0;min-width:0;padding:10px;border:1px solid var(--line);border-radius:9px;background:var(--nav-paper)}
+#user-grants legend {padding:0 5px;font-size:13px}
+#user-repos {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));gap:6px;max-height:165px;overflow:auto}
+#user-repos label {display:flex;align-items:center;gap:8px;min-height:32px;cursor:pointer}
+#user-repos input {width:16px;height:16px;margin:0;flex:none;accent-color:var(--brand)}
+#access #user-list li:not(.muted) {grid-template-columns:minmax(0,1fr) minmax(0,.9fr) auto}
+#access #user-list .ua-actions {display:flex;flex-wrap:wrap;gap:12px}
+#user-list button {min-height:32px}
+#user-list summary {cursor:pointer;color:var(--muted)}
+#user-list .ua-status {font-weight:600}
+#user-list [data-user-status=active] {color:var(--ua-ok)}
+#user-list [data-user-status=disabled] {color:var(--muted)}
+#user-list [data-user-status=invited] {color:var(--ua-pending)}
+#access #user-list .access-danger {color:var(--ua-bad)}
+@media(max-width:640px) {
+  #access #user-list li:not(.muted) {grid-template-columns:minmax(0,1fr);gap:6px}
+  #access #user-list .ua-actions {gap:20px}
+  #access-users .ua-pair {grid-template-columns:minmax(0,1fr)}
+  #access-users .btn {padding:0 11px;font-size:13px}
+  #access-users :is(select,input:not([type=checkbox])) {font-size:16px}
+  #user-form,#user-issued,#user-confirmation {padding:12px}
+  #access .access-bar {gap:6px}
+  #access .access-switch button {padding-inline:7px}
+}
+@media(max-width:370px) {
+  #access .access-switch button {font-size:12px;padding-inline:5px}
+  #access .body {padding-inline:13px}
+}

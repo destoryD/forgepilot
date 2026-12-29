@@ -17,6 +17,8 @@
   <script src="/tasks.js" defer></script>
   <link rel="stylesheet" href="/bulk.css">
   <script src="/bulk.js" defer></script>
+  <link rel="stylesheet" href="/accounts.css">
+  <script src="/accounts.js" defer></script>
   <script src="/app.js" defer></script>
   <link rel="stylesheet" href="/prompts.css">
   <script src="/prompts.js" defer></script>
@@ -35,6 +37,8 @@
   <link rel="stylesheet" href="/goals.css">
   <script src="/goals.js" defer></script>
   <link rel="stylesheet" href="/access.css">
+  <link rel="stylesheet" href="/users.css">
+  <script src="/users.js" defer></script>
   <script src="/access.js" defer></script>
   <link rel="stylesheet" href="/knowledge.css">
   <script src="/knowledge.js" defer></script>
@@ -218,6 +222,20 @@
         <dt>调度状态</dt><dd id="sys-dispatch">—</dd>
         <dt>最近扫描</dt><dd id="sys-scan">—</dd>
       </dl>
+      <section id="account-session" hidden>
+        <h3>本地账户 · <span id="account-username"></span></h3>
+        <div class="account-tools">
+          <button class="btn" type="button" id="account-password-open" aria-haspopup="dialog">修改密码</button>
+          <button class="btn danger" type="button" id="logout-all">退出全部会话</button>
+        </div>
+        <div class="banner" id="logout-all-prompt" hidden>
+          <p>所有使用此账户的设备都需要重新登录。未保存的草稿将丢失。</p>
+          <div class="account-tools">
+            <button type="button" class="plain" id="logout-all-cancel">取消</button>
+            <button type="button" class="btn danger" id="logout-all-confirm">确认退出全部</button>
+          </div>
+        </div>
+      </section>
       <section>
         <button type="button" class="btn" id="schedules-open" hidden aria-haspopup="dialog">定时扫描</button>
         <h3>今日用量</h3>
@@ -248,14 +266,55 @@
     <footer><button class="btn" data-close autofocus>返回</button><button class="btn primary" id="confirm-action"></button></footer>
   </dialog>
   <dialog id="login" aria-labelledby="login-title">
-    <form id="login-form">
-      <header class="dialog-title"><h2 id="login-title">连接 ForgePilot</h2></header>
+    <header class="dialog-title"><h2 id="login-title">连接 ForgePilot</h2></header>
+    <div class="account-switch" role="group" aria-label="选择登录方式">
+      <button id="login-token-tab" type="button" aria-pressed="true" aria-controls="login-form">令牌登录</button>
+      <button id="login-account-tab" type="button" aria-pressed="false" aria-controls="login-account-form">账户登录</button>
+      <button id="login-activate-tab" type="button" aria-pressed="false" aria-controls="login-activate-form">激活账户</button>
+    </div>
+    <div class="error" id="login-error" role="alert" hidden></div>
+    <div id="login-message" role="status" hidden></div>
+    <form id="login-form" method="post" autocomplete="off">
       <div class="body">
-        <label>看板访问令牌<input type="password" id="token" required autofocus autocomplete="current-password"></label>
+        <label>看板访问令牌<input type="password" id="token" required autofocus autocomplete="off" spellcheck="false"></label>
         <p class="muted">使用服务端设置的看板令牌。令牌仅保存在当前标签页的会话中。</p>
-        <div class="error" id="login-error" role="alert" hidden></div>
       </div>
       <footer><button class="btn primary">登录</button></footer>
+    </form>
+    <form id="login-account-form" method="post" hidden>
+      <div class="body">
+        <label>用户名<input type="text" id="login-username" required autocomplete="username" spellcheck="false" autocapitalize="none" maxlength="40"></label>
+        <label>密码<input type="password" id="login-password" required autocomplete="current-password"></label>
+        <p class="muted">使用管理员分配的本地账户。首次登录或重置后，请先激活账户。会话有效期为 8 小时。</p>
+      </div>
+      <footer><button type="submit" class="btn primary" id="login-account-submit">登录</button></footer>
+    </form>
+    <form id="login-activate-form" method="post" autocomplete="off" hidden>
+      <div class="body">
+        <p class="muted">请输入管理员提供的一次性邀请码。邀请码自签发起 24 小时内有效。</p>
+        <label>邀请码<input type="password" id="activate-code" required autocomplete="off" spellcheck="false"></label>
+        <label>设置密码<input type="password" id="activate-password" required autocomplete="new-password" aria-describedby="activation-hint"></label>
+        <p class="muted" id="activation-hint">请设置 15 至 128 个字符的独立密码。避免常用口令或重复字符，首尾空格会保留。</p>
+        <label>确认密码<input type="password" id="activate-confirm" required autocomplete="new-password"></label>
+      </div>
+      <footer><button type="submit" class="btn primary" id="activate-submit">激活账户</button></footer>
+    </form>
+  </dialog>
+  <dialog id="password-dialog" aria-labelledby="password-title">
+    <form id="password-form" method="post">
+      <header class="dialog-title"><h2 id="password-title">修改账户密码</h2></header>
+      <div class="body">
+        <p class="muted">修改成功后，此账户在全部设备上的会话都会失效。</p>
+        <label>当前密码<input type="password" id="password-current" autocomplete="current-password" required autofocus></label>
+        <label>新密码<input type="password" id="password-new" autocomplete="new-password" aria-describedby="password-hint" required></label>
+        <p class="muted" id="password-hint">请使用 15 至 128 个字符。避免常用口令或重复字符，首尾空格会保留。</p>
+        <label>确认新密码<input type="password" id="password-confirm" autocomplete="new-password" required></label>
+        <div class="error" id="password-error" role="alert" hidden></div>
+      </div>
+      <footer>
+        <button class="btn" type="button" id="password-cancel">取消</button>
+        <button class="btn primary" type="submit" id="password-submit">修改并重新登录</button>
+      </footer>
     </form>
   </dialog>
   <div id="toast" role="status" aria-live="polite" hidden></div>
