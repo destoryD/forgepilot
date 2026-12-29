@@ -115,6 +115,9 @@ func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec 
 		return empty, errors.New("模型调用缺少有效预留或存储不可用")
 	}
 	// A parallel sibling may have settled while the client was resolved.
+	if err := e.repairPolicyLocked(t); err != nil {
+		return empty, err
+	}
 	if err := e.checkCallBudgetLocked(t, r); err != nil {
 		return empty, err
 	}

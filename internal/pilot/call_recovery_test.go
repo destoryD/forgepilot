@@ -154,7 +154,7 @@ func TestCallRecoveryPreservesPreviousPRAndFeedback(t *testing.T) {
 	if job.Status != "pr_open" {
 		t.Fatal(job)
 	}
-	f.status = forge.Status{State: "changes_requested", Feedback: "please handle y", HeadSHA: job.Head}
+	f.status = taskSignal(job, "changes_requested", "please handle y")
 	if err := e.SyncPRs(t.Context(), job.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -162,6 +162,7 @@ func TestCallRecoveryPreservesPreviousPRAndFeedback(t *testing.T) {
 	raw := snapshotWriter(t, e)
 	x, xf := bootCallSnapshot(t, e, raw)
 	got := x.find(job.ID)
+	xf.status = f.status
 	if x.step(t.Context()) || len(xf.publications) > 0 || got.Status != "failed" || got.PR != job.PR || got.Head != job.Head || got.Branch != job.Branch || got.Number != 9 || len(got.PathInfo.Published) == 0 || got.Attempt != 2 || len(got.Calls) != 3 || !got.Calls[2].Estimated || got.Calls[2].Model != "repair-test" {
 		t.Fatal(got)
 	}

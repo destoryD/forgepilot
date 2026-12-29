@@ -22,24 +22,25 @@ const (
 // AttemptRecord is an observation of one dispatch, never an instruction to
 // resume it. The publication journal remains the sole authority for replay.
 type AttemptRecord struct {
-	Estimated bool      `json:"estimated,omitempty"`
-	Attempt   int       `json:"attempt"`
-	Started   time.Time `json:"started_at"`
-	Finished  time.Time `json:"finished_at,omitzero"`
-	Status    string    `json:"status"`
-	Replay    bool      `json:"replay,omitempty"`
-	Simulated bool      `json:"simulated,omitempty"`
-	Decision  string    `json:"decision,omitempty"`
-	Cost      float64   `json:"cost_usd"`
-	Calls     int       `json:"calls"`
-	Files     []string  `json:"files,omitempty"`
-	Summary   string    `json:"summary,omitempty"`
-	Diff      string    `json:"diff,omitempty"`
-	Truncated bool      `json:"truncated,omitempty"`
-	Hidden    bool      `json:"hidden,omitempty"`
-	Review    string    `json:"review,omitempty"`
-	Failure   string    `json:"failure,omitempty"`
-	PR        int       `json:"pr_number,omitempty"`
+	PRRechecked bool      `json:"pr_rechecked,omitempty"`
+	Estimated   bool      `json:"estimated,omitempty"`
+	Attempt     int       `json:"attempt"`
+	Started     time.Time `json:"started_at"`
+	Finished    time.Time `json:"finished_at,omitzero"`
+	Status      string    `json:"status"`
+	Replay      bool      `json:"replay,omitempty"`
+	Simulated   bool      `json:"simulated,omitempty"`
+	Decision    string    `json:"decision,omitempty"`
+	Cost        float64   `json:"cost_usd"`
+	Calls       int       `json:"calls"`
+	Files       []string  `json:"files,omitempty"`
+	Summary     string    `json:"summary,omitempty"`
+	Diff        string    `json:"diff,omitempty"`
+	Truncated   bool      `json:"truncated,omitempty"`
+	Hidden      bool      `json:"hidden,omitempty"`
+	Review      string    `json:"review,omitempty"`
+	Failure     string    `json:"failure,omitempty"`
+	PR          int       `json:"pr_number,omitempty"`
 }
 
 // Called under the engine lock alongside each existing persistent transition.
@@ -283,6 +284,10 @@ func (e *Engine) validateAttempts() error {
 					return bad
 				}
 			default:
+				return bad
+			}
+			if a.PRRechecked && (e.db.Schema < 6 || e.db.Mode != "live" || a.Replay || a.Simulated || a.PR <= 0 || a.PR != t.Number || a.Cost != 0 ||
+				a.Calls != 0 || a.Diff != "" || a.Status != "pr_open" && a.Status != "merged" && a.Status != "closed") {
 				return bad
 			}
 			if a.Decision != "" && (a.Status != "awaiting_approval" || (a.Decision != "approve" && a.Decision != "reject")) {

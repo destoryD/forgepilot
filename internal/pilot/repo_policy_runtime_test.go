@@ -143,7 +143,7 @@ func TestRepoPolicyRuntimePromptDispatch(t *testing.T) {
 	if first.Status != "pr_open" || !e.step(t.Context()) || e.db.Tasks[0].Status != "pr_open" {
 		t.Fatal("missing initial publication")
 	}
-	f.status = forge.Status{State: "changes_requested", HeadSHA: first.Head, HeadRef: first.Branch, BaseRef: first.Base, Feedback: "revision"}
+	f.status = taskSignal(first, "changes_requested", "revision")
 	if err := e.SyncPRs(t.Context(), first.ID); err != nil || first.Status != "queued" {
 		t.Fatal("missing repair", err)
 	}
@@ -200,6 +200,14 @@ func TestRepoPolicyRuntimePromptDispatch(t *testing.T) {
 	}
 }
 
+type repoStatusFixture struct {
+	*recorder
+	observations map[string]forge.Status
+}
+
+func (f repoStatusFixture) Status(_ context.Context, repo string, _ int) (forge.Status, error) {
+	return f.observations[repo], nil
+}
 func TestRepoPolicyRuntimeFeedback(t *testing.T) {
 	for _, tc := range []struct{ flag, state, other string }{
 		{"manual_ci", "failed", "manual_review"},
@@ -216,7 +224,11 @@ func TestRepoPolicyRuntimeFeedback(t *testing.T) {
 				}
 				applyPolicy(t, e, fmt.Sprintf(`{"workflow":{"%s":%t},"repo_policies":[
 				{"repo":"demo/checkout","%s":true},{"repo":"demo/cart","%s":false,"%s":true}]}`, tc.flag, global, tc.flag, tc.flag, tc.other))
-				f.status = forge.Status{State: tc.state, HeadSHA: "head", Feedback: "operator feedback"}
+				observations := make(map[string]forge.Status)
+				for _, task := range e.db.Tasks {
+					observations[task.Repo] = taskSignal(task, tc.state, "operator feedback")
+				}
+				e.forge = repoStatusFixture{f, observations}
 				e.poll(t.Context())
 				for _, task := range e.db.Tasks {
 					if global || task.Repo == "demo/checkout" {
@@ -496,7 +508,7 @@ func TestRepoPolicyRuntimePerRepoIsolation(t *testing.T) {
 	if e.Decide(approval.ID, approval.ApprovalID, "approve", "") != nil || !e.step(t.Context()) || len(f.publications) != 2 || len(f.requested) != 3 || f.publications[1].Repo != approval.Repo || checks != 2 {
 		t.Fatal("wrong approved publication")
 	}
-	f.status = forge.Status{State: "changes_requested", HeadSHA: approval.Head, BaseRef: approval.Base, HeadRef: approval.Branch, Feedback: "again"}
+	f.status = taskSignal(approval, "changes_requested", "again")
 	if e.SyncPRs(t.Context(), approval.ID) != nil || approval.Status != "queued" {
 		t.Fatal("missing correction")
 	}

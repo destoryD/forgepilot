@@ -79,6 +79,9 @@ func (e *Engine) Batch(ids []string, action string) error {
 			}
 			t.move("cancelled", msg)
 		case "retry":
+			// Only a human requeue of a known PR can override a manual
+			// feedback rule. The next claim consumes this one-shot intent.
+			t.ManualRepair = t.Number > 0 && t.JournalDigest == "" && e.db.Mode == "live"
 			t.Next = time.Time{}
 			t.Max = t.Attempt + 1 + e.cfg.Retries
 			// Keep prior review feedback. A billing alert is for the
@@ -175,6 +178,9 @@ func (e *Engine) checkAction(t *Task, action string, checked goalVisibility) err
 		if action == "retry" {
 			if e.db.Proofs[t.ID].Stage == "legacy" {
 				return errLegacyPublication
+			}
+			if e.db.Mode == "live" && t.Number > 0 && !pending && (t.Head == "" || t.PR == "") {
+				return errors.New("原 PR 记录不完整，请人工核对")
 			}
 			if active || !(t.Status == "failed" || t.Status == "cancelled" && !pending) {
 				return errors.New("只能重试已停止的失败或取消任务")

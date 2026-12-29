@@ -80,6 +80,9 @@ func TestPublicationProofRecovery(t *testing.T) {
 				task := e.db.Tasks[0]
 				if stage == "patch" {
 					task.Number, task.Head, task.PR = 9, strings.Repeat("b", 40), "https://github.com/demo/checkout/pull/9"
+					task.Feedback = "failed: CI"
+					f.status = taskSignal(task, "failed", "CI")
+					f.status.BaseSHA = strings.Repeat("a", 40)
 				}
 				id := task.ID
 				var want forge.PublicationProof

@@ -48,6 +48,7 @@ func TestCancelledPublishedCorrectionRetainsBranch(t *testing.T) {
 	}
 	x, xf := bootCallSnapshot(t, e, callSnapshot(t, e))
 	job := x.find(task.ID)
+	xf.status = taskSignal(job, "open", "")
 	expectIssueHeld(t, x, job)
 	if x.db.Today != 1 || x.db.PRs != 1 || x.step(t.Context()) || len(xf.requested) != 0 || len(xf.publications) != 0 {
 		t.Fatal("restart created new work for an existing draft")

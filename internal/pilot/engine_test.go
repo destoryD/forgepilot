@@ -180,6 +180,9 @@ func (f *recorder) Issues(context.Context, string, string) ([]forge.Issue, error
 	return []forge.Issue{{Number: 9, Title: "fix y", Body: "expected behavior"}}, nil
 }
 func (f *recorder) Status(context.Context, string, int) (forge.Status, error) { return f.status, nil }
+func taskSignal(t *Task, state, feedback string) forge.Status {
+	return forge.Status{State: state, Feedback: feedback, HeadSHA: t.Head, HeadRef: t.Branch, BaseRef: t.Base, BaseSHA: "base"}
+}
 func (f *recorder) PublishTracked(_ context.Context, p forge.Publication, _ forge.PublicationProof, _ func(forge.PublicationProof) error) (forge.Pull, error) {
 	f.publications = append(f.publications, p)
 	if f.loseResponse {
@@ -234,7 +237,7 @@ func TestReviewAndFeedback(t *testing.T) {
 	if !strings.Contains(f.requested[1].Feedback, "check y") || job.Status != "pr_open" || f.publications[0].Original["src/y"] != "old" {
 		t.Fatal(job)
 	}
-	f.status = forge.Status{State: "failed", Feedback: "CI broke", HeadSHA: "head"}
+	f.status = taskSignal(job, "failed", "CI broke")
 	e.poll(ctx)
 	job.Next = time.Time{}
 	e.step(ctx)
@@ -269,7 +272,8 @@ func TestPublishReplay(t *testing.T) {
 	if string(a) != string(b) || len(f.requested) != 1 || len(x.db.Pending) != 0 {
 		t.Fatal("changed publication")
 	}
-	f.status = forge.Status{State: "open", HeadSHA: "external"}
+	f.status = taskSignal(x.db.Tasks[0], "open", "")
+	f.status.HeadSHA = "external"
 	x.poll(t.Context())
 	if x.db.Tasks[0].Status != "failed" {
 		t.Fatal("external update not fenced")

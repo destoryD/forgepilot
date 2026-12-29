@@ -307,6 +307,7 @@ func (e *Engine) waitModel(ctx context.Context, t Task, r role, limit time.Durat
 		roleLimit: r.profile.Concurrency, modelLimit: cfg.ModelConcurrency,
 	}
 	deadline := time.Now().Add(limit)
+	waited := false
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	for {
@@ -330,12 +331,19 @@ func (e *Engine) waitModel(ctx context.Context, t Task, r role, limit time.Durat
 			}
 			a.seats[seat] = true
 			e.mu.Unlock()
+			if waited && t.repairCheck != nil {
+				if err := e.confirmWaitedRepair(ctx, t); err != nil {
+					e.releaseModel(seat)
+					return nil, err
+				}
+			}
 			return func() { e.releaseModel(seat) }, nil
 		}
 		if a.changed == nil {
 			a.changed = make(chan struct{})
 		}
 		wake := a.changed
+		waited = true
 		e.mu.Unlock()
 		select {
 		case <-ctx.Done():

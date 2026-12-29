@@ -205,7 +205,8 @@ func TestPathPolicyDeploymentNarrowing(t *testing.T) {
 					t.Fatal("approval passed")
 				}
 			case "pr_open":
-				f.status = forge.Status{State: "changes_requested", HeadSHA: task.Head, Feedback: "fix this"}
+				f.status = taskSignal(task, "changes_requested", "fix this")
+				f.status.BaseSHA = strings.Repeat("a", 40)
 				if err := x.SyncPRs(t.Context(), task.ID); err != nil || task.Status != "failed" {
 					t.Fatal("repair queued", task.Status, err)
 				}
@@ -239,7 +240,8 @@ func TestPathPolicySourceAndLastPublishedSurviveReplacement(t *testing.T) {
 	if !e.step(t.Context()) || job.Status != "pr_open" {
 		t.Fatal(job.Status)
 	}
-	f.status = forge.Status{State: "changes_requested", HeadSHA: job.Head, Feedback: "rework"}
+	f.status = taskSignal(job, "changes_requested", "rework")
+	f.status.BaseSHA = strings.Repeat("a", 40)
 	if err := e.SyncPRs(t.Context(), job.ID); err != nil {
 		t.Fatal(err)
 	}

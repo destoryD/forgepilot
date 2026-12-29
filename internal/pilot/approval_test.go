@@ -54,7 +54,7 @@ func TestApprovalReplayAndPRRevision(t *testing.T) {
 	if !x.step(ctx) || job.Status != "pr_open" || x.db.PRs != 1 || len(f.publications) != 1 || len(f.requested) != 2 || f.publications[0].Changes["src/y"] != "new" {
 		t.Fatal(job)
 	}
-	f.status.HeadSHA, f.status.State = "head", "changes_requested"
+	f.status = taskSignal(job, "changes_requested", "")
 	if err = x.SyncPRs(ctx, job.ID); err != nil {
 		t.Fatal(err)
 	}

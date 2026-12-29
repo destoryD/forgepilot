@@ -127,7 +127,7 @@ func TestWebhookRequeriesManagedPR(t *testing.T) {
 	if e.db.Webhooks[0].TaskID != task.ID {
 		t.Fatal("PR not scoped")
 	}
-	f.status = forge.Status{State: "open", HeadSHA: task.Head}
+	f.status = taskSignal(task, "open", "")
 	e.webhookStep(t.Context())
 	if task.Status != "pr_open" || e.db.Webhooks[0].Status != "ok" {
 		t.Fatal("PR signal trusted without API state")
@@ -135,7 +135,7 @@ func TestWebhookRequeriesManagedPR(t *testing.T) {
 	ci := webhook(2, "ci")
 	ci.HeadSHA = task.Head
 	sendSignal(t, e, ci)
-	f.status = forge.Status{State: "failed", HeadSHA: task.Head, Feedback: "API says lint failed"}
+	f.status = taskSignal(task, "failed", "API says lint failed")
 	e.webhookStep(t.Context())
 	if e.db.Webhooks[1].Kind != "pr" || task.Status != "queued" || task.Next.IsZero() || len(f.publications) != 1 || len(f.requested) != 1 {
 		t.Fatal("CI skipped managed retry path", task)

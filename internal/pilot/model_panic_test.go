@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"forgepilot/internal/agent"
-	"forgepilot/internal/forge"
 )
 
 const adapterPrivate = "synthetic-private-model-response"
@@ -89,7 +88,7 @@ func TestModelPanicDuringFallbackKeepsOriginalPR(t *testing.T) {
 		t.Fatal("first publication failed")
 	}
 	before, previous := job.Cost, *job
-	f.status = forge.Status{State: "changes_requested", Feedback: "please handle y", HeadSHA: job.Head}
+	f.status = taskSignal(job, "changes_requested", "please handle y")
 	if err := e.SyncPRs(t.Context(), job.ID); err != nil {
 		t.Fatal(err)
 	}

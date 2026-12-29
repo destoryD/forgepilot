@@ -36,7 +36,7 @@ func TestAuditRetargetedPRKeepsDependenciesBlocked(t *testing.T) {
 			http.NotFound(w, r)
 			return w.Result(), nil
 		}
-		fmt.Fprintf(w, `{"number":9,"state":"closed","merged":true,"base":{"ref":"staging","repo":{"full_name":"demo/checkout"}},"head":{"ref":%q,"sha":%q,"repo":{"full_name":"demo/checkout"}}}`, root.Branch, root.Head)
+		fmt.Fprintf(w, `{"id":129,"number":9,"state":"closed","merged":true,"closed_at":"2026-01-01T00:00:00Z","merged_at":"2026-01-01T00:00:00Z","merge_commit_sha":%q,"base":{"ref":"staging","sha":%q,"repo":{"id":25,"full_name":"demo/checkout"}},"head":{"ref":%q,"sha":%q,"repo":{"id":25,"full_name":"demo/checkout"}}}`, strings.Repeat("c", 40), strings.Repeat("b", 40), root.Branch, root.Head)
 		return w.Result(), nil
 	})
 	e.forge = &forge.Client{BaseURL: "https://example.invalid", Token: "local-mock"}

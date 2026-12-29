@@ -99,7 +99,7 @@ func TestWorkflowScanPublishAndSync(t *testing.T) {
 	if pub.Branch != second.Branch || pub.Title != "[fix] #10 second" || !strings.HasSuffix(pub.Body, "\n\nreview ＠team") || strings.Contains(pub.Body, "@") {
 		t.Fatalf("unexpected pull request %+v", pub)
 	}
-	f.status = forge.Status{State: "changes_requested", HeadSHA: second.Head, Feedback: "check y"}
+	f.status = taskSignal(second, "changes_requested", "check y")
 	start = time.Now()
 	if err := e.SyncPRs(ctx, second.ID); err != nil {
 		t.Fatal(err)
@@ -126,7 +126,7 @@ func TestWorkflowManualHandlingByTrigger(t *testing.T) {
 			task := e.db.Tasks[0]
 			applyPolicy(t, e, fmt.Sprintf(`{"workflow":{"%s":true}}`, tc.setting))
 			// An unrelated trigger must still repair the existing PR.
-			f.status = forge.Status{State: tc.other, HeadSHA: task.Head, Feedback: "retry"}
+			f.status = taskSignal(task, tc.other, "retry")
 			e.poll(ctx)
 			if task.Status != "queued" {
 				t.Fatalf("unrelated trigger stopped: %s", task.Error)
@@ -135,7 +135,7 @@ func TestWorkflowManualHandlingByTrigger(t *testing.T) {
 			if !e.step(ctx) || len(f.publications) != 2 || f.publications[1].ExpectedHead != "head" || e.db.PRs != 1 {
 				t.Fatal("repair did not update existing PR")
 			}
-			f.status = forge.Status{State: tc.state, HeadSHA: task.Head, Feedback: "operator action"}
+			f.status = taskSignal(task, tc.state, "operator action")
 			e.poll(ctx)
 			if task.Status != "failed" || !strings.Contains(task.Error, "operator action") || task.Attempt >= task.Max || e.step(ctx) {
 				t.Fatalf("expected manual intervention: %+v", task)

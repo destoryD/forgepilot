@@ -25,18 +25,20 @@ type Event struct {
 	Message string    `json:"message"`
 }
 type Task struct {
-	Repetition    repeatState  `json:"repeat_failure,omitzero"`
-	PathInfo      taskPathInfo `json:"path_info,omitzero"`
-	Paused        bool         `json:"paused,omitempty"`
-	Labels        []string     `json:"labels,omitempty"`
-	JournalDigest string       `json:"journal_digest,omitempty"`
-	IssueNumber   int          `json:"issue_number,omitempty"`
-	GoalID        string       `json:"goal_id,omitempty"`
-	DependsOn     []string     `json:"depends_on,omitempty"`
-	Calls         []CallRecord `json:"agent_calls,omitempty"`
-	dispatch      *Config      // immutable, per-attempt snapshot on the worker's copy only
-	routeCap      float64      // frozen winning cap, including a return to default profiles
-	ApprovalID    string       `json:"approval_id,omitempty"`
+	ManualRepair  bool               `json:"manual_repair,omitempty"`
+	repairCheck   *repairObservation // worker-local only, never used on journal replay
+	Repetition    repeatState        `json:"repeat_failure,omitzero"`
+	PathInfo      taskPathInfo       `json:"path_info,omitzero"`
+	Paused        bool               `json:"paused,omitempty"`
+	Labels        []string           `json:"labels,omitempty"`
+	JournalDigest string             `json:"journal_digest,omitempty"`
+	IssueNumber   int                `json:"issue_number,omitempty"`
+	GoalID        string             `json:"goal_id,omitempty"`
+	DependsOn     []string           `json:"depends_on,omitempty"`
+	Calls         []CallRecord       `json:"agent_calls,omitempty"`
+	dispatch      *Config            // immutable, per-attempt snapshot on the worker's copy only
+	routeCap      float64            // frozen winning cap, including a return to default profiles
+	ApprovalID    string             `json:"approval_id,omitempty"`
 	reservation   float64
 	ID            string    `json:"id"`
 	Key           string    `json:"key"`
@@ -366,6 +368,7 @@ func (t *Task) move(s, msg string) {
 	}
 	if s != "queued" {
 		t.Prioritized = false
+		t.ManualRepair = false
 	}
 	t.Logs = append(t.Logs, Event{t.Updated, clip(msg, 1000)})
 	if len(t.Logs) > 80 {

@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"forgepilot/internal/agent"
-	"forgepilot/internal/forge"
 )
 
 func promptRequest(t *testing.T, e *Engine, raw string) PromptPreviewRequest {
@@ -279,7 +278,7 @@ func TestPromptTemplateLiveDispatchIsolation(t *testing.T) {
 	verify("judge", 1, 0, "You are an independent")
 	verify("plan", 2, 0, "You are a read-only")
 	verify("peer", 4, 0, "You are an independent")
-	f.status = forge.Status{State: "changes_requested", Feedback: "repair", HeadSHA: current.Head}
+	f.status = taskSignal(current, "changes_requested", "repair")
 	if err := e.SyncPRs(t.Context(), job.ID); err != nil {
 		t.Fatal(err)
 	}

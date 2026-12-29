@@ -181,6 +181,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		} else if choice.MatchedRoute != 0 {
 			message += fmt.Sprintf(" · 模型路由 #%d 超出单轮预估上限，使用默认角色配置", choice.MatchedRoute)
 		}
+		manualRepair := t.ManualRepair
 		t.move("running", message)
 		e.beginAttempt(t)
 		if e.save() != nil {
@@ -191,6 +192,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			return nil, Task{}, false
 		}
 		job := *t
+		job.ManualRepair = manualRepair
 		job.dispatch = &cfg
 		job.routeCap = choice.MaxAttemptUSD
 		return sub, job, true
@@ -199,6 +201,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 }
 
 type result struct {
+	observed        string
 	repetition      repeatState
 	obsoleteJournal bool
 	pr              forge.Pull
@@ -262,6 +265,8 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	}
 	switch {
 	case current.Status == "cancelled":
+	case res.observed != "" && err == nil:
+		e.finishRepairObservation(current, res.observed)
 	case res.waiting != nil:
 		e.db.Pending[t.ID] = *res.waiting
 		current.JournalDigest = digest(res.waiting)
@@ -288,8 +293,8 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		} else {
 			current.move("pr_open", fmt.Sprintf("已发布草稿 PR #%d · 等待审查", current.Number))
 		}
-	case errors.Is(err, errRouteCap):
-		// A concurrent shutdown must not turn a known overage into a retry.
+	case errors.Is(err, errRouteCap) || errors.Is(err, errRepairPolicy):
+		// A concurrent shutdown must not turn a policy stop into a retry.
 		current.fail(err.Error())
 	case ctx.Err() != nil && current.Status != "publishing":
 		interrupted = true
@@ -420,6 +425,14 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	if err = wait(); err != nil {
 		return err
 	}
+	if !demo && t.Number > 0 {
+		// Fetch the snapshot first: archive retrieval can take many seconds.
+		// Never authorize a paid repair using only the pre-backoff signal.
+		err = e.recheckRepair(ctx, &t, r, snap.SHA, res)
+		if err != nil || res.observed != "" {
+			return err
+		}
+	}
 	feedback := t.Feedback
 	if feedback != "" && (changedPathScope(r, &t) || namesExcludedPath(r, feedback) || namesExcludedPath(r, t.Diff)) {
 		feedback = "Repository policy changed. Use only the current file excerpts."
@@ -514,6 +527,9 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string, pub forge.Publication, changed int, res *result) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.repairPolicyLocked(t); err != nil {
+		return err
+	}
 	e.reviewedAttempt(t.ID, verdict)
 	// The successful verdict can be persisted before the final approval
 	// transition. A restart in that window must not revive an old refusal.
@@ -575,19 +591,28 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 		sub, stop := context.WithTimeout(ctx, timeout)
 		r, _ := cfg.repo(t.Repo)
 		s, err := e.statusForPaths(sub, r, t.Number)
+		if err == nil {
+			err = sub.Err()
+		}
 		stop()
 		if err != nil {
-			problem = errors.New("无法读取 PR 的最新状态，请核对仓库权限和服务日志")
+			problem = errors.New("无法读取 PR 的最新状态，请核对网络、限流及 Checks 和 Commit statuses 读取权限。私仓建议使用 GitHub App")
 			observability.Record(observability.SyncFailed)
 			continue
 		}
 		e.mu.Lock()
 		cur := e.find(t.ID)
-		if cur.Status == t.Status && cur.Head == t.Head && cur.Number == t.Number {
+		if cur != nil && cur.Status == t.Status && cur.Head == t.Head && cur.Number == t.Number &&
+			cur.Repo == t.Repo && cur.Branch == t.Branch && cur.Base == t.Base && cur.Updated.Equal(t.Updated) {
+			if r, ok := e.cfg.repo(t.Repo); !ok || r.Base != t.Base || e.disabled(t.Repo) {
+				problem = errors.New("仓库已停用或目标分支已变更，本次同步未写入")
+				e.mu.Unlock()
+				continue
+			}
 			if t.Status == "cancelled" {
 				// A manual retry, even one cancelled again before our GET
 				// finished, supersedes the observation made outside the lock.
-				if !cur.Updated.Equal(t.Updated) || !e.watchCancelledPR(cur, nil) {
+				if !e.watchCancelledPR(cur, nil) {
 					e.mu.Unlock()
 					continue
 				}
@@ -602,8 +627,7 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 				}
 			}
 			switch {
-			case (s.BaseRef != "" && s.BaseRef != t.Base) || (s.HeadRef != "" && s.HeadRef != t.Branch) ||
-				(s.State == "merged" && (s.BaseRef == "" || s.HeadRef == "")):
+			case s.BaseRef != t.Base || s.HeadRef != t.Branch:
 				cur.fail("PR 目标分支或来源分支不匹配，已阻止后续任务，请人工核对")
 			case s.HeadSHA != t.Head:
 				cur.fail("PR 分支被外部修改，已停止自动更新，请人工处理")
@@ -620,7 +644,7 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 					cur.PathInfo.Published = slices.Clone(cur.Files)
 				}
 				msg := s.State + ": " + s.Feedback
-				if e.cfg.effectivePolicy(t.Repo).manual(s.State) {
+				if e.cfg.effectivePolicy(t.Repo).manualFeedback(s) {
 					cur.fail("工作流设置要求人工处理 · " + msg)
 				} else if cur.Attempt >= cur.Max {
 					cur.fail(msg)

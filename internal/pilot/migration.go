@@ -72,6 +72,9 @@ func (e *Engine) validateState() error {
 			return errors.New("unknown task status")
 		}
 		p, exists := s.Pending[t.ID]
+		if t.ManualRepair && (s.Schema < 6 || s.Mode != "live" || t.Status != "queued" || t.Number <= 0 || t.Head == "" || t.PR == "" || exists) {
+			return errors.New("invalid manual PR repair")
+		}
 		if exists && s.Schema == 0 {
 			if p.PreparedAt.IsZero() {
 				p.PreparedAt = t.Updated
