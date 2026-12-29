@@ -15,6 +15,7 @@ type MetricSnapshot struct {
 	InputTokens, OutputTokens, DurationSeconds                      float64
 	CacheReadTokens, CacheWriteTokens                               float64
 	GitHubCooldownSeconds                                           float64
+	RateLimitRetries                                                int
 }
 
 // Metrics reads a consistent view under the scheduler mutex. Unlike View it
@@ -84,6 +85,7 @@ func (m *MetricSnapshot) addCall(call CallRecord) {
 		return
 	}
 	u := call.Usage.Normalized()
+	m.RateLimitRetries += int(call.RateLimitRetries)
 	m.InputTokens += float64(u.Input)
 	m.OutputTokens += float64(u.Output)
 	m.CacheReadTokens += float64(u.CacheRead)

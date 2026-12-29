@@ -69,6 +69,7 @@ func metrics(e *pilot.Engine) http.HandlerFunc {
 		gauge("agent_call_failure_ratio", "Failure fraction of retained live calls including rejected reviews.", float64(m.Failed)/live)
 		gauge("agent_call_mean_duration_seconds", "Mean duration of retained live calls with known duration.", m.DurationSeconds/float64(max(1, m.DurationSamples)))
 		gauge("task_calls_inflight", "Task model calls awaiting settlement.", m.TaskInFlight)
+		gauge("agent_rate_limit_retries", "Same-key HTTP 429 retries in retained task model calls.", m.RateLimitRetries)
 		gauge("task_calls_estimated", "Retained task model calls with incomplete or unknown usage.", m.TaskEstimated)
 		gauge("task_calls_estimated_usd", "Cost of retained task model calls with incomplete or unknown usage in USD.", m.TaskEstimatedUSD)
 		describe("model_tokens", "Tokens from retained live calls by direction.", "gauge")

@@ -82,6 +82,11 @@ func (s *preferences) validateStoredPolicies() error {
 		return nil
 	}
 	validate := func(f fields) error {
+		if raw, ok := f["agents"]; ok {
+			if err := checkStoredRetries(raw); err != nil {
+				return err
+			}
+		}
 		raw, ok := f["repo_policies"]
 		if !ok {
 			return nil

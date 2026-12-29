@@ -72,6 +72,12 @@ func (e *Engine) validateState() error {
 			return errors.New("invalid or duplicate task record")
 		}
 		seen[t.ID] = true
+		for _, c := range t.Calls {
+			if c.RateLimitRetries != 0 && (s.Mode != "live" || c.Fallback || (c.Status != "ok" && c.Status != "failed") ||
+				(c.Stage != "plan" && c.Stage != "code" && c.Stage != "review")) {
+				return errors.New("unexpected model retry count")
+			}
+		}
 		if !t.Repetition.valid(t) {
 			return errors.New("invalid repeated failure state")
 		}

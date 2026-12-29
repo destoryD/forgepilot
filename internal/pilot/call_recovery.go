@@ -142,6 +142,37 @@ func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec 
 	return intent, nil
 }
 
+// Backoff can outlast a sibling's settlement or a remote PR change. Recheck
+// before the next send while retaining the original slot and durable intent.
+func (e *Engine) recheckModelRetry(ctx context.Context, t Task, r role, intent callIntent) error {
+	if t.repairCheck != nil {
+		if err := e.confirmWaitedRepair(ctx, t); err != nil {
+			return err
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	current := e.find(t.ID)
+	if ctx.Err() != nil || current == nil || current.Status == "cancelled" || current.Attempt != intent.Attempt {
+		return context.Canceled
+	}
+	if e.disabled(t.Repo) || e.hideTaskContent(current, nil) || e.db.Bindings[t.ID] != t.binding {
+		return errRepairPolicy
+	}
+	if !slices.Contains(e.db.Inflight, intent) {
+		return errors.New("限流等待期间模型调用登记已失效")
+	}
+	for _, other := range e.db.Inflight {
+		if other.TaskID == t.ID && other.incomplete != nil {
+			return errModelReplyLost
+		}
+	}
+	if err := e.repairPolicyLocked(t); err != nil {
+		return err
+	}
+	return e.checkCallBudgetLocked(t, r)
+}
+
 // Keep uncertain responses registered until the worker can stop the attempt
 // and settle all interrupted calls in the same durable write.
 func (e *Engine) holdLostResponse(intent callIntent, rec CallRecord) error {

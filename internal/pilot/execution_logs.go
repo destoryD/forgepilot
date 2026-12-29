@@ -25,19 +25,20 @@ type LogQuery struct {
 }
 
 type logEvent struct {
-	Time      time.Time `json:"time"`
-	Task      string    `json:"task"`
-	Repo      string    `json:"repo"`
-	Title     string    `json:"title"`
-	Kind      string    `json:"kind"`
-	Message   string    `json:"message"`
-	Agent     string    `json:"agent,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	Provider  string    `json:"provider,omitempty"`
-	Status    string    `json:"status,omitempty"`
-	Duration  *int64    `json:"duration_ms,omitempty"`
-	Cost      *float64  `json:"cost_usd,omitempty"`
-	Estimated bool      `json:"estimated,omitempty"`
+	RateLimitRetries int       `json:"rate_limit_retries,omitempty"`
+	Time             time.Time `json:"time"`
+	Task             string    `json:"task"`
+	Repo             string    `json:"repo"`
+	Title            string    `json:"title"`
+	Kind             string    `json:"kind"`
+	Message          string    `json:"message"`
+	Agent            string    `json:"agent,omitempty"`
+	Model            string    `json:"model,omitempty"`
+	Provider         string    `json:"provider,omitempty"`
+	Status           string    `json:"status,omitempty"`
+	Duration         *int64    `json:"duration_ms,omitempty"`
+	Cost             *float64  `json:"cost_usd,omitempty"`
+	Estimated        bool      `json:"estimated,omitempty"`
 }
 type logPage struct {
 	Events []logEvent `json:"events"`
@@ -133,6 +134,7 @@ func (r logRow) event() logEvent {
 	e.Status = logText(call.Status)
 	e.Duration, e.Cost = &call.Duration, &call.Cost
 	e.Estimated = call.Estimated
+	e.RateLimitRetries = int(call.RateLimitRetries)
 	if call.Estimated && call.Usage.Input == 0 && call.Usage.Output == 0 {
 		e.Duration = nil
 	}
@@ -153,6 +155,9 @@ func callLogMessage(call CallRecord) string {
 	msg := fmt.Sprintf("第 %d 轮 · %s", call.Attempt, stage)
 	if call.Fallback {
 		msg += " · 备用模型"
+	}
+	if call.RateLimitRetries > 0 {
+		msg += fmt.Sprintf(" · 限流重试 %d 次", call.RateLimitRetries)
 	}
 	return msg
 }

@@ -169,15 +169,19 @@ type workflowWave struct {
 	Roles []workflowRole `json:"roles"`
 }
 type workflowRole struct {
-	Name     string        `json:"name,omitempty"`
-	Provider string        `json:"provider"`
-	Model    string        `json:"model"`
-	Reserved float64       `json:"reserved_usd"`
-	Fallback *workflowRole `json:"fallback,omitempty"`
+	Timeout           int           `json:"timeout_seconds"`
+	RateLimitRetries  int           `json:"rate_limit_retries"`
+	RetryDelaySeconds int           `json:"retry_delay_seconds"`
+	Name              string        `json:"name,omitempty"`
+	Provider          string        `json:"provider"`
+	Model             string        `json:"model"`
+	Reserved          float64       `json:"reserved_usd"`
+	Fallback          *workflowRole `json:"fallback,omitempty"`
 }
 
 func previewRole(r role, demo bool) workflowRole {
-	v := workflowRole{Name: r.name, Provider: r.profile.Provider, Model: r.profile.Model}
+	v := workflowRole{Name: r.name, Provider: r.profile.Provider, Model: r.profile.Model,
+		Timeout: r.profile.TimeoutSeconds(), RateLimitRetries: int(r.profile.RateLimitRetries), RetryDelaySeconds: r.profile.InitialRetrySeconds()}
 	if v.Provider == "" {
 		v.Provider = "default"
 	}

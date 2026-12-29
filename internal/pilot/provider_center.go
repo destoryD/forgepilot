@@ -76,20 +76,21 @@ type ProviderCheck struct {
 }
 
 type ProviderUsage struct {
-	Calls           int     `json:"calls"`
-	Errors          int     `json:"errors"`
-	Estimated       int     `json:"estimated"`
-	PlanningCalls   int     `json:"planning_calls"`
-	Input           int64   `json:"prompt_tokens"`
-	Output          int64   `json:"completion_tokens"`
-	CacheRead       int64   `json:"cache_read_tokens"`
-	CacheWrite      int64   `json:"cache_write_tokens"`
-	Cost            float64 `json:"cost_usd"`
-	CacheReadUSD    float64 `json:"cache_read_usd"`
-	CacheWriteUSD   float64 `json:"cache_write_usd"`
-	DurationSamples int     `json:"duration_samples"`
-	P50             int64   `json:"p50_ms"`
-	P95             int64   `json:"p95_ms"`
+	RateLimitRetries int     `json:"rate_limit_retries"`
+	Calls            int     `json:"calls"`
+	Errors           int     `json:"errors"`
+	Estimated        int     `json:"estimated"`
+	PlanningCalls    int     `json:"planning_calls"`
+	Input            int64   `json:"prompt_tokens"`
+	Output           int64   `json:"completion_tokens"`
+	CacheRead        int64   `json:"cache_read_tokens"`
+	CacheWrite       int64   `json:"cache_write_tokens"`
+	Cost             float64 `json:"cost_usd"`
+	CacheReadUSD     float64 `json:"cache_read_usd"`
+	CacheWriteUSD    float64 `json:"cache_write_usd"`
+	DurationSamples  int     `json:"duration_samples"`
+	P50              int64   `json:"p50_ms"`
+	P95              int64   `json:"p95_ms"`
 }
 
 // Only immutable, bounded results indexed by deployed ID. Matching keys
@@ -116,6 +117,7 @@ func (t *providerTotals) add(c *CallRecord, planning, estimated bool) {
 		return // simulated, still in progress or an unrecognized legacy status
 	}
 	u.Calls++
+	u.RateLimitRetries += int(c.RateLimitRetries)
 	if planning {
 		u.PlanningCalls++
 	}

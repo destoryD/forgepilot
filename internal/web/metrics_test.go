@@ -84,6 +84,9 @@ func TestMetricsAuthAndLiveChanges(t *testing.T) {
 	if n, ok := before["forgepilot_github_cooldown_seconds"]; !ok || n != 0 {
 		t.Fatal("demo cooldown must be zero")
 	}
+	if n, ok := before["forgepilot_agent_rate_limit_retries"]; !ok || n != 0 {
+		t.Fatal("missing retained role retries gauge")
+	}
 	if before["forgepilot_ready"] != 1 || before["forgepilot_paused"] != 0 ||
 		before["forgepilot_agent_call_failure_ratio"] != 0 || before["forgepilot_task_failure_ratio"] != 0 {
 		t.Fatal("invalid initial readiness or ratios")

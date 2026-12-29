@@ -237,6 +237,7 @@ func (r role) charges(u agent.Usage) (total, cacheRead, cacheWrite float64) {
 func (r role) fallback() role {
 	f := r.profile.Fallback
 	r.profile.Fallback = nil
+	r.profile.RateLimitRetries, r.profile.RetryDelaySeconds = 0, 0
 	r.profile.Provider, r.profile.Model = f.Provider, f.Model
 	// Never apply a primary route's cache discount to the fallback.
 	r.profile.CacheReadPrice, r.profile.CacheWritePrice = f.CacheReadPrice, f.CacheWritePrice
@@ -331,20 +332,21 @@ func (e *Engine) clientFor(cfg Config, p agent.Profile) (Models, error) {
 }
 
 type CallRecord struct {
-	Estimated     bool        `json:"estimated,omitempty"`
-	Fallback      bool        `json:"fallback,omitempty"`
-	Time          time.Time   `json:"time"`
-	Attempt       int         `json:"attempt"`
-	Name          string      `json:"name"`
-	Stage         string      `json:"stage"`
-	Provider      string      `json:"provider"`
-	Model         string      `json:"model"`
-	Usage         agent.Usage `json:"usage"`
-	Cost          float64     `json:"cost_usd"`
-	CacheReadUSD  float64     `json:"cache_read_usd,omitempty"`
-	CacheWriteUSD float64     `json:"cache_write_usd,omitempty"`
-	Duration      int64       `json:"duration_ms"`
-	Status        string      `json:"status"`
+	RateLimitRetries agent.RetryCount `json:"rate_limit_retries,omitempty"`
+	Estimated        bool             `json:"estimated,omitempty"`
+	Fallback         bool             `json:"fallback,omitempty"`
+	Time             time.Time        `json:"time"`
+	Attempt          int              `json:"attempt"`
+	Name             string           `json:"name"`
+	Stage            string           `json:"stage"`
+	Provider         string           `json:"provider"`
+	Model            string           `json:"model"`
+	Usage            agent.Usage      `json:"usage"`
+	Cost             float64          `json:"cost_usd"`
+	CacheReadUSD     float64          `json:"cache_read_usd,omitempty"`
+	CacheWriteUSD    float64          `json:"cache_write_usd,omitempty"`
+	Duration         int64            `json:"duration_ms"`
+	Status           string           `json:"status"`
 }
 
 // Settle before entering another stage. A lost worker can no longer erase
@@ -453,6 +455,11 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 	if err != nil {
 		return err
 	}
+	if adapter, ok := client.(*agent.Client); ok && r.profile.RateLimitRetries > 0 {
+		adapter.BeforeRetry = func(ctx context.Context) error {
+			return e.recheckModelRetry(ctx, t, r, intent)
+		}
+	}
 	start := time.Now()
 	var usage agent.Usage
 	if err = ctx.Err(); err == nil {
@@ -466,6 +473,7 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 	usage = usage.Normalized()
 	rec.Duration = time.Since(start).Milliseconds()
 	rec.Usage = usage
+	rec.RateLimitRetries, rec.Usage.RateLimitRetries = usage.RateLimitRetries, 0
 	rec.Estimated = usage.Estimated
 	rec.Usage.Estimated = false
 	rec.Cost, rec.CacheReadUSD, rec.CacheWriteUSD = r.charges(usage)

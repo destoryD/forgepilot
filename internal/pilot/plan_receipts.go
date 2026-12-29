@@ -48,7 +48,7 @@ func (s *State) validatePlans() error {
 		c := p.Call
 		if seen[p.Key] || !accessDigest.MatchString(p.Key) || !accessDigest.MatchString(p.Request) ||
 			!forge.ValidTarget(p.Repo, "main") || !validCost(p.Estimate) || p.Estimate <= 0 ||
-			c.Name != "规划" || c.Stage != "goal" || c.Attempt != 1 || c.Fallback || c.Duration < 0 || c.Time.IsZero() ||
+			c.Name != "规划" || c.Stage != "goal" || c.Attempt != 1 || c.Fallback || c.RateLimitRetries != 0 || c.Duration < 0 || c.Time.IsZero() ||
 			!goalField(c.Model, 256, false) || strings.TrimSpace(c.Model) == "" || !goalField(c.Provider, 32, false) || c.Provider == "" ||
 			c.Usage != c.Usage.Normalized() || !validCost(c.Cost) || !validCost(c.CacheReadUSD) || !validCost(c.CacheWriteUSD) {
 			return invalid
