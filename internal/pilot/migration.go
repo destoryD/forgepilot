@@ -2,6 +2,8 @@ package pilot
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +13,16 @@ import (
 )
 
 const stateSchema = 1
+
+// CheckState shares startup validation with the offline volume restore path.
+func CheckState(mode string, input io.Reader) error {
+	var e Engine
+	d:=json.NewDecoder(input)
+	if mode!="live" && mode!="demo" || d.Decode(&e.db)!=nil || d.Decode(new(any))!=io.EOF || e.db.Mode!=mode {
+		return errors.New("unreadable state or mode mismatch")
+	}
+	return e.validateState()
+}
 
 // Refuse newer or internally inconsistent state before touching the source.
 // A pending journal entry has authority to publish a patch without a new

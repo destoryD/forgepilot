@@ -33,7 +33,11 @@ func run() error {
 	validate := flag.Bool("check", false, "validate configuration and exit")
 	health := flag.Bool("healthcheck", false, "probe the container readiness endpoint and exit")
 	socket := flag.String("runner-socket", "", "live mode: connect to a dedicated test runner over this Unix socket")
+	checkState := flag.String("check-state", "", "validate demo or live state from stdin without starting")
 	flag.Parse()
+	if *checkState != "" {
+		return pilot.CheckState(*checkState, os.Stdin)
+	}
 	if *health {
 		return healthcheck()
 	}
