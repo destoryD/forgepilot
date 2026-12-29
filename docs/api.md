@@ -1,0 +1,57 @@
+# HTTP 接口参考
+
+基础 URL 默认为 `http://127.0.0.1:8080`。所有接口返回 X-Request-ID。令牌通过 Authorization 请求头提交。仅未启用认证的本机演示免登录。鉴权和权限矩阵见 [访问控制](access.md)，委派令牌使用同一 Bearer 格式。控制台和静态资源位于根路径。
+
+## HTTP API
+
+表中所有 /api/ 路径都可替换为 /api/v1/。两种地址共用鉴权、审计、限流与状态，响应携带 X-API-Version 头，当前值为 1。JSON 错误示例为 `{"error":"请求格式有误","code":"bad_request","request_id":"…"}`，其中 request_id 与服务端生成的 X-Request-ID 一致。JSON 须为单个 UTF-8 对象，嵌套不超过 32 层，不接受同一对象中重复或仅大小写不同的字段。413 表示请求过大。
+
+启用令牌时，同一直接连接地址一分钟内认证失败达到 20 次会暂时被拒绝。已授权身份每分钟最多 120 次 POST，业务校验失败也计数。限流返回 429 和 Retry-After 秒数。窗口从首个计数开始，重启清空。服务不采信转发地址，多人共用反向代理时共用认证失败限额，建议代理侧也按客户端限流。
+
+`GET /healthz` 返回进程存活状态。`GET /readyz` 返回调度就绪状态，遇到状态存储故障或独立执行器失联时返回 503。人为暂停仍算就绪。其余接口在设置令牌后要求 `Authorization: Bearer <token>`。POST 必须带 `Content-Type: application/json`，请求体最多 128 KiB。常规变更成功返回带 `message` 的 JSON，目标和令牌创建返回独立结果，错误返回 `error` 和非 2xx 状态。
+
+| 请求 | 请求体或结果 |
+|---|---|
+| GET /api/state | 模式、已启用仓库、并发、UTC 配额、任务、日志、补丁、各任务可用操作和最近扫描 |
+| GET /api/settings | 有效设置、部署默认值、revision、覆盖字段、变更历史和运行状态 |
+| POST /api/settings | `{"revision":"当前版本","values":{"workers":3}}` 或 `{"revision":"当前版本","reset":true}` |
+| POST /api/diagnostics | `{}` 返回 checks 数组，实仓会查询分支与模型目录 |
+| POST /api/models | `{"provider":""}` 查询默认目录，也可填部署服务商 ID。返回 models 数组。演示不对外连接 |
+| POST /api/config/validate | 实仓 config.json 对象，只验证配置，不写入 |
+| POST /api/scan | `{}` 扫描全部已启用来源，或 `{"source":"issue","repo":"owner/name"}` 指定来源和仓库，两个字段均可选 |
+| POST /api/tasks | `{"repo":"demo/checkout","title":"修正收据","description":"验收条件"}` |
+| POST /api/pause | `{"paused":true}` 暂停，传 false 恢复 |
+| GET /api/schedules | 管理员列出 [UTC 定时计划](schedules.md)、启用的仓库和扫描器、最近结果和下次运行时间 |
+| POST /api/schedules | `{"action":"create","repo":"demo/checkout","source":"duplicate","cron":"0 9 * * 1-5","enabled":true}`，或 `{"action":"disable","id":"计划 ID"}`。支持 enable、disable、remove。实仓创建及启用另传 confirm_live 为 true。返回 id |
+| POST /api/tasks/{id}/cancel | `{}` |
+| POST /api/tasks/{id}/retry | `{}`，失败或取消后重试。也支持 prioritize、archive 和 restore |
+| POST /api/batch | `{"ids":["任务 ID"],"action":"archive"}`，支持上述五种任务操作，最多 200 项 |
+| POST /api/decide | `{"id":"任务 ID","approval_id":"当前审批 ID","decision":"approve"}`，退回时使用 reject 并填写 feedback |
+| POST /api/sync | `{"id":"任务 ID"}`，主动检查该 PR 最新状态，按反馈可能触发返修 |
+| GET /api/settings/versions/{id} | 管理员预览历史版本。ID 来自 settings.versions，返回当前 revision 与 changes，只有差异字段 |
+| POST /api/settings（回滚） | `{"revision":"预览时版本","rollback":"历史版本 ID"}`，不能同时提交 reset 或 values |
+| GET /api/goals | [目标和进度](goals.md)，包含仓库、剩余任务数、等待依赖、费用、步骤状态 |
+| POST /api/goals | `{"repo":"demo/checkout","title":"结算","steps":[{"title":"确认边界"},{"title":"补充测试","depends_on":[1]}]}`。返回 id 和 created，重复提交相同计划不扣额度 |
+| GET /api/knowledge | 参数 repo 必填，q、kind、page 可选。kind 可选 all、files、tasks、prs、failures。返回文件、符号、历史和分页，见 [项目知识库](knowledge.md) |
+| POST /api/knowledge | `{"repo":"demo/checkout"}` 重新读取允许范围的仓库索引 |
+| GET /api/access/me | 当前身份 id、name、role、managed，有效期有限时含 expires_at |
+| GET /api/access | 管理员读取 tokens、audit、managed。无秘密和摘要 |
+| POST /api/access/tokens | `{"name":"发布值班","role":"approver","days":7}`。返回 entry 与一次性显示的 token。支持 viewer、operator、approver，有效期 1–365 天 |
+| POST /api/access/tokens/{id}/revoke | `{}` 撤销指定委派令牌，重复撤销有效记录安全 |
+| GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
+
+## 客户端约定
+
+- GET /api/state 的 tasks 是快照。空集合可为 null。actions 按任务 ID 给出状态允许的动作，还需应用登录角色约束。repo_limits 按配置仓库名给出并发、预留和费用。role_spend_usd 按角色槽位计费。详情包含源代码，仅授权人员可见。
+- GET /api/settings 的 defaults 为部署值，config 为当前生效值，overrides 为在线覆盖字段，versions 为最多 20 个变更前版本，changes 为最多 100 条变更说明。写入应使用最新 revision。agents 和 workflow 更新提交完整子对象，未提交的顶层字段不变。服务地址、仓库、沙箱和凭据只能在部署侧调整。
+- 普通请求只接受一个 JSON 对象。未知字段、非法值、跨站请求会被拒绝。HTTP 400 表示格式错误，401 为认证无效，403 为权限或来源不符，409 为状态冲突或业务校验失败，415 为请求类型不符，503 表示当前服务不可用。错误体中 error 可供展示，探针使用 status。
+- 扫描、排队任务和权限操作可产生副作用。任务重名冲突时先查状态。创建令牌响应丢失需核对并撤销旧令牌后重建。决定审批时必须传当前 approval_id，批准后异步发布。无需给前端 GitHub 凭据。
+
+本地无令牌演示示例
+
+```sh
+curl -s http://127.0.0.1:8080/api/state
+curl -s -H 'Content-Type: application/json' -d '{"source":"duplicate"}' http://127.0.0.1:8080/api/scan
+```
+
+如果在公网前端提供访问，请使用独立的身份网关与 TLS，拒绝匿名访问。令牌持有者有权触发真实模型请求和草稿发布。项目没有匿名公网 Webhook 接收器。

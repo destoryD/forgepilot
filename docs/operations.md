@@ -45,30 +45,4 @@ Linux 容器部署见 [Docker 操作指南](docker.md)。看板左上角的运�
 
 ## HTTP API
 
-`GET /healthz` 返回进程存活状态。`GET /readyz` 返回调度就绪状态，遇到状态存储故障或独立执行器失联时返回 503。人为暂停仍算就绪。其余接口在设置令牌后要求 `Authorization: Bearer <FORGEPILOT_TOKEN>`。POST 必须带 `Content-Type: application/json`，请求体最多 128 KiB。变更成功返回带 `message` 的 JSON，错误返回 `error` 和非 2xx 状态。
-
-| 请求 | 请求体或结果 |
-|---|---|
-| GET /api/state | 模式、已启用仓库、并发、UTC 配额、任务、日志、补丁、各任务可用操作和最近扫描 |
-| GET /api/settings | 有效设置、部署默认值、revision、覆盖字段、变更历史和运行状态 |
-| POST /api/settings | `{"revision":"当前版本","values":{"workers":3}}` 或 `{"revision":"当前版本","reset":true}` |
-| POST /api/diagnostics | `{}` 返回 checks 数组，实仓会查询分支与模型目录 |
-| POST /api/models | `{"provider":""}` 查询默认目录，也可填部署服务商 ID。返回 models 数组。演示不对外连接 |
-| POST /api/config/validate | 实仓 config.json 对象，只验证配置，不写入 |
-| POST /api/scan | `{}` 扫描全部已启用来源，或 `{"source":"issue","repo":"owner/name"}` 指定来源和仓库，两个字段均可选 |
-| POST /api/tasks | `{"repo":"demo/checkout","title":"修正收据","description":"验收条件"}` |
-| POST /api/pause | `{"paused":true}` 暂停，传 false 恢复 |
-| POST /api/tasks/{id}/cancel | `{}` |
-| POST /api/tasks/{id}/retry | `{}`，失败或取消后重试。也支持 prioritize、archive 和 restore |
-| POST /api/batch | `{"ids":["任务 ID"],"action":"archive"}`，支持上述五种任务操作，最多 200 项 |
-| POST /api/decide | `{"id":"任务 ID","approval_id":"当前审批 ID","decision":"approve"}`，退回时使用 reject 并填写 feedback |
-| POST /api/sync | `{"id":"任务 ID"}`，主动检查该 PR 最新状态，按反馈可能触发返修 |
-
-本地无令牌演示示例
-
-```sh
-curl -s http://127.0.0.1:8080/api/state
-curl -s -H 'Content-Type: application/json' -d '{"source":"duplicate"}' http://127.0.0.1:8080/api/scan
-```
-
-如果在公网前端提供访问，请使用独立的身份网关与 TLS，拒绝匿名访问。令牌持有者有权触发真实模型请求和草稿发布。项目没有匿名公网 Webhook 接收器。
+请参阅 [接口、权限和请求示例](api.md)。

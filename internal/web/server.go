@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"io/fs"
 	"mime"
 	"net"
@@ -24,12 +23,19 @@ var content embed.FS
 func reply(w http.ResponseWriter, status int, key, msg string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]string{key: msg})
+	body := map[string]string{key: msg}
+	if key == "error" {
+		body["code"] = errorCode(status)
+		body["request_id"] = w.Header().Get("X-Request-ID")
+	}
+	json.NewEncoder(w).Encode(body)
 }
 func Handler(e *pilot.Engine, token string) http.Handler {
 	mux := http.NewServeMux()
+	limits := newRequestLimits()
 	goalRoutes(mux, e)
 	knowledgeRoutes(mux, e)
+	scheduleRoutes(mux, e)
 	accessRoutes(mux, e, token)
 	static, _ := fs.Sub(content, "static")
 	mux.Handle("GET /", http.FileServer(http.FS(static)))
@@ -184,6 +190,12 @@ func Handler(e *pilot.Engine, token string) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("X-API-Version", "1")
+			if rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/"); ok {
+				r = r.Clone(r.Context())
+				r.URL.Path = "/api/" + rest
+				r.URL.RawPath = ""
+			}
 			host := r.Host
 			if name, _, err := net.SplitHostPort(host); err == nil {
 				host = name
@@ -199,7 +211,11 @@ func Handler(e *pilot.Engine, token string) http.Handler {
 					return
 				}
 			}
-			if !authorize(w, r, e, token) {
+			if !authorize(w, r, e, token, limits) {
+				return
+			}
+			if _, pattern := mux.Handler(r); pattern == "GET /" || pattern == "" {
+				reply(w, 404, "error", "接口或请求方法不存在")
 				return
 			}
 		}
@@ -213,11 +229,5 @@ func decode(w http.ResponseWriter, r *http.Request, dest any) bool {
 		reply(w, 415, "error", "请发送 JSON")
 		return false
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
-	dec.DisallowUnknownFields()
-	if dec.Decode(dest) != nil || dec.Decode(&struct{}{}) != io.EOF {
-		reply(w, 400, "error", "请求格式有误")
-		return false
-	}
-	return true
+	return requestObject(w, r, dest)
 }

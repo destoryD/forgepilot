@@ -31,6 +31,8 @@ func accessPolicy(r *http.Request) (scope, action string) {
 			return "approver", "decide"
 		case "/api/settings":
 			return "admin", "settings"
+		case "/api/schedules":
+			return "admin", "schedules"
 		case "/api/knowledge":
 			return "admin", "knowledge"
 		}
@@ -47,7 +49,7 @@ func accessPolicy(r *http.Request) (scope, action string) {
 	return "admin", ""
 }
 
-func authorize(w http.ResponseWriter, r *http.Request, e *pilot.Engine, root string) bool {
+func authorize(w http.ResponseWriter, r *http.Request, e *pilot.Engine, root string, limits *requestLimits) bool {
 	actor := pilot.AdminEntry()
 	if root == "" && len(r.Header.Values("Authorization")) != 0 {
 		// A previously delegated credential must not silently become an
@@ -56,17 +58,25 @@ func authorize(w http.ResponseWriter, r *http.Request, e *pilot.Engine, root str
 		return false
 	}
 	if root != "" {
+		peer := peerIP(r)
+		if !limits.allow(w, limits.failed, peer, 20, false) {
+			return false
+		}
+		reject := func() bool {
+			if limits.allow(w, limits.failed, peer, 20, true) {
+				reply(w, 401, "error", "请输入有效访问令牌")
+			}
+			return false
+		}
 		auth := r.Header.Values("Authorization")
 		if len(auth) != 1 {
-			reply(w, 401, "error", "请输入有效访问令牌")
-			return false
+			return reject()
 		}
 		if subtle.ConstantTimeCompare([]byte(auth[0]), []byte("Bearer "+root)) != 1 {
 			raw, ok := strings.CutPrefix(auth[0], "Bearer ")
 			delegated, valid := e.AuthenticateToken(raw)
 			if !ok || !valid {
-				reply(w, 401, "error", "请输入有效访问令牌")
-				return false
+				return reject()
 			}
 			actor = delegated
 		}
@@ -74,6 +84,9 @@ func authorize(w http.ResponseWriter, r *http.Request, e *pilot.Engine, root str
 	scope, action := accessPolicy(r)
 	if actor.Role != "admin" && scope != "read" && actor.Role != scope {
 		reply(w, 403, "error", "当前角色无权执行此操作")
+		return false
+	}
+	if r.Method == http.MethodPost && !limits.allow(w, limits.writes, actor.ID, 120, true) {
 		return false
 	}
 	if action != "" {

@@ -29,6 +29,9 @@ func CheckState(mode string, input io.Reader) error {
 // model run. It must never be attached to a different task or orphaned.
 func (e *Engine) validateState() error {
 	s := &e.db
+	if err := e.validateSchedules(); err != nil {
+		return err
+	}
 	if s.Schema < 0 || s.Schema > stateSchema {
 		return fmt.Errorf("unsupported state schema %d, expected 0..%d", s.Schema, stateSchema)
 	}

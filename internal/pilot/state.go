@@ -62,6 +62,7 @@ type Task struct {
 	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
+	Schedules []Schedule                   `json:"schedules,omitempty"`
 	RoleSpend map[string]float64           `json:"role_spend_usd,omitempty"`
 	RepoSpend map[string]float64           `json:"repo_spend,omitempty"`
 	Knowledge map[string]RepoIndex         `json:"knowledge,omitempty"`
@@ -251,6 +252,7 @@ func (e *Engine) View() ([]byte, error) {
 	public.Access = nil
 	public.Knowledge = nil
 	public.Goals = nil
+	public.Schedules = nil
 	public.Pending = nil // only the operator's diff, never the private replay data
 	actions := map[string][]string{}
 	for _, t := range e.db.Tasks {

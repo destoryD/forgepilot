@@ -60,6 +60,11 @@ func TestAccessAuthorization(t *testing.T) {
 			t.Fatal("issuer returned invalid response")
 		}
 		tokens[role] = result
+		call(result.Token, "v1/access/me", "", 200)
+		call(result.Token, "v1/access", "", 403)
+		call(result.Token, "v1/settings", "{}", 403)
+		call(result.Token, "v1/schedules", "", 403)
+		call(result.Token, "v1/schedules", "{}", 403)
 		who := call(result.Token, "access/me", "", 200)
 		if strings.Contains(who, result.Token) || !strings.Contains(who, `"role":"`+role+`"`) || !strings.Contains(who, `"expires_at"`) {
 			t.Error("identity disclosure or mismatch")

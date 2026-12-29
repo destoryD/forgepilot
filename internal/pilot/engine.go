@@ -29,6 +29,7 @@ func (e *Engine) Run(ctx context.Context) {
 		})
 	}
 	spawn(func() { e.schedule(ctx, true) })
+	spawn(func() { e.runSchedules(ctx) })
 	if e.defaults.Mode == "live" {
 		spawn(func() { e.schedule(ctx, false) })
 	}
