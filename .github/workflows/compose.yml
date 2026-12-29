@@ -212,6 +212,15 @@ jobs:
         run: bash .baseline/1.12/scripts/test-upgrade.sh .baseline/1.11
       - name: Upgrade a real 1.12 volume and prove old controllers reject accounts
         run: bash scripts/test-upgrade.sh .baseline/1.12
+      - name: Check out the exact 1.14.0 release as an upgrade source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 2b369a256bd36e7fdf4eb483eee1938fe7d602bc
+          path: .baseline/1.14
+          persist-credentials: false
+      - name: Test schema 5 rollback and repository policy recovery across 1.14
+        timeout-minutes: 12
+        run: bash scripts/test-upgrade.sh .baseline/1.14
       - name: Check Linux ARM64 cross-built server and runner binaries
         run: |
           set -euo pipefail

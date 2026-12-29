@@ -9,7 +9,8 @@ case "$(git -C "$baseline" rev-parse HEAD)" in
   ffa8fa245238c15bf802dbd6853e00319f89ac25) release=1.8.0; schema=3 ;;
   a1a4600be4ceb08c8c04f96367d0652d8710b693) release=1.11.0; schema=4 ;;
   8246be75e0b20136a90df662f89104881f22ac7e) release=1.12.0; schema=4 ;;
-  *) echo 'Expected the pinned ForgePilot 1.5.0, 1.8.0, 1.11.0 or 1.12.0 checkout' >&2; exit 1 ;;
+  2b369a256bd36e7fdf4eb483eee1938fe7d602bc) release=1.14.0; schema=5 ;;
+  *) echo 'Expected a pinned ForgePilot 1.5.0, 1.8.0, 1.11.0, 1.12.0 or 1.14.0 checkout' >&2; exit 1 ;;
 esac
 
 tmp=$(mktemp -d /tmp/forgepilot-upgrade.XXXXXXXXXX)
@@ -34,9 +35,10 @@ image_id() { isolated docker inspect -f '{{.Image}}' "$(compose ps -q forgepilot
 
 cd "$tmp/old"
 image="$project-forgepilot:latest"
+saved="$project-forgepilot:upgrade"
 existing=$(isolated docker ps -aq --filter "label=com.docker.compose.project=$project")
 [[ -z $existing ]] || exit 1
-for resource in "image $image" "volume ${project}_data" "network ${project}_default"; do
+for resource in "image $image" "image $saved" "volume ${project}_data" "network ${project}_default"; do
   if isolated docker "${resource%% *}" inspect "${resource#* }" >/dev/null 2>&1; then
     echo 'Unexpected pre-existing upgrade test resource' >&2
     exit 1
@@ -46,7 +48,7 @@ cleanup() {
   local result=$?
   set +e
   compose down --volumes || result=1
-  for ref in "$image" "${rollback:-}"; do
+  for ref in "$image" "$saved" "${rollback:-}"; do
     if [[ -n $ref ]] && isolated docker image inspect "$ref" >/dev/null 2>&1; then
       isolated docker image rm "$ref" >/dev/null || result=1
     fi
@@ -65,6 +67,7 @@ exercise() {
 import http.client
 import json
 from pathlib import Path
+import secrets
 import sys
 
 phase, port, release, schema = sys.argv[1:]
@@ -74,9 +77,11 @@ proof = Path("../proof.json")
 
 def api(path, data=None, token=root, expected=200):
     conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=10)
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
     conn.request("GET" if data is None else "POST", "/api/v1/" + path,
-                 None if data is None else json.dumps(data),
-                 {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+                 None if data is None else json.dumps(data), headers)
     response = conn.getresponse()
     assert response.status == expected, (path, response.status)
     body = response.read()
@@ -85,7 +90,7 @@ def api(path, data=None, token=root, expected=200):
         return json.loads(body)
 
 labels = ["upgrade", "QA"]
-if phase in ("seed", "restored"):
+if phase in ("seed", "restored", "old-tasks"):
     assert api("settings")["runtime"]["version"] == release
 if phase == "seed":
     api("pause", {"paused": True})
@@ -110,7 +115,43 @@ if phase == "remigrated":
     assert api("users")["users"] == []
 
 key, actor_id, task_id = json.loads(proof.read_text())
-if phase in ("restored", "remigrated"):
+if schema == 5:
+    # All proof material stays under the private temporary directory and
+    # outside both build contexts. Never put credentials in logs or argv.
+    account = Path("../account.json")
+    if phase == "seed":
+        def invite(name):
+            return api("users", {"username": name, "name": name, "role": "viewer",
+                                 "repositories": ["demo/checkout"]})
+        invited = invite("migration-member")
+        login = {"username": "migration-member", "password": secrets.token_urlsafe(32)}
+        api("auth/activate", {"invite_code": invited["invite_code"], "password": login["password"]}, None)
+        account.write_text(json.dumps([login, invited["user"]["id"], invite("migration-pending")["invite_code"]]))
+    login, member, pending = json.loads(account.read_text())
+    if phase == "policy-restored":
+        assert api("users")["users"] == []
+        api("auth/login", login, None, 401)
+        api("auth/activate", {"invite_code": pending, "password": login["password"]}, None, 401)
+    else:
+        users = api("users")["users"]
+        assert len(users) == 2 and {u["status"] for u in users} == {"active", "invited"}
+        session = api("auth/login", login, None)["session"]
+        actor = api("access/me", token=session)
+        assert actor["id"] == member and actor["session"] and actor["role"] == "viewer"
+        assert actor["scope"] == "selected" and actor["repositories"] == ["demo/checkout"]
+    if phase == "new-task":
+        api("tasks", {"repo": "demo/checkout", "title": "Added after upgrade", "description": "smoke"}, key)
+    if phase in ("policy", "history"):
+        row = {"repo": "demo/checkout", "require_approval": True, "manual_ci": True, "max_files": 2}
+        api("settings", {"revision": api("settings")["revision"],
+                         "values": {"repo_policies": [row] if phase == "policy" else []}})
+    policies = api("settings")["config"].get("repo_policies")
+    if phase in ("policy", "policy-restored"):
+        row, = policies
+        assert row["repo"] == "demo/checkout" and row["require_approval"] and row["manual_ci"] and row["max_files"] == 2
+    else:
+        assert not policies
+if phase in ("restored", "remigrated", "policy-restored"):
     # Explicit restore must never reactivate a possibly revoked token.
     api("access/me", token=key, expected=401)
     state = api("state")
@@ -126,10 +167,92 @@ else:
     state = api("state", token=key)
 assert state["schema_version"] == (schema if phase in ("seed", "restored") else 5)
 assert state["mode"] == "demo" and state["paused"] and not state["storage_fault"]
-task, = state["tasks"]
+if schema == 5 and phase != "seed":
+    assert len(state["tasks"]) == 2 and any(t["title"] == "Added after upgrade" for t in state["tasks"])
+else:
+    assert len(state["tasks"]) == 1
+task = next(t for t in state["tasks"] if t["id"] == task_id)
 assert task["id"] == task_id and task["labels"] == labels
 assert task["status"] == "queued" and task["paused"] and task["attempt"] == 0
 PY
+}
+
+old_check() {
+  isolated docker run --rm -i --network=none --read-only --pull=never \
+    --cap-drop=ALL --security-opt=no-new-privileges "$rollback" -check-state demo
+}
+
+policy_roundtrip() {
+  local phase container original file
+  # A schema-5 upgrade with unchanged policy can keep ordinary new work.
+  exercise new-task
+  deploy rollback
+  [[ $(image_id) == "$previous" ]]
+  exercise old-tasks
+  compose up -d --no-build --pull never --force-recreate --wait --wait-timeout 120
+  [[ $(image_id) == "$current" ]]
+
+  for phase in policy history; do
+    exercise "$phase"
+    container=$(compose ps -q forgepilot)
+    original="$tmp/$phase.json"
+    deploy backup
+    compose exec -T forgepilot cat /var/lib/forgepilot/demo.json >"$original"
+    for file in backups/demo-*.json; do
+      if cmp -s "$file" "$original"; then cp "$file.sha256" "$original.sha256"; break; fi
+    done
+    deploy verify "$original"
+    isolated python3 -I - "$original" "$phase" <<'PY'
+import json, sys
+from pathlib import Path
+s = json.loads(Path(sys.argv[1]).read_bytes())["settings"]
+if sys.argv[2] == "policy":
+    assert s["values"]["repo_policies"]
+else:
+    assert "repo_policies" not in (s["values"] or {})
+    assert any((v["values"] or {}).get("repo_policies") for v in s["history"])
+PY
+    # 1.14 accepts these snapshots through -check-state alone. The settings
+    # guard must reject both active overrides and history before any stop.
+    old_check <"$original"
+    if deploy rollback >"$tmp/rollback.log" 2>&1; then exit 1; fi
+    grep -Fq 'Online settings or their history changed.' "$tmp/rollback.log"
+    [[ $(compose ps -q forgepilot) == "$container" && $(image_id) == "$current" ]]
+    compose exec -T forgepilot cat /var/lib/forgepilot/demo.json | cmp - "$original"
+  done
+
+  deploy down
+  # Point only this project's disposable helper tag at 1.14. Keep the
+  # candidate under a private tag so the successful restore needs no rebuild.
+  isolated docker image tag "$current" "$saved"
+  isolated docker image tag "$previous" "$image"
+  [[ $(isolated docker image inspect -f '{{.Id}}' "$image") == "$previous" ]]
+  isolated docker volume inspect "${project}_data" >/dev/null
+  for phase in policy history; do
+    if deploy restore "$tmp/$phase.json" >"$tmp/restore.log" 2>&1; then exit 1; fi
+    grep -Fq 'Target image rejected the state or configuration' "$tmp/restore.log"
+    isolated docker run --rm --network=none --read-only --pull=never --log-driver=none \
+      --cap-drop=ALL --security-opt=no-new-privileges --user=10001:10001 \
+      --mount "type=volume,src=${project}_data,dst=/data,readonly" --entrypoint=cat \
+      "$rollback" /data/demo.json | cmp - "$tmp/history.json"
+  done
+  isolated docker image tag "$saved" "$image"
+  deploy restore "$tmp/policy.json"
+  compose up -d --no-build --pull never --wait --wait-timeout 120
+  [[ $(image_id) == "$current" ]]
+  compose exec -T forgepilot cat /var/lib/forgepilot/demo.json |
+    isolated python3 -I -c '
+import json, sys
+from pathlib import Path
+original = json.loads(Path(sys.argv[1]).read_bytes())
+restored = json.load(sys.stdin)
+assert original["access"]["audit"] and restored["access"]["audit"] == original["access"]["audit"]
+assert not restored["access"].get("tokens") and not restored["access"].get("users")
+assert restored["settings"]["values"]["repo_policies"] == original["settings"]["values"]["repo_policies"]
+' "$tmp/policy.json"
+  exercise policy-restored
+  compose exec -T forgepilot sh -ec 'cat /var/lib/forgepilot/demo.json.before-restore-*' | cmp - "$tmp/history.json"
+  echo "ForgePilot $release compatible rollback, policy guards and account-safe restore passed."
 }
 
 deploy up
@@ -144,10 +267,14 @@ cd "$tmp/new"
 deploy upgrade
 current=$(image_id)
 [[ $current != "$previous" ]]
-exercise invite
 backup=(backups/demo-*.json)
 [[ ${#backup[@]} == 1 ]]
 deploy verify "${backup[0]}"
+if [[ $schema == 5 ]]; then
+  policy_roundtrip
+  exit 0
+fi
+exercise invite
 compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | cmp - "${backup[0]}"
 
 # Both the deployment guard and the actual old binary must reject schema 5.
@@ -155,10 +282,6 @@ if deploy rollback >"$tmp/rollback.log" 2>&1; then exit 1; fi
 grep -Fq 'Schema mismatch.' "$tmp/rollback.log"
 [[ $(image_id) == "$current" ]]
 exercise upgraded
-old_check() {
-  isolated docker run --rm -i --network=none --read-only --pull=never \
-    --cap-drop=ALL --security-opt=no-new-privileges "$rollback" -check-state demo
-}
 old_check <"${backup[0]}"
 compose exec -T forgepilot cat /var/lib/forgepilot/demo.json >"$tmp/upgraded.json"
 # Test the exit code, not version-dependent log text. Exclude Docker launch

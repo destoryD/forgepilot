@@ -146,6 +146,21 @@ if mode == "live":
             "agents": {**settings["config"]["agents"], "main": {"prompt_template": "shared", "prompt": "Review."}}}})
     assert roles["roles"][0]["prompt"] == "Keep {{task}} literal.\n\nReview."
     assert roles["roles"][0]["bytes"] == len(roles["roles"][0]["prompt"].encode())
+    policy = {"repo": "sample/offline", "max_files": 1, "max_lines": 2000, "require_approval": True,
+              "test_timeout_seconds": 23, "manual_conflict": True, "review_prompt_template": "rules"}
+    values = {"repo_policies": [policy], "prompt_templates": [
+        {"id": "rules", "name": "Project", "body": "Follow this repository's conventions."}]}
+    trial = {"repo": policy["repo"], "revision": settings["revision"], "values": values}
+    roles = request("/api/v1/agents/prompts/preview", auth=True, post=trial)
+    assert roles["roles"][1]["repo_prompt_template"] == "rules"
+    assert roles["roles"][1]["prompt"] == values["prompt_templates"][0]["body"]
+    result = request("/api/v1/workflows/preview", auth=True, post={**trial, "source":"manual"})
+    assert result["policy"]["manual_conflict"] and result["policy"]["max_files"] == 1
+    assert result["policy"]["max_lines"] == settings["config"]["max_lines"]
+    assert result["require_approval"] and result["test"]["timeout_seconds"] == 23
+    assert "Follow this repository" not in json.dumps(result["agents"])
+    request("/api/settings", auth=True, post={
+        "revision": settings["revision"], "values":{"repo_policies":[{**policy, "repo":"unknown/path"}]}}, expected=409)
     assert request("/api/settings", auth=True)["revision"] == settings["revision"]
 else:
     assert set(settings["overrides"]) == set(overrides) and len(settings["changes"]) == 1
