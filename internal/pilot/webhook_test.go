@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -202,10 +201,10 @@ func TestWebhookCancellationRetriesAndIdempotency(t *testing.T) {
 	mock := &webhookForge{recorder: f}
 	e.forge = mock
 	sendSignal(t, e, webhook(1, "issue"))
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	mock.cancel = cancel
-	e.webhookStep(ctx)
+	e.runWebhooks(ctx)
 	d := &e.db.Webhooks[0]
 	if d.Status != "pending" || d.Attempts != 0 || mock.called != 1 {
 		t.Fatal("cancelled delivery lost")
@@ -298,7 +297,7 @@ func TestWebhookConcurrentAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(e.db.Webhooks) != 1 || slices.ContainsFunc(e.db.Webhooks, func(d WebhookDelivery) bool { return d.Status != "pending" }) {
+	if len(e.db.Webhooks) != 1 || e.db.Webhooks[0].Status != "pending" {
 		t.Fatal("duplicate accepted")
 	}
 }

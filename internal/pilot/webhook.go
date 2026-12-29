@@ -76,7 +76,7 @@ func (e *Engine) validateWebhooks() error {
 // webhookTarget binds a verified signal to local configuration. Treat a check
 // on a managed PR as a sync, never as a failure on the base branch.
 func (e *Engine) webhookTarget(s WebhookSignal) (WebhookDelivery, bool) {
-	if !forge.ValidTarget(s.Repo, "main") {
+	if s.Kind != "issue" && s.Kind != "ci" && s.Kind != "pr" {
 		return WebhookDelivery{}, false
 	}
 	i := slices.IndexFunc(e.cfg.Repos, func(r Repo) bool { return strings.EqualFold(r.Name, s.Repo) })
@@ -84,6 +84,9 @@ func (e *Engine) webhookTarget(s WebhookSignal) (WebhookDelivery, bool) {
 		return WebhookDelivery{}, false
 	}
 	r := e.cfg.Repos[i]
+	if !forge.ValidTarget(s.Repo, r.Base) || e.disabled(r.Name) {
+		return WebhookDelivery{}, false
+	}
 	d := WebhookDelivery{ID: s.ID, Digest: s.Digest, Repo: r.Name, Base: r.Base, Kind: s.Kind, Received: now(), Status: "pending"}
 	if s.Kind == "ci" || s.Kind == "pr" {
 		for _, t := range e.db.Tasks {
@@ -111,8 +114,11 @@ func (e *Engine) webhookAvailable(d WebhookDelivery) bool {
 	case "issue", "ci":
 		return slices.Contains(e.cfg.Scanners, d.Kind)
 	case "pr":
+		if d.TaskID == "" {
+			return false
+		}
 		t := e.find(d.TaskID)
-		return d.TaskID != "" && t != nil && t.Repo == d.Repo && t.Base == d.Base && t.Status == "pr_open" && t.Number > 0
+		return t != nil && t.Repo == d.Repo && t.Base == d.Base && t.Status == "pr_open" && t.Number > 0
 	}
 	return false
 }
