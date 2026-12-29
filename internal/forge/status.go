@@ -14,6 +14,12 @@ type Issue struct {
 	Title, Body string
 }
 
+func issueExcerpt(i Issue) Issue {
+	i.Title = strings.Join(strings.Fields(excerpt(i.Title, 256)), " ")
+	i.Body = excerpt(i.Body, 6000)
+	return i
+}
+
 func (c *Client) Issues(ctx context.Context, repo, label string) ([]Issue, error) {
 	if !validRepo(repo) || strings.TrimSpace(label) == "" || strings.Contains(label, ",") {
 		return nil, errors.New("invalid repository or issue label")
@@ -36,9 +42,7 @@ func (c *Client) Issues(ctx context.Context, repo, label string) ([]Issue, error
 			}
 			for _, l := range entry.Labels {
 				if strings.EqualFold(label, l.Name) {
-					entry.Title = strings.Join(strings.Fields(excerpt(entry.Title, 256)), " ")
-					entry.Body = excerpt(entry.Body, 6000)
-					out = append(out, entry.Issue)
+					out = append(out, issueExcerpt(entry.Issue))
 					break
 				}
 			}

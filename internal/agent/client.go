@@ -18,7 +18,7 @@ type Client struct {
 	Protocol                    string
 	HTTPClient                  *http.Client
 	Options                     Profile
-	// Per-call policy check, installed on the dispatch copy only.
+	// Called before a key switch or a rate-limit retry, on the dispatch copy.
 	BeforeRetry func(context.Context) error `json:"-"`
 }
 

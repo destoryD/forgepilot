@@ -61,9 +61,6 @@ func (p *KeyPool) observe(index int, err error, more bool) bool {
 	} else {
 		return false
 	}
-	if more {
-		p.health.Switches++
-	}
 	return more
 }
 
@@ -93,10 +90,22 @@ func (c *Client) withKeyRetries(ctx context.Context, p Profile, call func(key st
 	var err error
 	var index int
 	for n := range len(keys) {
+		if n > 0 && c.BeforeRetry != nil {
+			// Rotation after rejection can be the first billable send.
+			// The preceding request grants no authority for another.
+			if err := c.BeforeRetry(ctx); err != nil {
+				return 0, err
+			}
+		}
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
 		index = (first + n) % len(keys)
+		if n > 0 {
+			pool.mu.Lock()
+			pool.health.Switches++
+			pool.mu.Unlock()
+		}
 		err = call(keys[index])
 		if pool == nil || !pool.observe(index, err, n+1 < len(keys) && ctx.Err() == nil) {
 			break

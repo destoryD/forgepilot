@@ -120,6 +120,10 @@ func (c *Client) credential(ctx context.Context) (string, error) {
 }
 
 func (c *Client) api(ctx context.Context, method, path string, body, dst any) error {
+	return c.apiWithRetry(ctx, method, path, body, dst, true)
+}
+
+func (c *Client) apiWithRetry(ctx context.Context, method, path string, body, dst any, retryRead bool) error {
 	for attempt := 0; ; attempt++ {
 		token, err := c.credential(ctx)
 		if err != nil {
@@ -136,10 +140,19 @@ func (c *Client) api(ctx context.Context, method, path string, body, dst any) er
 			c.cached = ""
 		}
 		c.mu.Unlock()
-		if attempt != 0 || method != http.MethodGet || ctx.Err() != nil {
+		if !retryRead || attempt != 0 || method != http.MethodGet || ctx.Err() != nil {
 			return err
 		}
 	}
+}
+
+type apiStatusError struct {
+	method, path string
+	code         int
+}
+
+func (e *apiStatusError) Error() string {
+	return fmt.Sprintf("GitHub %s %s returned HTTP %d", e.method, e.path, e.code)
 }
 
 const maxArchive = 50 << 20
@@ -208,7 +221,7 @@ func (c *Client) request(ctx context.Context, method, path, token string, body, 
 		return notFound
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("GitHub %s %s returned HTTP %d", method, req.URL.Path, resp.StatusCode)
+		return &apiStatusError{method, req.URL.Path, resp.StatusCode}
 	}
 	if checked, ok := dst.(interface {
 		checkResponse(string, *http.Response) error
