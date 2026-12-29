@@ -2,6 +2,8 @@
 
 ## 分配权限
 
+可以使用[本地账户](user-accounts-ui.md)邀请团队成员，通过密码登录并随时撤销会话。自动化客户端适合独立的委派令牌。两种身份使用相同的角色和仓库授权规则。退出用户、停用账户与撤销独立令牌需分别操作。
+
 只有部署管理员可使用 AI 规划的估价、调用、查找和历史接口。一次新调用写入一条 `goal.plan` 审计，目标是请求键摘要的前 24 位。委派身份可按原权限查看和创建长期目标。规划草稿在正式提交前不会成为团队任务。
 
 实仓及非回环监听需要部署管理员令牌。通过 `FORGEPILOT_TOKEN` 或 `FORGEPILOT_TOKEN_FILE` 配置，至少 24 字节。建议使用独立随机值和受限密钥文件，并按 [Docker 部署指南](docker.md) 配置 HTTPS。不要把访问令牌放到 URL、仓库、任务、提示词、截图或公共日志中。
@@ -53,6 +55,6 @@
 
 [批量创建任务](bulk-tasks.md)会在提交锁内再次检查令牌与所有仓库的权限。新批次和一条 `tasks.bulk` 事件同时保存，`target_id` 是批次编号。预览、校验失败和回执重放不追加事件。幂等键按令牌身份隔离，撤销或过期后无法再取回原回执。重新签发同名令牌也会产生新身份。
 
-状态备份包含令牌摘要和审计记录，应按敏感数据保管。使用部署脚本 restore 时会清空委派令牌，保留原有审计，需重新签发。直接替换旧卷可能恢复已撤销的令牌，务必先隔离访问并核对权限。更换部署管理员密钥不会自动撤销委派令牌。
+状态备份包含令牌摘要和审计记录，应按敏感数据保管。使用部署脚本 restore 时会清空本地账户、邀请及委派令牌，保留原有审计，需重新邀请与签发。直接替换旧卷可能恢复已撤销的令牌，务必先隔离访问并核对权限。更换部署管理员密钥不会自动撤销委派令牌。
 
 本地回归命令为 `go test -count=1 -run TestAccess ./internal/pilot ./internal/web`。覆盖四种角色、令牌不可回显、重启、过期、并发撤销、审计上限、错误数据及存储故障。设计参考 [OWASP 授权指南](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)、[OWASP 日志指南](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html) 和 [Go crypto/rand](https://pkg.go.dev/crypto/rand)。

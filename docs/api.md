@@ -1,6 +1,6 @@
 # HTTP 接口参考
 
-基础 URL 默认为 `http://127.0.0.1:8080`。所有接口返回 X-Request-ID。令牌通过 Authorization 请求头提交。仅未启用认证的本机演示免登录。鉴权和权限矩阵见 [访问控制](access.md)，委派令牌使用同一 Bearer 格式。控制台和静态资源位于根路径。
+基础 URL 默认为 `http://127.0.0.1:8080`。所有接口返回 X-Request-ID。令牌通过 Authorization 请求头提交。除健康检查、账户激活和登录外，只有未启用认证的本机演示免登录。鉴权和权限矩阵见 [访问控制](access.md)，委派令牌使用同一 Bearer 格式。控制台和静态资源位于根路径。
 
 ## HTTP API
 
@@ -8,7 +8,7 @@
 
 启用令牌时，同一直接连接地址一分钟内认证失败达到 20 次会暂时被拒绝。已授权身份每分钟最多 120 次 POST，业务校验失败也计数。限流返回 429 和 Retry-After 秒数。窗口从首个计数开始，重启清空。服务不采信转发地址，多人共用反向代理时共用认证失败限额，建议代理侧也按客户端限流。
 
-`GET /healthz` 返回进程存活状态。`GET /readyz` 返回调度就绪状态，遇到状态存储故障或独立执行器失联时返回 503。人为暂停仍算就绪。其余接口在设置令牌后要求 `Authorization: Bearer <token>`。POST 必须带 `Content-Type: application/json`，请求体最多 128 KiB。常规变更成功返回带 `message` 的 JSON，目标和令牌创建返回独立结果，错误返回 `error` 和非 2xx 状态。
+`GET /healthz` 返回进程存活状态。`GET /readyz` 返回调度就绪状态，遇到状态存储故障或独立执行器失联时返回 503。人为暂停仍算就绪。除下表的激活和登录外，业务接口在设置令牌后要求 `Authorization: Bearer <token>`。POST 必须带 `Content-Type: application/json`，请求体最多 128 KiB。常规变更成功返回带 `message` 的 JSON，目标和令牌创建返回独立结果，错误返回 `error` 和非 2xx 状态。
 
 | 请求 | 请求体或结果 |
 |---|---|
@@ -55,15 +55,30 @@
 | POST /api/goals | `{"repo":"demo/checkout","title":"结算","steps":[{"title":"确认边界"},{"title":"补充测试","depends_on":[1]}]}`。返回 id 和 created，重复提交相同计划不扣额度 |
 | GET /api/knowledge | 参数 repo 必填，q、kind、page 可选。kind 可选 all、files、tasks、prs、failures。返回文件、符号、历史和分页，见 [项目知识库](knowledge.md) |
 | POST /api/knowledge | `{"repo":"demo/checkout"}` 重新读取允许范围的仓库索引 |
-| GET /api/access/me | 当前身份 id、name、role、managed、scope。selected 另含当前可见 repositories，有效期有限时含 expires_at |
+| POST /api/auth/activate | 不带 Authorization。传 invite_code、password。应答成功后另行登录 |
+| POST /api/auth/login | 不带 Authorization。传 username、password。返回 session 和 expires_at，后续使用 `Authorization: Bearer <session>` |
+| POST /api/auth/logout | 仅账户会话。传 `{}` 退出当前会话，传 `{"all":true}` 退出所有设备 |
+| POST /api/auth/password | 仅账户会话。传 current_password、password。成功后撤销本账户全部会话 |
+| GET /api/users | 仅管理员，返回 managed、repositories 和 users。每名用户包含 id、username、name、role、scope、status、revision、sessions、created_at、updated_at，按需要包含 repositories、invite_expires_at |
+| POST /api/users | 管理员传 `{"username":"qa.read","name":"测试人员","role":"viewer","repositories":["org/repo"]}`。返回 user、invite_code |
+| POST /api/users/{id}/update | 仅管理员。传最新 revision、name、role 与仓库范围，username 可省略且不可变。仅已激活用户可修改，返回 user |
+| POST /api/users/{id}/reset | 管理员传 `{"revision":"…"}`，立即清除旧凭据，保留原有角色和仓库范围，返回 user 与新 invite_code |
+| POST /api/users/{id}/disable | 管理员传 `{"revision":"…"}`，停用该用户，撤销凭据 |
+| GET /api/access/me | 当前身份 id、name、role、managed、scope。selected 另含当前可见 repositories，有效期有限时含 expires_at。账户会话另有 username 和 session=true |
 | GET /api/access | 管理员读取 tokens、audit、managed、repositories。无秘密和摘要 |
 | POST /api/access/tokens | `{"name":"发布值班","role":"approver","days":7,"repositories":["org/repo"]}`。省略 repositories 授予全部仓库。返回 entry 与一次性显示的 token。支持 viewer、operator、approver，有效期 1–365 天 |
 | POST /api/access/tokens/{id}/revoke | `{}` 撤销指定委派令牌，重复撤销有效记录安全 |
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
 
+## 本地账户约定
+
+- 设置管理员令牌后才能启用[邀请与登录](user-accounts.md)。邀请有效期 24 小时，激活与登录请求体最多 4 KiB，二者共用每个直接来源每分钟 20 次的限额。每个用户名另有每分钟 10 次登录限额，每个用户每分钟最多 10 次改密操作。成功与失败均计数。忙时返回 429。不要携带其他身份，禁止在 URL 中传凭据。
+- 仓库授权可用 `"scope":"selected"` 配合非空 repositories，指定列表时可省略 scope。全部仓库含将来新增的仓库，须传 `"scope":"all"` 且省略列表。创建和编辑都不能同时省略范围与仓库列表。编辑、重置和停用必须原样回传该用户最新的字符串 revision。版本过期返回 409，请重新核对用户资料，勿自动覆盖。
+- 登录失败统一返回 401。已登录用户改密时原密码错误返回 409。服务端不设置 Cookie，会话有效期 8 小时，重启后需重新登录。连接断开时不能假设创建、重置或退出已经失败。请根据[操作指南](user-accounts-ui.md)核对结果。
+
 ## 客户端约定
 
-- 指定仓库令牌必须在扫描时传入 repo，不能访问全局暂停或监控接口。单项、批量、审批、目标与查询都按[仓库范围](access.md#仓库范围)检查。越界返回 403。共享总计仍可见，任务通知、预留和动作按仓库过滤，last_scan 为空，role_spend_usd 省略。更换身份后请重新获取状态。
+- 指定仓库的令牌和账户必须在扫描时传入 repo，不能访问全局暂停或监控接口。单项、批量、审批、目标与查询都按[仓库范围](access.md#仓库范围)检查。越界返回 403。共享总计仍可见，任务通知、预留和动作按仓库过滤，last_scan 为空，role_spend_usd 省略。更换身份后请重新获取状态。
 - 任务调用、执行轮次和检索到的调用可含 `estimated: true`，表示记账包含估算，金额已计入总计。[中断恢复](call-recovery.md)记录不含可确认的耗时和 Token 数。状态查询不公开 `inflight_calls`。
 - 排队任务的 `task_estimates` 按 ID 返回 `route`、`attempt_usd` 与 `complexity`。编号 0 表示默认角色。超限时另有 `matched_route` 标明原规则，`max_attempt_usd` 表示本轮上限，`blocked=true` 时默认组也超限。授权内容被隐藏的任务不提供估价。发布重放费用为零，不分类。设置接口可整组替换 `values.model_routes`，空数组清空规则。[匹配规则和计价](model-routes.md)。
 - 工作流预览接受可选 `complexity`，默认 `standard`。首轮与返修分别返回估价字段，顶层 `route` 指首轮。批量创建的可创建项也包含相同的首轮估价字段。
@@ -86,4 +101,4 @@ curl -s http://127.0.0.1:8080/api/state
 curl -s -H 'Content-Type: application/json' -d '{"source":"duplicate"}' http://127.0.0.1:8080/api/scan
 ```
 
-如果在公网前端提供访问，请使用独立的身份网关与 TLS，拒绝匿名访问。令牌持有者有权触发真实模型请求和草稿发布。项目没有匿名公网 Webhook 接收器。
+如果在公网前端提供访问，请使用独立的身份网关与 TLS，拒绝匿名访问。操作员和管理员可触发真实模型请求，审批员可以批准草稿发布。可选的 Webhook 入口单独校验签名。

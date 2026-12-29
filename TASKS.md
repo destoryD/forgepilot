@@ -22,7 +22,9 @@
 - [x] P1 用复杂度和估价选择模型。超限提示覆盖任务详情、批量任务、工作流试算和设置预览。
 - [x] P0 生成请求已写出但响应丢失时隔离失败，核对计费。升级和回退前验证目标程序和在线设置。
 - [x] P1 提示词库、角色引用和版本回退。模板内容在领取时冻结。
-- [ ] P2 本地用户邀请、密码登录、角色管理和可撤销会话。
+- [x] P0 路径收紧后同步保护长期目标、历史、任务日志与审批，保留进度和费用。
+- [x] P2 本地用户邀请、密码登录、角色管理和可撤销会话。升级与还原的不同授权策略由维护脚本测试覆盖，Linux 容器结果按提交单列。
+- [ ] P1 增加模型服务商中心，按服务商核对角色、密钥健康、目录、留存调用与延迟。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -45,17 +47,21 @@
 
 [1.11.0 发布检查](https://github.com/destoryD/forgepilot/commit/a1a4600be4ceb08c8c04f96367d0652d8710b693/checks) 四项均通过。Linux Compose 验证复杂度和超限预览，容器离线检查拒绝歧义快照。1.5 和 1.8 实际旧镜像再次通过还原与迁移验证。
 
+[1.12.0 发布检查](https://github.com/destoryD/forgepilot/commit/8246be75e0b20136a90df662f89104881f22ac7e/checks) 四项均通过。Linux Compose 实测从 1.11 升级、同格式兼容回退保留任务、拒绝不兼容提示词绑定和恢复。浏览器验证提示词库与重启读取，Linux 验证本地 TCP 模型响应中断。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 历史可见性 | 调整项目授权 | 已有 | 详情和搜索隐藏旧正文 | 关联目标整体复核、阻止调度 | 只保护读取，保留原件 | goals、tasks、state、logs、knowledge、attempts | 重启、查询、拒绝审批 | 自由文本识别有边界 | P0 | 收紧一个步骤后各视图不透露目标正文，不能借其他步骤批准，费用可见 | TestPrivacyGoalScopeAndApproval、TestPrivacySensitiveTextAcrossViewsAndSearch |
+| 本地账户 | 团队成员网页登录 | 已有 | 邀请、激活、改密、停用、查找 | 密码校验、限流、会话、编辑版本 | 格式 5，重启后会话失效 | users、auth、access/me | HTTP、重启、并发、Edge | 仅邀请制、上限 100 个本地账户 | P2 | 邀请限一次，降权撤销会话，编辑版本冲突拒写，恢复不复活旧权限 | TestAccountHTTP、TestAccountSchemaValidationAndV4Upgrade、TestAccountRevocationClosesEventStream、scripts/test-accounts.cjs、scripts/test-maintenance.py |
 | 提示词库 | 多角色共用指令 | 已有 | 编辑、引用、预览、导入导出 | 校验、解析与冻结 | 配置及其历史 | agents/prompts/preview、settings | HTTP、Edge、重启及回滚 | 仅字面文本，不插值 | P1 | 预览和送到模型的附加指令一致，跨仓权限不能读取模板 | TestPromptTemplatePreviewHTTP、TestPromptTemplateLiveDispatchIsolation、scripts/test-ui.cjs |
 | 生成响应丢失 | 防止重复付费 | 已有 | 核账与重试提示 | 写出跟踪、保留已返回用量 | 在途调用与费用 | 任务详情与报告 | 内存连接、真实本机 TCP | 无法确认上游真实结算 | P0 | 已确认发出且结果未知的请求不自动重发，不授权发布 | TestLostResponseStopsPaidRetries、TestUncertainResultReadBoundary |
 | AI 拆分需求 | 生成可编辑的计划 | 已有 | 估价、确认、找回、选择和记录 | 规划角色、预算、二次校验 | 64 条回执 | goals/plan | 协议、浏览器、进程恢复 | 只读用户输入，未接入仓库上下文 | P1 | 只确认一次付费，生成不自动排队，过期或未知账单不可自动重发 | TestGoalPlanHTTP、TestGoalPlanningCrashConsumesEstimateOnce、scripts/test-ui.cjs |
 | 中断后记账 | 防止自动重发付费请求 | 已有 | 明细、报告、重试 | 调用前登记，完成时原子结算 | 格式 4 | 任务、指标 | 存储故障、重启、并行、跨日 | 无法获知上游实际扣款 | P0 | 登记仅结算一次，不自动重发，保留 PR 关联 | TestCallRecoveryParallelPartialAndCancelled、TestCallRecoveryPreservesPreviousPRAndFeedback、TestUpgradeV3RetainsPlanningReceipt |
-| 运行日志 | 查询失败调用 | 已有 | 桌面和移动检索与翻页 | 按身份、仓库和路径过滤 | 复用任务记录 | GET logs | HTTP、浏览器、基准 | 每任务 80 条事件及 100 次调用，手动刷新 | 过期重查，禁止越权检索，无密钥及完整响应 | TestExecutionLogsHTTP、BenchmarkExecutionLogs、scripts/test-ui.cjs |
+| 运行日志 | 查询失败调用 | 已有 | 桌面和移动检索与翻页 | 按身份、仓库和路径过滤 | 复用任务记录 | GET logs | HTTP、浏览器、基准 | 每任务 80 条事件及 100 次调用，手动刷新 | P1 | 过期重查，禁止越权检索，无密钥及完整响应 | TestExecutionLogsHTTP、BenchmarkExecutionLogs、scripts/test-ui.cjs |
 | 进程日志 | 从请求定位异常 | 部分 | 可取响应头 | 控制服务、执行器 | Docker 轮转 | X-Request-ID | 进程和 HTTP 测试 | 未集中采集 | P1 | 两个进程均不记录用户路径参数、密钥和业务输入 | TestHTTPTracePrivacyAndAuthorization、TestRunnerTraceRedactsJobAndResult |
 | 连续失败保护 | 避免重复返修 | 已有 | 设置与向导 | 基准、补丁和失败阶段校验 | 任务摘要值及次数 | settings | 模型、执行器模拟与重启 | 不判断测试报错语义 | P0 | 相同失败停止，审批重放仍不调模型 | TestRepeatedReviewRestartAndManualRecovery、TestRepeatedFailuresStageSwitchApprovalAndReplay |
 | 查询与详情 | 大量历史任务 | 部分 | 摘要、详情和报告分开读 | 游标和条件请求 | 进程版本 | tasks、state | 并发、权限、浏览器 | 看板仍取全部摘要 | P1 | 不可跨授权查阅，失效游标拒绝，旧补丁不可审批 | TestTaskQueryKeysetPagination、TestTaskViewsContentAndScope、scripts/test-ui.cjs |
@@ -87,7 +93,7 @@
 | GitHub Webhook | 触发仓库复查 | 已有 | 部署侧配置 | 签名、有界重试 | 最多 256 条 | hooks/github | 模拟 | 无实仓投递验证 | P1 | 重复信号不重排，拒绝伪造 | internal/web/webhook_test.go |
 | 实时刷新 | 多人同步 | 已有 | SSE 与轮询 | 失效提醒 | 版本仅进程内 | events | 浏览器及流测试 | 变更时看板取全部摘要 | P2 | 撤权断开，未变化返回 304 | TestEventStreamAndConditionalSnapshots |
 | 知识库 | 检索代码与经验 | 部分 | 文件、符号、历史 | 范围约束 | 按仓快照 | knowledge | 过滤、分页 | 反馈学习与上下文压缩 | P1 | 路径收紧后旧索引不可访问 | TestKnowledgeIndexPersistenceScopeAndPrivacy |
-| 身份与权限 | 团队协作 | 部分 | 令牌和审计 | 三种委派角色 | 摘要、授权事件 | access | 撤销、越权 | 账号、组织、项目隔离、MFA | P2 | 读者不可审批或查看凭证 | TestAccessAuthorization |
+| 身份与权限 | 团队协作 | 部分 | 账户、令牌和审计 | 三种委派角色 | 摘要、授权事件 | users、auth、access | 撤销、越权 | 组织、项目隔离、MFA、第三方登录 | P2 | 读者不可审批或查看凭证 | TestAccessAuthorization |
 | 请求防护 | 旧客户端升级 | 部分 | 提示错误 | 版本、限流 | 进程窗口 | v1 | 严格解码 | 代理共享地址限额 | P2 | 新旧路径权限一致 | TestAPIVersionGuard |
 | 存储与 Worker | 多节点 | 部分 | 就绪 | 进程内 | JSON | readyz | 离线 | SQL 索引、租约及心跳 | P2 | 失联停止派发 | TestReadinessBlocksDispatch |
 | 监控 | 排障 | 部分 | 任务日志 | Prometheus | 日计数 | metrics | 授权、恢复 | 持久告警、主机资源 | P2 | 指标无密钥，反映实际状态 | TestMetricsAuthAndLiveChanges |

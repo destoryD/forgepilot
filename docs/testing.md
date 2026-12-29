@@ -4,6 +4,12 @@
 
 ## 可复现实验
 
+路径策略回归使用 `go test -count=3 -run 'Privacy|KnowledgeHistoryAndPagination' ./internal/pilot`，检查收窄权限后目标的关联步骤、日志、搜索计数、报表以及审批。保留原始私有数据。
+
+1.13 使用 `go test -count=3 -run TestAccount ./internal/pilot ./internal/web` 验证并发激活、撤权、登录限流、会话上限、过期、改密、编辑版本冲突、审计、重启、格式 4 原件备份及实时连接关闭。浏览器脚本 [test-accounts.cjs](../scripts/test-accounts.cjs) 由主脚本调用，在管理员和普通用户的独立浏览器环境核对桌面、手机、跨页面冲突、重新登录与撤权。只使用随机临时密码和本机演示。
+
+Compose CI 以固定的 1.5、1.8、1.11、1.12 提交分别创建旧卷，验证迁移至格式 5 和旧程序拒读。使用 1.12 版本内的脚本单独重放 1.11 的同格式升级路径。维护脚本单测共 36 项，含邀请与账户记录校验。容器恢复测试覆盖普通升级保留用户、服务重启使会话过期、备份还原清除旧授权。
+
 1.12 的普通测试用内存连接运行真实 HTTP 客户端与服务端。Linux 和 Windows CI 还会运行本机 TCP 断连、超时、取消、已返回用量和备用模型测试。可在 Linux 复现。
 
 ```sh
@@ -13,7 +19,7 @@ FORGEPILOT_TEST_LOOPBACK=1 go test -count=2 -run 'TestUncertainResult|TestLostRe
 
 真实浏览器验证提示词库的输入限制、引用、按原文显示、深浅色预览对比度、手机布局、导入导出及版本回滚。重启控制服务后再次读取库和已绑定角色，并确认预览期间模型请求计数不变。真实供应商计费及实仓授权仍需单独验证。
 
-Linux 使用固定提交的 1.5、1.8 和 1.11 镜像分别验证旧卷迁移与同格式回退。1.11 的路径保留新任务，拒绝带新模板的在线策略或历史覆盖，检查候选镜像缺失时仍能通过原镜像还原。另有 33 项 Python 维护测试覆盖配置、镜像、回滚元数据、备份及异常分支。
+1.12 在 Linux 使用固定提交的 1.5、1.8 和 1.11 镜像分别验证旧卷迁移与同格式回退。1.11 的路径保留新任务，拒绝带新模板的在线策略或历史覆盖，检查候选镜像缺失时仍能通过原镜像还原。另有 33 项 Python 维护测试覆盖配置、镜像、回滚元数据、备份及异常分支。
 
 1.11 使用 `go test -count=3 -run 'Storage|Ambiguous|ModelRouteAdaptive|ModelPanic' ./...` 检查重名字段、错误编码、模板配置、复杂度边界、费用上限、超支与停机同时发生、主备和并行适配器异常。可用 `go test -fuzz=FuzzRequest -fuzztime=10s ./internal/jsoncheck` 对 JSON 输入校验进行模糊测试。Go 结构变更后运行 `go generate ./internal/pilot` 并检查维护脚本字段清单。
 
@@ -21,7 +27,7 @@ Edge 与 Chrome 用隔离的正式模式测试费用上限。根据后端试算�
 
 1.10 使用 `go test -count=3 -run 'CallRecovery|ExecutionLog|PartialUsage|UpgradeV3' ./...` 检查调用登记、缺失用量、并行结算、跨日、重复恢复、旧回执迁移、查询授权及翻页。使用 `go test -run '^$' -bench BenchmarkExecutionLogs -benchmem ./internal/pilot` 复测合成日志检索。浏览器测试包含桌面和移动端检索、过期游标、任务跳转，另从隔离的在途快照启动两次控制服务，核对同一笔估算费用和未重发请求。测试只使用本机模拟服务。
 
-Linux 升级测试分别构建 1.5 和 1.8 的旧镜像，保留格式 2 和 3 的真实旧卷副本，验证旧镜像拒读格式 4、还原后回退与再次迁移。维护脚本测试使用 `python3 -B -I scripts/test-maintenance.py`。
+1.10 的 Linux 升级测试分别构建 1.5 和 1.8 的旧镜像，保留格式 2 和 3 的真实旧卷副本，验证旧镜像拒读格式 4、还原后回退与再次迁移。维护脚本测试使用 `python3 -B -I scripts/test-maintenance.py`。
 
 1.9 使用 `go test -count=3 -run 'GoalPlan|Decompose|Trace|PanicAndCancellation' ./...`。覆盖三种模型协议的内存模拟、管理员权限、使用原请求重放、过期报价、估算与超额、存储故障、崩溃恢复及日志脱敏。浏览器在隔离的正式模式连接本机 HTTP 模型，验证未确认不发送、依赖重排、保留已有任务、刷新后找回成功草稿、费用导出及未自动入队。该场景故意不启动测试执行器，无真实模型或 GitHub 写入。
 
