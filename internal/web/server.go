@@ -46,6 +46,7 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 	attemptRoutes(mux, e)
 	inboxRoutes(mux, e)
 	accessRoutes(mux, e, token)
+	userRoutes(mux, e, token, limits)
 	static, _ := fs.Sub(content, "static")
 	mux.Handle("GET /", http.FileServer(http.FS(static)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, "status", "ok") })

@@ -37,7 +37,7 @@ func allowTarget(w http.ResponseWriter, r *http.Request, e *pilot.Engine, allowe
 // Only explicitly reviewed paths can be used with a restricted credential.
 func scopedPath(path, action string) bool {
 	switch path {
-	case "/api/access/me", "/api/events", "/api/state", "/api/inbox",
+	case "/api/access/me", "/api/events", "/api/state", "/api/inbox", "/api/auth/logout", "/api/auth/password",
 		"/api/goals", "/api/goals/preview", "/api/attempts", "/api/knowledge", "/api/logs",
 		"/api/scan", "/api/sync", "/api/tasks", "/api/tasks/bulk", "/api/tasks/bulk/preview", "/api/decide", "/api/batch":
 		return true
@@ -64,6 +64,8 @@ func accessPolicy(r *http.Request) (scope, action string) {
 	}
 	if r.Method == http.MethodPost {
 		switch r.URL.Path {
+		case "/api/auth/logout", "/api/auth/password":
+			return "read", ""
 		case "/api/goals/plan/preview", "/api/goals/plan", "/api/goals/plan/lookup":
 			// The engine saves the paid call and its audit event together.
 			return "admin", ""
@@ -96,6 +98,13 @@ func accessPolicy(r *http.Request) (scope, action string) {
 }
 
 func authorize(w http.ResponseWriter, r *http.Request, e *pilot.Engine, root string, limits *requestLimits) bool {
+	if publicAccountRequest(r) {
+		if len(r.Header.Values("Authorization")) != 0 {
+			reply(w, 400, "error", "登录和激活请求不能同时携带访问凭据")
+			return false
+		}
+		return limits.allow(w, limits.passwords, "peer:"+peerIP(r), 20, true)
+	}
 	actor := pilot.AdminEntry()
 	if root == "" && len(r.Header.Values("Authorization")) != 0 {
 		// A previously delegated credential must not silently become an
@@ -156,6 +165,9 @@ func accessRoutes(mux *http.ServeMux, e *pilot.Engine, root string) {
 		actor := r.Context().Value(actorContext{}).(pilot.AccessEntry)
 		out := map[string]any{"id": actor.ID, "name": actor.Name, "role": actor.Role, "managed": root != ""}
 		out["scope"] = actor.Scope
+		if actor.IsSession() {
+			out["username"], out["session"] = actor.Username, true
+		}
 		if actor.Restricted() {
 			out["repositories"] = append([]string{}, actor.Repositories...)
 		}

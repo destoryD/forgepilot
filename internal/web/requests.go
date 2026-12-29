@@ -14,12 +14,12 @@ import (
 	"forgepilot/internal/jsoncheck"
 )
 
-// Budget maps are local to a handler. Only a direct peer address or an authenticated
-// principal is used. Untrusted proxy headers must not select buckets.
+// Per-handler buckets use direct peers, login name digests or authenticated
+// identities. Do not select buckets using untrusted proxy headers.
 type requestLimits struct {
-	mu             sync.Mutex
-	failed, writes map[string]window
-	clock          func() time.Time
+	mu                        sync.Mutex
+	failed, writes, passwords map[string]window
+	clock                     func() time.Time
 }
 
 type window struct {
@@ -28,7 +28,7 @@ type window struct {
 }
 
 func newRequestLimits() *requestLimits {
-	return &requestLimits{failed: make(map[string]window), writes: make(map[string]window), clock: time.Now}
+	return &requestLimits{failed: make(map[string]window), writes: make(map[string]window), passwords: make(map[string]window), clock: time.Now}
 }
 
 func peerIP(r *http.Request) string {
@@ -75,10 +75,14 @@ func (l *requestLimits) allow(w http.ResponseWriter, buckets map[string]window, 
 func validObject(raw []byte) bool { return jsoncheck.Request(raw) }
 
 func requestObject(w http.ResponseWriter, r *http.Request, dest any) bool {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128<<10))
+	limit := int64(128)
+	if publicAccountRequest(r) {
+		limit = 4
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit<<10))
 	var tooBig *http.MaxBytesError
 	if errors.As(err, &tooBig) {
-		reply(w, 413, "error", "请求超过 128 KiB")
+		reply(w, 413, "error", "请求超过 "+strconv.FormatInt(limit, 10)+" KiB")
 		return false
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
