@@ -19,7 +19,7 @@ import (
 // Only policy values can be overridden. Endpoints, commands, credentials,
 // repository scopes and listener settings remain under deployment control.
 var editable = map[string]string{
-	"workers": "并发数", "daily_tasks": "每日任务", "daily_prs": "每日 PR",
+	"model_concurrency": "单模型并发", "workers": "并发数", "daily_tasks": "每日任务", "daily_prs": "每日 PR",
 	"max_retries": "重试次数", "timeout_minutes": "任务超时", "scan_minutes": "扫描间隔",
 	"poll_minutes": "轮询间隔", "issue_label": "Issue 标签", "scanners": "扫描器",
 	"max_files": "文件限制", "max_lines": "行数限制", "daily_usd": "每日预算",
@@ -162,7 +162,7 @@ func (e *Engine) restoreSettings() error {
 func (e *Engine) Settings(auth bool) SettingsView {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	info := RuntimeInfo{Ready: e.fault == nil && !e.runnerDown, Fault: e.fault != nil, Auth: auth, Started: e.started, Version: "1.2.0", Runner: "本地演示", GitHub: "离线演示"}
+	info := RuntimeInfo{Ready: e.fault == nil && !e.runnerDown, Fault: e.fault != nil, Auth: auth, Started: e.started, Version: "1.3.0", Runner: "本地演示", GitHub: "离线演示"}
 	if e.cfg.Mode == "live" {
 		info.Runner = "本机 Docker"
 		if e.runnerProbe != nil {
@@ -188,6 +188,11 @@ func configFields(c Config) fields {
 	b, _ := json.Marshal(c)
 	var f fields
 	_ = json.Unmarshal(b, &f)
+	// Config omits zero for old deployment digests. Patches must preserve
+	// an explicit zero when removing a nonzero deployment limit.
+	if c.ModelConcurrency == 0 {
+		f["model_concurrency"] = json.RawMessage("0")
+	}
 	return f
 }
 func (e *Engine) rollbackTarget(id string) (Config, uint64, error) {

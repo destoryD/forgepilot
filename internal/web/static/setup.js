@@ -38,6 +38,7 @@
     ['max_retries', '自动重试次数', 0, 8],
     ['max_files', '每次最多改动文件', 1, 50],
     ['max_lines', '每次最多改动行数', 1, 5000],
+    ['model_concurrency','单模型并发上限（0 不另设上限）',0,64],
   ];
   const numbers = (start, end) => fields.slice(start, end).map(([name, label, min, max]) =>
     `<label>${label}<input id="setup-${name}" type="number" step="${min == null ? 'any' : 1}"
@@ -186,10 +187,17 @@ sh scripts/deploy.sh live status --secrets</pre>
         <label>测试命令<input name="test_command" required></label>
       </div>
       <p class="muted">镜像需内含 sh、tar 和离线测试依赖。参数按空白分隔，含空格的参数请使用 JSON 数组，如 ["sh","check.sh"]。</p>
+      <div class="setup-grid">
+        <label>仓库并发上限<input type="number" name="repo_workers" min="0" max="64" step="1" placeholder="继承全局设置"></label>
+        <label>仓库每日预算（美元）<input type="number" name="repo_budget" min="0" max="1000000000" step="any" placeholder="共享全局预算"></label>
+      </div>
+      <small>留空或填 0 使用全局限制。启用单仓库上限后，仍需满足全局限制。</small>
       <label class="setup-enabled"><input type="checkbox" name="enabled" checked>启用此仓库</label>`;
     const set = (name, value) => { row.querySelector(`[name="${name}"]`).value = value; };
     set('name', repo.name || '');
     set('base', repo.base || 'main');
+    set('repo_workers',repo.workers || '');
+    set('repo_budget',repo.daily_usd || '');
     set('paths', (repo.paths || []).join('\n'));
     set('test_image', repo.test_image || 'golang:1.24-bookworm');
     set('test_command', repo.test_command ? JSON.stringify(repo.test_command) : 'go test ./...');
@@ -306,7 +314,13 @@ sh scripts/deploy.sh live status --secrets</pre>
     const image = input('test_image').value.trim();
     if (image.length > 512 || !/^[a-zA-Z0-9][a-zA-Z0-9./_:-]*(@sha256:[a-f0-9]{64})?$/.test(image))
       problem(input('test_image'), '请填写镜像名称，可带标签或 sha256 摘要。');
-    return {name, base, paths: [...new Set(paths)], test_image: image, test_command: command(input('test_command'))};
+    const result={name, base, paths: [...new Set(paths)], test_image: image, test_command: command(input('test_command'))};
+    for (const [field,key] of [['repo_workers','workers'],['repo_budget','daily_usd']]) {
+      const el=input(field);
+      if(!el.validity.valid) problem(el,'请检查仓库并发数和预算。');
+      if(el.valueAsNumber>0) result[key]=el.valueAsNumber;
+    }
+    return result;
   }
 
   function validateModel(input) {
@@ -629,6 +643,7 @@ sh scripts/deploy.sh live status --secrets</pre>
         refreshRepos();
         for (const key of [...textFields, ...fields.map(([name]) => name)]) get(key).value = draft[key] ?? '';
         get('model_protocol').value = draft.model_protocol || '';
+        get('model_concurrency').value = draft.model_concurrency || 0;
         loadDeployment(draft);
         for (const box of all('[name="scanner"]')) box.checked = (draft.scanners || []).includes(box.value);
         get('require_approval').checked = !!draft.require_approval;

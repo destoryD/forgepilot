@@ -1,0 +1,286 @@
+package pilot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"time"
+
+	"forgepilot/internal/agent"
+)
+
+// Role slots are stable across renames, price edits, endpoint changes and
+// failover. Their fixed cardinality bounds the daily ledger even when an
+// administrator repeatedly replaces profiles. Custom slots are 1-based.
+var fixedRoleSlots = map[string]string{
+	"主 Agent": "main", "规划": "planner", "返修": "repair", "审查": "reviewer",
+}
+
+func (c Config) roleSlot(name string) string {
+	if key := fixedRoleSlots[name]; key != "" {
+		return key
+	}
+	for i, item := range c.team().Specialists {
+		if item.Name == name {
+			return fmt.Sprintf("specialist:%d", i+1)
+		}
+	}
+	return ""
+}
+
+func validateRoleSpend(spend map[string]float64) error {
+	const prefix = "specialist:"
+	var total float64
+	for slot, cost := range spend {
+		switch slot {
+		case "main", "planner", "repair", "reviewer":
+		default:
+			if len(slot) != len(prefix)+1 || slot[:len(prefix)] != prefix || slot[len(prefix)] < '1' || slot[len(prefix)] > '6' {
+				return errors.New("invalid role spend slot")
+			}
+		}
+		total += cost
+		if cost < 0 || math.IsNaN(total) || math.IsInf(total, 0) {
+			return errors.New("invalid role spend")
+		}
+	}
+	return nil
+}
+
+// Use the same paths, conditions and price resolution as execution. Include
+// the fallback estimate once at dispatch, even when the main request succeeds.
+func (c Config) attemptRoles(repair bool) []role {
+	path := c.route(repair)
+	roles := append([]role{path.writer}, path.before...)
+	roles = append(roles, path.after...)
+	active := roles[:0]
+	for _, r := range roles {
+		skip := false
+		for _, s := range c.team().Specialists {
+			if s.Name == r.name {
+				skip = s.When == "first" && repair || s.When == "repair" && !repair
+				break
+			}
+		}
+		if !skip {
+			active = append(active, r)
+		}
+	}
+	return active
+}
+
+func (c Config) validateAllowances() error {
+	if c.ModelConcurrency < 0 || c.ModelConcurrency > 64 {
+		return errors.New("单模型并发数必须为 0–64")
+	}
+	if c.Mode != "live" {
+		return nil
+	}
+	for _, repair := range []bool{false, true} {
+		for _, r := range c.attemptRoles(repair) {
+			required := r.estimate()
+			if r.profile.AttemptUSD > 0 && required > r.profile.AttemptUSD || r.profile.DailyUSD > 0 && required > r.profile.DailyUSD {
+				return fmt.Errorf("%s 的单次或每日预算不足以覆盖主备模型预留额，至少需要 $%g", r.name, required)
+			}
+		}
+	}
+	return nil
+}
+
+type roleHold struct {
+	slot               string
+	remaining, charged float64
+}
+
+type modelSeat struct {
+	slot, provider, model string
+	roleLimit, modelLimit int
+}
+
+// All fields are protected by Engine.mu. Claims last until work finishes;
+// seats last only for a single provider call. Neither survives a restart.
+type allowanceState struct {
+	claims  map[string]map[string]*roleHold
+	seats   map[*modelSeat]bool
+	changed chan struct{}
+}
+
+// Older deployments have only a global counter. Attribute the unknown share
+// conservatively to each admission check until the next UTC rollover.
+func (e *Engine) dailyCommitted(slot string) float64 {
+	var accounted float64
+	for _, amount := range e.db.RoleSpend {
+		accounted += amount
+	}
+	unknown := e.db.Spent - accounted
+	if unknown < 1e-12*max(1, e.db.Spent) {
+		unknown = 0
+	}
+	amount := e.db.RoleSpend[slot] + unknown
+	for _, claim := range e.allowance.claims {
+		for _, hold := range claim {
+			if hold.slot == slot {
+				amount += hold.remaining
+			}
+		}
+	}
+	return amount
+}
+
+// Called under the claim lock after the global and repository gates. Check
+// the whole active route before reserving anything or consuming an attempt.
+func (e *Engine) reserveRoles(t *Task) bool {
+	if e.cfg.Mode != "live" {
+		return true
+	}
+	if e.allowance.claims[t.ID] != nil {
+		return false
+	}
+	claim := map[string]*roleHold{}
+	for _, r := range e.cfg.attemptRoles(t.Feedback != "") {
+		hold := &roleHold{slot: e.cfg.roleSlot(r.name), remaining: r.estimate()}
+		if hold.slot == "" {
+			return false
+		}
+		if cap := r.profile.DailyUSD; cap > 0 && e.dailyCommitted(hold.slot)+hold.remaining > cap {
+			return false
+		}
+		if cap := r.profile.AttemptUSD; cap > 0 && hold.remaining > cap {
+			return false
+		}
+		claim[r.name] = hold
+	}
+	if e.allowance.claims == nil {
+		e.allowance.claims = make(map[string]map[string]*roleHold)
+	}
+	e.allowance.claims[t.ID] = claim
+	return true
+}
+
+func (e *Engine) releaseRoles(id string) { delete(e.allowance.claims, id) }
+
+// recordCall already owns the lock and persists this ledger alongside the
+// ordinary task and global counters. Only actual reported charges are posted.
+func (e *Engine) settleRole(id string, rec CallRecord, estimate float64) {
+	if rec.Status == "simulated" {
+		return
+	}
+	hold := e.allowance.claims[id][rec.Name]
+	if hold == nil {
+		return
+	}
+	hold.remaining = max(0, hold.remaining-estimate)
+	if rec.Status == "ok" || rec.Fallback {
+		hold.remaining = 0
+	}
+	hold.charged += rec.Cost
+	if rec.Cost > 0 {
+		if e.db.RoleSpend == nil {
+			e.db.RoleSpend = map[string]float64{}
+		}
+		e.db.RoleSpend[hold.slot] += rec.Cost
+	}
+}
+
+func tighterCap(a, b int) int {
+	if a == 0 {
+		return b
+	}
+	if b == 0 {
+		return a
+	}
+	return min(a, b)
+}
+
+// Acquire both dimensions in one critical section. No goroutine can hold
+// one slot while blocking for another, including during provider failover.
+func (a *allowanceState) available(want *modelSeat) bool {
+	roleLimit, modelLimit := want.roleLimit, want.modelLimit
+	byRole, byModel := 0, 0
+	for seat := range a.seats {
+		if seat.slot == want.slot {
+			byRole++
+			roleLimit = tighterCap(roleLimit, seat.roleLimit)
+		}
+		if seat.provider == want.provider && seat.model == want.model {
+			byModel++
+			modelLimit = tighterCap(modelLimit, seat.modelLimit)
+		}
+	}
+	return (roleLimit == 0 || byRole < roleLimit) && (modelLimit == 0 || byModel < modelLimit)
+}
+
+func (e *Engine) releaseModel(seat *modelSeat) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.allowance.seats[seat] {
+		return
+	}
+	delete(e.allowance.seats, seat)
+	if e.allowance.changed != nil {
+		close(e.allowance.changed)
+		e.allowance.changed = nil
+	}
+}
+
+func (e *Engine) acquireModel(ctx context.Context, t Task, r role) (func(), error) {
+	return e.waitModel(ctx, t, r, 30*time.Second)
+}
+
+func (e *Engine) waitModel(ctx context.Context, t Task, r role, limit time.Duration) (func(), error) {
+	cfg := t.dispatch
+	seat := &modelSeat{
+		slot: cfg.roleSlot(r.name), provider: r.profile.Provider,
+		model:     agent.ModelID(cfg.protocol(r.profile.Provider), r.profile.Model),
+		roleLimit: r.profile.Concurrency, modelLimit: cfg.ModelConcurrency,
+	}
+	deadline := time.Now().Add(limit)
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for {
+		e.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			e.mu.Unlock()
+			return nil, err
+		}
+		if !time.Now().Before(deadline) {
+			e.mu.Unlock()
+			return nil, fmt.Errorf("%s 等待模型并发名额超时", r.name)
+		}
+		e.day()
+		hold := e.allowance.claims[t.ID][r.name]
+		if e.fault != nil || hold == nil || hold.slot != seat.slot {
+			e.mu.Unlock()
+			return nil, errors.New("模型调用缺少有效预留或存储不可用")
+		}
+		// The primary can report more than its estimate. In that case a
+		// backup request must still fit the role's daily and attempt caps.
+		if r.profile.AttemptUSD > 0 && hold.charged+r.callEstimate() > r.profile.AttemptUSD ||
+			r.profile.DailyUSD > 0 && e.dailyCommitted(hold.slot) > r.profile.DailyUSD {
+			e.mu.Unlock()
+			return nil, fmt.Errorf("%s 的费用已超出单次或每日预算", r.name)
+		}
+		a := &e.allowance
+		if a.available(seat) {
+			if a.seats == nil {
+				a.seats = make(map[*modelSeat]bool)
+			}
+			a.seats[seat] = true
+			e.mu.Unlock()
+			return func() { e.releaseModel(seat) }, nil
+		}
+		if a.changed == nil {
+			a.changed = make(chan struct{})
+		}
+		wake := a.changed
+		e.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+			return nil, fmt.Errorf("%s 等待模型并发名额超时", r.name)
+		case <-wake:
+		}
+	}
+}

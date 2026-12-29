@@ -1,0 +1,179 @@
+package pilot
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"forgepilot/internal/forge"
+)
+
+// Repository caps are additional restrictions on the shared scheduler.
+// Keeping zero fields omitted preserves deployment hashes on upgrade.
+func (c Config) validateRepoLimits() error {
+	estimate := c.reservation()
+	for _, r := range c.Repos {
+		if r.Workers < 0 || r.Workers > 64 {
+			return fmt.Errorf("仓库 %s 的并发数应为 0–64，0 表示继承全局设置", r.Name)
+		}
+		if !validCost(r.DailyUSD) || r.DailyUSD > 1e9 {
+			return fmt.Errorf("仓库 %s 的每日预算应为 0 至 10 亿美元，0 表示继承全局设置", r.Name)
+		}
+		if r.DailyUSD > 0 && r.DailyUSD < estimate {
+			return fmt.Errorf("仓库 %s 的每日预算不足以预留一次执行费用（至少 $%g）", r.Name, estimate)
+		}
+	}
+	return nil
+}
+
+type repoLoad struct {
+	Running  int     `json:"running"`
+	Reserved float64 `json:"reserved_usd"`
+	Workers  int     `json:"workers"`
+	Budget   float64 `json:"daily_usd"`
+	Spent    float64 `json:"spent_usd"`
+}
+
+// Read active tasks once per claim, rather than repeatedly searching the
+// entire queue for every candidate. Called with the engine mutex held.
+func (e *Engine) currentRepoLoad() map[string]repoLoad {
+	out := make(map[string]repoLoad, len(e.cfg.Repos))
+	for _, r := range e.cfg.Repos {
+		item := repoLoad{Workers: e.cfg.Workers, Budget: e.cfg.Budget, Spent: e.db.RepoSpend[strings.ToLower(r.Name)]}
+		if r.Workers > 0 {
+			item.Workers = min(item.Workers, r.Workers)
+		}
+		if r.DailyUSD > 0 {
+			item.Budget = min(item.Budget, r.DailyUSD)
+		}
+		out[r.Name] = item
+	}
+	remaining := len(e.active)
+	if remaining == 0 {
+		return out
+	}
+	for _, t := range e.db.Tasks {
+		if _, ok := e.active[t.ID]; !ok {
+			continue
+		}
+		if load, ok := out[t.Repo]; ok {
+			load.Running++
+			load.Reserved += t.reservation
+			out[t.Repo] = load
+		}
+		remaining--
+		if remaining == 0 {
+			break
+		}
+	}
+	return out
+}
+
+// claim refreshes repoLoad immediately before iterating over candidates.
+// A journal replay needs a worker but incurs no additional model cost.
+func (e *Engine) canDispatchRepo(t *Task, amount float64) bool {
+	load, ok := e.repoLoad[t.Repo]
+	if !ok {
+		// Let execute fail removed repositories using its existing terminal
+		// error instead of stranding queued tasks after a deployment change.
+		return true
+	}
+	return load.Running < load.Workers && (amount == 0 || load.Spent+load.Reserved+amount <= load.Budget)
+}
+
+func validCost(v float64) bool { return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+func (e *Engine) trackRepoSpend(repo string, cost float64) {
+	if cost == 0 {
+		return
+	}
+	if e.db.RepoSpend == nil {
+		e.db.RepoSpend = make(map[string]float64)
+	}
+	e.db.RepoSpend[strings.ToLower(repo)] += cost
+}
+
+// Validate even when evaluating a backup offline, before a day rollover can
+// discard invalid entries. Retired repositories remain chargeable until UTC
+// midnight, so they need not occur in the current deployment manifest.
+func (s *State) validateRepoSpend() error {
+	if !validCost(s.Spent) {
+		return errors.New("invalid daily spend")
+	}
+	var total float64
+	seen := make(map[string]bool, len(s.RepoSpend))
+	for name, cost := range s.RepoSpend {
+		key := strings.ToLower(name)
+		total += cost
+		if !forge.ValidTarget(name, "main") || seen[key] || !validCost(cost) || !validCost(total) {
+			return errors.New("invalid repository spend")
+		}
+		seen[key] = true
+	}
+	for _, t := range s.Tasks {
+		if t == nil || !validCost(t.Cost) {
+			return errors.New("invalid task spend")
+		}
+		for _, call := range t.Calls {
+			if !validCost(call.Cost) {
+				return errors.New("invalid model call spend")
+			}
+		}
+	}
+	return nil
+}
+
+// Earlier versions retained at most 100 calls per task. A task created today
+// can safely contribute its full lifetime total. For older tasks, use only
+// dated calls. Keep any larger persisted counters, including global spend
+// whose originating repository cannot be recovered from legacy records.
+func (e *Engine) restoreRepoSpend() error {
+	if err := e.db.validateRepoSpend(); err != nil {
+		return err
+	}
+	counts := make(map[string]float64, len(e.db.RepoSpend))
+	for name, value := range e.db.RepoSpend {
+		counts[strings.ToLower(name)] = value
+	}
+	start, err := time.Parse(time.DateOnly, e.db.Day)
+	if err != nil {
+		return errors.New("invalid repository accounting day")
+	}
+	end := start.Add(24 * time.Hour)
+	today := func(at time.Time) bool { return !at.IsZero() && !at.Before(start) && at.Before(end) }
+	observed := map[string]float64{}
+	for _, t := range e.db.Tasks {
+		var cost float64
+		for _, call := range t.Calls {
+			if today(call.Time) {
+				cost += call.Cost
+			}
+		}
+		if today(t.Created) {
+			cost = max(cost, t.Cost)
+		}
+		if cost > 0 {
+			if !forge.ValidTarget(t.Repo, "main") {
+				return errors.New("invalid repository for model charges")
+			}
+			observed[strings.ToLower(t.Repo)] += cost
+		}
+	}
+	for name, value := range observed {
+		counts[name] = max(counts[name], value)
+	}
+	var total float64
+	for _, name := range slices.Sorted(maps.Keys(counts)) {
+		total += counts[name]
+	}
+	if !validCost(total) {
+		return errors.New("invalid reconstructed repository spend")
+	}
+	e.db.RepoSpend = counts
+	e.db.Spent = max(e.db.Spent, total)
+	return nil
+}

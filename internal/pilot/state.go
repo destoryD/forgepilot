@@ -62,6 +62,8 @@ type Task struct {
 	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
+	RoleSpend map[string]float64           `json:"role_spend_usd,omitempty"`
+	RepoSpend map[string]float64           `json:"repo_spend,omitempty"`
 	Knowledge map[string]RepoIndex         `json:"knowledge,omitempty"`
 	Access    *AccessState                 `json:"access,omitempty"`
 	Goals     []Goal                       `json:"goals,omitempty"`
@@ -90,6 +92,8 @@ type Models interface {
 }
 type Tester func(context.Context, string, []string, map[string]string) (string, error)
 type Engine struct {
+	allowance    allowanceState
+	repoLoad     map[string]repoLoad
 	goalTasks    map[string]*Task
 	providerKeys map[string]string
 	defaults     Config
@@ -166,6 +170,10 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 	}
 	e.db.Schema = stateSchema
 	e.day()
+	if err = e.restoreRepoSpend(); err != nil {
+		guard.Close()
+		return nil, err
+	}
 	if err = e.save(); err != nil {
 		guard.Close()
 		return nil, err
@@ -180,6 +188,8 @@ func (e *Engine) day() {
 		e.db.Today = 0
 		e.db.PRs = 0
 		e.db.Spent = 0
+		e.db.RepoSpend = nil
+		e.db.RoleSpend = nil
 		for _, t := range e.db.Tasks {
 			t.ReservedPR = false
 		}
@@ -237,6 +247,7 @@ func (e *Engine) View() ([]byte, error) {
 	}
 	public := e.db
 	public.Settings = nil
+	public.RepoSpend = nil
 	public.Access = nil
 	public.Knowledge = nil
 	public.Goals = nil
@@ -251,6 +262,7 @@ func (e *Engine) View() ([]byte, error) {
 	}
 	return json.Marshal(struct {
 		State
+		RepoLimits   map[string]repoLoad `json:"repo_limits"`
 		Workers      int                 `json:"workers"`
 		Running      int                 `json:"running"`
 		Daily        int                 `json:"daily_limit"`
@@ -263,7 +275,7 @@ func (e *Engine) View() ([]byte, error) {
 		Scanners     []string            `json:"scanners"`
 		Approval     bool                `json:"require_approval"`
 		Actions      map[string][]string `json:"actions"`
-	}{public, e.cfg.Workers, len(e.active), e.cfg.Daily, e.cfg.PRs, e.cfg.Budget, repos, e.fault != nil, e.reserved, e.cfg.reservation(), e.cfg.Scanners, e.cfg.Approval, actions})
+	}{public, e.currentRepoLoad(), e.cfg.Workers, len(e.active), e.cfg.Daily, e.cfg.PRs, e.cfg.Budget, repos, e.fault != nil, e.reserved, e.cfg.reservation(), e.cfg.Scanners, e.cfg.Approval, actions})
 }
 func (t *Task) move(s, msg string) {
 	t.Updated = now()

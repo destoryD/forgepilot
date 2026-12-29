@@ -78,6 +78,12 @@ func (e *Engine) validateState() error {
 			return errors.New("orphaned publication journal")
 		}
 	}
+	if err := validateRoleSpend(s.RoleSpend); err != nil {
+		return err
+	}
+	if err := s.validateRepoSpend(); err != nil {
+		return err
+	}
 	if err := s.Access.validate(); err != nil {
 		return err
 	}

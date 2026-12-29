@@ -10,6 +10,9 @@
     specialist:["自定义子 Agent","默认按列表顺序执行，可设置并行和前置依赖。","M12 3v18M3 12h18M6 6l12 12M6 18 18 6"]
   };
   const numeric = {
+    max_concurrency:["角色并发",64,true],
+    daily_usd:["角色每日预算",1e9],
+    attempt_usd:["单次预算",1e9],
     max_tokens:["输出上限（Token）",65536,true],
     context_kib:["上下文（KiB）",256,true],
     timeout_seconds:["超时（秒）",1800,true],
@@ -110,6 +113,8 @@
             <p class="ag-protocol"></p>
             <div class="ag-pair">${number("input_per_million_usd")}${number("output_per_million_usd")}</div>
             <p>每百万 Token 的美元单价。留空或填 0 继承全局默认单价。</p>
+            <div class="ag-triple">${number("max_concurrency")}${number("daily_usd")}${number("attempt_usd")}</div>
+            <p>预算单位为美元，须覆盖一次调用及其备用请求。角色并发最多 64。留空或填 0 不另设限制。</p>
             <div class="ag-pair">
               <label>备用模型 ID<input type="text" data-fb="model" autocomplete="off" placeholder="留空关闭故障切换"></label>
               <label>备用服务商<select data-fb="provider"></select></label>

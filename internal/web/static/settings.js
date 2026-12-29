@@ -41,6 +41,7 @@
   };
   // Number constraints mirror the Go configuration validator.
   const specs = {
+    model_concurrency:["jobs","单模型并发","每个服务商与模型组合的并发请求上限。0 表示不另设上限。","个",0,64],
     workers:["jobs","并行执行器","同时运行的任务上限。","个",1,64],
     timeout_minutes:["jobs","单次超时","一次执行超过时限后停止。","分钟",1,180],
     max_retries:["jobs","自动重试","适用于新建和手动重试的任务。设为 0 可关闭自动重试。","次",0,8],
@@ -94,6 +95,7 @@
   const setting = (key, cfg = snapshot.config) => {
     if (key === "agents" || key === "workflow") return cfg[key] || {};
     if (key === "scanners" || key === "disabled_repos") return cfg[key] || [];
+    if (key === "model_concurrency") return cfg[key] || 0;
     if (key === "require_approval") return Boolean(cfg[key]);
     return cfg[key] ?? "";
   };
@@ -143,7 +145,8 @@
       return toggle("scanners",key,name,desc,!disabled && setting("scanners").includes(key),disabled);
     }).join("");
     const repos = (cfg.repositories || []).map(repo => {
-      const details = [["允许路径",(repo.paths || []).join("、")]];
+      const details = [["允许路径",(repo.paths || []).join("、")],
+        ["仓库并发",repo.workers || "继承全局设置"],["每日预算",repo.daily_usd ? "$"+repo.daily_usd : "共享全局预算"]];
       if (!isDemo()) details.push(["测试镜像",repo.test_image],["测试命令",JSON.stringify(repo.test_command)]);
       return `<section class="pf-repo">${toggle("disabled_repos", repo.name,repo.name,
         "基准分支 · " + repo.base,!setting("disabled_repos").includes(repo.name))}
@@ -162,7 +165,7 @@
     const sections = {
       agents:'<div id="pref-agents"></div>',
       workflow:'<div id="pref-workflow"></div>',
-      jobs: block("执行策略",field("workers")+field("timeout_minutes")+field("max_retries")) +
+      jobs: block("执行策略",field("workers")+field("model_concurrency")+field("timeout_minutes")+field("max_retries")) +
         block("每日限额",field("daily_tasks")+field("daily_prs")),
       scan: block("运行计划",field("scan_minutes")+field("poll_minutes")) +
         block("扫描来源",origins + (isDemo() ? "" : field("issue_label"))) +

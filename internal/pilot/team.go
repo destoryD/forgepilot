@@ -314,6 +314,8 @@ func (e *Engine) recordCall(id string, rec CallRecord, estimate float64) error {
 	e.reserved = max(0, e.reserved-release)
 	t.Cost += rec.Cost
 	e.db.Spent += rec.Cost
+	e.trackRepoSpend(t.Repo, rec.Cost)
+	e.settleRole(id, rec, estimate)
 	if e.save() != nil {
 		return errors.New("模型用量未能写入，调度已暂停")
 	}
@@ -361,6 +363,11 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 	if cfg.Mode == "demo" {
 		return e.recordCall(t.ID, rec, 0)
 	}
+	release, err := e.acquireModel(ctx, t, r)
+	if err != nil {
+		return err
+	}
+	defer release()
 	client, err := e.clientFor(cfg, r.profile)
 	if err != nil {
 		return err

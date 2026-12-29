@@ -35,6 +35,9 @@ type Profile struct {
 	Reasoning      string    `json:"reasoning_effort,omitempty"`
 	TokenField     string    `json:"token_field,omitempty"`
 	ResponseFormat string    `json:"response_format,omitempty"`
+	Concurrency    int       `json:"max_concurrency,omitempty"`
+	DailyUSD       float64   `json:"daily_usd,omitempty"`
+	AttemptUSD     float64   `json:"attempt_usd,omitempty"`
 	InputPrice     float64   `json:"input_per_million_usd,omitempty"`
 	OutputPrice    float64   `json:"output_per_million_usd,omitempty"`
 }
@@ -60,6 +63,12 @@ func (p Profile) Validate() error {
 		return errors.New("timeout_seconds must be between 0 and 1800")
 	}
 	inRange := func(v, high float64) bool { return v >= 0 && v <= high }
+	if p.Concurrency < 0 || p.Concurrency > 64 {
+		return errors.New("max_concurrency must be between 0 and 64")
+	}
+	if !inRange(p.DailyUSD, 1e9) || !inRange(p.AttemptUSD, 1e9) {
+		return errors.New("daily_usd and attempt_usd must be between 0 and 1e9 USD")
+	}
 	if p.Temperature != nil && !inRange(*p.Temperature, 2) {
 		return errors.New("temperature must be between 0 and 2")
 	}

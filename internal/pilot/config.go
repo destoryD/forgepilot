@@ -18,41 +18,44 @@ import (
 )
 
 type Repo struct {
-	Name    string   `json:"name"`
-	Base    string   `json:"base"`
-	Paths   []string `json:"paths"`
-	Image   string   `json:"test_image"`
-	Command []string `json:"test_command"`
+	Workers  int      `json:"workers,omitempty"`
+	DailyUSD float64  `json:"daily_usd,omitempty"`
+	Name     string   `json:"name"`
+	Base     string   `json:"base"`
+	Paths    []string `json:"paths"`
+	Image    string   `json:"test_image"`
+	Command  []string `json:"test_command"`
 }
 type Config struct {
-	Mode        string         `json:"mode"`
-	Listen      string         `json:"listen"`
-	Data        string         `json:"data_dir"`
-	Repos       []Repo         `json:"repositories"`
-	Label       string         `json:"issue_label"`
-	Workers     int            `json:"workers"`
-	Daily       int            `json:"daily_tasks"`
-	PRs         int            `json:"daily_prs"`
-	Retries     int            `json:"max_retries"`
-	Timeout     int            `json:"timeout_minutes"`
-	ScanEvery   int            `json:"scan_minutes"`
-	PollEvery   int            `json:"poll_minutes"`
-	Scanners    []string       `json:"scanners"`
-	Files       int            `json:"max_files"`
-	Lines       int            `json:"max_lines"`
-	Endpoint    string         `json:"model_endpoint"`
-	Protocol    string         `json:"model_protocol,omitempty"`
-	Model       string         `json:"model"`
-	Reviewer    string         `json:"review_model"`
-	Budget      float64        `json:"daily_usd"`
-	InputPrice  float64        `json:"input_per_million_usd"`
-	OutputPrice float64        `json:"output_per_million_usd"`
-	Approval    bool           `json:"require_approval"`
-	Disabled    []string       `json:"disabled_repos"`
-	Team        *AgentTeam     `json:"agents,omitempty"`
-	Providers   []Provider     `json:"model_providers,omitempty"`
-	Workflow    *Workflow      `json:"workflow,omitempty"`
-	Sandbox     *agent.Sandbox `json:"sandbox,omitempty"`
+	ModelConcurrency int            `json:"model_concurrency,omitempty"`
+	Mode             string         `json:"mode"`
+	Listen           string         `json:"listen"`
+	Data             string         `json:"data_dir"`
+	Repos            []Repo         `json:"repositories"`
+	Label            string         `json:"issue_label"`
+	Workers          int            `json:"workers"`
+	Daily            int            `json:"daily_tasks"`
+	PRs              int            `json:"daily_prs"`
+	Retries          int            `json:"max_retries"`
+	Timeout          int            `json:"timeout_minutes"`
+	ScanEvery        int            `json:"scan_minutes"`
+	PollEvery        int            `json:"poll_minutes"`
+	Scanners         []string       `json:"scanners"`
+	Files            int            `json:"max_files"`
+	Lines            int            `json:"max_lines"`
+	Endpoint         string         `json:"model_endpoint"`
+	Protocol         string         `json:"model_protocol,omitempty"`
+	Model            string         `json:"model"`
+	Reviewer         string         `json:"review_model"`
+	Budget           float64        `json:"daily_usd"`
+	InputPrice       float64        `json:"input_per_million_usd"`
+	OutputPrice      float64        `json:"output_per_million_usd"`
+	Approval         bool           `json:"require_approval"`
+	Disabled         []string       `json:"disabled_repos"`
+	Team             *AgentTeam     `json:"agents,omitempty"`
+	Providers        []Provider     `json:"model_providers,omitempty"`
+	Workflow         *Workflow      `json:"workflow,omitempty"`
+	Sandbox          *agent.Sandbox `json:"sandbox,omitempty"`
 }
 
 func Defaults() Config {
@@ -125,6 +128,12 @@ func (c Config) Validate() error {
 		}
 	}
 	if err := c.validateAgents(); err != nil {
+		return err
+	}
+	if err := c.validateAllowances(); err != nil {
+		return err
+	}
+	if err := c.validateRepoLimits(); err != nil {
 		return err
 	}
 	if err := c.Workflow.validate(); err != nil {

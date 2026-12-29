@@ -126,6 +126,8 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 	if e.fault != nil || e.runnerDown || e.db.Paused || ctx.Err() != nil || len(e.active) >= e.cfg.Workers {
 		return nil, Task{}, false
 	}
+	e.repoLoad = e.currentRepoLoad()
+	reservation := e.cfg.reservation()
 	for i := len(e.db.Tasks) - 1; i >= 0; i-- {
 		t := e.db.Tasks[i]
 		if t.Status != "queued" || e.disabled(t.Repo) || e.active[t.ID] != nil || t.Next.After(now()) || !e.dependenciesMet(t) || e.busy(t, t.Files) {
@@ -134,11 +136,14 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		if t.Number == 0 && !t.ReservedPR && e.db.PRs >= e.cfg.PRs {
 			continue
 		}
-		amount := e.cfg.reservation()
+		amount := reservation
 		if _, replay := e.db.Pending[t.ID]; replay {
 			amount = 0
 		}
-		if amount > 0 && e.db.Spent+e.reserved+amount > e.cfg.Budget {
+		if !e.canDispatchRepo(t, amount) || amount > 0 && e.db.Spent+e.reserved+amount > e.cfg.Budget {
+			continue
+		}
+		if amount > 0 && !e.reserveRoles(t) {
 			continue
 		}
 		sub, stop := context.WithTimeout(ctx, time.Duration(e.cfg.Timeout)*time.Minute)
@@ -151,6 +156,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		if e.save() != nil {
 			stop()
 			delete(e.active, t.ID)
+			e.releaseRoles(t.ID)
 			e.reserved -= amount
 			return nil, Task{}, false
 		}
@@ -184,6 +190,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	e.day()
 	e.active[t.ID]()
 	delete(e.active, t.ID)
+	e.releaseRoles(t.ID)
 	current := e.find(t.ID)
 	e.reserved = max(0, e.reserved-current.reservation)
 	current.reservation = 0
@@ -211,8 +218,16 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 			current.move("pr_open", fmt.Sprintf("已发布草稿 PR #%d · 等待审查", current.Number))
 		}
 	case ctx.Err() != nil && current.Status != "publishing":
-		current.Attempt--
-		current.move("queued", "服务停止，等待下次启动")
+		// A paid model request consumes its attempt even if graceful shutdown
+		// interrupts a later stage. Never silently reuse the allowance.
+		if current.Cost == t.Cost {
+			current.Attempt--
+		}
+		if current.Attempt >= current.Max {
+			current.fail("服务停止，本轮已计费且达到重试上限")
+		} else {
+			current.move("queued", "服务停止，等待下次启动")
+		}
 	case res.permanent || current.Attempt >= current.Max:
 		current.fail(err.Error())
 	default:

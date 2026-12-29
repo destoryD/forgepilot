@@ -25,7 +25,7 @@
   const limit = 128*1024;
   const size = s => new TextEncoder().encode(s).length;
   const fieldNames = ["model","provider","fallback","prompt","max_tokens","context_kib","timeout_seconds","temperature","top_p",
-    "reasoning_effort","token_field","response_format","input_per_million_usd","output_per_million_usd"];
+    "reasoning_effort","token_field","response_format","max_concurrency","daily_usd","attempt_usd","input_per_million_usd","output_per_million_usd"];
   const check = (ok,text) => {if(!ok) throw new Error(text)};
   const record = (value,keys) => {
     check(value && typeof value==="object" && !Array.isArray(value) && Object.keys(value).every(k=>keys.includes(k)),
@@ -70,7 +70,7 @@
     for(const route of routes) {
       for(const [key,value] of Object.entries(route)) {
         if(["fallback","enabled","parallel","depends_on"].includes(key)) continue;
-        if(["temperature","top_p","max_tokens","context_kib","timeout_seconds","input_per_million_usd","output_per_million_usd"].includes(key)) {
+        if(["temperature","top_p","max_tokens","context_kib","timeout_seconds","max_concurrency","daily_usd","attempt_usd","input_per_million_usd","output_per_million_usd"].includes(key)) {
           check(Number.isFinite(value),"数值字段必须填写有效数字。");
           continue;
         }
