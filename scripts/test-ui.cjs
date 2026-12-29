@@ -299,7 +299,7 @@ async function liveCatalog(page,config,data,token,snap) {
     }
     requests.push(req.url);
     const matches=key=>native ? req.headers['x-api-key']===key && !req.headers.authorization : req.headers.authorization==="Bearer "+key;
-    if(matches(providerKey) && requests.length===1){
+    if(matches(providerKey) && (requests.length===1 || !native && requests.length===3)){
       res.writeHead(401).end();
       return;
     }
@@ -515,7 +515,9 @@ async function liveCatalog(page,config,data,token,snap) {
       assert.ok(await page.isDisabled("#prompt-remove"));
       assert.equal(plans.length,1);
       assert.deepEqual(requests,[catalogPath,catalogPath]);
+      await page.click("#pref-close");
     }
+    await require("./test-providers.cjs").providerLive({page,url,headers,plans,requests,catalogPath,native,receipt,providerKey,standbyKey,snap});
   } finally {
     await stop(live);
     catalog.close();
@@ -583,6 +585,7 @@ async function main() {
     await visible('#nav-panel [data-nav="tasks"]');
     await layout("body");
     await snap("console");
+    await require("./test-providers.cjs").providerDemo(page,snap);
     await click("#nav-theme");
     await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");
     await page.reload();
@@ -1330,7 +1333,7 @@ async function main() {
       await viewer.locator("#login").waitFor({state:"hidden"});
       await viewer.waitForFunction(()=>eventStream?.active);
       await viewer.locator("#scope-notice").waitFor();
-      for(const id of ["#new","#scan","#pause","#settings-open","#toggle-batch","#knowledge-open","#schedules-open",'[data-nav="schedules"]','[data-nav="logs"]'])
+      for(const id of ["#new","#scan","#pause","#settings-open","#toggle-batch","#knowledge-open","#schedules-open",'[data-nav="schedules"]','[data-nav="logs"]','[data-nav="providers"]'])
         assert.equal(await viewer.locator(id).isVisible(),false,id);
       await viewer.click("#goals-open");
       await viewer.locator("[data-goal-id]").waitFor();

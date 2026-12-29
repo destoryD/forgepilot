@@ -23,6 +23,7 @@
     sun:"M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1",
     moon:"M20.5 14.5A9 9 0 0 1 9.5 3.5a9 9 0 1 0 11 11Z",
     server:"M3 4h18v6H3zM3 14h18v6H3zM6 7h2M6 17h2",
+    providers:"M8 3h8v6H8zM3 15h7v6H3zM14 15h7v6h-7zM12 9v3m-5.5 3v-3h11v3",
     agents:"M5 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM12 7V3m-2 0h4M8 12v2m8-2v2m-6 3h4",
     book:"M12 5Q8 2 2 4v15q6-2 10 1 4-3 10-1V4Q16 2 12 5Zm0 0v15",
     prompts:"M4 4h16v13H9l-5 4V4Zm4 5h8m-8 4h5",
@@ -46,6 +47,7 @@
     {id:"workflow",title:"工作流",icon:"workflow",settings:true,keywords:"重试 流程"},
     {id:"repos",title:"仓库管理",icon:"repo",settings:true,keywords:"repository GitHub"},
     {id:"models",title:"模型与预算",icon:"wallet",settings:true,keywords:"费用 models"},
+    {id:"providers",title:"模型服务商",icon:"providers",open:window.ForgeProviders?.open,modal:"providers-dialog",privilege:"admin",keywords:"服务商中心 模型目录 密钥 协议 延迟 费用 providers"},
     {id:"routes",title:"模型路由",icon:"workflow",settings:true,launcher:true,keywords:"模型 来源 覆盖 服务商"},
     {id:"deploy",title:"部署与服务商",icon:"server",settings:true,keywords:"部署信息 向导 providers API"},
     {id:"schedules",title:"定时扫描",icon:"history",trigger:"schedules-open",modal:"schedules-dialog",privilege:"admin",keywords:"定时任务 周期 调度 计划"},
@@ -358,7 +360,7 @@
       requestAnimationFrame(followHash);
     }
   }
-  window.ForgeNavigation = {refresh};
+  window.ForgeNavigation = {refresh,open:id=>go(items.get(id))};
   window.addEventListener("forgepilot:logout",() => refresh({}));
   if (typeof state !== "undefined" && state) refresh({state,role: accessRole});
 })();

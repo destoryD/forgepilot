@@ -73,13 +73,30 @@ for path in ("/healthz", "/readyz"):
     assert request(path)["status"] == "ok", path
 request("/api/state", expected=401)
 request("/api/settings", expected=401)
+request("/api/v1/providers", expected=401)
 request("/api/config/validate", post={}, expected=401)
 mode = sys.argv[1]
 settings = request("/api/settings", auth=True)
 assert settings["runtime"]["auth"] and settings["config"]["mode"] == mode
+center = request("/api/v1/providers", auth=True)
+assert center["mode"] == mode
+if mode == "demo":
+    assert center["providers"] == [] and center["message"]
+    request("/api/providers/check", auth=True, post={"provider": "default"}, expected=409)
+else:
+    # Only read local data. The live stack uses unreachable .invalid domains.
+    primary, critic = center["providers"]
+    assert (primary["id"], primary["host"]) == ("default", "model.invalid")
+    assert (critic["id"], critic["host"]) == ("critic", "critic.invalid")
+    for item in (primary, critic):
+        assert not item["anonymous"] and item["keys"]["total"] == item["keys"]["preferred"] == 1
+        assert not item["checking"] and "last_check" not in item and item["usage"]["calls"] == 0
+    assert any(b["stage"] == "review" and b["model"] == "other" for b in critic["bindings"])
+    assert "sample/offline" not in json.dumps(center)
 for key in ("FORGEPILOT_TOKEN", "FORGEPILOT_GITHUB_TOKEN", "FORGEPILOT_MODEL_KEY","TEST_CRITIC_KEY"):
     if os.environ.get(key):
         assert os.environ[key] not in json.dumps(settings), "settings exposed credentials"
+        assert os.environ[key] not in json.dumps(center), "provider summary exposed credentials"
 
 # Validate an export in both modes without deploying it or contacting a provider.
 draft = {
@@ -91,6 +108,11 @@ draft = {
 }
 assert request("/api/config/validate", auth=True, post=draft)["message"]
 request("/api/config/validate", auth=True, post={**draft, "workers": 0}, expected=409)
+if mode == "live":
+    for name in ("FORGEPILOT_MODEL_KEY", "TEST_CRITIC_KEY"):
+        collision = {**draft, "model": "mistake-" + os.environ[name]}
+        refusal = request("/api/config/validate", auth=True, post=collision, expected=409)
+        assert os.environ[name] not in json.dumps(refusal)
 assert request("/api/settings", auth=True)["revision"] == settings["revision"]
 
 overrides = {"workers": 3, "daily_tasks": 17,
