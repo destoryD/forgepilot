@@ -15,6 +15,7 @@ case "$(git -C "$baseline" rev-parse HEAD)" in
   cdbf40b834d0ef24ed92e22e6c258bab19094e64) release=1.17.0; schema=6 ;;
   815a7de32d5a98f2ed2211b3a444864292a123dc) release=1.18.0; schema=7 ;;
   10b2d69d01365c69de393fa0d110b3e507f139a4) release=1.19.0; schema=8 ;;
+  50401158b21c7a82a0cb13e311637d5c6d00828d) release=1.20.0; schema=8 ;;
   *) echo 'Expected a pinned ForgePilot release listed in scripts/test-upgrade.sh' >&2; exit 1 ;;
 esac
 
@@ -119,17 +120,6 @@ if schema < 5 and phase in ("migrated", "upgraded"):
     assert user["username"] == "migration" and user["status"] == "invited"
 if phase == "remigrated":
     assert api("users")["users"] == []
-if phase in ("retry-enabled", "retry-history"):
-    settings = api("settings")
-    profile = {"rate_limit_retries": 1, "retry_delay_seconds": 4}
-    if phase == "retry-enabled":
-        api("settings", {"revision": settings["revision"], "values": {"agents": {"reviewer": profile}}})
-        assert api("settings")["config"]["agents"]["reviewer"] == profile
-    else:
-        previous = settings["versions"][0]["id"]
-        api("settings", {"revision": settings["revision"], "rollback": previous})
-        assert not api("settings")["config"].get("agents")
-
 key, actor_id, task_id = json.loads(proof.read_text())
 if schema >= 5:
     # All proof material stays under the private temporary directory and
@@ -160,6 +150,11 @@ if schema >= 5:
         for limit in (3, 2):
             row = {"repo": "demo/checkout", "require_approval": True, "manual_ci": True, "max_files": limit}
             api("settings", {"revision": api("settings")["revision"], "values": {"repo_policies": [row]}})
+    if release == "1.20.0":
+        profile = {"rate_limit_retries": 1, "retry_delay_seconds": 4}
+        if phase == "seed":
+            api("settings", {"revision": api("settings")["revision"], "values": {"agents": {"reviewer": profile}}})
+        assert api("settings")["config"]["agents"]["reviewer"] == profile
     policies = api("settings")["config"].get("repo_policies")
     if release != "1.14.0":
         row, = policies
@@ -180,9 +175,9 @@ else:
     else:
         assert actor["scope"] == "all" and not actor.get("repositories")
     state = api("state", token=key)
-assert state["schema_version"] == (schema if phase in ("seed", "restored") else 8)
+assert state["schema_version"] == (schema if phase in ("seed", "restored") else 9)
 assert state["mode"] == "demo" and state["paused"] and not state["storage_fault"]
-assert "publication_proofs" not in state and "pr_bindings" not in state
+assert "publication_proofs" not in state and "pr_bindings" not in state and "review_candidates" not in state
 assert not state.get("restore_required") and "restore_review" not in state
 task, = state["tasks"]
 assert task["id"] == task_id and task["labels"] == labels
@@ -228,52 +223,9 @@ backup=(backups/demo-*.json)
 [[ ${#backup[@]} == 1 ]]
 deploy verify "${backup[0]}"
 exercise migrated
-if [[ $release == 1.19.0 ]]; then
-  # A schema-8 target accepts the raw JSON but silently drops retry data.
-  # Exercise an active setting and then the same setting in history only.
-  container=$(compose ps -q forgepilot)
-  for phase in retry-enabled retry-history; do
-    exercise "$phase"
-    compose exec -T forgepilot cat /var/lib/forgepilot/demo.json >"$tmp/retry.json"
-    old_check <"$tmp/retry.json"
-    isolated python3 -B -I - "$current" "$rollback" "$tmp/retry.json" "$phase" <<'PY'
-import runpy, sys
-from pathlib import Path
-ops = runpy.run_path("scripts/maintenance.py")
-current, previous, path, phase = sys.argv[1:]
-raw = Path(path).read_bytes()
-state = ops["snapshot"](raw, "demo")
-entries = list(ops["retry_records"](state))
-assert entries == [("profile", {"rate_limit_retries":1, "retry_delay_seconds":4})]
-assert ("agents" in state["settings"]["values"]) == (phase == "retry-enabled")
-args = ("demo", raw, state, b'{"mode":"demo"}')
-ops["validate_image"](current, *args)
-try:
-    ops["validate_image"](previous, *args)
-except ValueError as error:
-    assert "Cannot verify model retry support" in str(error)
-else:
-    raise AssertionError("1.19 silently accepted the new retry configuration")
-PY
-    if deploy rollback >"$tmp/rollback.log" 2>&1; then exit 1; fi
-    grep -Fq 'Online settings or their history changed' "$tmp/rollback.log"
-    [[ $(compose ps -q forgepilot) == "$container" && $(image_id) == "$current" ]]
-  done
-  exercise upgraded
-  deploy down
-  deploy restore "${backup[0]}"
-  deploy rollback
-  [[ $(image_id) == "$previous" ]]
-  check_restored_registry
-  exercise restored
-  deploy up
-  exercise remigrated
-  echo "ForgePilot $release same-schema retry and history protection passed."
-  exit 0
-fi
 compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | cmp - "${backup[0]}"
 
-# Both the deployment guard and the actual old binary must reject schema 8.
+# Both the deployment guard and the actual old binary must reject schema 9.
 container=$(compose ps -q forgepilot)
 if deploy rollback >"$tmp/rollback.log" 2>&1; then exit 1; fi
 grep -Fq 'Schema mismatch.' "$tmp/rollback.log"
@@ -306,7 +258,7 @@ deploy up
 exercise remigrated
 compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | old_check
 if (( schema >= 6 )); then
-  # A schema-6/7 backup is wrapped in schema 8 before first startup. The old
+  # A schema-6/7/8 backup is wrapped in schema 9 before first startup. The old
   # binary must reject the resulting bytes even with its normal checker.
   isolated python3 -I -B - "$schema" >"$tmp/live-review.json" <<'PY'
 import json, runpy, sys
@@ -327,8 +279,8 @@ PY
       [[ $? == 1 ]]
     fi
   done
-  if (( schema == 7 )); then
-    # Use the released 1.18 helper to exercise a real schema-7 envelope
+  if (( schema >= 7 )); then
+    # Use the pinned release to exercise its original restore envelope
     # whose original data has not yet been migrated on first startup.
     isolated python3 -I -B - >"$tmp/live-review.json" <<'PY'
 import runpy, sys
@@ -340,7 +292,7 @@ PY
     check_live "$(image_id)" -check-restore-review
   fi
 fi
-if [[ $release == 1.17.0 || $release == 1.18.0 ]]; then
+if [[ $release == 1.17.0 || $release == 1.18.0 || $release == 1.19.0 || $release == 1.20.0 ]]; then
   # Offline only. Exercise the actual restore helper and volume lock against
   # pinned images and a synthetic upgrade checkpoint. Never start live mode.
   isolated docker image tag "$(image_id)" "$saved"
@@ -396,7 +348,7 @@ PY
   read_mount 'cat /data/live.json' >"$tmp/guarded.json"
   live_restore "${live[0]}" --legacy-restore
   read_mount 'cat /data/live.json' >"$tmp/legacy.json"
-  if (( schema == 7 )); then
+  if (( schema >= 7 )); then
     cp "$tmp/legacy.json" "$tmp/live-review.json"
     check_live "$rollback" -check-restore-review
     check_live "$saved" -check-restore-review
@@ -411,12 +363,12 @@ current = ops.snapshot(guarded, "live")
 older = ops.snapshot(legacy, "live")
 review = current.pop("restore_review")
 assert review["source_sha256"] == ops.digest(source)
-assert current["schema_version"] == 8 and current["restore_source_schema"] == before["schema_version"]
+assert current["schema_version"] == 9 and current["restore_source_schema"] == before["schema_version"]
 current["schema_version"] = current.pop("restore_source_schema")
-if before["schema_version"] == 7:
+if before["schema_version"] >= 7:
     previous = older.pop("restore_review")
     assert previous["source_sha256"] == review["source_sha256"] and previous["id"] != review["id"]
-    assert older["schema_version"] == older.pop("restore_source_schema") == 7
+    assert older["schema_version"] == older.pop("restore_source_schema") == before["schema_version"]
 assert current == older and "restore_review" not in older and older["paused"]
 assert older["tasks"] == before["tasks"] and older["history"] == before["history"]
 assert older["access"] == {"tokens": [], "audit": before["access"]["audit"]}

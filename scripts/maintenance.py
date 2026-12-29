@@ -13,7 +13,7 @@ from pathlib import Path
 
 BACKUPS = Path("backups")
 DATA = "/var/lib/forgepilot"
-CURRENT_SCHEMA = 8
+CURRENT_SCHEMA = 9
 CONFIG = "/etc/forgepilot/config.json"
 PROOFS = ("controller_sha256", "config_sha256", "backup_sha256")
 ACTIVE = {"running", "testing", "reviewing", "publishing"}
@@ -317,6 +317,76 @@ def check_publication_proofs(state, version, pending, by_id):
                     "Invalid publication marker or operation")
 
 
+def review_attempt(record):
+    value = record.get("review_source_attempt", 0)
+    require(type(value) is int and 0 <= value < 2**63, "Invalid review source attempt")
+    return value
+
+
+def check_review_candidates(state, version, pending, by_id, calls):
+    # The controller validates exact patch digests and deployment-specific
+    # path policy. Offline checks never print, apply or rewrite the patch.
+    candidates = state.get("review_candidates", {})
+    if "review_candidates" in state:
+        require(state["mode"] == "live" and version >= 9 and isinstance(candidates, dict)
+                and len(candidates) <= 32 and candidates.keys() <= by_id.keys(), "Invalid review candidate registry")
+        check_fields(candidates, FIELD_SPECS["pilot.State"]["review_candidates"][1], strict=True)
+
+    def sha(value, length=64):
+        return isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{length}}}", value)
+
+    def relative(name):
+        return (0 < len(name.encode("utf-8")) <= 512 and not any(c in name for c in "\\:\x00\r\n\t")
+                and all(part and not part.startswith(".") and not part.endswith(".") and part.strip() == part
+                        for part in name.split("/")))
+
+    def valid_changes(changes):
+        limit = 512 << 10
+        size = 0
+        for name, text in changes.items():
+            if not relative(name) or not isinstance(text, str) or not text.strip() or "\x00" in text:
+                return False
+            size += len(name.encode("utf-8")) + len(text.encode("utf-8"))
+            if size > limit:
+                return False
+        # The controller also bounds the serialized map. Go JSON escapes
+        # HTML delimiters and line separators even in otherwise UTF-8 text.
+        raw = json.dumps(changes, ensure_ascii=False, separators=(",", ":"))
+        size = len(raw.encode("utf-8")) + sum(5 * raw.count(c) for c in "<>&")
+        return size + 3 * (raw.count("\u2028") + raw.count("\u2029")) <= limit
+
+    inflight = {call["task_id"] for call in calls}
+    for key, task in by_id.items():
+        source = review_attempt(task)
+        if key not in candidates:
+            require(not source, "Missing authorized review candidate")
+            continue
+        candidate = candidates[key]
+        require(isinstance(candidate, dict), "Invalid review candidate")
+        attempt = candidate.get("source_attempt")
+        info = task.get("path_info")
+        require(type(attempt) is int and 0 < attempt < 2**63 and type(task.get("attempt")) is int
+                and attempt == task["attempt"] and task.get("archived", False) is False
+                and not task.get("pr_number") and not task.get("reserved_pr") and not task.get("manual_repair")
+                and key not in pending and key not in inflight
+                and not task.get("approval_id") and not task.get("journal_digest")
+                and isinstance(task.get("summary"), str) and task["summary"].strip()
+                and len(task["summary"].encode("utf-8")) <= 2048 and isinstance(task.get("diff"), str)
+                and 0 < len(task["diff"].encode("utf-8")) <= 256 << 10
+                and isinstance(info, dict) and sha(info.get("scope")), "Invalid review candidate task")
+        base, changes = candidate.get("base_sha"), candidate.get("changes")
+        require(sha(base, 40) and base != "0"*40 and sha(candidate.get("digest"))
+                and isinstance(changes, dict) and 1 <= len(changes) <= 50 and sorted(changes) == task.get("files")
+                and valid_changes(changes),
+                "Invalid review candidate patch")
+        if task["status"] == "failed":
+            require(not source and "authorized_revision" not in candidate, "Unexpected review authorization")
+        else:
+            require(task["status"] == "queued" and source == attempt and sha(candidate.get("authorized_revision"))
+                    and type(task.get("max_attempts")) is int and task["max_attempts"] == attempt + 1 < 2**63,
+                    "Invalid queued review authorization")
+
+
 def source_schema(state):
     return state.get("restore_source_schema", state.get("schema_version", 0))
 
@@ -366,6 +436,10 @@ def snapshot(raw, mode):
     # Enforce all versioned constraints on the original payload, not the
     # envelope. Retain the wire version for rollback and compatibility checks.
     version = source_schema(state)
+    for values in settings_overrides(state):
+        workflow = values.get("workflow") or {}
+        if "pause_review_failure" in workflow:
+            require(version >= 9 and type(workflow["pause_review_failure"]) is bool, "Invalid review failure policy")
     registry = state.get("access", {})
     require(isinstance(registry, dict), "Invalid access registry")
     entries = registry.get("tokens")
@@ -402,6 +476,11 @@ def snapshot(raw, mode):
     for key, records in (state.get("history") or {}).items():
         for row in records or []:
             require(isinstance(row, dict), "Invalid task attempt")
+            source = review_attempt(row)
+            if source:
+                require(mode == "live" and version >= 9 and key in by_id and type(row.get("attempt")) is int
+                        and row["attempt"] == source + 1 < 2**63 and row.get("replay", False) is False
+                        and row.get("simulated", False) is False, "Invalid review attempt history")
             if row.get("status") in ("merged", "closed"):
                 task, pr = by_id.get(key), row.get("pr_number")
                 require(version >= 6 and task and task["status"] == row["status"] and type(pr) is int
@@ -432,6 +511,7 @@ def snapshot(raw, mode):
                 and type(call.get("estimate_usd")) in (int, float) and 0 < call["estimate_usd"] <= 1e9,
                 "Invalid or duplicate in-flight call")
         seen.add(slot)
+    check_review_candidates(state, version, pending, by_id, calls)
     return state
 
 
@@ -730,7 +810,7 @@ class Deployment:
                 and not any(t.get("manual_repair") for t in state["tasks"] or [])
                 and all(isinstance(h, dict) and h.get("status") not in ("pending", "running")
                         for h in state.get("webhooks") or []),
-                "Legacy restore requires a pre-8 live checkpoint without pending publications, "
+                "Legacy restore requires a pre-9 live checkpoint without pending publications, "
                 "manual repairs, active webhooks or restore review")
         idle(state)
         release = self.read_release()
@@ -882,11 +962,11 @@ class Deployment:
 
         def preflight(raw):
             state = self.check_rollback(raw, release)
-            # A v7 downgrade creates a fresh review. Check the original
+            # A v7 or v8 downgrade creates a fresh review. Check the original
             # digest and settings instead of regenerating its nonce and time.
             guarded = self.mode == "live" and release["schema"] >= 7
-            if guarded and release["schema"] == 7 and "restore_source_schema" in state:
-                require(known and state["restore_source_schema"] == 7
+            if guarded and release["schema"] < CURRENT_SCHEMA and "restore_source_schema" in state:
+                require(known and state["restore_source_schema"] == release["schema"]
                         and state["restore_review"]["source_sha256"] == release["backup_sha256"],
                         "Restore review does not match the upgrade backup")
             if not same_binary and raw != original and (guarded or raw != restore_bytes(before, legacy=True)):
