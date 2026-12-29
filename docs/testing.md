@@ -4,6 +4,8 @@
 
 ## 可复现实验
 
+1.23 执行 `go test -count=3 -run 'PublicationOverlap|WorkflowScanPublishAndSync|UnsentCorrection' ./internal/pilot ./internal/web`。检查并发批准、活动任务争用、文件与目录冲突、发布中断、路径隐藏、角色撤销、存储失败及重启。浏览器主脚本使用 [界面用例](../scripts/test-publication-overlap.cjs) 注入权限与边界响应，另由[临时卷用例](../scripts/test-overlap-volume.cjs) 在暂停的实仓进程中提交真实 HTTP 审批，核实重叠变化、旧确认失效、审计与重启后的阻止状态。该临时卷不派发任务，不调用 GitHub 或模型。
+
 1.22 使用 `go test -count=3 -run TestGoalContext ./internal/agent ./internal/pilot ./internal/web` 核对同分优先、窗口、主备计数、合并后新快照、间接依赖排除、路径撤权、配置冻结与权限。模拟传输捕获真实组装的请求。浏览器主脚本调用 [test-goal-context.cjs](../scripts/test-goal-context.cjs)，在临时后端验证向导、保存拒绝、开关与双任务依赖，用本地响应补测非空路径及调用计数。Compose CI 增加 1.21 至 1.22 同格式回退保护。
 
 1.21 可执行 `go test -count=3 -run 'TestReviewRetry|TestReviewCandidate' ./internal/pilot ./internal/web`。模型和 GitHub 使用进程内适配器。核对审查专用计价及上限、首次与返修条件、复测和完整重审、强制审批、过期报价、并发提交、并行拒绝、停止与重启、损坏快照、满容量及还原撤权。另运行 `go test -race -count=1 ./...`。
@@ -86,6 +88,8 @@ node scripts/test-ui.cjs
 ```
 
 脚本在本机临时端口新建令牌和模拟模型目录。演示走真实界面、调度、审批与文件持久化。实仓模式的目录测试仅对回环服务发送只读请求，不派发任务。覆盖移动端与桌面、导航、主题切换后文字对比、审批拒绝与重试、版本回滚、仓库限额、服务商、角色导入导出、目标、知识库、定时任务和只读撤权。
+
+用 `go test -run '^$' -bench BenchmarkPublicationOverlap -benchtime=5x -count=2 ./internal/pilot` 测量本地重叠查询。基准为同仓库 1,000 个开放 PR，每个 50 个文件，当前 50 个文件与其无交集。计时包含索引和遍历，不含任务序列化、网络或持久化。
 
 ## 场景证据
 

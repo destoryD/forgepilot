@@ -59,7 +59,7 @@
 | POST /api/tasks/{id}/pause 或 resume | `{}`，只对 queued 生效，保留退避及审批记录，重复相同状态不改任务 |
 | POST /api/tasks/{id}/labels | `{"labels":["P1","结算"]}` 替换任务标签，空数组清空。详见 [任务控制](task-controls.md) |
 | POST /api/batch | `{"ids":["任务 ID"],"action":"archive"}`，支持 cancel、retry、prioritize、archive、restore、pause 和 resume，最多 200 项 |
-| POST /api/decide | `{"id":"任务 ID","approval_id":"当前审批 ID","decision":"approve"}`，退回时使用 reject 并填写 feedback |
+| POST /api/decide | `{"id":"任务 ID","approval_id":"当前审批 ID","decision":"approve"}`，有[文件重叠](#发布文件重叠)时须额外确认。退回时使用 reject 并填写 feedback |
 | POST /api/sync | `{"id":"任务 ID"}`，主动检查该 PR 最新状态，按反馈可能触发返修。已取消的返修任务只跟踪经分支与提交核实的关闭或合并，不再触发返修 |
 | GET /api/settings/versions/{id} | 管理员预览历史版本。ID 来自 settings.versions，返回当前 revision 与 changes，只有差异字段 |
 | POST /api/settings（回滚） | `{"revision":"预览时版本","rollback":"历史版本 ID"}`，不能同时提交 reset 或 values |
@@ -82,6 +82,15 @@
 | POST /api/access/tokens | `{"name":"发布值班","role":"approver","days":7,"repositories":["org/repo"]}`。省略 repositories 授予全部仓库。返回 entry 与一次性显示的 token。支持 viewer、operator、approver，有效期 1–365 天 |
 | POST /api/access/tokens/{id}/revoke | `{}` 撤销指定委派令牌，重复撤销有效记录安全 |
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
+
+## 发布文件重叠
+
+`GET /api/tasks/{id}` 在可见的实仓待审批任务有路径重叠时提供 `publication_overlap`。还原核对期间、仓库停用或当前任务受路径限制时省略。全量状态和列表均不提供该对象。详情只检查本地记录，见[范围与处置](github.md#发布文件重叠)。
+
+- `total` 为可见任务总数，`items` 最多 8 项。存在无法披露的任务时仅返回 `hidden:true`，不计入总数，不提供其内容。
+- 每项含 `task_id`、`kind`（`approval` 待审、`publishing` 已授权或待核对、`pull` 原 PR 尚未确认结束）、`shared`（当前受影响路径数）、`paths`（按文件名排序的前 5 条）。可选 `pr_number`、`same_patch`（两份待发布内容相同）、`tree_conflict`（文件与目录冲突）。
+- `blocked:true` 时不能批准。未阻止时，具有审批权限的身份可读取 `revision`，它绑定该身份、服务启动、配置、当前审批和全部相关路径与发布证据。存储故障时不提供确认版本。
+- `POST /api/decide` 批准时，在原字段上加 `"overlap_confirmed":true` 和 `"overlap_revision":"当前 revision"`。服务端在同一把锁内重新核验，缺少确认、清单失效或禁止批准返回 409。应重新获取详情并由审批人核对。无重叠及退回均省略两项。成功仅授权排队，审计动作 `publication.overlap` 与排队记录一起保存。
 
 ## 长期目标上下文
 

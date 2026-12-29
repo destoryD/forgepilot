@@ -37,7 +37,9 @@
 - [x] P1 为角色主调用配置 HTTP 429 重试和退避，展示实际调用行为，保持现有预算、密钥轮换和响应丢失保护。
 - [x] P1 支持复用已通过沙箱测试的补丁重新执行独立审查。重取同一基准，重新测试并运行全部审查，发布须人工批准。
 - [x] P1 长期目标在前置任务完成后，从当前快照选取直接相关文件，在看板追溯上下文，控制预算和权限。
-- [ ] P0 同仓库同基准的开放 PR 和待审批补丁出现路径交集时，阻止静默发布，重新核对审批时的冲突清单。
+- [x] P0 同仓库同基准的开放 PR 和待审批补丁出现路径交集时，阻止静默发布，重新核对审批时的冲突清单。
+- [x] P0 实仓生成后发现其他活动任务占用目标路径时停止自动收费重试。原 PR 确认终态后解除尚未尝试写分支的返修记录。
+- [ ] P1 按定时计划限制单次新增数。实测 1.22 会忽略格式 9 中的新字段，须迁移格式并验证旧版拒读、设置上限、重启、备份和回退。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -80,12 +82,18 @@
 
 1.22.0 本机已通过两份配置、Go 全量、三轮专项、Windows 全量竞态、两轮回环 TCP、73 项 Python 维护测试及 454 次 CLI 离线检查。旧版 1.21 与新版程序验证同格式设置、历史和调用回退保护。Linux AMD64、ARM64 两个程序交叉构建及 ELF 校验通过。Edge 完成真实设置、向导与双任务依赖验证，非空候选与主备计数展示使用夹具。模型与 GitHub 仍为模拟接口，远程 CI、Linux Docker 和 ARM64 实机待验。
 
+补充验证已用 1.21 和 1.22 发布程序在本机完成七阶段升级和回退演练。容器指令由模拟环境替代。
+
+1.23.0 两份配置、Go 全量与三轮专项、Windows 全量竞态、两轮 TCP、73 项维护单测和 Edge 回归通过。已用隔离的暂停实仓临时卷验证多人审批、旧确认失效、单笔审计和重启。GitHub 和模型采用模拟接口。本机 1,000 个 PR、各 50 文件的无交集查询两组各 5 次平均约 3–4 毫秒。Linux 两架构 ELF 构建和 Bash 语法通过，远程 CI、Linux 容器、ARM64 实机与真实外部调用仍待验。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 发布文件重叠 | 同仓多个草稿 | 已有 | 手动核对、异常关闭、移动端 | 重新校验全部路径，串行授权 | 格式 9 原发布记录及审计 | tasks/{id}、decide | 双审批、并发、重启、Edge、回滚 | 本卷可知路径，外部 PR 须另查 | P0 | 相同待审补丁和目录冲突禁止批准，普通重叠须额外确认，其他任务无法抢在授权发布前写入 | TestPublicationOverlapConcurrentReviewAndRecovery、TestPublicationOverlapBusyPatchStopsPaidRetries、TestPublicationOverlapHTTP、test-overlap-volume.cjs |
+| 未写入返修 | 返修期间原 PR 已合并或关闭 | 已有 | 任务状态和历史摘要 | 只读复核身份、终态、进度 | 同次清理未发布记录，保留原路径和费用 | 沿用同步与重试 | 模拟、故障、重启 | 不能自动解除不确定写入 | P0 | 已尝试写入、身份异常或查询失败时保留原发布记录 | TestUnsentCorrectionTerminal、TestUnsentCorrectionPreservesJournal、TestUnsentCorrectionReleasesOverlappingApproval |
 | 实仓备份核对 | 从旧快照还原 | 部分 | 提示、核对、移动端、审计 | 权限、过期保护、事件隔离、单独暂停 | 格式 7，首次迁移前拒绝旧程序 | restore-review 两种版本 | 临时卷、并发、旧程序、Edge、Python | Docker 待测，实际账单和远端写入仍需人工核对 | P0 | 核对前不能派发，确认后仍暂停，已付费阶段不自动重复 | TestRestoreReviewGuardAcrossUpgradeAndRestart、TestRestoreReviewAPI、TestRestoreReviewHoldAlreadyPaidStage、test-publication-volume.cjs |
 | 服务商中心 | 排查密钥轮换和模型分配 | 已有 | 只读汇总、目录核对、筛选 | 协议识别与计量 | 调用在卷中，检查和轮换统计在内存 | providers、providers/check | 协议、并发、HTTP、Edge、基准 | 目录无法证明生成权限，静默截断不可判定 | P1 | 浏览不联网，跨角色隔离，部分目录不推断缺失，归档及独立规划不重复计费 | TestProviderCenterHTTP、TestInspectCatalogBounds、TestProviderCatalogChangeOfPreferredKey、scripts/test-providers.cjs |
 | 密钥与配置 | 避免误把模型密钥写入可导出字段 | 已有 | 原表单显示错误 | 载入、预览、保存、回滚校验 | 拒绝错误写入 | settings、config/validate、预览 | 启动、HTTP、历史读取 | 仅核对已载入模型密钥 | P0 | 错误、目录和导出无已识别密钥，拒绝覆盖旧状态 | TestConfigCredentialGuardValidationEndpoint、TestConfigCredentialGuardStartupAndHistoricalRotation、TestProviderCatalogCrossPoolFiltering |
