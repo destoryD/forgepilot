@@ -130,6 +130,9 @@ func (e *Engine) webhookAvailable(d WebhookDelivery) bool {
 func (e *Engine) AcceptWebhook(s WebhookSignal) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.db.needsReview() {
+		return ErrRestoreRequired
+	}
 	if !e.webhookEnabled || e.cfg.Mode != "live" {
 		return nil
 	}

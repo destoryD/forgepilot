@@ -211,6 +211,20 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 			return fmt.Sprintf("扫描完成，新增 %d 个任务", n), err
 		}
 	})
+	mux.HandleFunc("GET /api/restore-review", func(w http.ResponseWriter, r *http.Request) {
+		view := e.RestoreStatus()
+		if !view.Required {
+			send(w, map[string]bool{"required": false})
+			return
+		}
+		send(w, view)
+	})
+	bind("restore-review", func() (any, func(*http.Request) (string, error)) {
+		var input pilot.RestoreConfirmation
+		return &input, func(*http.Request) (string, error) {
+			return "还原记录已核对，调度仍暂停", e.ConfirmRestore(input)
+		}
+	})
 	bind("pause", func() (any, func(*http.Request) (string, error)) {
 		var p struct{ Paused *bool }
 		return &p, func(*http.Request) (string, error) {

@@ -136,6 +136,9 @@ func (e *Engine) Batch(ids []string, action string) error {
 // Only a failed publication may be retried with its journal intact. Dropping
 // the journal could lose a PR whose creation succeeded but whose response did not.
 func (e *Engine) checkAction(t *Task, action string, checked goalVisibility) error {
+	if (action == "retry" || action == "resume") && e.db.needsReview() {
+		return ErrRestoreRequired
+	}
 	_, active := e.active[t.ID]
 	_, pending := e.db.Pending[t.ID]
 	if t.Archived && action != "restore" {

@@ -51,10 +51,20 @@ type webhookClients struct {
 
 func webhookServer(t *testing.T) (*pilot.Engine, string) {
 	t.Helper()
+	return webhookServerSnapshot(t, nil)
+}
+
+func webhookServerSnapshot(t *testing.T, raw []byte) (*pilot.Engine, string) {
+	t.Helper()
 	cfg := pilot.Defaults()
 	cfg.Mode, cfg.Data, cfg.Endpoint, cfg.Model = "live", t.TempDir(), "https://example.invalid/v1", "mock"
 	cfg.InputPrice, cfg.OutputPrice = 1, 1
 	cfg.Repos = []pilot.Repo{{Name: "demo/checkout", Base: "main", Paths: []string{"src/"}, Image: "sample", Command: []string{"check"}}}
+	if raw != nil {
+		if err := os.WriteFile(filepath.Join(cfg.Data, "live.json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	clients := webhookClients{}
 	e, err := pilot.Open(cfg, clients, clients, func(context.Context, string, []string, map[string]string) (string, error) {
 		t.Fatal("unexpected test command")

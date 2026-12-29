@@ -126,7 +126,12 @@ func (e *Engine) ScanRepository(ctx context.Context, only, repo string) (int, er
 		return 0, errors.New("扫描正在进行")
 	}
 	defer e.scanning.Unlock()
-	cfg := e.configuration()
+	e.mu.Lock()
+	blocked, cfg := e.db.needsReview(), e.cfg
+	e.mu.Unlock()
+	if blocked {
+		return 0, ErrRestoreRequired
+	}
 	limits := cfg.Workflow.effective()
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(limits.ScanTimeout)*time.Second)
 	defer cancel()

@@ -22,21 +22,22 @@ var ErrNoTask = errors.New("找不到任务")
 
 type dashboardView struct {
 	State
-	RepoLimits    map[string]repoLoad     `json:"repo_limits"`
-	Workers       int                     `json:"workers"`
-	Running       int                     `json:"running"`
-	Daily         int                     `json:"daily_limit"`
-	Limit         int                     `json:"pr_limit"`
-	Budget        float64                 `json:"budget_usd"`
-	Repos         []string                `json:"repositories"`
-	StorageFault  bool                    `json:"storage_fault"`
-	Reserved      float64                 `json:"reserved_usd"`
-	AttemptUSD    float64                 `json:"attempt_usd"`
-	Scanners      []string                `json:"scanners"`
-	Approval      bool                    `json:"require_approval"`
-	Actions       map[string][]string     `json:"actions"`
-	InboxEvents   []InboxEvent            `json:"inbox_events"`
-	TaskEstimates map[string]TaskEstimate `json:"task_estimates"`
+	RestoreRequired bool                    `json:"restore_required"`
+	RepoLimits      map[string]repoLoad     `json:"repo_limits"`
+	Workers         int                     `json:"workers"`
+	Running         int                     `json:"running"`
+	Daily           int                     `json:"daily_limit"`
+	Limit           int                     `json:"pr_limit"`
+	Budget          float64                 `json:"budget_usd"`
+	Repos           []string                `json:"repositories"`
+	StorageFault    bool                    `json:"storage_fault"`
+	Reserved        float64                 `json:"reserved_usd"`
+	AttemptUSD      float64                 `json:"attempt_usd"`
+	Scanners        []string                `json:"scanners"`
+	Approval        bool                    `json:"require_approval"`
+	Actions         map[string][]string     `json:"actions"`
+	InboxEvents     []InboxEvent            `json:"inbox_events"`
+	TaskEstimates   map[string]TaskEstimate `json:"task_estimates"`
 }
 
 // Keep report and list projections explicit. New fields in Task are private

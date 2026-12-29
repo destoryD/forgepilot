@@ -60,6 +60,9 @@ func (e *Engine) runningCount() int {
 // history, free-form instructions or credentials are added to the brief.
 func (e *Engine) offerLocked(input PlanInput) (planOffer, error) {
 	var offer planOffer
+	if e.db.needsReview() {
+		return offer, ErrRestoreRequired
+	}
 	if e.cfg.Mode != "live" || !e.cfg.team().Planner.Enabled {
 		return offer, errors.New("请在实仓模式启用规划 Agent 后再拆解目标")
 	}
@@ -141,6 +144,9 @@ func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req P
 	e.day()
 	var offer planOffer
 	var result PlanResult
+	if e.db.needsReview() {
+		return offer, result, ErrRestoreRequired
+	}
 	if !req.Confirm || !bulkKey.MatchString(req.Key) || !accessDigest.MatchString(req.Revision) {
 		return offer, result, errors.New("请先预览估价，确认模型调用并提供有效的幂等键")
 	}

@@ -95,6 +95,8 @@ func githubWebhookRoutes(mux *http.ServeMux, e *pilot.Engine, secrets ...string)
 			reply(w, 202, "status", "accepted")
 		case pilot.ErrWebhookInvalid:
 			reply(w, 400, "error", "Webhook 投递编号无效")
+		case pilot.ErrRestoreRequired:
+			reply(w, 503, "error", "Webhook 接收暂时停用")
 		case pilot.ErrWebhookBusy:
 			w.Header().Set("Retry-After", "30")
 			reply(w, 429, "error", "Webhook 队列已满")

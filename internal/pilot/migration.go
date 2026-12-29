@@ -16,14 +16,28 @@ import (
 // would silently drop accounts when rewriting the access registry.
 // Pre-v6 servers cannot distinguish a remote write awaiting confirmation
 // from a verified patch which has not been sent yet.
-const stateSchema = 6
+// Pre-v7 servers cannot enforce the separate administrator review after a
+// live restore. Preserve a marker attached to an older snapshot on upgrade.
+const stateSchema = 7
 
 // CheckState shares startup validation with the offline volume restore path.
 func CheckState(mode string, input io.Reader) error {
+	return checkSnapshot(mode, input, false)
+}
+
+// CheckRestoreReview is a distinct capability probe for deployment tools.
+// A legacy checker could accept a state file while ignoring the review.
+func CheckRestoreReview(mode string, input io.Reader) error {
+	return checkSnapshot(mode, input, true)
+}
+func checkSnapshot(mode string, input io.Reader, requireReview bool) error {
 	var e Engine
 	raw, err := io.ReadAll(input)
 	if err != nil || mode != "live" && mode != "demo" || !decodeStoredState(raw, &e.db) || e.db.Mode != mode {
 		return errors.New("unreadable state or mode mismatch")
+	}
+	if requireReview && !e.db.needsReview() {
+		return errRestoreInvalid
 	}
 	return e.validateState()
 }
@@ -33,6 +47,9 @@ func CheckState(mode string, input io.Reader) error {
 // model run. It must never be attached to a different task or orphaned.
 func (e *Engine) validateState() error {
 	s := &e.db
+	if s.needsReview() && (s.Mode != "live" || !s.Paused || !s.RestoreReview.valid()) {
+		return errRestoreInvalid
+	}
 	if err := s.Settings.validateStoredPolicies(); err != nil {
 		return err
 	}

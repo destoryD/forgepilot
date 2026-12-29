@@ -87,5 +87,5 @@ func describe(spec jsoncheck.Records, typ reflect.Type) string {
 }
 
 func decodeStoredState(raw []byte, dst *State) bool {
-	return stateObject.Object(raw, 128) && json.Unmarshal(raw, dst) == nil
+	return stateObject.Object(raw, 128) && json.Unmarshal(raw, dst) == nil && dst.unwrapRestore()
 }

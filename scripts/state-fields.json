@@ -256,6 +256,14 @@
     "review_prompt_template": "",
     "test_timeout_seconds": ""
   },
+  "pilot.RestoreReview": {
+    "id": "",
+    "interrupted_calls": "",
+    "restored_at": "",
+    "source_sha256": "",
+    "spent_usd": "",
+    "webhooks": ""
+  },
   "pilot.Schedule": {
     "base": "",
     "created_at": "",
@@ -315,6 +323,8 @@
     "pending": "*forge.Publication",
     "publication_proofs": "*forge.PublicationProof",
     "repo_spend": "*",
+    "restore_review": "pilot.RestoreReview",
+    "restore_source_schema": "",
     "role_spend_usd": "*",
     "schedules": "[]pilot.Schedule",
     "schema_version": "",

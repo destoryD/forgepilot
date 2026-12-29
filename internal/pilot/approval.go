@@ -13,6 +13,9 @@ import (
 func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.db.needsReview() {
+		return ErrRestoreRequired
+	}
 	if e.fault != nil {
 		return errors.New("请先修复数据存储")
 	}

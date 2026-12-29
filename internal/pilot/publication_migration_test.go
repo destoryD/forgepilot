@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -39,7 +40,7 @@ func TestPublicationProofUpgrade(t *testing.T) {
 			}
 			x := reopenPublication(t, e, f, f)
 			backup, err := os.ReadFile(e.path + ".v5.bak")
-			if err != nil || !bytes.Equal(raw, backup) || x.db.Schema != 6 || x.validateState() != nil || x.step(t.Context()) {
+			if err != nil || !bytes.Equal(raw, backup) || x.db.Schema != stateSchema || x.validateState() != nil || x.step(t.Context()) {
 				t.Fatal("unsafe upgrade", err)
 			}
 			y := reopenPublication(t, x, f, f)
@@ -86,7 +87,7 @@ func TestPublicationProofOfflineGuard(t *testing.T) {
 	}
 	serialized, _ := json.Marshal(q)
 	for _, pair := range [][2]string{
-		{`"schema_version":6`, `"schema_version":5`},
+		{`"schema_version":` + strconv.Itoa(stateSchema), `"schema_version":5`},
 		{`"publication_proofs":{`, `"publication_proofs":{"extra":` + string(serialized) + `,`},
 		{`"publication_proofs":{`, `"publication_proofs":null,"other":{`},
 		{`"publication_proofs":{`, `"publication_proofs":{},"other":{`},

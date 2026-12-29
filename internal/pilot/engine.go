@@ -568,6 +568,10 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 	}
 	defer e.polling.Unlock()
 	e.mu.Lock()
+	if e.db.needsReview() {
+		e.mu.Unlock()
+		return ErrRestoreRequired
+	}
 	cfg := e.cfg
 	timeout := time.Duration(cfg.Workflow.effective().PollTimeout) * time.Second
 	var list []Task

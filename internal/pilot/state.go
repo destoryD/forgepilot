@@ -69,6 +69,8 @@ type Task struct {
 	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
+	RestoreSource restoreSchema                `json:"restore_source_schema,omitempty"`
+	RestoreReview RestoreReview                `json:"restore_review,omitzero"`
 	Proofs        publicationProofs            `json:"publication_proofs,omitempty"`
 	Inflight      []callIntent                 `json:"inflight_calls,omitempty"`
 	Plans         []planReceipt                `json:"goal_plans,omitempty"`
@@ -196,13 +198,23 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 				t.fail("执行中断，已达到重试上限")
 			} else {
 				t.move("queued", "重启后恢复任务")
+				if e.db.needsReview() {
+					t.Paused = true
+					t.move("queued", "备份时任务正在执行，已单独暂停。请核对进度与费用，恢复排队可能重复已完成的工作")
+				}
 			}
 		}
 	}
 	e.recoverAttempts()
 	e.initializePublicationProofs()
+	e.quarantineRestoredWork()
 	if e.db.Schema < stateSchema && len(b) > 0 {
-		if err = backupLegacy(e.path, e.db.Schema, b); err != nil {
+		backupPath := e.path
+		if e.db.needsReview() {
+			// Never replace the pre-upgrade backup or collide with another restore.
+			backupPath += ".restore-" + e.db.RestoreReview.ID
+		}
+		if err = backupLegacy(backupPath, e.db.Schema, b); err != nil {
 			guard.Close()
 			return nil, fmt.Errorf("legacy state backup: %w", err)
 		}
@@ -298,6 +310,7 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 		repos = append(repos, r.Name)
 	}
 	public := e.db
+	public.RestoreReview = RestoreReview{}
 	public.Inflight = nil
 	public.Plans = nil
 	public.BulkReceipts = nil
@@ -350,7 +363,8 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 		}
 	}
 	return dashboardView{
-		State: public, RepoLimits: loads, Workers: e.cfg.Workers, Running: e.runningCount(),
+		RestoreRequired: e.db.needsReview(),
+		State:           public, RepoLimits: loads, Workers: e.cfg.Workers, Running: e.runningCount(),
 		Daily: e.cfg.Daily, Limit: e.cfg.PRs, Budget: e.cfg.Budget, Repos: repos,
 		StorageFault: e.fault != nil, Reserved: e.reserved, AttemptUSD: prices.maximum(visible),
 		Scanners: e.cfg.Scanners, Approval: e.cfg.Approval, Actions: actions,
@@ -387,6 +401,12 @@ func (e *Engine) find(id string) *Task {
 func (e *Engine) Pause(p bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if !p && e.db.needsReview() {
+		return ErrRestoreRequired
+	}
+	if e.fault != nil {
+		return accessWriteError
+	}
 	e.db.Paused = p
 	return e.save()
 }

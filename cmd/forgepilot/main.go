@@ -45,8 +45,13 @@ func run() (result error) {
 	health := flags.Bool("healthcheck", false, "probe the container readiness endpoint and exit")
 	socket := flags.String("runner-socket", "", "live mode: connect to a dedicated test runner over this Unix socket")
 	checkState := flags.String("check-state", "", "validate demo or live state from stdin without starting")
+	checkReview := flags.String("check-restore-review", "", "validate paused live restore and required review from stdin")
 	if help, err := observability.ParseFlags(flags, os.Args[1:]); help || err != nil {
 		return err
+	}
+	if *checkReview != "" {
+		failure = observability.StateInvalid
+		return pilot.CheckRestoreReview(*checkReview, os.Stdin)
 	}
 	if *checkState != "" {
 		failure = observability.StateInvalid
