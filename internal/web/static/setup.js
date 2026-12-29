@@ -66,6 +66,9 @@
       <label>接口根地址<input id="setup-model_endpoint" type="url" placeholder="https://models.example.com/v1" required>
         <small>按服务商填写带版本的根地址，如 /v1 或 Gemini 的 /v1beta。容器内 127.0.0.1 指向容器自身。</small>
       </label>
+      <label>备用密钥变量名（选填）<input id="setup-model_keys" spellcheck="false" placeholder="FORGEPILOT_MODEL_KEY_2, FORGEPILOT_MODEL_KEY_3">
+        <small>只填变量名，禁止粘贴密钥。主密钥保留，最多增加 3 把，使用英文逗号分隔。仅遇到 401、403 或 429 时切换。</small>
+      </label>
       <div class="setup-grid">
         <label>编码模型<input id="setup-model" placeholder="服务商提供的模型 ID" required></label>
         <label>审查模型（选填）<input id="setup-review_model" placeholder="留空时复用编码模型"></label>
@@ -154,7 +157,7 @@
         <li><h4>单独配置密钥</h4>
           <p id="setup-secrets"></p>
           <div id="setup-provider-secrets" hidden>
-            <p>额外服务商各自使用独立密钥。将密钥分别写入以下文件，使用 --secrets 时会挂载到 /run/secrets/forgepilot/。匿名服务商不需要文件。</p>
+            <p>额外服务商各自使用独立密钥。将密钥分别写入以下文件，备用密钥文件名与变量名相同。使用 --secrets 时会挂载到 /run/secrets/forgepilot/。匿名服务商不需要文件。</p>
             <pre id="setup-provider-files"></pre>
           </div>
           <p>限制 secrets/ 目录和密钥文件的读取权限，只允许管理者和容器用户 UID 10001 访问。将以下变量写入权限为 0600 的 .env，移除对应的明文变量。不要提交密钥。</p>
@@ -215,6 +218,9 @@ sh scripts/deploy.sh live status --secrets</pre>
         <label>接口根地址<input name="provider_endpoint" type="url" required placeholder="https://models.example.com/v1"></label>
       </div>
       <label>接口协议<select name="provider_protocol">${protocols}</select></label>
+      <label>备用密钥变量名（选填）<input name="provider_keys" spellcheck="false">
+        <small>只填本服务商的变量名，禁止粘贴密钥。最多 3 个，使用英文逗号分隔。匿名服务商请留空。</small>
+      </label>
       <label class="setup-enabled"><input name="provider_anonymous" type="checkbox">此服务商无需 API 密钥</label>
       <p class="muted setup-provider-key"></p>`;
     row.querySelector('[name="provider_id"]').value = provider.id || '';
@@ -350,6 +356,7 @@ sh scripts/deploy.sh live status --secrets</pre>
       ? 'app.pem（GitHub App 的 PEM 私钥）。安装 App 后将下方两个占位符换成实际的 App ID 和安装 ID。请清除旧的 GitHub 令牌变量。'
       : 'github-token（有指定仓库权限的访问令牌）。请清除旧的 App 变量。'));
     const files = providers.filter(p => !p.anonymous).map(p => 'secrets/provider-' + p.id);
+    for (const name of Object.values(config.model_key_envs || {}).flat()) files.push('secrets/' + name);
     dlg.querySelector('#setup-provider-secrets').hidden = !files.length;
     show('provider-files', files.join('\n'));
     show('env', [
@@ -423,6 +430,8 @@ sh scripts/deploy.sh live status --secrets</pre>
       rows.forEach((row, i) => {
         row.querySelector('legend').textContent = '服务商 ' + String(i + 1).padStart(2, '0');
         const {id, anonymous} = readProvider(row);
+        row.querySelector('[name="provider_keys"]').placeholder = anonymous ? '' :
+          providerID.test(id) && id !== 'default' ? 'FORGEPILOT_PROVIDER_' + id.toUpperCase() + '_KEY_2' : '请先填写服务商 ID';
         row.querySelector('.setup-provider-key').textContent = anonymous
           ? '请求不会附带 API 密钥。仅在已确认服务允许匿名访问时勾选。'
           : providerID.test(id) && id !== 'default'
@@ -450,6 +459,31 @@ sh scripts/deploy.sh live status --secrets</pre>
       editorChanged();
       row.querySelector('[name="provider_id"]').focus();
     };
+
+    function modelKeys() {
+      const envs = Object.create(null);
+      function read(input, id, anonymous = false) {
+        const text = input.value.trim();
+        if (!text) return;
+        if (anonymous) problem(input, '匿名服务商不能配置备用密钥，请清空变量名或取消匿名访问。');
+        const names = text.split(',').map(name => name.trim());
+        if (names.length > 3 || new Set(names).size !== names.length)
+          problem(input, '每个服务商最多配置 3 个不同的备用变量名。');
+        const prefix = id === 'default' ? 'FORGEPILOT_MODEL_KEY_' : 'FORGEPILOT_PROVIDER_' + id.toUpperCase() + '_KEY_';
+        for (const name of names) {
+          const suffix = name.slice(prefix.length);
+          if (!name.startsWith(prefix) || !/^[A-Z0-9]{1,16}$/.test(suffix) || suffix === 'FILE' || suffix === 'KEY')
+            problem(input, '请填写类似 ' + prefix + '2 的变量名。后缀限 1 至 16 位大写字母或数字，不能使用 FILE 或 KEY。');
+        }
+        envs[id] = names;
+      }
+      read(get('model_keys'), 'default');
+      for (const row of all('.setup-provider')) {
+        const {id, anonymous} = readProvider(row);
+        read(row.querySelector('[name="provider_keys"]'), id, anonymous);
+      }
+      return envs;
+    }
 
     // Called by the shared editors while fields are still being edited.
     // Do not call getValue() from this callback or validate incomplete input here.
@@ -567,10 +601,12 @@ sh scripts/deploy.sh live status --secrets</pre>
         }
         const seen = new Set();
         for (const row of all('.setup-provider')) readProvider(row, seen);
+        const keyEnvs = modelKeys();
         validateEditor('agents', agentEditor);
         const price = reservation();
         if (Number.isFinite(price) && Number(value('daily_usd')) < price)
           problem(get('daily_usd'), '预算不足一次尝试，请提高到至少 $' + Math.ceil(price * 1e8) / 1e8 + '。');
+        return keyEnvs;
       }
       if (index === 2) {
         if (value('issue_label').includes(',')) problem(get('issue_label'), '请填写单个 Issue 标签。');
@@ -581,10 +617,11 @@ sh scripts/deploy.sh live status --secrets</pre>
 
     function buildConfig() {
       const repositories = validate(0);
-      validate(1);
+      const keyEnvs = validate(1);
       const deployment = validate(2);
       const cfg = {...workflowConfig(), ...deployment, repositories};
       if (!cfg.model_providers.length) delete cfg.model_providers;
+      if (Object.keys(keyEnvs).length) cfg.model_key_envs = keyEnvs;
       cfg.workflow = workflowEditor ? workflowEditor.getValue() : initialWorkflow;
       cfg.disabled_repos = all('.setup-repo').flatMap((row, i) =>
         row.querySelector('[name="enabled"]').checked ? [] : [cfg.repositories[i].name]);
@@ -643,6 +680,7 @@ sh scripts/deploy.sh live status --secrets</pre>
         refreshRepos();
         for (const key of [...textFields, ...fields.map(([name]) => name)]) get(key).value = draft[key] ?? '';
         get('model_protocol').value = draft.model_protocol || '';
+        get('model_keys').value = (draft.model_key_envs?.default || []).join(', ');
         get('model_concurrency').value = draft.model_concurrency || 0;
         loadDeployment(draft);
         for (const box of all('[name="scanner"]')) box.checked = (draft.scanners || []).includes(box.value);
@@ -651,7 +689,11 @@ sh scripts/deploy.sh live status --secrets</pre>
         initialAgents = draft.agents;
         initialWorkflow = draft.workflow;
         get('provider-list').replaceChildren();
-        (draft.model_providers || []).forEach(addProvider);
+        (draft.model_providers || []).forEach(provider => {
+          const row = addProvider(provider);
+          const names = draft.model_key_envs?.[provider.id];
+          if (Array.isArray(names)) row.querySelector('[name="provider_keys"]').value = names.join(', ');
+        });
         refreshProviders();
         get('agents-panel').hidden = !window.ForgeAgents;
         get('workflow-panel').hidden = !window.ForgeWorkflow;

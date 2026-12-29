@@ -12,10 +12,12 @@ import (
 )
 
 type Client struct {
-	BaseURL, APIKey, Model, ReviewModel string
-	Protocol                            string
-	HTTPClient                          *http.Client
-	Options                             Profile
+	BaseURL, Model, ReviewModel string
+	APIKey                      string   `json:"-"`
+	KeyPool                     *KeyPool `json:"-"`
+	Protocol                    string
+	HTTPClient                  *http.Client
+	Options                     Profile
 }
 
 type Task struct {
@@ -183,7 +185,12 @@ func (c *Client) chat(ctx context.Context, model string, spec promptSpec, input 
 	}
 	ctx, cancel := context.WithTimeout(ctx, spec.timeout)
 	defer cancel()
-	b, err := c.send(ctx, wire, path, nil, body, maxResponse)
+	var b []byte
+	err = c.withKey(ctx, func(key string) error {
+		var requestErr error
+		b, requestErr = c.send(ctx, wire, path, nil, body, maxResponse, key)
+		return requestErr
+	})
 	if err != nil {
 		return u, err
 	}

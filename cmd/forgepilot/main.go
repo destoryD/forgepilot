@@ -115,12 +115,17 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	pools, err := modelKeyPools(c, "/run/secrets/forgepilot", ai.APIKey, keys)
+	if err != nil {
+		return err
+	}
 	e, err := pilot.Open(c, gh, ai, test)
 	if err != nil {
 		return err
 	}
 	defer e.Close()
 	e.SetProviderKeys(keys)
+	e.SetProviderPools(pools)
 	if sidecar != nil {
 		e.SetRunnerProbe(sidecar.Ping)
 	}

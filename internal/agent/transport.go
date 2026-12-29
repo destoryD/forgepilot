@@ -66,10 +66,17 @@ func transportError(ctx context.Context, err error) error {
 }
 
 func (c *Client) containsKey(s string) bool {
+	if c.KeyPool != nil {
+		for _, key := range c.KeyPool.keys {
+			if strings.Contains(s, key) {
+				return true
+			}
+		}
+	}
 	return c.APIKey != "" && (s == c.APIKey || (len(c.APIKey) >= 8 && strings.Contains(s, c.APIKey)))
 }
 
-func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, query url.Values, body []byte, limit int64) ([]byte, error) {
+func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, query url.Values, body []byte, limit int64, key string) ([]byte, error) {
 	base, err := endpoint(c.BaseURL)
 	if err != nil {
 		return nil, err
@@ -86,7 +93,7 @@ func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, qu
 	if err != nil {
 		return nil, errors.New("invalid model request")
 	}
-	wire.authorize(req.Header, c.APIKey)
+	wire.authorize(req.Header, key)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

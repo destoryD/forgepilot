@@ -64,6 +64,9 @@ func (c Config) validateAgents() error {
 	if err := agent.ValidateProtocol(c.Protocol); err != nil {
 		return err
 	}
+	if err := c.ValidateModelKeyEnvs(); err != nil {
+		return err
+	}
 	if len(c.Providers) > 8 {
 		return errors.New("最多可配置 8 个额外模型服务商")
 	}
@@ -262,6 +265,14 @@ func (e *Engine) clientFor(cfg Config, p agent.Profile) (Models, error) {
 	client := *base
 	client.Options = p
 	client.Protocol = cfg.protocol(p.Provider)
+	keyID := p.Provider
+	if keyID == "" {
+		keyID = "default"
+	}
+	client.KeyPool = e.providerPools[keyID]
+	if len(cfg.ModelKeyEnvs[keyID]) > 0 && client.KeyPool == nil {
+		return nil, errors.New("模型服务商凭据尚未加载")
+	}
 	client.Model, client.ReviewModel = p.Model, p.Model
 	if p.Provider == "" {
 		client.BaseURL = cfg.Endpoint

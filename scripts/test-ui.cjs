@@ -37,11 +37,17 @@ async function stop(child) {
 async function liveCatalog(page,config,data,token,snap) {
   const requests=[];
   const providerKey=randomBytes(25).toString("hex");
+  const standbyKey=randomBytes(25).toString("hex");
   const native=config.model_providers[0].protocol==="anthropic";
   const catalogPath=native?"/secondary/models?limit=100":"/secondary/models";
   const catalog=http.createServer((req,res)=>{
     requests.push(req.url);
-    const validKey=native ? req.headers['x-api-key']===providerKey && !req.headers.authorization : req.headers.authorization==="Bearer "+providerKey;
+    const matches=key=>native ? req.headers['x-api-key']===key && !req.headers.authorization : req.headers.authorization==="Bearer "+key;
+    if(matches(providerKey) && requests.length===1){
+      res.writeHead(401).end();
+      return;
+    }
+    const validKey=matches(standbyKey);
     if(req.method!=="GET"||req.url!==catalogPath||!validKey){
       res.writeHead(403).end();
       return;
@@ -63,7 +69,9 @@ async function liveCatalog(page,config,data,token,snap) {
     live=spawn(path.resolve(env.PILOT_BIN),["-config",file,"-listen",addr,"-data",data,"-runner-socket",path.join(data,"absent.sock")],{
       env:{...env,FORGEPILOT_TOKEN:token,FORGEPILOT_TOKEN_FILE:"",FORGEPILOT_GITHUB_TOKEN:"fake-github",
         FORGEPILOT_GITHUB_TOKEN_FILE:"",FORGEPILOT_MODEL_KEY:"fake-model",FORGEPILOT_MODEL_KEY_FILE:"",
-        FORGEPILOT_PROVIDER_SECONDARY_KEY:providerKey,FORGEPILOT_PROVIDER_SECONDARY_KEY_FILE:""},
+        FORGEPILOT_PROVIDER_SECONDARY_KEY:providerKey,FORGEPILOT_PROVIDER_SECONDARY_KEY_FILE:"",
+        FORGEPILOT_MODEL_KEY_2:randomBytes(25).toString("hex"),FORGEPILOT_MODEL_KEY_2_FILE:"",
+        FORGEPILOT_PROVIDER_SECONDARY_KEY_2:standbyKey,FORGEPILOT_PROVIDER_SECONDARY_KEY_2_FILE:""},
       windowsHide:true,stdio:"inherit"
     });
     for(let i=0;i<80;i++){
@@ -89,7 +97,8 @@ async function liveCatalog(page,config,data,token,snap) {
     assert.equal(settings.config.agents.reviewer.model,"reviewer-v2");
     assert.equal(settings.config.agents.main.model,"writer-v2");
     assert.ok(!JSON.stringify(settings).includes(providerKey));
-    assert.deepEqual(requests,[catalogPath]);
+    assert.ok(!JSON.stringify(settings).includes(standbyKey));
+    assert.deepEqual(requests,[catalogPath,catalogPath]);
     console.log("Live configuration round trip, provider isolation and catalog switching verified");
   } finally {
     await stop(live);
@@ -248,11 +257,13 @@ async function main() {
     await snap("repo-limits");
     await click("#setup-next");
     await fill("#setup-model_endpoint","https://model.invalid/v1");
+    await fill("#setup-model_keys","FORGEPILOT_MODEL_KEY_2");
     await fill("#setup-model","writer");
     await fill("#setup-input_per_million_usd","1");
     await fill("#setup-output_per_million_usd","2");
     await click("#setup-add-provider");
     await fill('.setup-provider [name="provider_id"]',"secondary");
+    await fill('.setup-provider [name="provider_keys"]',"FORGEPILOT_PROVIDER_SECONDARY_KEY_2");
     await fill('.setup-provider [name="provider_endpoint"]',"https://secondary.invalid/v1");
     await page.selectOption('.setup-provider [name="provider_protocol"]',"anthropic");
     await click("#setup-agents-panel > summary");
@@ -287,6 +298,7 @@ async function main() {
     assert.equal(config.agents.main.temperature,0);
     assert.equal(config.agents.reviewer.provider,"secondary");
     assert.equal(config.model_providers[0].id,"secondary");
+    assert.deepEqual(config.model_key_envs,{default:["FORGEPILOT_MODEL_KEY_2"],secondary:["FORGEPILOT_PROVIDER_SECONDARY_KEY_2"]});
     assert.equal(config.model_providers[0].protocol,"anthropic");
     assert.equal(config.agents.main.fallback.model,"standby-v1");
     assert.equal(config.agents.main.fallback.input_per_million_usd,2.5);

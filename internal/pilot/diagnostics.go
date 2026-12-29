@@ -96,6 +96,14 @@ func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
 				name += " · " + id
 			}
 			ids, err := e.ModelCatalog(ctx, id)
+			keyID := id
+			if keyID == "" {
+				keyID = "default"
+			}
+			if pool := e.providerPools[keyID]; pool != nil {
+				status, message := modelKeyReport(pool.Health())
+				add(name+" · 密钥", status, message)
+			}
 			if err != nil {
 				add(name, "error", err.Error())
 				continue

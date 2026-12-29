@@ -93,30 +93,31 @@ type Models interface {
 }
 type Tester func(context.Context, string, []string, map[string]string) (string, error)
 type Engine struct {
-	allowance    allowanceState
-	repoLoad     map[string]repoLoad
-	goalTasks    map[string]*Task
-	providerKeys map[string]string
-	defaults     Config
-	started      time.Time
-	changed      chan struct{}
-	diagnosing   sync.Mutex
-	polling      sync.Mutex
-	cfg          Config
-	forge        Forge
-	models       Models
-	test         Tester
-	mu           sync.Mutex
-	scanning     sync.Mutex
-	db           State
-	dirlock      *os.File
-	path         string
-	active       map[string]context.CancelFunc
-	reserved     float64
-	fault        error
-	runnerProbe  func(context.Context) error
-	runnerDown   bool
-	delay        time.Duration
+	allowance     allowanceState
+	repoLoad      map[string]repoLoad
+	goalTasks     map[string]*Task
+	providerKeys  map[string]string
+	providerPools map[string]*agent.KeyPool
+	defaults      Config
+	started       time.Time
+	changed       chan struct{}
+	diagnosing    sync.Mutex
+	polling       sync.Mutex
+	cfg           Config
+	forge         Forge
+	models        Models
+	test          Tester
+	mu            sync.Mutex
+	scanning      sync.Mutex
+	db            State
+	dirlock       *os.File
+	path          string
+	active        map[string]context.CancelFunc
+	reserved      float64
+	fault         error
+	runnerProbe   func(context.Context) error
+	runnerDown    bool
+	delay         time.Duration
 }
 
 func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {

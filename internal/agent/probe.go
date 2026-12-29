@@ -25,11 +25,23 @@ func (c *Client) Catalog(ctx context.Context) ([]string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+	var result []string
+	err = c.withKey(ctx, func(key string) error {
+		var requestErr error
+		// A provider cursor can be scoped to one credential. A changed
+		// key restarts the entire lookup with an empty cursor.
+		result, requestErr = c.catalogWithKey(ctx, wire, key)
+		return requestErr
+	})
+	return result, err
+}
+
+func (c *Client) catalogWithKey(ctx context.Context, wire protocolAdapter, key string) ([]string, error) {
 	ids := []string{}
 	cursor := ""
 	visited := map[string]bool{}
 	for page := 0; page < 8; page++ {
-		b, err := c.send(ctx, wire, "models", wire.catalogQuery(cursor), nil, 2<<20)
+		b, err := c.send(ctx, wire, "models", wire.catalogQuery(cursor), nil, 2<<20, key)
 		if errors.Is(err, statusError(http.StatusNotFound)) || errors.Is(err, statusError(http.StatusMethodNotAllowed)) || errors.Is(err, errTooLarge) {
 			return nil, nil
 		}
