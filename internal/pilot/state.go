@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,39 +25,41 @@ type Event struct {
 	Message string    `json:"message"`
 }
 type Task struct {
-	GoalID      string       `json:"goal_id,omitempty"`
-	DependsOn   []string     `json:"depends_on,omitempty"`
-	Calls       []CallRecord `json:"agent_calls,omitempty"`
-	dispatch    *Config      // immutable, per-attempt snapshot on the worker's copy only
-	ApprovalID  string       `json:"approval_id,omitempty"`
-	reservation float64
-	ID          string    `json:"id"`
-	Key         string    `json:"key"`
-	Title       string    `json:"title"`
-	Description string    `json:"description"`
-	Repo        string    `json:"repo"`
-	Source      string    `json:"source"`
-	Status      string    `json:"status"`
-	Archived    bool      `json:"archived"`
-	Prioritized bool      `json:"prioritized"`
-	Attempt     int       `json:"attempt"`
-	Max         int       `json:"max_attempts"`
-	Created     time.Time `json:"created_at"`
-	Updated     time.Time `json:"updated_at"`
-	Next        time.Time `json:"next_run"`
-	PR          string    `json:"pr_url"`
-	Number      int       `json:"pr_number"`
-	Head        string    `json:"head"`
-	Branch      string    `json:"branch"`
-	Summary     string    `json:"summary"`
-	Error       string    `json:"error"`
-	Files       []string  `json:"files"`
-	Cost        float64   `json:"cost_usd"`
-	Logs        []Event   `json:"logs"`
-	Diff        string    `json:"diff"`
-	Feedback    string    `json:"feedback"`
-	Base        string    `json:"base"`
-	ReservedPR  bool      `json:"reserved_pr"`
+	JournalDigest string       `json:"journal_digest,omitempty"`
+	IssueNumber   int          `json:"issue_number,omitempty"`
+	GoalID        string       `json:"goal_id,omitempty"`
+	DependsOn     []string     `json:"depends_on,omitempty"`
+	Calls         []CallRecord `json:"agent_calls,omitempty"`
+	dispatch      *Config      // immutable, per-attempt snapshot on the worker's copy only
+	ApprovalID    string       `json:"approval_id,omitempty"`
+	reservation   float64
+	ID            string    `json:"id"`
+	Key           string    `json:"key"`
+	Title         string    `json:"title"`
+	Description   string    `json:"description"`
+	Repo          string    `json:"repo"`
+	Source        string    `json:"source"`
+	Status        string    `json:"status"`
+	Archived      bool      `json:"archived"`
+	Prioritized   bool      `json:"prioritized"`
+	Attempt       int       `json:"attempt"`
+	Max           int       `json:"max_attempts"`
+	Created       time.Time `json:"created_at"`
+	Updated       time.Time `json:"updated_at"`
+	Next          time.Time `json:"next_run"`
+	PR            string    `json:"pr_url"`
+	Number        int       `json:"pr_number"`
+	Head          string    `json:"head"`
+	Branch        string    `json:"branch"`
+	Summary       string    `json:"summary"`
+	Error         string    `json:"error"`
+	Files         []string  `json:"files"`
+	Cost          float64   `json:"cost_usd"`
+	Logs          []Event   `json:"logs"`
+	Diff          string    `json:"diff"`
+	Feedback      string    `json:"feedback"`
+	Base          string    `json:"base"`
+	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
 	Knowledge map[string]RepoIndex         `json:"knowledge,omitempty"`
@@ -331,6 +334,9 @@ func (e *Engine) enqueue(x candidate) error {
 	ts := now()
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(key+ts.String())))[:16]
 	t := &Task{ID: id, Key: key, Repo: r.Name, Base: r.Base, Title: x.title, Description: clip(x.description, 8000), Files: x.files, Source: x.source, Max: e.cfg.Retries + 1, Created: ts, Branch: e.cfg.Workflow.branch(id)}
+	if x.source == "issue" {
+		t.IssueNumber, _ = strconv.Atoi(x.key)
+	}
 	t.move("queued", "任务已加入队列")
 	e.db.Tasks = append([]*Task{t}, e.db.Tasks...)
 	e.db.Today++

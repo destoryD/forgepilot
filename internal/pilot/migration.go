@@ -62,6 +62,12 @@ func (e *Engine) validateState() error {
 		if (t.Status == "awaiting_approval") != (t.ApprovalID != "") || !exists && (t.Status == "awaiting_approval" || t.Status == "publishing" && s.Mode == "live") {
 			return errors.New("missing approval or publication journal")
 		}
+		if exists && t.JournalDigest == "" {
+			t.JournalDigest = digest(p)
+		}
+		if exists && t.JournalDigest != digest(p) || !exists && t.JournalDigest != "" {
+			return errors.New("publication checksum mismatch")
+		}
 		if exists && (!slices.Contains([]string{"queued", "running", "publishing", "awaiting_approval", "failed"}, t.Status) || t.Archived ||
 			p.Base != t.Base || p.Repo != t.Repo || p.Branch != t.Branch || p.ExpectedHead != t.Head || p.ExpectedPR != t.Number || p.PreparedAt.IsZero() || len(p.Changes) == 0) {
 			return errors.New("inconsistent publication journal")

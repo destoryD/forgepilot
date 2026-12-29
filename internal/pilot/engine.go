@@ -194,10 +194,12 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	case current.Status == "cancelled":
 	case res.waiting != nil:
 		e.db.Pending[t.ID] = *res.waiting
+		current.JournalDigest = digest(res.waiting)
 		current.ApprovalID = digest([]any{res.waiting, t.Attempt, t.ID, now()})
 		current.move("awaiting_approval", "检查已通过，等待操作员审阅补丁并批准发布")
 	case err == nil:
 		delete(e.db.Pending, t.ID)
+		current.JournalDigest = ""
 		current.Number = res.pr.Number
 		current.PR = res.pr.URL
 		current.Head = res.pr.HeadSHA
@@ -274,7 +276,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 			res.permanent = true
 			return err
 		}
-		if diff != t.Diff {
+		if diff != t.Diff || t.JournalDigest != digest(pending) {
 			res.permanent = true
 			return errors.New("待发布补丁与审查记录不匹配，已停止发布")
 		}
@@ -353,8 +355,11 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		return err
 	}
 	body := fmt.Sprintf("## Summary\n%s\n\n## Verification\n- Isolated test command passed\n- Independent model review passed\n\nTask %s · %s · attempt %d\n\nPlease review before merging.", p.Summary, t.ID, t.Source, t.Attempt)
+	if t.Source == "issue" && t.IssueNumber > 0 {
+		body += fmt.Sprintf("\n\nRelated issue: #%d", t.IssueNumber)
+	}
 	body += cfg.Workflow.suffix()
-	pub := forge.Publication{Repo: r.Name, Base: r.Base, BaseSHA: snap.SHA, Branch: t.Branch, Title: clip(cfg.Workflow.prefix()+strings.ReplaceAll(t.Title, "\n", " "), 200), Body: strings.ReplaceAll(body, "@", "＠"), Changes: p.Changes, Original: map[string]string{}, ExpectedHead: t.Head, ExpectedPR: t.Number, PreparedAt: now()}
+	pub := forge.Publication{Repo: r.Name, Base: r.Base, BaseSHA: snap.SHA, Branch: t.Branch, Title: clip(strings.ReplaceAll(cfg.Workflow.prefix()+strings.ReplaceAll(t.Title, "\n", " "), "@", "＠"), 200), Body: strings.ReplaceAll(body, "@", "＠"), Changes: p.Changes, Original: map[string]string{}, ExpectedHead: t.Head, ExpectedPR: t.Number, PreparedAt: now()}
 	for path := range pub.Changes {
 		if original, ok := snap.Files[path]; ok {
 			pub.Original[path] = original
@@ -386,9 +391,11 @@ func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string,
 	}
 	if e.cfg.Mode == "live" {
 		e.db.Pending[t.ID] = pub
+		e.find(t.ID).JournalDigest = digest(pub)
 	}
 	if err := e.stageLocked(ctx, t.ID, "publishing", verdict, nil, ""); err != nil {
 		delete(e.db.Pending, t.ID)
+		e.find(t.ID).JournalDigest = ""
 		return err
 	}
 	return nil
@@ -403,6 +410,7 @@ func (e *Engine) publish(ctx context.Context, id string, pub forge.Publication, 
 	if errors.Is(err, forge.ErrBaseChanged) || errors.Is(err, forge.ErrNoProgress) {
 		e.mu.Lock()
 		delete(e.db.Pending, id)
+		e.find(id).JournalDigest = ""
 		e.mu.Unlock()
 	}
 	if err != nil {

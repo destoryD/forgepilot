@@ -34,7 +34,7 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 			return errors.New("仓库已停用或任务基准已变更")
 		}
 		diff, err := checkPatch(e.cfg, repo, pub.Original, pub.Changes)
-		if err != nil || diff != t.Diff {
+		if err != nil || diff != t.Diff || t.JournalDigest != digest(pub) {
 			return errors.New("补丁或限制已变更，请退回重做")
 		}
 		t.Next = time.Time{}
@@ -45,6 +45,7 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 			return errors.New("退回时请填写修改意见")
 		}
 		delete(e.db.Pending, id)
+		t.JournalDigest = ""
 		t.Feedback = feedback
 		t.fail("人工退回 · " + feedback)
 	default:
