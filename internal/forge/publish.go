@@ -39,12 +39,17 @@ type Publication struct {
 	Original map[string]string
 	// Complete desired changes relative to BaseSHA. No file deletions.
 	Changes map[string]string
+	// Prior GitHub identities for a correction. Omit both when absent to
+	// preserve the exact serialized journal and digest from pre-binding releases.
+	ExpectedRepoID int64 `json:"ExpectedRepoID,omitempty"`
+	ExpectedPRID   int64 `json:"ExpectedPRID,omitempty"`
 }
 
 type Pull struct {
 	Number       int
 	URL, HeadSHA string
 	Terminal     string // verified closed or merged during tracked recovery
+	RepoID, PRID int64  // GitHub database IDs, independent of names and numbers
 }
 
 type pullResult struct {
@@ -173,6 +178,9 @@ func buildPatchedTree(ctx context.Context, p Publication, api gitRequest) (strin
 }
 
 func validatePublication(p Publication) error {
+	if (p.ExpectedRepoID != 0 || p.ExpectedPRID != 0) && (p.ExpectedRepoID <= 0 || p.ExpectedPRID <= 0 || p.ExpectedPR <= 0) {
+		return conflict("invalid correction identities")
+	}
 	if !validRepo(p.Repo) || !validBranch(p.Base) || !validBranch(p.Branch) || !strings.HasPrefix(p.Branch, "forgepilot/") || p.Base == p.Branch ||
 		p.ExpectedPR < 0 || (p.ExpectedPR != 0 && p.ExpectedHead == "") || p.ExpectedHead == p.BaseSHA ||
 		!objectID.MatchString(p.BaseSHA) || (p.ExpectedHead != "" && !objectID.MatchString(p.ExpectedHead)) || strings.TrimSpace(p.Title) == "" || strings.ContainsAny(p.Title, "\r\n") || len(p.Changes) == 0 {

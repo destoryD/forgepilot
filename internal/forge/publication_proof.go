@@ -54,6 +54,7 @@ func (q PublicationProof) validShape() bool {
 func (q PublicationProof) Validate(p Publication) error {
 	if !q.validShape() || validatePublication(p) != nil || p.PreparedAt.IsZero() || p.Body == "" ||
 		(q.PRID > 0) != (p.ExpectedPR > 0) || (p.ExpectedPR > 0) != (p.ExpectedHead != "") ||
+		p.ExpectedRepoID != 0 && (q.RepoID != p.ExpectedRepoID || q.PRID != p.ExpectedPRID) ||
 		q.HeadSHA == p.ExpectedHead || q.HeadSHA == p.BaseSHA || q.Digest != publicationDigest(p) {
 		return conflict("invalid publication checkpoint")
 	}

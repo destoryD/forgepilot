@@ -122,7 +122,8 @@ func (c *Client) trackedRepoID(ctx context.Context, p Publication) (int64, error
 	if err := c.trackedAPI(ctx, "GET", "/repos/"+p.Repo, nil, &repo); err != nil {
 		return 0, err
 	}
-	if repo.ID <= 0 || !validRepo(repo.Name) || !strings.EqualFold(repo.Name, p.Repo) {
+	if repo.ID <= 0 || !validRepo(repo.Name) || !strings.EqualFold(repo.Name, p.Repo) ||
+		p.ExpectedRepoID != 0 && repo.ID != p.ExpectedRepoID {
 		return 0, conflict("repository identity mismatch")
 	}
 	return repo.ID, nil
@@ -180,7 +181,11 @@ func (c *Client) trackedLink(p Publication, n int, link string) bool {
 }
 
 func (c *Client) matchesIdentity(p Publication, q PublicationProof, pr trackedPull) bool {
+	// On the first read before a correction there is no new proof yet.
+	// Check the previous publication's identity before creating any Git
+	// objects, and keep checking it on subsequent reads and the write reply.
 	return pr.ID > 0 && pr.Number > 0 && (p.ExpectedPR == 0 || pr.Number == p.ExpectedPR) && (q.PRID == 0 || pr.ID == q.PRID) &&
+		(p.ExpectedPRID == 0 || pr.ID == p.ExpectedPRID && pr.Head.Repo.ID == p.ExpectedRepoID) &&
 		c.trackedLink(p, pr.Number, pr.URL) && pr.User.ID == q.AuthorID && pr.User.Type == q.AuthorType &&
 		pr.Base.Ref == p.Base && pr.Head.Ref == p.Branch && pr.Head.Repo.ID == q.RepoID && pr.Base.Repo.ID == q.RepoID &&
 		validRepo(pr.Head.Repo.Name) && strings.EqualFold(pr.Head.Repo.Name, p.Repo) &&
@@ -196,7 +201,10 @@ func (pr trackedPull) outcome() (Pull, error) {
 		pr.MergedAt != nil && pr.ClosedAt != nil && pr.MergedAt.After(*pr.ClosedAt) {
 		return Pull{}, conflict("invalid pull request commit or timestamps")
 	}
-	out := Pull{Number: pr.Number, URL: pr.URL, HeadSHA: pr.Head.SHA}
+	if pr.ID <= 0 || pr.Head.Repo.ID <= 0 || pr.Base.Repo.ID != pr.Head.Repo.ID {
+		return Pull{}, conflict("invalid pull request identity")
+	}
+	out := Pull{Number: pr.Number, URL: pr.URL, HeadSHA: pr.Head.SHA, RepoID: pr.Head.Repo.ID, PRID: pr.ID}
 	if pr.Merged != nil {
 		switch {
 		case pr.State == "open" && !*pr.Merged && pr.ClosedAt == nil && pr.MergedAt == nil:

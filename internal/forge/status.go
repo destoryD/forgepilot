@@ -57,6 +57,7 @@ type Status struct {
 	Conflict, ChangesRequested, Failed bool
 	// A null mergeable value means GitHub is still computing conflicts.
 	MergeabilityUnknown bool
+	RepoID, PRID        int64 // Immutable identities of the observed repository and pull request.
 }
 
 // All remote text is untrusted. Limit model context and remove recognized
@@ -129,6 +130,7 @@ func (c *Client) readStatusPR(ctx context.Context, root, repo string, number int
 		state = "open"
 	}
 	return p, Status{State: state, HeadSHA: p.Head.SHA, BaseSHA: p.Base.SHA, BaseRef: p.Base.Ref, HeadRef: p.Head.Ref,
+		RepoID: result.RepoID, PRID: result.PRID,
 		MergeabilityUnknown: state == "open" && p.Mergeable == nil}, nil
 }
 
@@ -144,6 +146,16 @@ func (c *Client) readFeedback(ctx context.Context, root, repo string, p observed
 		return feedback{}, err
 	}
 	return feedback{notes, checks}, nil
+}
+
+// PullIdentity reads just the verified detail. Binding an old task never
+// needs comments, check output, model context or GitHub write access.
+func (c *Client) PullIdentity(ctx context.Context, repo string, number int) (Status, error) {
+	if !validRepo(repo) || number <= 0 {
+		return Status{}, errObservation
+	}
+	_, s, err := c.readStatusPR(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), repo, number)
+	return s, err
 }
 
 // Status reports workflow signals, not merge authorization. In particular,
