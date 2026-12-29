@@ -30,12 +30,13 @@
 - [x] P0 修复新增文件行数，保留旧审批差异并检查现在的上限。
 - [x] P0 校验已发布 PR 的合并状态、CI 身份与审查时效，阻止退避期内已合并的 PR 继续自动付费，重查同时出现的人工处理信号。
 - [x] P0 实仓还原要求管理员核对远端写入、费用与队列，隔离旧事件，刷新审批，单独暂停已尝试的任务。
-- [ ] P0 在 Linux 容器运行格式 7 和 8 升级、实仓还原和显式旧版回退演练，确认部署脚本与旧版镜像配合。
+- [ ] P0 在 Linux 容器运行格式 7、8、9 升级、实仓还原和显式旧版回退演练，确认部署脚本与旧版镜像配合。
 - [x] P0 持久保存 GitHub 仓库和 PR 数字身份，阻止同名替换，处理限流后的派发与事件重试。实仓行为仍待独立验收。
 - [x] P0 记录 GitHub 发布阶段、验证身份和精确提交。中断恢复覆盖已关闭、合并和第三方同分支 PR。
 - [x] P1 按仓库控制审批、测试和补丁上限，按仓库追加角色模板，核对提示词及工作流试算。
 - [x] P1 为角色主调用配置 HTTP 429 重试和退避，展示实际调用行为，保持现有预算、密钥轮换和响应丢失保护。
-- [ ] P1 支持复用已通过沙箱测试的补丁重新执行独立审查。重取同一基准，重新测试并运行全部审查，发布须人工批准。
+- [x] P1 支持复用已通过沙箱测试的补丁重新执行独立审查。重取同一基准，重新测试并运行全部审查，发布须人工批准。
+- [ ] P1 长期目标在前置任务完成后，从当前快照选取直接相关文件，在看板追溯上下文，控制预算和权限。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -73,6 +74,8 @@
 1.19.0 本机验证通过 Go 全量、三轮专项、两轮回环 TCP、两份部署配置、Edge 桌面与手机布局、57 项维护脚本测试、237 项离线 CLI 校验和 63 项 PR 关联对照。1.16 至 1.18 的旧版校验程序与新程序完成还原文件兼容性检查。Linux AMD64、ARM64 的控制面和执行器通过交叉构建及 ELF 核对。自 1.17 起推送受限，未运行远程 CI。本机缺少 Docker 和竞态检测所需的 C 工具链，容器演练和竞态结果保持未验证。
 
 1.20.0 本机通过 Go 全量、三轮专项、两轮回环 TCP、两份部署配置和 Linux 双架构交叉构建。Windows 使用 Go 1.27.5 与 LLVM-MinGW 在独立副本和主工作树执行 `go test -race -count=1 ./...`，有测试的 8 个包全部通过。62 项 Python、300 项真实离线校验和 Edge 桌面及手机交互通过。修复首次加载关闭快速查找的时序问题后复跑 Edge 全套。本机两个真实版本通过 1.19 至 1.20 的七阶段升级、重试设置与历史回退保护、还原和再次升级，Docker 操作用临时本地程序模拟。模型请求使用本机模拟服务，浏览器非零重试历史使用夹具。真实费用、远程 CI、Linux 容器、ARM64 实机未验。
+
+1.21.0 本机验证通过 Go 全量与三轮专项、Windows 全量竞态、两轮回环 TCP、两份配置、Edge 桌面与手机、67 项维护脚本测试、405 次 Go 离线校验、1.17 至 1.20 发布程序和新版的还原兼容模拟。Linux AMD64 和 ARM64 控制服务与执行器均已构建并核对 ELF。重审排队、冲突、审计与重启使用临时卷和真实 HTTP，模型与发布用模拟接口。远程推送受限，Linux Compose、Linux race、ARM64 实机和真实外部计费及发布仍待验证。
 
 ## 功能矩阵
 
@@ -118,7 +121,8 @@
 | 角色限流重试 | 审查服务短暂限流 | 已有 | 设置、向导、试算、历史、服务商 | 共用时限、预算、退避后核对 | 格式 8 配置和调用可选字段 | settings、workflows/preview、tasks、logs、providers、metrics | TCP、重启、竞态、Edge、CLI | 等待占用并发名额，第三方拒绝请求计费待验 | P1 | 不重复规划和编码，不对不确定响应重发，限流次数可追溯 | TestRateLimitRetriesNativeProtocols、TestAgentRateLimitReviewDoesNotReplayPlanningOrCoding、TestAgentRateLimitRecheckBeforePaidRequest、test-rate-limit-retries.cjs |
 | 角色管理 | 组织多角色 | 部分 | 复制、模板、导入导出 | 四个固定槽和六个自定义槽 | 配置历史 | settings | 协议、浏览器 | 模板按阶段执行，非独立工具，费用随槽位 | P1 | 调用使用已保存模型及价格 | TestTeamDispatchReviewVetoAndRepair |
 | 工作流 | 独立质量复核 | 部分 | 依赖和路线预览 | 并行、条件、重试 | 配置和调用记录 | settings | 并发 | 子工作流、任意节点恢复及映射 | P1 | 否决阻断、并发可取消 | TestOrchestrationParallelCallsAndVeto |
-| 任务中心 | 批量运维 | 部分 | 标签、复制、暂停和筛选 | 互斥、重试 | 格式 3 | tasks/batch | 浏览器及重启 | 按阶段重试和看板全量摘要 | P1 | 暂停保留退避与依赖 | TestTaskPauseRespectsDelayPriorityAndRestart、TestTaskPauseAtomicBatchAndDuplicates |
+| 单次重审 | 独立审查服务不可用 | 已有 | 设置、任务详情、历史与审计 | 单次领取、复测、全组重审与人审 | 格式 9，最多 32 份私有补丁 | tasks/{id}/review-retry | 模拟模型、HTTP、Edge、重启及竞态 | 已发布 PR 和其他阶段不能复用，Docker 待验证 | P1 | 不重复编码，拒绝重复确认，过期、复测失败、收费未知均不能自动发布 | TestReviewRetryRestartsAndRechecksAllReviewers、TestReviewRetryHTTP、TestReviewCandidateCapacityNeverRequeuesPaidWork、test-review-volume.cjs |
+| 任务中心 | 批量运维 | 部分 | 标签、复制、暂停和筛选 | 互斥、重试 | 格式 3 | tasks/batch | 浏览器及重启 | 审查以外的阶段重试和看板全量摘要 | P1 | 暂停保留退避与依赖 | TestTaskPauseRespectsDelayPriorityAndRestart、TestTaskPauseAtomicBatchAndDuplicates |
 | 定时扫描 | 周期发现 | 已有 | 计划管理 | UTC 五段 Cron | 先记分钟 | schedules | 取消及重启 | 不补跑错过时段 | P1 | 同分钟去重、手动暂停有效 | TestScheduleInterruptedClaimAndBusyScan |
 | 长期目标 | 分阶段交付 | 部分 | 手工、清单和模型拆分 | 依赖图 | 目标与任务 | goals/preview、goals/plan | 并发、重启 | 随仓库变化跨轮调整 | P1 | 预览不入队，前置 PR 合并再派发 | TestPreviewOutline、TestGoalLiveRequiresMergedPR |
 | 仓库与发现 | Issue、CI、FIXME | 部分 | 多仓向导 | 七类来源 | 仓库限额 | scan | 受控 GitHub | OAuth、自动发现、依赖更新 | P1 | 不重复创建，文档任务不能改实现 | TestDiscoveryDocumentationBoundary、TestCIScanner |

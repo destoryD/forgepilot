@@ -4,6 +4,10 @@
 
 ## 可复现实验
 
+1.21 可执行 `go test -count=3 -run 'TestReviewRetry|TestReviewCandidate' ./internal/pilot ./internal/web`。模型和 GitHub 使用进程内适配器。核对审查专用计价及上限、首次与返修条件、复测和完整重审、强制审批、过期报价、并发提交、并行拒绝、停止与重启、损坏快照、满容量及还原撤权。另运行 `go test -race -count=1 ./...`。
+
+浏览器主脚本包含 [重审交互](../scripts/test-review-retry.cjs) 和 [临时卷重启](../scripts/test-review-volume.cjs)。前者用模拟响应验证角色、手机、过期和断网。后者用隔离的暂停实仓夹具，实际修改设置并确认过期报价被拒，提交新报价、拒绝重放、核对审计，再重启确认单次排队和预估金额。期间不调用外部模型，不创建 PR。使用真实 Go 进程不代表已验证 Linux Docker。
+
 1.20 使用 `go test -count=3 -run 'TestRateLimitRetries|TestAgentRateLimit' ./...`。测试覆盖三种协议、换钥上限、取消、超时、备用模型、已发送但结果未知、价格与调用次数、返修期间状态变化、历史配置及重启。将 `FORGEPILOT_TEST_LOOPBACK=1` 用于 Go 测试可在回环端口运行本机模型夹具。Edge 的 `scripts/test-rate-limit-retries.cjs` 验证角色导入导出、保存、回滚、工作流试算与手机布局，任务历史中的非零重试次数由本地响应夹具注入。Go 测试另行验证调用结算、日志与服务商统计。Compose 脚本增加备份前后试算与旧镜像拒绝检查。
 
 1.19 使用 `go test -count=3 -run 'Identity|Binding|RateLimit|Cooldown' ./...` 检查旧审批、并发确认、损坏卷、变更身份、限流与已付费调用。设置 `FORGEPILOT_TEST_LOOPBACK=1` 后运行 `go test -count=2 -run TestPullIdentityHTTP ./internal/web`，真实处理器和 GitHub 适配器会读取本机模拟 PR。检查超过 JavaScript 安全整数的 ID、授权、重读冲突及重启审计。Edge 套件的 `scripts/test-pr-identity.cjs` 拦截预览和确认接口验证交互，`scripts/test-publication-volume.cjs` 读取真实临时卷验证已核对和旧 PR 的操作限制。
@@ -24,7 +28,7 @@
 
 1.13 使用 `go test -count=3 -run TestAccount ./internal/pilot ./internal/web` 验证并发激活、撤权、登录限流、会话上限、过期、改密、编辑版本冲突、审计、重启、格式 4 原件备份及实时连接关闭。浏览器脚本 [test-accounts.cjs](../scripts/test-accounts.cjs) 由主脚本调用，在管理员和普通用户的独立浏览器环境核对桌面、手机、跨页面冲突、重新登录与撤权。只使用随机临时密码和本机演示。
 
-Compose CI 以固定的 1.5、1.8、1.11、1.12、1.14、1.15、1.16、1.17、1.18 提交分别创建旧卷，目标是迁移至格式 8 并验证旧程序拒读。保留 1.11 至 1.12 和 1.14 至 1.15 的同格式升级与回退演练，并新增 1.19 至 1.20 演练。维护脚本单测覆盖邀请、账户和发布进度校验。容器测试包括普通升级保留用户、服务重启使会话过期、还原后清除旧授权、实仓还原核对及配套旧版回退。实际执行结果见[功能矩阵](../TASKS.md)。
+Compose CI 以固定的 1.5、1.8、1.11、1.12、1.14、1.15、1.16、1.17、1.18、1.19、1.20 提交分别创建旧卷，目标是迁移至格式 9 并验证旧程序拒读。保留 1.11 至 1.12 和 1.14 至 1.15 的同格式升级与回退演练，并新增 1.19 至 1.20 演练。维护脚本单测覆盖邀请、账户和发布进度校验。容器测试包括普通升级保留用户、服务重启使会话过期、还原后清除旧授权、实仓还原核对及配套旧版回退。实际执行结果见[功能矩阵](../TASKS.md)。
 
 1.12 的普通测试用内存连接运行真实 HTTP 客户端与服务端。Linux 和 Windows CI 还会运行本机 TCP 断连、超时、取消、已返回用量和备用模型测试。可在 Linux 复现。
 

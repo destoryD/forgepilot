@@ -53,6 +53,7 @@
 | POST /api/restore-review | 仅部署管理员。提交当前编号与三项核对结果，成功后仍需单独恢复调度 |
 | GET /api/schedules | 管理员列出 [UTC 定时计划](schedules.md)、启用的仓库和扫描器、最近结果和下次运行时间 |
 | POST /api/schedules | `{"action":"create","repo":"demo/checkout","source":"duplicate","cron":"0 9 * * 1-5","enabled":true}`，或 `{"action":"disable","id":"计划 ID"}`。支持 enable、disable、remove。实仓创建及启用另传 confirm_live 为 true。返回 id |
+| POST /api/tasks/{id}/review-retry | 管理员或有仓库权限的操作员提交 `{"revision":"任务详情返回的64位摘要","confirmed":true}`。单次排队与审计同时保存，详见[重审约定](#单次重审) |
 | POST /api/tasks/{id}/cancel | `{}` |
 | POST /api/tasks/{id}/retry | `{}`，失败或取消后重试。无发布日志的已关联 PR 可提交一次手动返修。旧版锁定的发布拒绝重试，其他阶段参见[发布恢复](github.md#发布和故障恢复)。也支持 prioritize、archive 和 restore |
 | POST /api/tasks/{id}/pause 或 resume | `{}`，只对 queued 生效，保留退避及审批记录，重复相同状态不改任务 |
@@ -81,6 +82,12 @@
 | POST /api/access/tokens | `{"name":"发布值班","role":"approver","days":7,"repositories":["org/repo"]}`。省略 repositories 授予全部仓库。返回 entry 与一次性显示的 token。支持 viewer、operator、approver，有效期 1–365 天 |
 | POST /api/access/tokens/{id}/revoke | `{}` 撤销指定委派令牌，重复撤销有效记录安全 |
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
+
+## 单次重审
+
+仅在当前身份有操作权限、任务及补丁仍在授权范围且满足条件时，`GET /api/tasks/{id}` 才附带 `review_retry`。包含来源轮次 `source_attempt`、40 位基准 `base_sha`、审查预留金额 `estimate_usd` 和排队标志 `queued`。待确认时有 `revision`，排队后省略。报价随服务重启、操作者、配置、任务或补丁变化失效。查看报价不产生模型调用，快照和详情不返回私有候选文件。
+
+POST 成功返回 200 和 message，审计动作 `tasks.review-retry`。请求体格式错误返回 400，权限不足返回 403，未确认、条件变化、重复或旧报价返回 409。响应丢失先重读详情，不自动重发。队列、执行中任务与历史中的 `review_source_attempt` 标记重审来源，重审通过仍要使用新 approval_id 审批。常规 retry、archive 和取消此次排队会移除候选。
 
 ## 实仓还原核对
 
