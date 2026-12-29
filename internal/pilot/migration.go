@@ -12,8 +12,9 @@ import (
 	"slices"
 )
 
-// A pre-v3 server must never interpret a restricted credential as global.
-const stateSchema = 3
+// A pre-v3 server cannot enforce repository grants. A pre-v4 server
+// cannot safely recover an interrupted paid task invocation.
+const stateSchema = 4
 
 // CheckState shares startup validation with the offline volume restore path.
 func CheckState(mode string, input io.Reader) error {
@@ -127,6 +128,9 @@ func (e *Engine) validateState() error {
 		return err
 	}
 	if err := e.validateAttempts(); err != nil {
+		return err
+	}
+	if err := e.validateInflight(); err != nil {
 		return err
 	}
 	return e.validateGoals()

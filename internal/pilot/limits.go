@@ -159,14 +159,18 @@ func (e *Engine) restoreRepoSpend() error {
 		}
 	}
 	for _, t := range e.db.Tasks {
-		var cost float64
+		var cost, datedElsewhere float64
 		for _, call := range t.Calls {
 			if today(call.Time) {
 				cost += call.Cost
+			} else if call.Estimated && !call.Time.IsZero() {
+				// Use the UTC start time even when a restored host's clock
+				// disagrees with the original task creation date.
+				datedElsewhere += call.Cost
 			}
 		}
 		if today(t.Created) {
-			cost = max(cost, t.Cost)
+			cost = max(cost, t.Cost-datedElsewhere)
 		}
 		if cost > 0 {
 			if !forge.ValidTarget(t.Repo, "main") {

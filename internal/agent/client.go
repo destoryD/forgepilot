@@ -46,10 +46,12 @@ type Review struct {
 }
 
 type Usage struct {
-	Input      int `json:"prompt_tokens"`
-	Output     int `json:"completion_tokens"`
-	CacheRead  int `json:"cache_read_tokens,omitempty"`
-	CacheWrite int `json:"cache_write_tokens,omitempty"`
+	// Internal provenance, persisted separately on the call and attempt.
+	Estimated  bool `json:"-"`
+	Input      int  `json:"prompt_tokens"`
+	Output     int  `json:"completion_tokens"`
+	CacheRead  int  `json:"cache_read_tokens,omitempty"`
+	CacheWrite int  `json:"cache_write_tokens,omitempty"`
 }
 
 const (
@@ -198,6 +200,7 @@ func (c *Client) chat(ctx context.Context, model string, spec promptSpec, input 
 	}
 	content, u, err := wire.answer(b)
 	// Preserve reported usage even on truncated or malformed completions.
+	u.Estimated = u.Input <= 0 || u.Output <= 0
 	if u.Input <= 0 {
 		u.Input = (len(spec.system) + len(user) + 2) / 3
 	}

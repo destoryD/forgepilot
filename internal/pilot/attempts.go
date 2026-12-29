@@ -22,6 +22,7 @@ const (
 // AttemptRecord is an observation of one dispatch, never an instruction to
 // resume it. The publication journal remains the sole authority for replay.
 type AttemptRecord struct {
+	Estimated bool      `json:"estimated,omitempty"`
 	Attempt   int       `json:"attempt"`
 	Started   time.Time `json:"started_at"`
 	Finished  time.Time `json:"finished_at,omitzero"`
@@ -85,6 +86,7 @@ func (e *Engine) openAttempt(id string) *AttemptRecord {
 
 func (e *Engine) recordAttemptCall(t *Task, rec CallRecord) {
 	if a := e.openAttempt(t.ID); a != nil && a.Attempt == rec.Attempt {
+		a.Estimated = a.Estimated || rec.Estimated
 		a.Cost += rec.Cost
 		a.Calls++
 	}

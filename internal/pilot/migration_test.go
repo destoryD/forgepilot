@@ -64,6 +64,46 @@ func TestStateUpgradeAndRecovery(t *testing.T) {
 	}
 }
 
+func TestUpgradeV3RetainsPlanningReceipt(t *testing.T) {
+	dir := t.TempDir()
+	f := &planFixture{recorder: &recorder{}}
+	e := openPlanning(t, dir, f)
+	req := planningRequest(t, e)
+	plan, err := e.DecomposeGoal(t.Context(), req)
+	if err != nil || plan.Estimated || plan.Cost <= 0 {
+		t.Fatal(plan, err)
+	}
+	path := e.path
+	e.db.Schema = 3
+	raw, err := json.MarshalIndent(e.db, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckState("live", bytes.NewReader(raw)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		restored := openPlanning(t, dir, f)
+		got, err := restored.DecomposeGoal(t.Context(), req)
+		if err != nil || !got.Replayed || got.Cost != plan.Cost || len(got.Steps) != 2 ||
+			restored.db.Schema != stateSchema || len(restored.db.Inflight) != 0 || f.requests.Load() != 1 {
+			t.Fatal("migration lost or reissued the original request", got, err)
+		}
+		if err := restored.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if saved, err := os.ReadFile(path + ".v3.bak"); err != nil || !bytes.Equal(saved, raw) {
+			t.Fatal("missing original v3 bytes", err)
+		}
+	}
+}
+
 func TestUpgradeV1KeepsUniqueBackups(t *testing.T) {
 	e := offline(t)
 	if err := e.Create("demo/checkout", "v1 queue", ""); err != nil {

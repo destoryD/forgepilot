@@ -20,6 +20,23 @@ func (tr transport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return w.Result(), nil
 }
 
+func TestPartialUsageCarriesEstimate(t *testing.T) {
+	for _, tc := range []struct {
+		input, output int
+		estimated     bool
+	}{{0, 0, true}, {0, 8, true}, {12, 0, true}, {12, 8, false}} {
+		mock := transport{func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"usage":{"prompt_tokens":%d,"completion_tokens":%d},"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, tc.input, tc.output, `{"advice":"Use a bounded queue"}`)
+		}}
+		c := Client{BaseURL: "http://127.0.0.1/v1", HTTPClient: &http.Client{Transport: mock}, Model: "test", APIKey: "fixture-key"}
+		result, err := c.Plan(t.Context(), Task{Title: "review queue", Files: map[string]string{"api.go": "go"}})
+		u := result.Usage
+		if err != nil || u.Estimated != tc.estimated || u.Input <= 0 || u.Output <= 0 || tc.input > 0 && u.Input != tc.input || tc.output > 0 && u.Output != tc.output {
+			t.Fatal(tc, u, err)
+		}
+	}
+}
+
 func TestProposeAndIndependentReview(t *testing.T) {
 	var calls int
 	mock := transport{func(w http.ResponseWriter, r *http.Request) {

@@ -318,6 +318,7 @@ func (e *Engine) clientFor(cfg Config, p agent.Profile) (Models, error) {
 }
 
 type CallRecord struct {
+	Estimated     bool        `json:"estimated,omitempty"`
 	Fallback      bool        `json:"fallback,omitempty"`
 	Time          time.Time   `json:"time"`
 	Attempt       int         `json:"attempt"`
@@ -338,18 +339,28 @@ type CallRecord struct {
 func (e *Engine) recordCall(id string, rec CallRecord, estimate float64) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.day()
-	t := e.find(id)
-	rec.Time = now()
+	return e.recordCallLocked(id, rec, estimate)
+}
+
+// Used for normal settlement and one-time recovery. Daily accounting is
+// separate: an uncertain call belongs to the UTC day on which it started.
+func (e *Engine) appendCall(t *Task, rec CallRecord) {
 	e.recordAttemptCall(t, rec)
 	t.Calls = append(t.Calls, rec)
 	if len(t.Calls) > 100 {
 		t.Calls = t.Calls[len(t.Calls)-100:]
 	}
+	t.Cost += rec.Cost
+}
+
+func (e *Engine) recordCallLocked(id string, rec CallRecord, estimate float64) error {
+	e.day()
+	t := e.find(id)
+	rec.Time = now()
+	e.appendCall(t, rec)
 	release := min(estimate, t.reservation)
 	t.reservation -= release
 	e.reserved = max(0, e.reserved-release)
-	t.Cost += rec.Cost
 	e.db.Spent += rec.Cost
 	e.trackRepoSpend(t.Repo, rec.Cost)
 	e.settleRole(id, rec, estimate)
@@ -390,14 +401,11 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 	if fallback {
 		msg = "服务暂不可用，切换备用模型 · " + msg
 	}
-	if cfg.Mode == "demo" {
-		msg = "模拟 " + msg
-	}
-	if err := e.stage(ctx, t.ID, status, msg, nil, ""); err != nil {
-		return err
-	}
 	rec := CallRecord{Fallback: fallback, Attempt: t.Attempt, Name: r.name, Stage: r.stage, Provider: provider, Model: model, Status: "simulated"}
 	if cfg.Mode == "demo" {
+		if err := e.stage(ctx, t.ID, status, "模拟 "+msg, nil, ""); err != nil {
+			return err
+		}
 		return e.recordCall(t.ID, rec, 0)
 	}
 	release, err := e.acquireModel(ctx, t, r)
@@ -409,17 +417,26 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 	if err != nil {
 		return err
 	}
+	intent, err := e.beginCall(ctx, t, status, msg, rec, r.callEstimate())
+	if err != nil {
+		return err
+	}
 	start := time.Now()
-	usage, err := fn(client)
+	var usage agent.Usage
+	if err = ctx.Err(); err == nil {
+		usage, err = fn(client)
+	}
 	usage = usage.Normalized()
 	rec.Duration = time.Since(start).Milliseconds()
 	rec.Usage = usage
+	rec.Estimated = usage.Estimated
+	rec.Usage.Estimated = false
 	rec.Cost, rec.CacheReadUSD, rec.CacheWriteUSD = r.charges(usage)
 	rec.Status = "ok"
 	if err != nil {
 		rec.Status = "failed"
 	}
-	if saveErr := e.recordCall(t.ID, rec, r.callEstimate()); saveErr != nil {
+	if saveErr := e.completeCall(intent, rec); saveErr != nil {
 		return saveErr
 	}
 	if err != nil {

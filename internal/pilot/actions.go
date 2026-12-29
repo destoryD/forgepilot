@@ -73,7 +73,9 @@ func (e *Engine) Batch(ids []string, action string) error {
 		case "retry":
 			t.Next = time.Time{}
 			t.Max = t.Attempt + 1 + e.cfg.Retries
-			if t.Error != "" {
+			// Keep prior review feedback. A billing alert is for the
+			// operator and should not become new model instructions.
+			if t.Error != "" && !t.interruptedCall() {
 				t.Feedback = t.Error
 			}
 			t.Error = ""

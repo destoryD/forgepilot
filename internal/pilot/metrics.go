@@ -10,6 +10,8 @@ type MetricSnapshot struct {
 	Simulated, OK, Failed                                           int
 	PlanningInterrupted, PlanningEstimated                          int
 	PlanningEstimatedUSD                                            float64
+	TaskEstimated, TaskInFlight, DurationSamples                    int
+	TaskEstimatedUSD                                                float64
 	InputTokens, OutputTokens, DurationSeconds                      float64
 	CacheReadTokens, CacheWriteTokens                               float64
 }
@@ -21,7 +23,8 @@ func (e *Engine) Metrics() MetricSnapshot {
 	defer e.mu.Unlock()
 	at := now()
 	m := MetricSnapshot{
-		Ready: e.fault == nil && !e.runnerDown, Paused: e.db.Paused,
+		TaskInFlight: len(e.db.Inflight),
+		Ready:        e.fault == nil && !e.runnerDown, Paused: e.db.Paused,
 		StorageFault: e.fault != nil, RunnerConfigured: e.runnerProbe != nil, RunnerDown: e.runnerDown,
 		Demo: e.db.Mode == "demo", Workers: e.cfg.Workers, Active: e.runningCount(),
 		Budget: e.cfg.Budget, Reserved: e.reserved, TaskLimit: e.cfg.Daily, PRLimit: e.cfg.PRs,
@@ -52,6 +55,10 @@ func (e *Engine) Metrics() MetricSnapshot {
 			m.OldestQueuedSeconds = max(m.OldestQueuedSeconds, at.Sub(t.Updated).Seconds())
 		}
 		for i := range t.Calls {
+			if t.Calls[i].Estimated {
+				m.TaskEstimated++
+				m.TaskEstimatedUSD += t.Calls[i].Cost
+			}
 			m.addCall(t.Calls[i])
 		}
 	}
@@ -75,5 +82,8 @@ func (m *MetricSnapshot) addCall(call CallRecord) {
 	m.OutputTokens += float64(u.Output)
 	m.CacheReadTokens += float64(u.CacheRead)
 	m.CacheWriteTokens += float64(u.CacheWrite)
-	m.DurationSeconds += float64(max(0, call.Duration)) / 1000
+	if !call.Estimated || u.Input > 0 || u.Output > 0 {
+		m.DurationSamples++
+		m.DurationSeconds += float64(max(0, call.Duration)) / 1000
+	}
 }

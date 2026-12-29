@@ -1,0 +1,208 @@
+package pilot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"forgepilot/internal/forge"
+)
+
+// At most 64 workers, each with one built-in and six custom roles in the
+// same wave. Primary and fallback calls for a role are strictly sequential.
+const maxInflightCalls = 64 * 7
+
+const interruptedCallPrefix = "进程中断，"
+
+func (t *Task) interruptedCall() bool {
+	return len(t.Calls) > 0 && t.Calls[len(t.Calls)-1].Estimated && strings.HasPrefix(t.Error, interruptedCallPrefix)
+}
+
+// A receipt authorizes no external action. It records one potentially billed
+// generation, never a prompt, repository contents, credentials or a response.
+// Freeze both the configured name and stable slot across online role edits.
+type callIntent struct {
+	TaskID         string    `json:"task_id"`
+	Repo           string    `json:"repo"`
+	Attempt        int       `json:"attempt"`
+	AttemptStarted time.Time `json:"attempt_started_at"`
+	Started        time.Time `json:"started_at"`
+	Name           string    `json:"name"`
+	Stage          string    `json:"stage"`
+	Slot           string    `json:"slot"`
+	Provider       string    `json:"provider"`
+	Model          string    `json:"model"`
+	Fallback       bool      `json:"fallback,omitempty"`
+	Estimate       float64   `json:"estimate_usd"`
+}
+
+func (c callIntent) validRole() bool {
+	if c.Name == "" || len(c.Name) > 64 || !goalField(c.Name, 64, false) || c.Name != strings.TrimSpace(c.Name) ||
+		c.Model == "" || len(c.Model) > 256 || !goalField(c.Model, 256, false) || c.Model != strings.TrimSpace(c.Model) ||
+		!providerID.MatchString(c.Provider) || !validCost(c.Estimate) || c.Estimate <= 0 || c.Estimate > 1e9 {
+		return false
+	}
+	if slot := fixedRoleSlots[c.Name]; slot != "" {
+		return c.Slot == slot && (c.Stage == "code" && (slot == "main" || slot == "repair") ||
+			c.Stage == "plan" && slot == "planner" || c.Stage == "review" && slot == "reviewer")
+	}
+	return !strings.EqualFold(c.Name, "主 Agent") && (c.Stage == "plan" || c.Stage == "review") &&
+		strings.HasPrefix(c.Slot, "specialist:") && validateRoleSpend(map[string]float64{c.Slot: c.Estimate}) == nil
+}
+
+// The same attempt number may be reused after a graceful, unbilled
+// interruption. Only examine calls from the current open attempt.
+func (c callIntent) belongsTo(t *Task, a *AttemptRecord) bool {
+	if t == nil || a == nil || t.Archived || t.Paused || a.Replay || a.Simulated || t.JournalDigest != "" || t.ApprovalID != "" ||
+		t.ID != c.TaskID || t.Repo != c.Repo || c.Attempt != t.Attempt || c.Attempt != a.Attempt || !a.Started.Equal(c.AttemptStarted) ||
+		c.Started.IsZero() || c.Started.Before(a.Started) || a.Calls < 0 || a.Calls > len(t.Calls) || !c.validRole() {
+		return false
+	}
+	status := "running"
+	if c.Stage == "review" {
+		status = "reviewing"
+	}
+	if a.Status != status || t.Status != status && t.Status != "cancelled" {
+		return false
+	}
+	primaryFailed := false
+	for _, prior := range t.Calls[len(t.Calls)-a.Calls:] {
+		if prior.Name != c.Name {
+			continue
+		}
+		if primaryFailed || prior.Attempt != c.Attempt || prior.Stage != c.Stage || prior.Fallback || prior.Status != "failed" {
+			return false
+		}
+		primaryFailed = true
+	}
+	return primaryFailed == c.Fallback
+}
+
+func (c callIntent) conflicts(pending []callIntent) bool {
+	for _, other := range pending {
+		if other.TaskID == c.TaskID && (other.Stage != c.Stage || c.Stage == "code" || c.Slot == other.Slot || strings.ToLower(c.Name) == strings.ToLower(other.Name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Called only after the model and role gates and after local client setup.
+// Use the existing stage write as the write-ahead barrier. No provider call
+// may start until the intent is durable and the scheduler lock is released.
+func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec CallRecord, estimate float64) (callIntent, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var empty callIntent
+	current, a := e.find(t.ID), e.openAttempt(t.ID)
+	hold := e.allowance.claims[t.ID][rec.Name]
+	_, pending := e.db.Pending[t.ID]
+	if ctx.Err() != nil || current != nil && current.Status == "cancelled" {
+		return empty, context.Canceled
+	}
+	if e.fault != nil || e.db.Mode != "live" || pending || hold == nil || a == nil || len(e.db.Inflight) >= maxInflightCalls {
+		return empty, errors.New("模型调用缺少有效预留或存储不可用")
+	}
+	intent := callIntent{TaskID: t.ID, Repo: t.Repo, Attempt: rec.Attempt, AttemptStarted: a.Started, Started: now(),
+		Name: rec.Name, Slot: hold.slot, Stage: rec.Stage, Provider: rec.Provider, Model: rec.Model, Fallback: rec.Fallback, Estimate: estimate}
+	if !intent.belongsTo(current, a) || intent.conflicts(e.db.Inflight) {
+		return empty, errors.New("模型调用与当前执行记录不匹配，已阻止重复调用")
+	}
+	e.db.Inflight = append(e.db.Inflight, intent)
+	if err := e.stageLocked(ctx, t.ID, status, msg, nil, ""); err != nil {
+		e.db.Inflight = e.db.Inflight[:len(e.db.Inflight)-1]
+		if e.fault != nil {
+			return empty, errors.New("无法保存模型调用登记，调度已暂停")
+		}
+		return empty, err
+	}
+	return intent, nil
+}
+
+// Delete only this exact registration and record the settlement in the same
+// state replacement. A failed write leaves either a settled record or the
+// original intent on disk. The storage fault prevents all subsequent writes.
+func (e *Engine) completeCall(intent callIntent, rec CallRecord) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	i := slices.Index(e.db.Inflight, intent)
+	if i < 0 {
+		return errors.New("找不到待结算的模型调用")
+	}
+	e.db.Inflight = slices.Delete(e.db.Inflight, i, i+1)
+	return e.recordCallLocked(intent.TaskID, rec, intent.Estimate)
+}
+
+// Shared by startup and offline backup verification. Do not require the old
+// deployment or its current role names, neither is authoritative for pricing.
+func (e *Engine) validateInflight() error {
+	items := e.db.Inflight
+	if len(items) == 0 {
+		return nil
+	}
+	invalid := errors.New("inconsistent in-flight model call")
+	if e.db.Schema < 4 || e.db.Mode != "live" || len(items) > maxInflightCalls {
+		return invalid
+	}
+	tasks := make(map[string]*Task, len(e.db.Tasks))
+	for _, t := range e.db.Tasks {
+		tasks[t.ID] = t
+	}
+	active := make(map[string]bool)
+	for i, c := range items {
+		t := tasks[c.TaskID]
+		active[c.TaskID] = true
+		_, pending := e.db.Pending[c.TaskID]
+		if len(active) > 64 || pending || !c.belongsTo(t, e.openAttempt(c.TaskID)) || c.conflicts(items[:i]) || !forge.ValidTarget(t.Repo, t.Base) {
+			return invalid
+		}
+	}
+	return nil
+}
+
+// Called once, before startup can requeue interrupted tasks. No intermediate
+// save: the next atomic replacement contains every charge and no intents.
+// If startup fails before it commits, the old snapshot is recovered afresh.
+func (e *Engine) recoverCalls() {
+	if len(e.db.Inflight) == 0 {
+		return
+	}
+	groups := make(map[string][]callIntent)
+	for _, c := range e.db.Inflight {
+		groups[c.TaskID] = append(groups[c.TaskID], c)
+	}
+	for _, t := range e.db.Tasks {
+		items := groups[t.ID]
+		if len(items) == 0 {
+			continue
+		}
+		var total float64
+		for _, c := range items {
+			rec := CallRecord{Estimated: true, Fallback: c.Fallback, Time: c.Started, Attempt: c.Attempt, Name: c.Name,
+				Stage: c.Stage, Provider: c.Provider, Model: c.Model, Cost: c.Estimate, Status: "failed"}
+			e.appendCall(t, rec)
+			total += c.Estimate
+			if c.Started.UTC().Format(time.DateOnly) == e.db.Day {
+				e.db.Spent += c.Estimate
+				e.trackRepoSpend(c.Repo, c.Estimate)
+				if e.db.RoleSpend == nil {
+					e.db.RoleSpend = make(map[string]float64)
+				}
+				e.db.RoleSpend[c.Slot] += c.Estimate
+			}
+		}
+		msg := fmt.Sprintf(interruptedCallPrefix+"%d 次模型调用的实际费用未知，按 $%.6f 估算。", len(items), total)
+		if t.Status == "cancelled" {
+			t.move("cancelled", msg+"任务保持取消，请核对服务商账单。")
+		} else {
+			t.fail(msg + "已停止自动执行，请核对服务商账单后手动重试。")
+		}
+		a := e.openAttempt(t.ID)
+		e.finishAttempt(t, nil, true)
+		a.Failure = "模型调用结算前中断，费用按估算记录"
+	}
+	e.db.Inflight = nil
+}

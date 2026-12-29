@@ -66,6 +66,7 @@ type Task struct {
 	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
+	Inflight      []callIntent                 `json:"inflight_calls,omitempty"`
 	Plans         []planReceipt                `json:"goal_plans,omitempty"`
 	BulkReceipts  []bulkReceipt                `json:"bulk_receipts,omitempty"`
 	Inbox         map[string]InboxPreference   `json:"inbox,omitempty"`
@@ -103,6 +104,7 @@ type Models interface {
 }
 type Tester func(context.Context, string, []string, map[string]string) (string, error)
 type Engine struct {
+	logReaders     int
 	planCancel     context.CancelFunc
 	revisionPulse  revisionPulse
 	webhookEnabled bool
@@ -167,6 +169,9 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 		guard.Close()
 		return nil, err
 	}
+	// Settle uncertain model calls before ordinary restart requeueing.
+	e.day()
+	e.recoverCalls()
 	for _, t := range e.db.Tasks {
 		switch t.Status {
 		case "running", "testing", "reviewing", "publishing":
@@ -185,7 +190,6 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 		}
 	}
 	e.db.Schema = stateSchema
-	e.day()
 	e.recoverPlan()
 	if err = e.restoreRepoSpend(); err != nil {
 		guard.Close()
@@ -282,6 +286,7 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 		repos = append(repos, r.Name)
 	}
 	public := e.db
+	public.Inflight = nil
 	public.Plans = nil
 	public.BulkReceipts = nil
 	public.History = nil
