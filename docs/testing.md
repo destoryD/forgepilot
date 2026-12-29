@@ -4,6 +4,17 @@
 
 ## 可复现实验
 
+1.12 的普通测试用内存连接运行真实 HTTP 客户端与服务端。Linux 和 Windows CI 还会运行本机 TCP 断连、超时、取消、已返回用量和备用模型测试。可在 Linux 复现。
+
+```sh
+go test -count=3 -run 'PromptTemplate|ModelPanic|LostResponse|UncertainResult' ./...
+FORGEPILOT_TEST_LOOPBACK=1 go test -count=2 -run 'TestUncertainResult|TestLostResponse' ./internal/agent ./internal/pilot
+```
+
+真实浏览器验证提示词库的输入限制、引用、按原文显示、深浅色预览对比度、手机布局、导入导出及版本回滚。重启控制服务后再次读取库和已绑定角色，并确认预览期间模型请求计数不变。真实供应商计费及实仓授权仍需单独验证。
+
+Linux 使用固定提交的 1.5、1.8 和 1.11 镜像分别验证旧卷迁移与同格式回退。1.11 的路径保留新任务，拒绝带新模板的在线策略或历史覆盖，检查候选镜像缺失时仍能通过原镜像还原。另有 33 项 Python 维护测试覆盖配置、镜像、回滚元数据、备份及异常分支。
+
 1.11 使用 `go test -count=3 -run 'Storage|Ambiguous|ModelRouteAdaptive|ModelPanic' ./...` 检查重名字段、错误编码、模板配置、复杂度边界、费用上限、超支与停机同时发生、主备和并行适配器异常。可用 `go test -fuzz=FuzzRequest -fuzztime=10s ./internal/jsoncheck` 对 JSON 输入校验进行模糊测试。Go 结构变更后运行 `go generate ./internal/pilot` 并检查维护脚本字段清单。
 
 Edge 与 Chrome 用隔离的正式模式测试费用上限。根据后端试算金额设置上限，检查工作流预览与任务实际估价，验证刷新、移动端、过小输入和热更新。测试期间调度暂停，无远端访问。另用内存 HTTP 传输核对执行时的模型、主备顺序和费用。

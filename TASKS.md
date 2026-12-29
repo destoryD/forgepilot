@@ -20,7 +20,9 @@
 - [x] P1 按任务和角色检索执行日志。估算用量可从任务详情追溯到当轮调用。
 - [x] P0 保护适配器异常和并行未结算费用。启动、离线读取和备份恢复拒绝重复键与结构字段别名，保留区分大小写的用户映射。
 - [x] P1 用复杂度和估价选择模型。超限提示覆盖任务详情、批量任务、工作流试算和设置预览。
-- [ ] P1 提示词库、角色引用和版本回退。
+- [x] P0 生成请求已写出但响应丢失时隔离失败，核对计费。升级和回退前验证目标程序和在线设置。
+- [x] P1 提示词库、角色引用和版本回退。模板内容在领取时冻结。
+- [ ] P2 本地用户邀请、密码登录、角色管理和可撤销会话。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -41,12 +43,16 @@
 
 [1.10.0 发布检查](https://github.com/destoryD/forgepilot/commit/5a2b6ef2fd0ee4f1bdf8232dee505a45c2e37193/checks) 四项通过。Linux 上的 1.5 和 1.8 旧容器均通过升级、跨格式拒读、还原回滚和重新迁移。Chrome 验证按任务检索、过期游标与中断费用，ARM64 只检查了两个交叉编译的二进制文件。
 
+[1.11.0 发布检查](https://github.com/destoryD/forgepilot/commit/a1a4600be4ceb08c8c04f96367d0652d8710b693/checks) 四项均通过。Linux Compose 验证复杂度和超限预览，容器离线检查拒绝歧义快照。1.5 和 1.8 实际旧镜像再次通过还原与迁移验证。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 提示词库 | 多角色共用指令 | 已有 | 编辑、引用、预览、导入导出 | 校验、解析与冻结 | 配置及其历史 | agents/prompts/preview、settings | HTTP、Edge、重启及回滚 | 仅字面文本，不插值 | P1 | 预览和送到模型的附加指令一致，跨仓权限不能读取模板 | TestPromptTemplatePreviewHTTP、TestPromptTemplateLiveDispatchIsolation、scripts/test-ui.cjs |
+| 生成响应丢失 | 防止重复付费 | 已有 | 核账与重试提示 | 写出跟踪、保留已返回用量 | 在途调用与费用 | 任务详情与报告 | 内存连接、真实本机 TCP | 无法确认上游真实结算 | P0 | 已确认发出且结果未知的请求不自动重发，不授权发布 | TestLostResponseStopsPaidRetries、TestUncertainResultReadBoundary |
 | AI 拆分需求 | 生成可编辑的计划 | 已有 | 估价、确认、找回、选择和记录 | 规划角色、预算、二次校验 | 64 条回执 | goals/plan | 协议、浏览器、进程恢复 | 只读用户输入，未接入仓库上下文 | P1 | 只确认一次付费，生成不自动排队，过期或未知账单不可自动重发 | TestGoalPlanHTTP、TestGoalPlanningCrashConsumesEstimateOnce、scripts/test-ui.cjs |
 | 中断后记账 | 防止自动重发付费请求 | 已有 | 明细、报告、重试 | 调用前登记，完成时原子结算 | 格式 4 | 任务、指标 | 存储故障、重启、并行、跨日 | 无法获知上游实际扣款 | P0 | 登记仅结算一次，不自动重发，保留 PR 关联 | TestCallRecoveryParallelPartialAndCancelled、TestCallRecoveryPreservesPreviousPRAndFeedback、TestUpgradeV3RetainsPlanningReceipt |
 | 运行日志 | 查询失败调用 | 已有 | 桌面和移动检索与翻页 | 按身份、仓库和路径过滤 | 复用任务记录 | GET logs | HTTP、浏览器、基准 | 每任务 80 条事件及 100 次调用，手动刷新 | 过期重查，禁止越权检索，无密钥及完整响应 | TestExecutionLogsHTTP、BenchmarkExecutionLogs、scripts/test-ui.cjs |
