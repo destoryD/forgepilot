@@ -2,13 +2,14 @@
 # Exercise the real Linux upgrade without inheriting a deployment's .env or Docker context.
 set -euo pipefail
 umask 077
-baseline=${1:?usage: bash scripts/test-upgrade.sh PATH_TO_1.5_1.8_OR_1.11_CHECKOUT}
+baseline=${1:?usage: bash scripts/test-upgrade.sh PATH_TO_PINNED_CHECKOUT}
 repo=$(cd "$(dirname "$0")/.." && pwd)
 case "$(git -C "$baseline" rev-parse HEAD)" in
   c0efffa56e334fa7d34ddead93fe463f6f8d1061) release=1.5.0; schema=2 ;;
   ffa8fa245238c15bf802dbd6853e00319f89ac25) release=1.8.0; schema=3 ;;
   a1a4600be4ceb08c8c04f96367d0652d8710b693) release=1.11.0; schema=4 ;;
-  *) echo 'Expected the pinned ForgePilot 1.5.0, 1.8.0 or 1.11.0 checkout' >&2; exit 1 ;;
+  8246be75e0b20136a90df662f89104881f22ac7e) release=1.12.0; schema=4 ;;
+  *) echo 'Expected the pinned ForgePilot 1.5.0, 1.8.0, 1.11.0 or 1.12.0 checkout' >&2; exit 1 ;;
 esac
 
 tmp=$(mktemp -d /tmp/forgepilot-upgrade.XXXXXXXXXX)
@@ -84,7 +85,7 @@ def api(path, data=None, token=root, expected=200):
         return json.loads(body)
 
 labels = ["upgrade", "QA"]
-if phase in ("seed", "restored", "old-tasks"):
+if phase in ("seed", "restored"):
     assert api("settings")["runtime"]["version"] == release
 if phase == "seed":
     api("pause", {"paused": True})
@@ -98,17 +99,15 @@ if phase == "seed":
     api("tasks/" + task["id"] + "/pause", {}, key)
     api("tasks/" + task["id"] + "/labels", {"labels": labels}, key)
     proof.write_text(json.dumps([key, issued["entry"]["id"], task["id"]]))
-if phase == "add-task":
-    api("tasks", {"repo": "demo/checkout", "title": "Added after upgrade", "description": "smoke"})
-if phase in ("add-template", "clear-template"):
-    patch = {"revision": api("settings")["revision"]}
-    if phase == "add-template":
-        patch["values"] = {"prompt_templates": [
-            {"id": "migration", "name": "Upgrade", "body": "Review changes before release."}]}
-    else:
-        patch["reset"] = True
-    api("settings", patch)
-    assert bool(api("settings")["config"].get("prompt_templates")) == (phase == "add-template")
+if phase == "invite":
+    assert api("users")["users"] == []
+    invited = api("users", {"username": "migration", "name": "Migration", "role": "viewer", "scope": "all"})
+    assert invited["user"]["status"] == "invited" and invited["invite_code"]
+if phase in ("invite", "upgraded"):
+    user, = api("users")["users"]
+    assert user["username"] == "migration" and user["status"] == "invited"
+if phase == "remigrated":
+    assert api("users")["users"] == []
 
 key, actor_id, task_id = json.loads(proof.read_text())
 if phase in ("restored", "remigrated"):
@@ -125,13 +124,9 @@ else:
     else:
         assert actor["scope"] == "all" and not actor.get("repositories")
     state = api("state", token=key)
-assert state["schema_version"] == (schema if phase in ("seed", "restored") else 4)
+assert state["schema_version"] == (schema if phase in ("seed", "restored") else 5)
 assert state["mode"] == "demo" and state["paused"] and not state["storage_fault"]
-if phase in ("add-task", "old-tasks", "add-template", "clear-template"):
-    assert len(state["tasks"]) == 2 and any(t["title"] == "Added after upgrade" for t in state["tasks"])
-else:
-    assert len(state["tasks"]) == 1
-task = next(t for t in state["tasks"] if t["id"] == task_id)
+task, = state["tasks"]
 assert task["id"] == task_id and task["labels"] == labels
 assert task["status"] == "queued" and task["paused"] and task["attempt"] == 0
 PY
@@ -149,46 +144,13 @@ cd "$tmp/new"
 deploy upgrade
 current=$(image_id)
 [[ $current != "$previous" ]]
-exercise upgraded
+exercise invite
 backup=(backups/demo-*.json)
 [[ ${#backup[@]} == 1 ]]
 deploy verify "${backup[0]}"
-if [[ $schema == 4 ]]; then
-  # Ordinary work may be retained even when the controller binaries differ.
-  exercise add-task
-  deploy rollback
-  [[ $(image_id) == "$previous" ]]
-  exercise old-tasks
-  deploy up
-  current=$(image_id)
-  [[ $current != "$previous" ]]
-  for phase in add-template clear-template; do
-    # The reset leaves the unsupported policy in re-activatable history.
-    exercise "$phase"
-    container=$(compose ps -q forgepilot)
-    compose exec -T forgepilot cat /var/lib/forgepilot/demo.json >"$tmp/unchanged.json"
-    if deploy rollback >"$tmp/rollback.log" 2>&1; then
-      echo 'Unsafe online settings rollback' >&2
-      exit 1
-    fi
-    grep -Fq 'Online settings or their history changed.' "$tmp/rollback.log"
-    [[ $(compose ps -q forgepilot) == "$container" && $(image_id) == "$current" ]]
-    compose exec -T forgepilot cat /var/lib/forgepilot/demo.json | cmp - "$tmp/unchanged.json"
-  done
-  # Lose the candidate image deliberately in this isolated project. Recovery
-  # must need only the pinned old image, matched checkpoint and deployment.
-  deploy down
-  isolated docker image rm "$image" >/dev/null
-  deploy restore "${backup[0]}"
-  deploy rollback
-  [[ $(image_id) == "$previous" ]]
-  exercise restored
-  echo "ForgePilot $release same-schema rollback, compatibility guards and recovery passed."
-  exit 0
-fi
 compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | cmp - "${backup[0]}"
 
-# Both the deployment guard and the actual old binary must reject schema 4.
+# Both the deployment guard and the actual old binary must reject schema 5.
 if deploy rollback >"$tmp/rollback.log" 2>&1; then exit 1; fi
 grep -Fq 'Schema mismatch.' "$tmp/rollback.log"
 [[ $(image_id) == "$current" ]]
@@ -211,6 +173,8 @@ fi
 # A deliberate offline restore makes the old image usable again. Repeated
 # migration needs a fresh .bak without losing the first pre-upgrade bytes.
 deploy down
+# Recovery still works if the candidate image is unavailable.
+isolated docker image rm "$image" >/dev/null
 deploy restore "${backup[0]}"
 deploy rollback
 [[ $(image_id) == "$previous" ]]

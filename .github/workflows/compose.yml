@@ -11,7 +11,7 @@ permissions:
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,6 +58,8 @@ jobs:
           delegated="$(api v1/access/tokens -d '{"name":"smoke","role":"operator","days":1,"repositories":["demo/checkout"]}' |
             python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
           echo "::add-mask::$delegated"
+          api v1/users -d '{"username":"upgrade-user","name":"Upgrade","role":"viewer","scope":"all"}' |
+            python3 -I -c 'import json,sys; assert json.load(sys.stdin)["user"]["status"]=="invited"'
           sh scripts/deploy.sh demo backup
           python3 - <<'PY'
           import json
@@ -76,7 +78,7 @@ jobs:
           state = json.load(sys.stdin)
           assert state["paused"] and not state["storage_fault"]
           assert len(state["tasks"]) == int(sys.argv[1])
-          assert state["schema_version"] == 4
+          assert state["schema_version"] == 5
           job = next(t for t in state["tasks"] if t["title"] == "Preserve this task")
           assert job["paused"] and job["labels"] == ["upgrade","QA"] and job["attempt"] == 0
           assert any(t["title"] == "Preserve this task" for t in state["tasks"])' "$1"
@@ -95,10 +97,15 @@ jobs:
           row=json.load(sys.stdin)
           assert row["description"]=="smoke" and row["paused"]'
             if [ "${2:-}" = restored ]; then
+              api v1/users | python3 -I -c 'import json,sys; assert json.load(sys.stdin)["users"]==[]'
               test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $delegated" \
                 "http://127.0.0.1:$FORGEPILOT_PORT/api/v1/access/me")" = 401
               return
             fi
+            api v1/users | python3 -I -c '
+          import json,sys
+          account,=json.load(sys.stdin)["users"]
+          assert account["username"]=="upgrade-user" and account["status"]=="invited"'
             (token="$delegated"; api v1/access/me) | python3 -c '
           import json,sys
           actor=json.load(sys.stdin)
@@ -165,7 +172,7 @@ jobs:
             api v1/state | python3 -c '
           import sys,json
           state = json.load(sys.stdin)
-          assert state["schema_version"] == 4 and state["paused"]
+          assert state["schema_version"] == 5 and state["paused"]
           assert state["tasks"][0]["title"] == "Preserve this task"
           assert not state["tasks"][0].get("paused")'
             docker compose exec -T forgepilot sh -ec 'test -s "/var/lib/forgepilot/demo.json.v$1.bak"' check "$version"
@@ -185,7 +192,7 @@ jobs:
           ref: ffa8fa245238c15bf802dbd6853e00319f89ac25
           path: .baseline/1.8
           persist-credentials: false
-      - name: Upgrade a real 1.8 volume and verify schema 4 rollback protection
+      - name: Upgrade a real 1.8 volume and verify schema 5 rollback protection
         run: bash scripts/test-upgrade.sh .baseline/1.8
       - name: Check out the exact 1.11.0 release as an upgrade source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -193,8 +200,18 @@ jobs:
           ref: a1a4600be4ceb08c8c04f96367d0652d8710b693
           path: .baseline/1.11
           persist-credentials: false
-      - name: Keep compatible work across 1.11 and reject unsafe same-schema rollbacks
+      - name: Upgrade a real 1.11 volume and verify schema 5 rollback protection
         run: bash scripts/test-upgrade.sh .baseline/1.11
+      - name: Check out the exact 1.12.0 release as an upgrade source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 8246be75e0b20136a90df662f89104881f22ac7e
+          path: .baseline/1.12
+          persist-credentials: false
+      - name: Replay the original 1.11 to 1.12 same-schema rollback and history guards
+        run: bash .baseline/1.12/scripts/test-upgrade.sh .baseline/1.11
+      - name: Upgrade a real 1.12 volume and prove old controllers reject accounts
+        run: bash scripts/test-upgrade.sh .baseline/1.12
       - name: Check Linux ARM64 cross-built server and runner binaries
         run: |
           set -euo pipefail

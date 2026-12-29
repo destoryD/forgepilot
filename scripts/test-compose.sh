@@ -66,7 +66,7 @@ def request(path, *, auth=False, post=None, expected=200):
     response = conn.getresponse()
     body = response.read()
     conn.close()
-    assert response.status == expected, (path, response.status, body[:200])
+    assert response.status == expected, (path, response.status)
     return json.loads(body)
 
 for path in ("/healthz", "/readyz"):
@@ -103,7 +103,7 @@ if mode == "demo" and "scan" in sys.argv:
     assert settings["revision"] != patch["revision"]
 state = request("/api/state", auth=True)
 assert state["mode"] == mode and not state["storage_fault"]
-assert state["schema_version"] == 4 and "inflight_calls" not in state
+assert state["schema_version"] == 5 and "inflight_calls" not in state
 if mode == "live":
     assert not state["tasks"], "demo tasks leaked into live state"
     assert not settings["overrides"] and not settings["changes"], "demo settings leaked into live"
@@ -155,7 +155,139 @@ echo 'Starting demo and waiting for draft previews'
 "${dc[@]}" up -d --build --wait --wait-timeout 120
 check_dashboard demo scan > "$scratch/before"
 previous="$("${dc[@]}" ps -q forgepilot)"
-"${dc[@]}" up -d --force-recreate --wait --wait-timeout 120
+echo 'Verifying user accounts, ephemeral sessions and offline restore'
+python3 -I -B - "${dc[@]}" <<'PY'
+import http.client
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+dc = sys.argv[1:]
+root = os.environ["FORGEPILOT_TOKEN"]
+port = int(os.environ["FORGEPILOT_PORT"])
+private = [root]
+
+def api(path, data=None, token=root, status=200):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    conn.request("GET" if data is None else "POST", "/api/" + path,
+                 None if data is None else json.dumps(data), headers)
+    response = conn.getresponse()
+    raw = response.read()
+    conn.close()
+    assert response.status == status, (path, response.status)
+    assert not any(value.encode() in raw for value in private), "credentials in response"
+    if status == 200:
+        return json.loads(raw)
+
+def compose(*args):
+    result = subprocess.run([*dc, *args], capture_output=True, timeout=150)
+    assert result.returncode == 0, ("Compose operation failed", args[0])
+    return result.stdout
+
+def maintenance(action, source=""):
+    # Operate on the existing disposable project from a private backup
+    # directory. Explicit absolute Compose paths keep .env out of this test.
+    options = dc[2:]
+    options[options.index("-f")+1] = str(Path("compose.yaml").resolve())
+    options[options.index("--env-file")+1] = str(Path(options[options.index("--env-file")+1]).resolve())
+    result = subprocess.run([sys.executable, "-I", "-B", str(Path("scripts/maintenance.py").resolve()),
+                             "demo", action, str(source), *options], cwd=directory, capture_output=True, timeout=180)
+    assert result.returncode == 0, ("Maintenance operation failed", action)
+    assert not any(v.encode() in result.stdout + result.stderr for v in private), "credential in maintenance logs"
+
+def assert_private_logs():
+    logs = compose("logs", "--no-color", "forgepilot")
+    assert not any(value.encode() in logs for value in private), "credentials in control logs"
+
+def invite(username):
+    response = api("users", {"username": username, "name": "Compose " + username,
+                             "role": "viewer", "repositories": ["demo/checkout"]})
+    assert response["user"]["status"] == "invited" and response["invite_code"]
+    private.append(response["invite_code"])
+    return response["user"]["id"], response["invite_code"], response["user"]["revision"]
+
+def login():
+    result = api("auth/login", credentials, None)
+    session = result["session"]
+    assert session and result["expires_at"]
+    private.append(session)
+    actor = api("access/me", token=session)
+    assert actor["id"] == user and actor["username"] == "observer" and actor["session"]
+    assert actor["role"] == "viewer" and actor["scope"] == "selected" and actor["repositories"] == ["demo/checkout"]
+    api("users", token=session, status=403)
+    return session
+
+user, code, first_revision = invite("observer")
+pending, unused, pending_revision = invite("pending")
+password = secrets.token_urlsafe(32)
+private.append(password)
+credentials = {"username": "observer", "password": password}
+activation = {"invite_code": code, "password": password}
+api("auth/activate", activation, None)
+api("auth/activate", activation, None, 401)
+session = login()
+api("inbox", {"action": "mute", "kind": "budget"}, session)
+api("inbox", {"action": "mute", "kind": "merged"})
+delegated = api("access/tokens", {"name": "Compose", "role": "viewer", "days": 1})["token"]
+private.append(delegated)
+assert_private_logs()
+before = compose("ps", "-q", "forgepilot")
+compose("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "120")
+assert compose("ps", "-q", "forgepilot") != before
+api("access/me", token=session, status=401)
+api("access/me", token=delegated)
+session = login()
+assert api("inbox", token=session)["muted"] == ["budget"]
+users = api("users")
+assert users["managed"] and {u["status"] for u in users["users"]} == {"active", "invited"}
+assert all(k not in json.dumps(users) for k in ("password_digest", "invite_digest", "salt", "invite_code"))
+
+with tempfile.TemporaryDirectory() as directory:
+    maintenance("backup")
+    backup, = Path(directory, "backups").glob("demo-*.json")
+    assert backup.stat().st_mode & 0o777 == 0o600
+    maintenance("verify", backup)
+    source = backup.read_bytes()
+    assert not any(v.encode() in source for v in private), "plaintext credentials in backup"
+    snapshot = json.loads(source)
+    assert snapshot["schema_version"] == 5 and user in snapshot["inbox"]
+    registry = snapshot["access"]
+    saved = {u["id"]: u for u in registry["users"]}
+    private.extend([saved[user]["salt"], saved[user]["password_digest"], saved[pending]["invite_digest"]])
+    assert all(private)
+    revisions = {u["id"]: u["revision"] for u in api("users")["users"]}
+    assert revisions[user] != first_revision and revisions[pending] == pending_revision
+    api("state")
+    api("users/" + user + "/disable", {"revision": first_revision}, status=409)
+    api("users/" + user + "/disable", {"revision": revisions[user]})
+    api("users/" + pending + "/disable", {"revision": revisions[pending]})
+    api("access/me", token=session, status=401)
+    assert all(u["status"] == "disabled" for u in api("users")["users"])
+    assert_private_logs()
+    compose("down")
+    maintenance("restore", backup)
+    assert backup.read_bytes() == source
+    compose("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "120")
+    restored = json.loads(compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/demo.json"))
+    assert restored["paused"] and restored["schema_version"] == 5
+    assert restored["access"]["audit"] == registry["audit"] and registry["audit"]
+    assert not restored["access"].get("tokens") and not restored["access"].get("users")
+    assert restored["inbox"] == {"root": snapshot["inbox"]["root"]}
+    assert api("users")["users"] == []
+    api("access/me", token=delegated, status=401)
+    api("access/me", token=session, status=401)
+    api("auth/login", credentials, None, 401)
+    api("auth/activate", {"invite_code": unused, "password": password}, None, 401)
+    assert_private_logs()
+print("Verified account activation, restart, login, sanitized restore and audit retention")
+PY
 [[ "$previous" != "$("${dc[@]}" ps -q forgepilot)" ]]
 check_dashboard demo > "$scratch/after"
 [[ -s "$scratch/before" ]]
@@ -168,8 +300,9 @@ import runpy
 import subprocess
 import sys
 
-state = runpy.run_path("scripts/test-maintenance.py")["inflight_snapshot"]()
-for version, expected in ((4, 0), (3, 1)):
+fixtures = runpy.run_path("scripts/test-maintenance.py")
+state = fixtures["inflight_snapshot"]()
+for version, expected in ((5, 0), (4, 0), (3, 1)):
     state["schema_version"] = version
     result = subprocess.run([*sys.argv[1:], "exec", "-T", "forgepilot", "forgepilot", "-check-state", "live"],
                             input=json.dumps(state).encode(), capture_output=True)
@@ -182,6 +315,11 @@ for extra in (b'"schema_version":3', b'"INFLIGHT_CALLS":[]', b'"extra":{"id":0,"
                             input=ambiguous, capture_output=True)
     assert result.returncode == 1, (extra, result.returncode)
 print("Offline checker rejected ambiguous snapshots")
+for index, data in enumerate([fixtures["account_snapshot"](), *fixtures["invalid_account_snapshots"]()]):
+    result = subprocess.run([*sys.argv[1:], "exec", "-T", "forgepilot", "forgepilot", "-check-state", "demo"],
+                            input=json.dumps(data).encode(), capture_output=True)
+    assert result.returncode == (0 if index == 0 else 1), ("account fixture", index)
+print("Offline checker validated schema 5 account fixtures")
 PY
 
 echo 'Checking read-only file credentials'
