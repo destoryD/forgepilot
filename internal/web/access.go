@@ -43,7 +43,7 @@ func accessPolicy(r *http.Request) (scope, action string) {
 			id, action, found := strings.Cut(rest, "/")
 			if found && id != "" && id != "." && id != ".." {
 				switch action {
-				case "cancel", "retry", "prioritize", "archive", "restore":
+				case "cancel", "retry", "prioritize", "archive", "restore", "pause", "resume", "labels":
 					return "operator", "tasks." + action
 				}
 			}

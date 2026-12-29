@@ -12,7 +12,8 @@ import (
 	"slices"
 )
 
-const stateSchema = 1
+// Schema 2 prevents older workers from treating a paused queue item as runnable.
+const stateSchema = 2
 
 // CheckState shares startup validation with the offline volume restore path.
 func CheckState(mode string, input io.Reader) error {
@@ -47,6 +48,12 @@ func (e *Engine) validateState() error {
 			return errors.New("invalid or duplicate task record")
 		}
 		seen[t.ID] = true
+		if t.Paused && (s.Schema < 2 || t.Status != "queued" || t.Archived) {
+			return errors.New("only queued tasks can be paused")
+		}
+		if labels, err := normalizeTaskLabels(t.Labels); err != nil || !slices.Equal(t.Labels, labels) {
+			return errors.New("invalid task labels")
+		}
 		switch t.Status {
 		case "queued", "running", "testing", "reviewing", "publishing", "awaiting_approval", "pr_open", "failed", "cancelled", "closed", "merged":
 		default:
@@ -107,15 +114,15 @@ func (e *Engine) validateState() error {
 
 // Preserve exact bytes before the first replacement. Never overwrite a
 // previous backup, even on retry after an interrupted migration.
-func backupLegacy(path string, raw []byte) error {
-	backup := path + ".v0.bak"
+func backupLegacy(path string, version int, raw []byte) error {
+	backup := fmt.Sprintf("%s.v%d.bak", path, version)
 	f, err := os.OpenFile(backup, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if errors.Is(err, os.ErrExist) {
 		b, readErr := os.ReadFile(backup)
 		if readErr == nil && bytes.Equal(raw, b) {
 			return syncParent(path)
 		}
-		return errors.New("existing .v0.bak differs, preserve it separately before retrying")
+		return fmt.Errorf("existing .v%d.bak differs, preserve it separately before retrying", version)
 	}
 	if err != nil {
 		return err

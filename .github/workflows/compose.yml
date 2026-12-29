@@ -52,6 +52,9 @@ jobs:
           }
           api pause -d '{"paused":true}'
           api tasks -d '{"repo":"demo/checkout","title":"Preserve this task","description":"smoke"}'
+          id="$(api v1/state | python3 -c 'import json,sys; print(json.load(sys.stdin)["tasks"][0]["id"])')"
+          api "v1/tasks/$id/labels" -d '{"labels":["upgrade","QA"]}'
+          api "v1/tasks/$id/pause" -d '{}'
           sh scripts/deploy.sh demo backup
           python3 - <<'PY'
           import json
@@ -70,6 +73,9 @@ jobs:
           state = json.load(sys.stdin)
           assert state["paused"] and not state["storage_fault"]
           assert len(state["tasks"]) == int(sys.argv[1])
+          assert state["schema_version"] == 2
+          job = next(t for t in state["tasks"] if t["title"] == "Preserve this task")
+          assert job["paused"] and job["labels"] == ["upgrade","QA"] and job["attempt"] == 0
           assert any(t["title"] == "Preserve this task" for t in state["tasks"])' "$1"
           }
           check_state 1
@@ -85,6 +91,30 @@ jobs:
           sh scripts/deploy.sh demo up
           check_state 1
           docker compose exec -T forgepilot sh -ec 'test -s /var/lib/forgepilot/demo.json.before-restore-*'
+          sh scripts/deploy.sh demo down
+          # Import a synthetic v1 fixture without task holds or labels. Never
+          # mutate the real snapshot or downgrade a production data volume.
+          python3 - "$backup" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          data = json.loads(Path(sys.argv[1]).read_bytes())
+          data["schema_version"] = 1
+          for task in data["tasks"]:
+              task.pop("paused",None)
+              task.pop("labels",None)
+          raw = json.dumps(data).encode()
+          Path("backups/legacy.json").write_bytes(raw)
+          Path("backups/legacy.json.sha256").write_text(hashlib.sha256(raw).hexdigest())
+          PY
+          sh scripts/deploy.sh demo restore backups/legacy.json
+          sh scripts/deploy.sh demo up
+          api v1/state | python3 -c '
+          import sys,json
+          state = json.load(sys.stdin)
+          assert state["schema_version"] == 2 and state["paused"]
+          assert state["tasks"][0]["title"] == "Preserve this task"
+          assert not state["tasks"][0].get("paused")'
+          docker compose exec -T forgepilot sh -ec 'test -s /var/lib/forgepilot/demo.json.v1.bak'
           sh scripts/deploy.sh demo down
       - name: Check Linux ARM64 cross-built server and runner binaries
         run: |

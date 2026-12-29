@@ -42,13 +42,25 @@ class Snapshots(unittest.TestCase):
     def test_reject_invalid_backups(self):
         for raw in [b"{", b"{}", b'{"mode":"live","mode":"demo","tasks":null,"paused":true}',
                     *[json.dumps(dict(STATE, **fields)).encode() for fields in [
-                        {"schema_version": 2}, {"schema_version": True}, {"paused": 0},
+                        {"schema_version": 3}, {"schema_version": True}, {"paused": 0},
+                        {"schema_version": 2, "tasks": [{"id":"x","status":"running","paused":True}]},
+                        {"schema_version": 1, "tasks": [{"id":"x","status":"queued","paused":True}]},
                         {"tasks": [None]}, {"tasks": STATE["tasks"] * 2},
                         {"Paused": False}, {"pending": {"orphan": {}}}, {"spent_usd": float("nan")}]]]:
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 ops.backup(raw, "demo")
         self.assertFalse(self.path.exists())
         self.assertIsNone(ops.snapshot(b'{"mode":"demo","tasks":null,"paused":false}', "demo")["tasks"])
+
+    def test_schema_two_preserves_individual_pause_and_rejects_downgrade(self):
+        raw = json.dumps(dict(STATE, schema_version=2,
+                              tasks=[{"id":"x","status":"queued","paused":True}])).encode()
+        self.assertTrue(ops.snapshot(raw, "demo")["tasks"][0]["paused"])
+        deployment = object.__new__(ops.Deployment)
+        deployment.mode = "demo"
+        with self.assertRaisesRegex(ValueError, "Schema mismatch"):
+            deployment.check_rollback(raw, {"schema":1,"backup":"before.json"})
+        deployment.check_rollback(raw, {"schema":2,"backup":"before.json"})
 
     def test_restore_requires_valid_data_and_pauses_before_install(self):
         path = ops.backup(json.dumps(dict(STATE, paused=False)).encode(), "demo")

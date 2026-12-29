@@ -12,6 +12,8 @@
   <link rel="stylesheet" href="/workflow.css">
   <link rel="stylesheet" href="/setup.css">
   <link rel="stylesheet" href="/reports.css">
+  <link rel="stylesheet" href="/tasks.css">
+  <script src="/tasks.js" defer></script>
   <script src="/app.js" defer></script>
   <link rel="stylesheet" href="/role-library.css">
   <script src="/role-library.js" defer></script>
@@ -116,7 +118,7 @@
         <div id="tabs" role="group" aria-label="任务状态"></div>
         <div class="tools">
           <label class="search"><i data-icon="search"></i><input type="search" id="query" autocomplete="off"
-            placeholder="搜索任务或仓库" aria-label="搜索任务或仓库"><kbd>/</kbd></label>
+            placeholder="搜索任务、仓库或标签" aria-label="搜索任务、仓库或标签"><kbd>/</kbd></label>
           <button class="btn" id="toggle-filters" aria-expanded="false" aria-controls="filters"><i data-icon="filter"></i>筛选</button>
           <button class="btn" id="toggle-batch" aria-pressed="false">批量</button>
         </div>
@@ -124,6 +126,10 @@
       <div id="filters" hidden>
         <label>仓库<select id="repo-filter"></select></label>
         <label>来源<select id="source-filter"></select></label>
+        <label>标签<select id="label-filter"></select></label>
+        <label>队列<select id="queue-filter">
+          <option value="">不限队列</option><option value="paused">排队中 · 已暂停</option><option value="ready">排队中 · 未暂停</option>
+        </select></label>
         <label>排序<select id="sort">
           <option value="created_at">最新创建</option><option value="updated_at">最近更新</option>
         </select></label>
@@ -150,6 +156,12 @@
     <form id="create-form">
       <header class="dialog-title"><h2 id="new-title">新建任务</h2><button class="plain square" type="button" data-close aria-label="关闭"><i data-icon="close"></i></button></header>
       <div class="body">
+        <div id="copy-source" hidden>
+          <strong id="copy-origin"></strong>
+          <p>仅复制仓库、标题和描述。请核对内容，尤其是来自 Issue 的说明。新任务按当前设置执行，不继承标签、依赖、审批或 PR。</p>
+          <p>同仓库的同名手动任务须已取消、合并或关闭才能再次创建。归档仍保留去重记录。</p>
+          <p id="copy-warning" aria-live="polite" hidden></p>
+        </div>
         <label>目标仓库<select id="repo" required></select></label>
         <label>任务标题<input id="title" autofocus required maxlength="160" placeholder="例如，统一导出文件的命名规则"></label>
         <label>任务描述（选填）<textarea id="description" rows="6" maxlength="4000" placeholder="描述改动范围、预期行为和验证方式。请勿包含密钥。"></textarea></label>
@@ -163,6 +175,21 @@
     <header class="dialog-title"><h2 id="detail-title">任务详情</h2><button class="plain square" data-close aria-label="关闭"><i data-icon="close"></i></button></header>
     <div class="body" id="detail-body"></div>
     <footer id="detail-actions"></footer>
+  </dialog>
+  <dialog id="task-labels-dialog" aria-labelledby="task-labels-title">
+    <form id="task-labels-form">
+      <header class="dialog-title"><h2 id="task-labels-title">编辑任务标签</h2><button type="button" class="plain square" data-close aria-label="关闭标签编辑"><i data-icon="close"></i></button></header>
+      <div class="body">
+        <strong id="task-labels-task"></strong>
+        <label>任务标签<textarea id="task-labels-input" rows="3" maxlength="1200" spellcheck="false" placeholder="例如，P1，支付，补充测试" aria-describedby="task-labels-hint task-labels-error" autofocus></textarea></label>
+        <p class="muted" id="task-labels-hint">用逗号或换行分隔，最多 12 个，每个 1–24 字符。支持文字、数字、空格和 - _ . + / : 。标签仅用于看板分类。</p>
+        <div id="task-labels-preview"></div>
+        <div class="task-labels-tools"><span id="task-labels-count" class="muted" aria-live="polite"></span><button id="task-labels-clear" type="button" class="plain">清空标签</button></div>
+        <p class="error" id="task-labels-error" role="alert" hidden></p>
+        <button type="button" class="btn" id="task-labels-reload" hidden>载入最新标签</button>
+      </div>
+      <footer><button type="button" class="btn" data-close>取消</button><button type="submit" class="btn primary" id="task-labels-save">保存标签</button></footer>
+    </form>
   </dialog>
   <dialog id="system" aria-labelledby="system-title">
     <header class="dialog-title"><h2 id="system-title">运行环境</h2><button class="plain square" data-close aria-label="关闭"><i data-icon="close"></i></button></header>

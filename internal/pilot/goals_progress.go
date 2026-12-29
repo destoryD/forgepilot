@@ -12,6 +12,7 @@ type GoalStepProgress struct {
 	Waiting        bool   `json:"waiting"`
 	Blocked        bool   `json:"blocked"`
 	Archived       bool   `json:"archived"`
+	Paused         bool   `json:"paused,omitempty"`
 	StatusPriority bool   `json:"prioritized"`
 }
 
@@ -58,7 +59,7 @@ func (e *Engine) GoalBoard() GoalBoard {
 		for i, s := range g.Steps {
 			t := e.goalTasks[g.taskID(i)]
 			s.DependsOn = slices.Clone(s.DependsOn)
-			item := GoalStepProgress{GoalStep: s, ID: t.ID, Status: t.Status, Archived: t.Archived, StatusPriority: t.Prioritized}
+			item := GoalStepProgress{GoalStep: s, ID: t.ID, Status: t.Status, Archived: t.Archived, Paused: t.Paused, StatusPriority: t.Prioritized}
 			if e.goalDone(t) {
 				p.Completed++
 			}

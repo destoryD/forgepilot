@@ -46,7 +46,7 @@ const groups = [
   ["待审批",["awaiting_approval"]], ["已提 PR", ["pr_open"]], ["失败", ["failed"]], ["已结束", ["merged","cancelled","closed"]], ["归档",null]
 ];
 const archivedTab = groups.length - 1;
-const actionNames = {prioritize:"移至队首", retry:"重新执行", cancel:"取消任务", archive:"归档", restore:"恢复"};
+const actionNames = {pause:"暂停排队",resume:"恢复排队",prioritize:"移至队首", retry:"重新执行", cancel:"取消任务", archive:"归档", restore:"恢复"};
 const batchIDs = new Set();
 let batching = false;
 const PAGE_SIZE = 10;
@@ -113,12 +113,12 @@ function lock() {
   group = 0;
   mutating = false;
   for (const el of document.querySelectorAll("dialog[open]:not(#login)")) el.close();
-  for (const id of ["rows","tabs","detail-body","detail-actions","repo","repo-filter","source-filter","toast","create-error","scan-source","scan-repo"]) {
+  for (const id of ["rows","tabs","detail-body","detail-actions","repo","repo-filter","source-filter","label-filter","toast","create-error","scan-source","scan-repo"]) {
     $(id).replaceChildren();
     delete $(id).dataset.options;
   }
   $("create-form").reset();
-  $("query").value = $("token").value = "";
+  $("query").value = $("token").value = $("queue-filter").value = "";
   $("toast").hidden = true;
   $("network").hidden = true;
   $("runner-warning").hidden = true;
@@ -186,6 +186,7 @@ function updateButtons() {
   $("scan").disabled ||= noRepos || !scanOptions().length;
   $("scan").title = noRepos || !scanOptions().length ? "请先在系统设置中启用仓库和扫描来源" : "";
   for (const button of document.querySelectorAll("#detail-actions [data-mutate],#batch-actions button")) button.disabled = offline || mutating;
+  window.ForgeTasks.update(offline || mutating);
   $("environment").disabled = !state && !token;
   $("environment").title = token ? "运行环境与退出登录" : "查看运行环境";
   $("refresh").disabled = mutating;
@@ -346,13 +347,19 @@ function render() {
     $(id).max = state[limit];
     $(id).value = state[used];
   }
+  const targetBefore = $("repo").value;
   options("repo", repositories.map(repo => [repo, repo]));
+  if ($("create").open && !repositories.includes(targetBefore)) $("repo").value = "";
   options("repo-filter", [...new Set([...repositories, ...tasks.map(t => t.repo)])].sort().map(r => [r,r]), "全部仓库");
   options("source-filter", [...new Set(tasks.map(source))].sort().map(s => [s,s]), "全部来源");
+  const tags = new Map();
+  for (const t of tasks) for (const tag of t.labels || []) tags.set(tag.toLowerCase(),tag);
+  options("label-filter", [...tags.values()].sort().map(tag=>[tag,tag]), "全部标签");
   list();
 }
 
 function statusBadge(t) {
+  if (t.status==="queued" && t.paused) return '<span class="status queued task-paused" title="单项排队已暂停">已暂停</span>';
   const cls = processing.includes(t.status) ? "processing" : t.status;
   return `<span class="status ${esc(cls)}">${esc(labels.get(t.status) || t.status)}</span>`;
 }
@@ -371,7 +378,8 @@ function row(t) {
     <td class="c-title"><div class="row-title">
       ${batching ? `<input type="checkbox" class="pick" aria-label="选择 ${esc(t.title)}" ${batchIDs.has(t.id)?"checked":""} ${state.actions[t.id]?.length?"":"disabled"}>` : ""}
       <button class="task-link" title="${esc(t.title)}">${esc(t.title)}</button></div>
-      <div class="ref">${t.prioritized ? '<b>优先</b>' : ""}<span class="code" title="${esc(t.id)}">${esc(t.id.slice(0,12))}</span>· ${esc(source(t))}</div></td>
+      <div class="ref">${t.prioritized ? '<b>优先</b>' : ""}<span class="code" title="${esc(t.id)}">${esc(t.id.slice(0,12))}</span>· ${esc(source(t))}</div>
+      ${window.ForgeTasks.chips(t.labels,2)}</td>
     <td class="c-repo"><span class="clip" title="${esc(t.repo)}">${esc(t.repo)}</span></td>
     <td class="c-status">${statusBadge(t)}</td>
     <td class="c-tries">${esc(t.attempt)} / ${esc(t.max_attempts)}</td>
@@ -385,10 +393,13 @@ function list() {
   if (!state) return;
   const query = $("query").value.trim().toLowerCase();
   const repo = $("repo-filter").value, origin = $("source-filter").value, sort = $("sort").value;
-  $("toggle-filters").classList.toggle("active", Boolean(repo || origin || sort !== "created_at"));
+  const tag = $("label-filter").value.toLowerCase(), queue = $("queue-filter").value;
+  $("toggle-filters").classList.toggle("active", Boolean(repo || origin || tag || queue || sort !== "created_at"));
   const matches = state.tasks.filter(t =>
     (!repo || t.repo === repo) && (!origin || source(t) === origin) &&
-    (!query || [t.title,t.repo,t.id,t.pr_number,source(t)].join(" ").toLowerCase().includes(query)));
+    (!tag || t.labels?.some(value=>value.toLowerCase()===tag)) &&
+    (!queue || t.status==="queued" && Boolean(t.paused)===(queue==="paused")) &&
+    (!query || [t.title,t.repo,t.id,t.pr_number,source(t),...(t.labels||[])].join(" ").toLowerCase().includes(query)));
   groups.forEach(([name, statuses], i) => {
     let tab = $("tabs").children[i];
     if (!tab) {
@@ -462,6 +473,7 @@ function updateBatch(shown) {
   for(const a of available) {
     const b=document.createElement("button");
     b.textContent=actionNames[a];
+    b.dataset.action=a;
     b.className="btn"+(a==="cancel"?" danger":"");
     b.onclick=()=>actOn(ids,a);
     actions.append(b);
@@ -470,6 +482,8 @@ function updateBatch(shown) {
 function actOn(ids,action) {
   const note={archive:"归档后仍保留历史、费用和去重记录。",restore:"仅恢复显示，不会重新执行。",
     retry:"任务将重新排队，实仓可能产生新的模型费用。",cancel:"运行中的任务将停止。已产生的费用会保留。",
+    pause:"仅暂停所选任务的调度。保留队列顺序和重试间隔，其他任务照常处理。",
+    resume:"重新允许调度所选任务。仍需满足全局调度、仓库、依赖、限额与重试条件。",
     prioritize:"将选中的任务移至队首，仍受限额和重试间隔约束。"};
   const subject=ids.length===1 ? "“"+state.tasks.find(t=>t.id===ids[0]).title+"”" : ids.length+" 个任务";
   ask(actionNames[action],"确认"+actionNames[action],subject+"。"+note[action],()=>
@@ -511,7 +525,7 @@ function restartList() {
   list();
 }
 function reset() {
-  $("repo-filter").value = $("source-filter").value = $("query").value = "";
+  $("repo-filter").value = $("source-filter").value = $("query").value = $("label-filter").value = $("queue-filter").value = "";
   $("sort").value = "created_at";
   group = 0;
   restartList();
@@ -531,7 +545,10 @@ function agentHistory(task) {
   const stage={plan:"分析",code:"编码",review:"审查"};
   const items=task.agent_calls.slice().reverse().map(item=>{
     const demo=item.status==="simulated";
-    const cost=demo?"离线演示":`${item.usage.prompt_tokens} 输入 · ${item.usage.completion_tokens} 输出 · $${item.cost_usd.toFixed(6)} · ${(item.duration_ms/1000).toFixed(2)} 秒`;
+    const usage=item.usage||{};
+    const cache=usage.cache_read_tokens||usage.cache_write_tokens ?
+      `（含缓存读取 ${usage.cache_read_tokens||0}、写入 ${usage.cache_write_tokens||0}，合计 $${((item.cache_read_usd||0)+(item.cache_write_usd||0)).toFixed(6)}）`:"";
+    const cost=demo?"离线演示":`${usage.prompt_tokens||0} 输入${cache} · ${usage.completion_tokens||0} 输出 · $${item.cost_usd.toFixed(6)} · ${(item.duration_ms/1000).toFixed(2)} 秒`;
     return `<li><div><b>${esc(item.name)}${item.fallback?" · 备用":""}</b><span>第 ${item.attempt} 次 · ${stage[item.stage]||"执行"}</span>
       <strong class="${item.status==="failed"?"call-failed":""}">${status[item.status]||"—"}</strong></div>
       <code>${esc(item.provider)} / ${esc(item.model)}</code>
@@ -546,6 +563,7 @@ function showDetail() {
   const repoLimits=state.repo_limits?.[task.repo];
   const pendingParents=(task.depends_on||[]).map(id=>state.tasks.find(t=>t.id===id)).filter(t=>t && t.status!=="merged" && !(state.mode==="demo" && t.status==="pr_open"));
   const waiting = task.status === "queued" ? state.storage_fault ? "任务记录写入失败" :
+    task.paused ? "此任务已单独暂停。恢复排队后才会参与调度。" :
     !state.repositories.includes(task.repo) ? "仓库已停用或移除" :
     readiness === "unavailable" ? "等待执行环境恢复" :
     state.paused ? "调度已暂停" :
@@ -561,6 +579,7 @@ function showDetail() {
   lastDetail = key;
   const t = task;
   const container = $("detail-body");
+  const focused = $("detail").contains(document.activeElement) ? document.activeElement : null;
   const scroll = container.scrollTop;
   const expanded = container.querySelector("details")?.open ?? true;
   const logs = (t.logs || []).map(entry =>
@@ -570,6 +589,7 @@ function showDetail() {
   container.innerHTML = `
     <div>${statusBadge(t)}<div class="ref code">${esc(t.id)}</div></div>
     <h3>${esc(t.title)}</h3>
+    ${window.ForgeTasks.chips(t.labels)}
     ${t.error ? `<p class="error">${esc(t.error)}</p>` : ""}
     <dl class="meta">
       <dt>目标仓库</dt><dd class="code">${esc(t.repo)}</dd>
@@ -583,7 +603,11 @@ function showDetail() {
       <dt>合并请求</dt><dd>${pull(t,true)}</dd>
     </dl>
     ${section("排队原因",waiting)}
-      ${window.pilotCanOperate() ? '<button class="btn" id="attempts-open" type="button" aria-haspopup="dialog">执行历史</button>' : ""}
+    ${window.pilotCanOperate() ? `<div class="task-tools">
+      <button class="btn" id="attempts-open" type="button" aria-haspopup="dialog">执行历史</button>
+      <button class="btn" id="task-copy" type="button" aria-haspopup="dialog">复制为新任务</button>
+      ${t.archived ? '<small class="muted">恢复归档后可编辑标签</small>' : '<button class="btn" id="task-labels-edit" type="button" aria-haspopup="dialog">编辑标签</button>'}
+    </div>` : ""}
     ${section("任务描述",t.description)}
     ${section("改动摘要",t.summary)}
     ${section("反馈",t.feedback)}
@@ -594,6 +618,7 @@ function showDetail() {
     <section><h4>执行记录</h4><ol class="steps">${logs.join("")}</ol></section>
   `;
   if (window.pilotCanOperate()) window.ForgeAttempts?.bind(t.id);
+  window.ForgeTasks.bind(t);
   container.scrollTop = scroll;
   const footer = $("detail-actions");
   footer.replaceChildren();
@@ -604,9 +629,10 @@ function showDetail() {
     b.dataset.mutate="";
     b.onclick=run;
     footer.append(b);
+    return b;
   }
   for (const action of window.pilotCanOperate() ? state.actions[t.id] || [] : []) {
-    control(actionNames[action],()=>actOn([t.id],action),action==="cancel"?"danger":action==="retry"?"primary":"");
+    control(actionNames[action],()=>actOn([t.id],action),action==="cancel"?"danger":action==="retry"?"primary":"").dataset.action=action;
   }
   if (window.pilotCanOperate() && t.status==="pr_open" && t.pr_number && state.repositories.includes(t.repo)) {
     control("同步 PR",()=>post("sync",{id:t.id},"已同步"));
@@ -620,6 +646,14 @@ function showDetail() {
   close.textContent = "关闭";
   close.onclick = () => $("detail").close();
   footer.append(close);
+  if (focused?.closest(".task-tools") && focused.id) {
+    ($(focused.id) || close).focus({preventScroll:true});
+  } else if (focused?.dataset.action) {
+    const action = focused.dataset.action;
+    const next = action==="pause" ? "resume" : action==="resume" ? "pause" : "";
+    const target = [...footer.children].find(el=>el.dataset.action===action || el.dataset.action===next);
+    (target || close).focus({preventScroll:true});
+  }
 }
 
 function ask(title, action, text, confirm, scan = false) {
@@ -720,7 +754,7 @@ $("toggle-filters").onclick = () => {
   $("filters").hidden = !$("filters").hidden;
   $("toggle-filters").setAttribute("aria-expanded", !$("filters").hidden);
 };
-for (const id of ["repo-filter","source-filter","sort"]) $(id).onchange = restartList;
+for (const id of ["repo-filter","source-filter","label-filter","queue-filter","sort"]) $(id).onchange = restartList;
 $("query").oninput = restartList;
 $("reset").onclick = reset;
 $("prev").onclick = () => { page--; list(); };
@@ -742,18 +776,22 @@ $("scan").onclick = () => {
     }, true);
 };
 
-$("new").onclick = () => {
+function openCreateForm(copy) {
   const demo = state.mode === "demo";
   $("create-error").hidden = true;
-  if (state.repositories.includes($("repo-filter").value)) $("repo").value = $("repo-filter").value;
+  if (!copy && state.repositories.includes($("repo-filter").value)) $("repo").value = $("repo-filter").value;
+  if (copy) window.ForgeTasks.prefill(copy);
   $("title").placeholder = demo ? "例如，修正收据上的英文拼写" : "例如，统一导出文件的命名规则";
   $("create-help").textContent = demo
     ? "演示模式下，手动任务统一使用修正收据拼写的固定补丁。其他样例可在扫描仓库时选择。"
     : state.require_approval ? "检查完成后等待人工审批，通过后创建草稿 PR。" : "任务会进入执行队列。检查通过后，系统会在所选仓库创建草稿 PR。";
   $("create").showModal();
-};
+  updateButtons();
+}
+$("new").onclick = () => openCreateForm();
 $("create-form").onsubmit = event => {
   event.preventDefault();
+  if ($("submit").disabled || !window.pilotCanOperate()) return;
   const data = {repo:$("repo").value, title:$("title").value.trim(), description:$("description").value.trim()};
   if (!data.title) {
     $("create-error").textContent = "请填写任务标题。";

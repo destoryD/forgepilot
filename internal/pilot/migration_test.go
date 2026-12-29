@@ -64,6 +64,53 @@ func TestStateUpgradeAndRecovery(t *testing.T) {
 	}
 }
 
+func TestUpgradeV1KeepsUniqueBackups(t *testing.T) {
+	e := offline(t)
+	if err := e.Create("demo/checkout", "v1 queue", ""); err != nil {
+		t.Fatal(err)
+	}
+	cfg, file := e.defaults, e.path
+	e.db.Schema = 1
+	raw, err := json.Marshal(e.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(file, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(file+".v0.bak", []byte("retained"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		x, err := Open(cfg, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if x.db.Schema != 2 || len(x.db.Tasks) != 1 || x.db.Tasks[0].Title != "v1 queue" {
+			t.Fatal("v1 task lost")
+		}
+		if err = x.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for suffix, want := range map[string][]byte{".v0.bak": []byte("retained"), ".v1.bak": raw} {
+		b, err := os.ReadFile(file + suffix)
+		if err != nil || !bytes.Equal(b, want) {
+			t.Fatal("damaged source backup", suffix, err)
+		}
+	}
+	if err = os.WriteFile(file, append(raw, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if x, err := Open(cfg, nil, nil, nil); err == nil {
+		x.Close()
+		t.Fatal("accepted conflicting v1 backup")
+	}
+}
+
 func TestCallSurvivesInterruptedAttempt(t *testing.T) {
 	e, f := liveHarness(t)
 	sub, job, ok := e.claim(t.Context())

@@ -1,0 +1,57 @@
+/* Queue controls, labels and draft review share the dashboard palette. */
+#filters label {min-width:0}
+#filters select {text-overflow:ellipsis}
+#queue-filter {max-width:170px}
+#rows .status.task-paused,#detail .status.task-paused {
+  background:var(--nav-soft,#ffefe4);color:var(--nav-active,#a23f14)
+}
+.task-chips,.task-tools,.task-labels-tools {display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.task-chips {min-width:0}
+.task-label,.task-more {
+  display:block;max-width:100%;border:1px solid var(--line);border-radius:6px;
+  padding:1px 7px;font-size:12px;line-height:20px;color:var(--nav-text,#43526d);
+  background:var(--subtle);overflow-wrap:anywhere;white-space:pre-wrap
+}
+.task-more {background:transparent;color:var(--muted)}
+#rows .task-chips {margin-top:6px}
+#rows .task-label {max-width:38%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#detail .task-chips {margin-top:-7px}
+#detail #toast {top:10px;right:64px;bottom:auto;left:auto;transform:none;max-width:51%;pointer-events:none}
+.task-tools {gap:9px}
+.task-tools .btn {height:35px;font-size:13px;padding-inline:13px}
+.task-labels-tools {justify-content:space-between}
+#task-labels-task {overflow-wrap:anywhere;font-weight:620}
+#task-labels-dialog .body {gap:13px}
+#task-labels-preview:empty {display:none}
+#task-labels-reload {justify-self:start}
+#copy-source {
+  display:grid;gap:6px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;
+  background:var(--subtle);color:var(--nav-text,#43526d);font-size:12px
+}
+#copy-origin {font-weight:620;color:var(--ink)}
+#copy-warning {color:var(--nav-active,#a23f14);font-weight:600}
+#task-labels-dialog[open],#create[open] {overflow:hidden}
+#task-labels-form,#create-form {display:flex;flex-direction:column;max-height:calc(92dvh - 2px)}
+#task-labels-form .body,#create-form .body {overflow:auto;min-height:0;overscroll-behavior:contain}
+@media(max-width:720px) {
+  #filters label {display:grid;grid-template-columns:44px minmax(0,1fr)}
+  #filters select,#filters #queue-filter {width:100%;max-width:none}
+  #detail-actions .btn {min-height:36px;height:auto;padding:9px 11px;font-size:13px}
+  #detail-actions {gap:8px}
+  #batch-actions .btn {min-height:36px}
+  #create-form .body,#task-labels-form .body {padding:16px 15px;gap:12px}
+  #create-form .body :is(input,textarea,select),#task-labels-form textarea {font-size:16px}
+  #create-form textarea {max-height:125px}
+  .task-tools .btn {flex:auto}
+}
+@media(max-width:410px) {
+  #detail #toast {padding:8px 10px;font-size:12px;top:13px;right:56px}
+  .task-tools {gap:6px}
+  .task-tools .btn {padding:0 8px;font-size:12px}
+  #detail-actions {padding:11px 13px}
+  #task-labels-form footer,#create-form footer {padding:11px 15px}
+}
+@media(max-height:370px) {
+  #task-labels-dialog[open],#create[open] {overflow:auto}
+  #task-labels-form,#create-form {display:block;max-height:none}
+}

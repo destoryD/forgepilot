@@ -36,7 +36,7 @@ def snapshot(raw, mode):
     require(isinstance(state, dict) and state.get("mode") == mode,
             "Invalid snapshot or mode mismatch")
     version = state.get("schema_version", 0)
-    require(type(version) is int and version in (0, 1), "Unsupported snapshot schema")
+    require(type(version) is int and version in (0, 1, 2), "Unsupported snapshot schema")
     require(type(state.get("paused")) is bool and "tasks" in state,
             "Missing scheduling state")
     require(sum(k.lower() == "paused" for k in state) == 1,
@@ -49,6 +49,10 @@ def snapshot(raw, mode):
                 and task["id"] and task["id"] not in ids
                 and isinstance(task.get("status"), str) and task["status"],
                 "Invalid or duplicate task")
+        if "paused" in task:
+            require(type(task["paused"]) is bool and
+                    (not task["paused"] or version >= 2 and task["status"] == "queued"),
+                    "Invalid task pause state")
         ids.add(task["id"])
     pending = state.get("pending", {})
     require(isinstance(pending, dict) and pending.keys() <= ids, "Invalid pending publications")
@@ -132,9 +136,9 @@ if [ -e "$file" ]; then
     ln "$file" "$3"
     echo "Previous snapshot preserved in the volume as $3"
 fi
-if [ "$4" = 0 ] && [ -e "$file.v0.bak" ]; then
+if { [ "$4" = 0 ] || [ "$4" = 1 ]; } && [ -e "$file.v$4.bak" ]; then
     # The next legacy migration must get its own exact copy.
-    mv "$file.v0.bak" "$3.v0.bak"
+    mv "$file.v$4.bak" "$3.v$4.bak"
 fi
 sync
 mv "$tmp" "$file"

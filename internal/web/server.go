@@ -169,6 +169,14 @@ func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handle
 			return "任务已加入队列", e.Create(p.Repo, p.Title, p.Description)
 		}
 	})
+	bind("tasks/{id}/labels", func() (any, func(*http.Request) (string, error)) {
+		var p struct {
+			Labels []string `json:"labels"`
+		}
+		return &p, func(r *http.Request) (string, error) {
+			return "任务标签已保存", e.SetTaskLabels(r.PathValue("id"), p.Labels)
+		}
+	})
 	bind("tasks/{id}/{action}", func() (any, func(*http.Request) (string, error)) {
 		return &struct{}{}, func(r *http.Request) (string, error) {
 			return "任务已更新", e.Action(r.PathValue("id"), r.PathValue("action"))

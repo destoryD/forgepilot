@@ -25,6 +25,8 @@ type Event struct {
 	Message string    `json:"message"`
 }
 type Task struct {
+	Paused        bool         `json:"paused,omitempty"`
+	Labels        []string     `json:"labels,omitempty"`
 	JournalDigest string       `json:"journal_digest,omitempty"`
 	IssueNumber   int          `json:"issue_number,omitempty"`
 	GoalID        string       `json:"goal_id,omitempty"`
@@ -171,8 +173,8 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 		}
 	}
 	e.recoverAttempts()
-	if e.db.Schema == 0 && len(b) > 0 {
-		if err = backupLegacy(e.path, b); err != nil {
+	if e.db.Schema < stateSchema && len(b) > 0 {
+		if err = backupLegacy(e.path, e.db.Schema, b); err != nil {
 			guard.Close()
 			return nil, fmt.Errorf("legacy state backup: %w", err)
 		}
@@ -272,7 +274,7 @@ func (e *Engine) viewLocked() ([]byte, error) {
 	public.Pending = nil // only the operator's diff, never the private replay data
 	actions := map[string][]string{}
 	for _, t := range e.db.Tasks {
-		for _, name := range []string{"prioritize", "cancel", "retry", "archive", "restore"} {
+		for _, name := range []string{"prioritize", "pause", "resume", "cancel", "retry", "archive", "restore"} {
 			if e.checkAction(t, name) == nil {
 				actions[t.ID] = append(actions[t.ID], name)
 			}

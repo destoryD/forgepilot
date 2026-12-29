@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+// The action list shows only transitions. A duplicate request for the
+// current queue state succeeds without changing timestamps or writing state.
+var taskControlSettled = errors.New("任务已经处于目标状态")
+
 // Batch changes either every requested task or none. All validation, the
 // single state replacement, and signalling active workers share the claim lock.
 func (e *Engine) Batch(ids []string, action string) error {
@@ -14,8 +18,8 @@ func (e *Engine) Batch(ids []string, action string) error {
 	if e.fault != nil {
 		return errors.New("请先修复数据存储")
 	}
-	if len(ids) == 0 {
-		return errors.New("请至少选择一个任务")
+	if len(ids) == 0 || len(ids) > 200 {
+		return errors.New("每次请选择 1–200 个任务")
 	}
 	selected := make(map[string]*Task, len(ids))
 	for _, id := range ids {
@@ -29,15 +33,23 @@ func (e *Engine) Batch(ids []string, action string) error {
 			selected[t.ID] = t
 		}
 	}
+	changes := make([]string, 0, len(ids))
 	for _, id := range ids {
 		t := selected[id]
 		if t == nil {
 			return errors.New("找不到任务")
 		}
-		if err := e.checkAction(t, action); err != nil {
+		if err := e.checkAction(t, action); err == taskControlSettled {
+			continue
+		} else if err != nil {
 			return err
 		}
+		changes = append(changes, id)
 	}
+	if len(changes) == 0 {
+		return nil
+	}
+	ids = changes
 	if action == "retry" && e.retryConflict(selected) {
 		return duplicate
 	}
@@ -49,7 +61,14 @@ func (e *Engine) Batch(ids []string, action string) error {
 		before[i] = *t
 		t.Logs = slices.Clone(t.Logs)
 		switch action {
+		case "pause":
+			t.Paused = true
+			t.move("queued", "操作员暂停此任务的调度")
+		case "resume":
+			t.Paused = false
+			t.move("queued", "操作员恢复此任务的调度")
 		case "cancel":
+			t.Paused = false
 			t.move("cancelled", "操作员取消任务")
 		case "retry":
 			t.Next = time.Time{}
@@ -110,6 +129,18 @@ func (e *Engine) checkAction(t *Task, action string) error {
 		return errors.New("请先恢复已归档任务")
 	}
 	switch action {
+	case "pause", "resume":
+		if active || t.Status != "queued" {
+			return errors.New("只能暂停或恢复尚未领取的排队任务")
+		}
+		if action == "resume" {
+			if r, ok := e.cfg.repo(t.Repo); !ok || r.Base != t.Base || e.disabled(t.Repo) {
+				return errors.New("仓库已停用、已移除或目标分支已变更")
+			}
+		}
+		if t.Paused == (action == "pause") {
+			return taskControlSettled
+		}
 	case "cancel":
 		if pending || !slices.Contains([]string{"queued", "running", "testing", "reviewing"}, t.Status) {
 			return errors.New("该任务当前无法取消")
@@ -131,8 +162,8 @@ func (e *Engine) checkAction(t *Task, action string) error {
 			if active || !(t.Status == "failed" || t.Status == "cancelled" && !pending) {
 				return errors.New("只能重试已停止的失败或取消任务")
 			}
-		} else if active || t.Status != "queued" {
-			return errors.New("只能将排队任务移至队首")
+		} else if active || t.Status != "queued" || t.Paused {
+			return errors.New("只能将未暂停的排队任务移至队首")
 		}
 	default:
 		return errors.New("不支持的操作")
