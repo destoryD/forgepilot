@@ -1,0 +1,25 @@
+#review-retry {
+  display:grid;gap:11px;grid-template-columns:minmax(0,1fr);padding:15px 16px;
+  background:var(--subtle);border:1px solid var(--line);border-radius:12px;
+  font-size:13px;line-height:1.6;overflow-wrap:anywhere;container-type:inline-size
+}
+#review-retry .rr-heading,#review-retry-title,#review-retry .rr-actions {
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap
+}
+#review-retry .rr-heading,#review-retry .rr-actions {justify-content:space-between}
+#detail-body #review-retry-title {font-size:15px;margin:0}
+#review-retry-title .icon {color:var(--brand)}
+#review-retry .rr-heading span,#review-retry .muted {font-size:12px;color:var(--muted)}
+#review-retry dl {display:grid;grid-template-columns:4.5em minmax(0,1fr);gap:6px 10px;margin:0}
+#review-retry dt {color:var(--muted)}
+#review-retry dd {margin:0}
+#review-retry code {font:12px/1.5 var(--mono);user-select:all}
+#review-retry .rr-actions {border-top:1px solid var(--line);padding-top:12px}
+#review-retry label {display:flex;align-items:flex-start;gap:8px;cursor:pointer;flex:1 1 230px}
+#review-retry input {width:17px;height:17px;accent-color:var(--brand);margin:2px 0 0;flex:none}
+#review-retry :is(button,input):focus-visible {outline:2px solid var(--brand);outline-offset:3px}
+@container (max-width:440px) {
+  #review-retry .rr-actions .btn {width:100%}
+  #review-retry dl {grid-template-columns:minmax(0,1fr);gap:2px}
+  #review-retry dt:nth-of-type(2) {margin-top:5px}
+}

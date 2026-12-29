@@ -322,8 +322,8 @@ async function liveCatalog(page,config,data,token,snap) {
     const file=path.join(data,"live-config.json");
     fs.writeFileSync(file,JSON.stringify(config));
     const addr=await localAddress(),url="http://"+addr;
-    const startControl=async()=>{
-      live=spawn(path.resolve(env.PILOT_BIN),["-config",file,"-listen",addr,"-data",data,"-runner-socket",path.join(data,"absent.sock")],{
+    const startControl=async(volumeDir=data)=>{
+      live=spawn(path.resolve(env.PILOT_BIN),["-config",file,"-listen",addr,"-data",volumeDir,"-runner-socket",path.join(volumeDir,"absent.sock")],{
         env:{...env,FORGEPILOT_TOKEN:token,FORGEPILOT_TOKEN_FILE:"",FORGEPILOT_GITHUB_TOKEN:"fake-github",
           FORGEPILOT_GITHUB_TOKEN_FILE:"",FORGEPILOT_MODEL_KEY:"fake-model",FORGEPILOT_MODEL_KEY_FILE:"",
           FORGEPILOT_PROVIDER_SECONDARY_KEY:providerKey,FORGEPILOT_PROVIDER_SECONDARY_KEY_FILE:"",
@@ -448,7 +448,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await stop(live);
       const volume=path.join(data,"live.json");
       const interrupted=JSON.parse(fs.readFileSync(volume,"utf8"));
-      assert.equal(interrupted.schema_version,8);
+      assert.equal(interrupted.schema_version,9);
       assert.equal(interrupted.tasks?.length||0,0);
       const id="feeddad000000001",repo=config.repositories[0],when=new Date().toISOString();
       interrupted.paused=true;
@@ -554,8 +554,10 @@ async function liveCatalog(page,config,data,token,snap) {
       await require("./test-restore-review.cjs")({page,url,id:task.id,snap});
       await require("./test-pr-identity.cjs")({page,url,id:task.id,snap});
       await require("./test-rate-limit-retries.cjs")({page,url,id:task.id,snap});
+      await require("./test-review-retry.cjs")({page,url,id:task.id,snap});
       await page.goto("about:blank");
       await stop(live);
+      await require("./test-review-volume.cjs")({page,url,repo:config.repositories[0],data,headers,snap,startControl,stopControl:()=>stop(live)});
       await require("./test-publication-volume.cjs")({page,url,repo:config.repositories[0],volume:path.join(data,"live.json"),headers,snap,startControl});
       assert.equal(plans.length,1);
       assert.deepEqual(requests,Array(4).fill(catalogPath));
@@ -718,6 +720,9 @@ async function main() {
     await fill(repeatField,"1");
     assert.equal(await page.getAttribute(repeatField,"aria-invalid"),"true");
     await fill(repeatField,"0");
+    const pauseReview='[data-work="pause_review_failure"]';
+    assert.equal(await page.isChecked("#pref-workflow "+pauseReview),false);
+    await page.check("#pref-workflow "+pauseReview);
     await snap("workflow");
     await click("#pref-tab-policy");
     await page.locator('[name="require_approval"]').check();
@@ -783,6 +788,11 @@ async function main() {
     await fill("#setup-routes",JSON.stringify(routes));
     await click("#setup-next");
     await visible("#setup-require_approval");
+    await click("#setup-workflow-panel > summary");
+    assert.ok(await page.isChecked("#setup-workflow "+pauseReview));
+    await page.uncheck("#setup-workflow "+pauseReview);
+    await page.check("#setup-workflow "+pauseReview);
+    await click("#setup-workflow-panel > summary");
     await click("#setup-deployment-panel > summary");
     await fill("#setup-sandbox-cpu","1.5");
     await fill("#setup-sandbox-slots","2");
@@ -823,6 +833,7 @@ async function main() {
     assert.equal(config.agents.planner.enabled,true);
     assert.equal(config.workflow.branch_group,"maintenance");
     assert.equal(config.workflow.repeat_failure_limit,0);
+    assert.equal(config.workflow.pause_review_failure,true);
     assert.equal(config.sandbox.cpu,1.5);
     assert.equal(config.sandbox.slots,2);
     assert.ok(!JSON.stringify(config).includes(token));

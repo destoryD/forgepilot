@@ -46,6 +46,9 @@
     top.append(node("h3", "第 " + a.attempt + " 次执行"), badge);
     const resolved=a.status==="closed" || a.status==="merged";
     if (a.pr_rechecked) top.append(node("small","返修前核对"));
+    if (Number.isSafeInteger(a.review_source_attempt) && a.review_source_attempt>0) {
+      top.append(node("small","从第 "+a.review_source_attempt+" 次重审","attempt-review-source"));
+    }
     if (a.replay) top.append(node("small", resolved ? "核对发布" : "重放发布"));
     if (a.pr_number) top.append(node("small", "PR #" + a.pr_number));
     const metrics = node("p", "", "attempt-metrics");

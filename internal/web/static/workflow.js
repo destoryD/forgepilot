@@ -27,6 +27,11 @@
         <label>相同补丁连续失败上限<input type="number" min="0" step="1" max="9" data-work="repeat_failure_limit" placeholder="2">
           <small>默认 2 次，可填 2–9，填 0 关闭。相同基准与补丁连续测试失败或被同一组角色退回时停止自动重试。首次失败计入次数，不增加任务重试额度。</small></label>
         <div class="wf-delay" aria-live="polite"></div>
+        <div class="wf-checks">
+          <label><input type="checkbox" data-work="pause_review_failure">独立审查暂不可用时，暂停整单重试</label>
+        </div>
+        <p>仅适用于实仓中尚未发布 PR 且已通过沙箱测试的补丁。遇到 HTTP 429、408、5xx 或可确认请求未送达的连接失败时，若没有审查拒绝或未知结果，系统会保留符合条件的补丁，等待操作员选择重审或重新执行。</p>
+        <p>默认关闭，按原计划重试整单。次数耗尽后，仍可能保留可重审的补丁。重审会重新测试并运行全部独立审查，通过后须重新人工审批。</p>
       </section>
       <section><h4>分支与草稿 PR</h4>
         <p>分支分组只影响新任务，原有分支保持不变。不要填写密钥。</p>

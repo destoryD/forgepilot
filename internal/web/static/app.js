@@ -146,7 +146,8 @@ async function resource(path, body, signal, cache) {
   // Recheck at submission in case a confirmation or estimate outlived the
   // summary it was opened from. The server enforces the same restrictions.
   if (state?.restore_required && body && (["scan","sync","decide","goals/plan"].includes(path) ||
-    path==="pause" && !body.paused || path==="batch" && ["retry","resume"].includes(body.action))) {
+    path==="pause" && !body.paused || path==="batch" && ["retry","resume"].includes(body.action) ||
+    /^tasks\/[^/]+\/review-retry$/.test(path))) {
     throw Object.assign(new Error("请先由管理员在看板核对还原记录。"),{status:409});
   }
   const session = sessionID;
@@ -199,6 +200,7 @@ function updateButtons() {
   const review=!!state?.restore_required;
   window.ForgeRestoreReview.update(state,offline || mutating);
   window.ForgePRIdentity.update();
+  window.ForgeReviewRetry.update();
   for (const id of ["new","scan","pause","submit"]) $(id).disabled = offline || mutating;
   const noRepos = !state?.repositories.length;
   const operate=window.pilotCanOperate();
@@ -320,7 +322,7 @@ async function refresh(login = false) {
   }
 }
 
-async function post(path, body, success, onDone = () => {}) {
+async function post(path, body, success, onDone = () => {}, onError) {
   if (mutating) return;
   const session = sessionID;
   mutating = true;
@@ -333,6 +335,7 @@ async function post(path, body, success, onDone = () => {}) {
     notify(result.message || success);
   } catch (e) {
     if (session !== sessionID) return;
+    if (onError) return onError(e);
     if ($("create").open) {
       $("create-error").hidden = false;
       $("create-error").textContent = e.message;
@@ -417,6 +420,7 @@ function statusBadge(t) {
   if (t.status==="queued" && state.task_estimates?.[t.id]?.blocked)
     return '<span class="status queued" data-route-blocked title="路由与默认模型均超出本轮上限，任务仍在排队">路由超限</span>';
   const cls = processing.includes(t.status) ? "processing" : t.status;
+  if (t.review_source_attempt>0 && t.status==="running") return '<span class="status processing">核对补丁</span>';
   return `<span class="status ${esc(cls)}">${esc(labels.get(t.status) || t.status)}</span>`;
 }
 
@@ -569,6 +573,9 @@ function actOn(ids,action,publication) {
     resume:"重新允许调度所选任务。仍需满足全局调度、仓库、依赖、限额与重试条件。",
     prioritize:"将选中的任务移至队首，仍受限额和重试间隔约束。"};
   const subject=ids.length===1 ? "“"+state.tasks.find(t=>t.id===ids[0]).title+"”" : ids.length+" 个任务";
+  if (state.mode==="live" && ["retry","archive"].includes(action) && ids.some(id=>state.tasks.some(t=>t.id===id && t.status==="failed" && !t.pr_number))) {
+    note[action]+=" 如有待重审的补丁，此操作将清除重审机会。";
+  }
   ask(actionNames[action],"确认"+actionNames[action],subject+"。"+note[action],()=>
     post("batch",{ids,action},"任务已更新",()=>{
       batchIDs.clear();
@@ -703,6 +710,7 @@ function showDetail() {
 async function loadDetail() {
   const id=selected, at=stateTag, controller=new AbortController();
   detailRequest=controller;
+  window.ForgeReviewRetry.update();
   $("detail").setAttribute("aria-busy","true");
   if (!detailCache) detailMessage();
   const toolbar=$("detail-body").querySelector(".task-tools");
@@ -745,6 +753,7 @@ async function loadDetail() {
 function paintDetail(task) {
   const repoLimits=state.repo_limits?.[task.repo];
   const identity=window.ForgePRIdentity.summary(task);
+  const reviewRetry=window.ForgeReviewRetry.panel(task);
   const publication=publicationNotes.get(task.publication_stage);
   const hasJournal=Boolean(publication || task.journal_digest);
   const estimate=state.task_estimates?.[task.id];
@@ -789,6 +798,7 @@ function paintDetail(task) {
       <p>请在 GitHub 按任务分支查找 PR（包括已关闭或已合并的 PR），核对目标分支、最新提交和代码变更。确认前请勿复制任务或手动重复提交。</p>
     </section>` : ""}
     ${t.error ? `<p class="error">${esc(t.error)}</p>` : ""}
+    ${reviewRetry}
     <dl class="meta">
       <dt>目标仓库</dt><dd class="code">${esc(t.repo)}</dd>
       <dt>目标分支</dt><dd class="code">${esc(t.base)}</dd>
@@ -826,6 +836,7 @@ function paintDetail(task) {
     window.ForgeLogs.open(t.id);
   };
   window.ForgeTasks.bind(t);
+  window.ForgeReviewRetry.update();
   container.scrollTop = scroll;
   const footer = $("detail-actions");
   footer.replaceChildren();
@@ -840,7 +851,7 @@ function paintDetail(task) {
   }
   for (const action of window.pilotCanOperate() ? state.actions[t.id] || [] : []) {
     if (identity.legacy && action==="retry") continue;
-    control(actionNames[action],()=>actOn([t.id],action,publication),action==="cancel"?"danger":action==="retry"?"primary":"").dataset.action=action;
+    control(actionNames[action],()=>actOn([t.id],action,publication),action==="cancel"?"danger":action==="retry" && !reviewRetry?"primary":"").dataset.action=action;
   }
   const canWatch=t.status==="cancelled" && t.pr_url && t.head && state.actions[t.id]?.includes("retry");
   if (!identity.legacy && window.pilotCanOperate() && (t.status==="pr_open" || canWatch) && t.pr_number && state.repositories.includes(t.repo)) {
@@ -855,7 +866,7 @@ function paintDetail(task) {
   close.textContent = "关闭";
   close.onclick = () => $("detail").close();
   footer.append(close);
-  if (focused?.closest(".task-tools") && focused.id) {
+  if (focused?.closest(".task-tools,#review-retry") && focused.id) {
     ($(focused.id) || close).focus({preventScroll:true});
   } else if (focused?.dataset.action) {
     const action = focused.dataset.action;

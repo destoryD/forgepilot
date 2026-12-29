@@ -73,7 +73,7 @@ async function reviewRestore({page,url,headers,snap,source,body}) {
 module.exports=async function publicationVolume({page,url,repo,volume,headers,snap,startControl}) {
   assert.equal(new URL(url).hostname,"127.0.0.1");
   const state=JSON.parse(fs.readFileSync(volume,"utf8"));
-  assert.ok(state.paused && state.mode==="live" && state.schema_version===8 && !state.restore_review);
+  assert.ok(state.paused && state.mode==="live" && state.schema_version===9 && !state.restore_review);
   assert.ok(!state.pending && !state.publication_proofs);
   const when=new Date().toISOString().replace(/\.\d{3}Z$/,"Z");
   const scope=digest([repo.name,repo.base,repo.paths,repo.exclude_paths]);
@@ -118,7 +118,7 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
   fs.writeFileSync(volume,JSON.stringify(state));
   await startControl();
   const migrated=JSON.parse(fs.readFileSync(volume,"utf8"));
-  assert.ok(migrated.schema_version===8 && !Object.hasOwn(migrated,"restore_source_schema") && migrated.restore_review);
+  assert.ok(migrated.schema_version===9 && !Object.hasOwn(migrated,"restore_source_schema") && migrated.restore_review);
   assert.deepEqual(migrated.pr_bindings[ids[2]],{repo_id:35,pr_id:123});
   const response=await fetch(url+"/api/state",{headers});
   assert.equal(response.status,200);
