@@ -1,0 +1,37 @@
+#schedules-dialog {width:min(810px,94vw);height:min(730px,92dvh);overflow:hidden}
+#schedules-dialog[open] {display:flex;flex-direction:column}
+#schedules-dialog .dialog-title span {margin-right:auto;color:var(--muted);font:12px var(--mono)}
+#schedules-dialog .body {overflow:auto;overscroll-behavior:contain}
+#schedules-dialog small {font-size:12px;color:var(--muted)}
+#schedule-note {margin:0}
+#schedule-error {margin:12px 22px 0;overflow-wrap:anywhere}
+#schedule-form {
+  display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr);
+  gap:12px;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--subtle)
+}
+#schedule-form label {min-width:0;grid-template-columns:minmax(0,1fr)}
+#schedule-form :is(small,.schedule-controls) {grid-column:1/-1}
+#schedule-form label:has(#schedule-enabled) {display:flex;align-items:center;cursor:pointer}
+#schedule-enabled {width:16px;height:16px;margin:0;accent-color:var(--brand)}
+#schedule-cron,#schedules-dialog code {font-family:var(--mono)}
+#schedules-dialog code {padding:2px 5px;border-radius:4px;color:var(--ink);background:var(--nav-hover,#e9edf4)}
+#schedules-dialog .schedule-controls,#schedule-list article,.schedule-ops {display:flex;align-items:center;gap:9px;justify-content:space-between}
+#schedules-dialog h3,#schedules-dialog h4 {margin:0;font-size:14px;font-weight:620}
+#schedules-dialog h3 {font-size:16px}
+#schedule-list {border:1px solid var(--line);border-radius:10px}
+#schedule-list article {padding:14px 16px;flex-wrap:wrap;gap:12px}
+#schedule-list article>div:first-child {flex:1 1 260px;min-width:0}
+#schedule-list article+article {border-top:1px solid var(--line)}
+#schedule-list article small {display:block;margin-top:4px}
+.schedule-ops .btn {height:32px;font-size:13px;padding:0 11px}
+.schedule-warning {color:var(--brand);font-size:12px;margin-top:5px}
+.schedule-empty {padding:26px;text-align:center;color:var(--muted);font-size:13px}
+@media (max-width:650px){
+  #schedule-form {grid-template-columns:minmax(0,1fr);padding:12px}
+  #schedule-form :is(select,input) {font-size:16px}
+  #schedule-submit {padding:0 11px}
+  .schedule-ops {width:100%}
+  .schedule-ops .status {margin-right:auto}
+  #schedules-dialog .body {padding:14px}
+  #schedule-list article {padding:12px}
+}

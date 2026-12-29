@@ -125,6 +125,25 @@ async function main() {
     const gone=s=>page.locator(s).waitFor({state:"hidden"});
     const fill=(s,v)=>page.locator(s).fill(v);
     const layout=async sel=>assert.ok(await page.locator(sel).evaluate(el=>el.scrollWidth<=el.clientWidth+1),"overflow "+sel);
+    const contrast=async sels=>{
+      await page.evaluate(async()=>{
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        await Promise.allSettled(document.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished));
+      });
+      for(const sel of sels){
+        const ratio=await page.locator(sel).first().evaluate(el=>{
+          const lum=color=>{
+            const [r,g,b]=color.match(/[\d.]+/g).map(x=>Number(x)/255).map(x=>x<=0.04045?x/12.92:Math.pow((x+0.055)/1.055,2.4));
+            return r*0.2126+g*0.7152+b*0.0722;
+          };
+          let parent=el;
+          while(parent.parentElement && getComputedStyle(parent).backgroundColor==="rgba(0, 0, 0, 0)")parent=parent.parentElement;
+          const fg=lum(getComputedStyle(el).color),bg=lum(getComputedStyle(parent).backgroundColor);
+          return (Math.max(fg,bg)+0.05)/(Math.min(fg,bg)+0.05);
+        });
+        assert.ok(ratio>=4.5,sel+" contrast "+ratio);
+      }
+    };
     const saved=async () => {
       const res=page.waitForResponse(r=>r.url()===url+"/api/settings" && r.request().method()==="POST");
       await click("#pref-save");
@@ -136,6 +155,24 @@ async function main() {
     await fill("#token",token);
     await click("#login-form .primary");
     await gone("#login");
+    await visible('#nav-panel [data-nav="tasks"]');
+    await layout("body");
+    await snap("console");
+    await click("#nav-theme");
+    await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");
+    await page.reload();
+    await visible("#nav-theme");
+    assert.equal(await page.getAttribute("html","data-theme"),"dark");
+    await page.keyboard.press("Control+k");
+    await visible("#nav-launcher[open]");
+    await fill("#nav-command","长期目标");
+    await snap("launcher");
+    await page.keyboard.press("Escape");
+    await gone("#nav-launcher");
+    await click("#nav-theme");
+    await click("#nav-toggle");
+    await layout("body");
+    await click("#nav-toggle");
     await click("#settings-open");
     await visible("#pref-workers");
     await snap("settings");
@@ -160,6 +197,7 @@ async function main() {
     await click("#pref-tab-jobs");
     assert.equal(await page.inputValue("#pref-workers"),"2");
     await fill("#pref-workers","3");
+    await fill("#pref-model_concurrency","2");
     await click("#pref-tab-agents");
     const card=role=>'#pref-agents [data-role="'+role+'"]';
     const field=(role,key)=>card(role)+' [data-key="'+key+'"]';
@@ -167,6 +205,9 @@ async function main() {
     await click(card("main")+" .ag-advanced summary");
     await fill(field("main","temperature"),"0");
     await fill(field("main","max_tokens"),"4096");
+    await fill(field("main","max_concurrency"),"1");
+    await fill(field("main","daily_usd"),"5");
+    await fill(field("main","attempt_usd"),"1");
     await fill(card("main")+' [data-fb="model"]',"standby-v1");
     await fill(card("main")+' [data-fb="input_per_million_usd"]',"2.5");
     await page.selectOption(field("main","reasoning_effort"),"low");
@@ -202,6 +243,9 @@ async function main() {
     await click("#pref-wizard");
     await fill('.setup-repo [name="name"]',"demo/sample");
     await fill('.setup-repo [name="paths"]',"internal/");
+    await fill('.setup-repo [name="repo_workers"]',"1");
+    await fill('.setup-repo [name="repo_budget"]',"3");
+    await snap("repo-limits");
     await click("#setup-next");
     await fill("#setup-model_endpoint","https://model.invalid/v1");
     await fill("#setup-model","writer");
@@ -232,8 +276,14 @@ async function main() {
     await click("#setup-next");
     const config=JSON.parse(fs.readFileSync(await (await download).path(),"utf8"));
     assert.equal(config.repositories[0].name,"demo/sample");
+    assert.equal(config.repositories[0].workers,1);
+    assert.equal(config.repositories[0].daily_usd,3);
     assert.equal(config.mode,"live");
     assert.equal(config.agents.main.model,"writer-v2");
+    assert.equal(config.model_concurrency,2);
+    assert.equal(config.agents.main.max_concurrency,1);
+    assert.equal(config.agents.main.daily_usd,5);
+    assert.equal(config.agents.main.attempt_usd,1);
     assert.equal(config.agents.main.temperature,0);
     assert.equal(config.agents.reviewer.provider,"secondary");
     assert.equal(config.model_providers[0].id,"secondary");
@@ -293,6 +343,11 @@ async function main() {
     await page.locator("#tabs .tab").first().click();
     await visible("#rows .pr_open");
     console.log("Review, rejection, retry, draft, archive and restore verified");
+    await snap("dashboard");
+    await click("#nav-theme");
+    await contrast(["#scan","#toggle-batch","#toggle-filters",'#nav-panel [data-nav="goals"]']);
+    await snap("dark-dashboard");
+    await click("#nav-theme");
     await click("#report-open");
     await page.selectOption("#report-range","all");
     await page.selectOption("#report-repo","demo/checkout");
@@ -311,6 +366,11 @@ async function main() {
     await layout(".mast-inner");
     assert.ok(await page.locator(".c-repo .clip").first().evaluate(el=>el.scrollWidth<=el.clientWidth),"repository name unnecessarily truncated");
     await snap("mobile");
+    await click("#nav-toggle");
+    await visible("#nav-drawer[open]");
+    await layout("#nav-drawer");
+    await snap("mobile-navigation");
+    await click("#nav-close");
     await click("#report-open");
     await layout("#pilot-report");
     await snap("mobile-report");
@@ -413,6 +473,30 @@ async function main() {
     await visible("#detail[open]");
     assert.match(await page.innerText("#detail"),/核对支付判断/);
     await click("#detail [data-close]");
+    const plans='#nav-panel [data-nav="schedules"]';
+    await click(plans);
+    await visible("#schedules-dialog[open]");
+    await page.selectOption("#schedule-repo","demo/checkout");
+    await page.selectOption("#schedule-source","fixme");
+    await fill("#schedule-cron","27 14 29 2 *");
+    await click("#schedule-submit");
+    await visible('[data-schedule-action="disable"]');
+    await snap("schedules");
+    await click('[data-schedule-action="disable"]');
+    await visible('[data-schedule-action="enable"]');
+    await click("#schedule-close");
+    await click(plans);
+    await visible('[data-schedule-action="enable"]');
+    await page.setViewportSize({width:375,height:800});
+    await layout("#schedules-dialog");
+    await snap("mobile-schedules");
+    await click('[data-schedule-action="enable"]');
+    await visible('[data-schedule-action="disable"]');
+    page.once("dialog",dialog=>dialog.accept());
+    await click('[data-schedule-action="remove"]');
+    await gone("[data-schedule-id]");
+    await click("#schedule-close");
+    await page.setViewportSize({width:1360,height:880});
     await click("#environment");
     await click("#access-open");
     await fill("#access-name","审计查看演示");
@@ -431,12 +515,13 @@ async function main() {
       await viewer.fill("#token",viewerToken);
       await viewer.click("#login-form .primary");
       await viewer.locator("#login").waitFor({state:"hidden"});
-      for(const id of ["#new","#scan","#pause","#settings-open","#toggle-batch","#knowledge-open"])
+      for(const id of ["#new","#scan","#pause","#settings-open","#toggle-batch","#knowledge-open","#schedules-open",'[data-nav="schedules"]'])
         assert.equal(await viewer.locator(id).isVisible(),false,id);
       await viewer.click("#goals-open");
       await viewer.locator("[data-goal-id]").waitFor();
       assert.equal(await viewer.locator("#goal-new").isVisible(),false);
       const headers={Authorization:"Bearer "+viewerToken,"Content-Type":"application/json"};
+      assert.equal((await fetch(url+"/api/schedules",{headers})).status,403);
       assert.equal((await fetch(url+"/api/pause",{headers,method:"POST",body:'{"paused":true}'})).status,403);
       await page.setViewportSize({width:375,height:800});
       await layout("#access");

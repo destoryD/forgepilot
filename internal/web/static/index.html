@@ -28,6 +28,10 @@
   <script src="/access.js" defer></script>
   <link rel="stylesheet" href="/knowledge.css">
   <script src="/knowledge.js" defer></script>
+  <link rel="stylesheet" href="/schedules.css">
+  <script src="/schedules.js" defer></script>
+  <link rel="stylesheet" href="/navigation.css">
+  <script src="/navigation.js" defer></script>
 </head>
 <body>
   <header class="mast">
@@ -167,6 +171,7 @@
         <dt>最近扫描</dt><dd id="sys-scan">—</dd>
       </dl>
       <section>
+        <button type="button" class="btn" id="schedules-open" hidden aria-haspopup="dialog">定时扫描</button>
         <h3>今日用量</h3>
         <dl class="meta">
           <dt>任务与 PR</dt><dd id="sys-usage">—</dd>

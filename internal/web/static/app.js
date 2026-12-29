@@ -124,6 +124,7 @@ function lock() {
   $("scope").textContent = "等待登录";
   renderSystem();
   if (!$("login").open) $("login").showModal();
+  window.ForgeNavigation?.refresh({state,role:accessRole});
 }
 
 async function api(path, body) {
@@ -167,7 +168,7 @@ function updateButtons() {
   const noRepos = !state?.repositories.length;
   const operate=window.pilotCanOperate();
   for (const id of ["new","scan","pause","toggle-batch"]) $(id).hidden = !operate;
-  $("settings-open").hidden = $("access-open").hidden = !window.pilotIsAdmin();
+  $("settings-open").hidden = $("access-open").hidden = $("schedules-open").hidden = !window.pilotIsAdmin();
   $("settings-open").disabled = !state || mutating;
   $("report-open").disabled = !state;
   $("goals-open").disabled = !state;
@@ -180,6 +181,7 @@ function updateButtons() {
   $("environment").disabled = !state && !token;
   $("environment").title = token ? "运行环境与退出登录" : "查看运行环境";
   $("refresh").disabled = mutating;
+  window.ForgeNavigation?.refresh({state,role:accessRole});
 }
 
 // The runner check has a separate lifecycle. A slow probe must not hold up
@@ -528,13 +530,18 @@ function agentHistory(task) {
 function showDetail() {
   const task = state.tasks.find(t => t.id === selected);
   if (!task) return $("detail").close();
+  const repoLimits=state.repo_limits?.[task.repo];
+  const pendingParents=(task.depends_on||[]).map(id=>state.tasks.find(t=>t.id===id)).filter(t=>t && t.status!=="merged" && !(state.mode==="demo" && t.status==="pr_open"));
   const waiting = task.status === "queued" ? state.storage_fault ? "任务记录写入失败" :
     !state.repositories.includes(task.repo) ? "仓库已停用或移除" :
     readiness === "unavailable" ? "等待执行环境恢复" :
     state.paused ? "调度已暂停" :
+    pendingParents.length ? "等待前置任务完成 · "+pendingParents.map(t=>t.title).join("、") :
+    repoLimits && repoLimits.running>=repoLimits.workers ? "仓库执行器已占满" :
+    repoLimits && !task.journal_digest && repoLimits.spent_usd+repoLimits.reserved_usd+state.attempt_usd>repoLimits.daily_usd ? "仓库可用预算不足" :
     new Date(task.next_run) > new Date() ? "下次尝试 " + timestamp(task.next_run) :
     !task.pr_number && !task.reserved_pr && state.today_prs >= state.pr_limit ? "今日新 PR 名额已用完，等待 UTC 零点重置" :
-    state.spent_usd + state.reserved_usd + state.attempt_usd > state.budget_usd ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
+    !task.journal_digest && state.spent_usd + state.reserved_usd + state.attempt_usd > state.budget_usd ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
     "等待执行器或相关文件空闲" : "";
   const key = JSON.stringify([task,waiting,state.actions[task.id],state.repositories]);
   if (key === lastDetail) return;
@@ -675,10 +682,13 @@ function renderSystem() {
   $("sys-available").textContent = state ? money(available) + (limited ? " · 不足以启动新任务" : "") : "—";
   $("sys-available").className = limited ? "bad" : "";
   const repos = $("sys-repos");
-  const key = JSON.stringify(state?.repositories || []);
+  const key = JSON.stringify([state?.repositories,state?.repo_limits]);
   if (repos.dataset.repos !== key) {
-    repos.innerHTML = (state?.repositories || []).map(r =>
-      `<div class="file-link">${icon("repo")}${esc(r)}</div>`).join("");
+    repos.innerHTML = (state?.repositories || []).map(r => {
+      const limits=state.repo_limits?.[r];
+      return `<div class="file-link">${icon("repo")}${esc(r)}</div>` +
+        (limits ? `<p class="muted">并发 ${limits.running} / ${limits.workers} · 已用 ${money(limits.spent_usd)} · 预留 ${money(limits.reserved_usd)} · 上限 ${money(limits.daily_usd)}</p>` : "");
+    }).join("");
     repos.dataset.repos = key;
   }
   $("sys-policy").textContent = state ? $("footnote").textContent : "";
