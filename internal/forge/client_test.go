@@ -182,7 +182,7 @@ func TestStatus(t *testing.T) {
 					if want == "closed" || want == "merged" {
 						state = "closed"
 					}
-					fmt.Fprintf(w, `{"state":%q,"head":{"sha":%q},"merged":%v,"mergeable":%v}`, state, baseSHA, want == "merged", want != "conflict")
+					fmt.Fprintf(w, `{"number":1,"state":%q,"base":{"ref":"main","repo":{"full_name":"a/b"}},"head":{"ref":"feature","repo":{"full_name":"a/b"},"sha":%q},"merged":%v,"mergeable":%v}`, state, baseSHA, want == "merged", want != "conflict")
 				case "/repos/a/b/pulls/1/reviews":
 					if want == "changes_requested" {
 						fmt.Fprintf(w, `[{"id":22,"state":"CHANGES_REQUESTED","commit_id":%q,"body":"fix this"}]`, baseSHA)
@@ -212,7 +212,7 @@ func TestStatus(t *testing.T) {
 			if want == "legacy" {
 				expected = "failed"
 			}
-			if err != nil || s.State != expected || s.HeadSHA != baseSHA {
+			if err != nil || s.State != expected || s.HeadSHA != baseSHA || s.BaseRef != "main" || s.HeadRef != "feature" {
 				t.Fatal(s, err)
 			}
 			snippet := map[string]string{"legacy": "lint", "changes_requested": "too slow", "failed": "expected 9"}[want]

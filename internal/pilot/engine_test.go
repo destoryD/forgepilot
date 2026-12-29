@@ -241,7 +241,7 @@ func TestReviewAndFeedback(t *testing.T) {
 	if !strings.Contains(f.requested[2].Feedback, "CI broke") || f.publications[1].ExpectedHead != "head" || f.publications[0].Branch != f.publications[1].Branch || e.db.PRs != 1 {
 		t.Fatal("unstable PR")
 	}
-	f.status = forge.Status{State: "merged"}
+	f.status = forge.Status{State: "merged", HeadSHA: job.Head, BaseRef: job.Base, HeadRef: job.Branch}
 	e.poll(ctx)
 	if job.Status != "merged" {
 		t.Fatal(job)

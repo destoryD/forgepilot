@@ -53,6 +53,7 @@ func (c *Client) Issues(ctx context.Context, repo, label string) ([]Issue, error
 
 type Status struct {
 	State, HeadSHA, Feedback string
+	BaseRef, HeadRef         string
 }
 
 // All remote text is untrusted. Limit model context and remove recognized
@@ -194,10 +195,11 @@ func (c *Client) Status(ctx context.Context, repo string, number int) (Status, e
 	if err := c.api(ctx, "GET", root, nil, &p); err != nil {
 		return Status{}, err
 	}
-	if (p.Number != 0 && p.Number != number) || (p.Base.Repo.FullName != "" && !strings.EqualFold(p.Base.Repo.FullName, repo)) {
+	if p.Number != number || !strings.EqualFold(p.Base.Repo.FullName, repo) || !strings.EqualFold(p.Head.Repo.FullName, repo) ||
+		p.Base.Ref == "" || p.Head.Ref == "" || !objectID.MatchString(p.Head.SHA) || p.Merged && p.State != "closed" {
 		return Status{}, errors.New("mismatched GitHub pull request")
 	}
-	s := Status{HeadSHA: p.Head.SHA, State: "open"}
+	s := Status{HeadSHA: p.Head.SHA, State: "open", BaseRef: p.Base.Ref, HeadRef: p.Head.Ref}
 	switch {
 	case p.Merged:
 		s.State = "merged"

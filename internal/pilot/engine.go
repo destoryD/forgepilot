@@ -493,12 +493,15 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 		cur := e.find(t.ID)
 		if cur.Status == "pr_open" && cur.Head == t.Head {
 			switch {
+			case (s.BaseRef != "" && s.BaseRef != t.Base) || (s.HeadRef != "" && s.HeadRef != t.Branch) ||
+				(s.State == "merged" && (s.BaseRef == "" || s.HeadRef == "")):
+				cur.fail("PR 目标分支或来源分支不匹配，已阻止后续任务，请人工核对")
+			case s.HeadSHA != t.Head:
+				cur.fail("PR 分支被外部修改，已停止自动更新，请人工处理")
 			case s.State == "merged":
 				cur.move("merged", "GitHub 已合并")
 			case s.State == "closed":
 				cur.move("closed", "GitHub 已关闭 PR")
-			case s.HeadSHA != t.Head:
-				cur.fail("PR 分支被外部修改，已停止自动更新，请人工处理")
 			case s.State == "failed" || s.State == "changes_requested" || s.State == "conflict":
 				msg := s.State + ": " + s.Feedback
 				if e.cfg.Workflow.manual(s.State) {

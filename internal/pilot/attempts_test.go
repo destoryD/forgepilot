@@ -46,7 +46,7 @@ func TestAttemptLifecycleAndReadScope(t *testing.T) {
 	if !e.step(t.Context()) || job.Status != "pr_open" {
 		t.Fatal("not published")
 	}
-	f.status = forge.Status{State: "merged"}
+	f.status = forge.Status{State: "merged", HeadSHA: job.Head, BaseRef: job.Base, HeadRef: job.Branch}
 	if err := e.SyncPRs(t.Context(), job.ID); err != nil || e.Action(job.ID, "archive") != nil {
 		t.Fatal("archive after merge", err)
 	}
