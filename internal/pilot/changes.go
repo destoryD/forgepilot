@@ -1,6 +1,10 @@
 package pilot
 
-import "crypto/rand"
+import (
+	"crypto/rand"
+	"encoding/json"
+	"maps"
+)
 
 // A generation is process-local. Invalidate under the same lock as mutations.
 // Waiters share a channel, so a slow browser cannot block a worker or grow a log.
@@ -32,15 +36,25 @@ func (e *Engine) ViewSince(prior string) (string, []byte, error) {
 
 func (e *Engine) ViewFor(actor AccessEntry, prior string) (string, []byte, error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	e.day()
 	tag := e.revisionPulse.tag
 	if actor.Restricted() {
 		tag = actor.ViewTag(tag)
 	}
 	if tag != "" && prior == tag {
+		e.mu.Unlock()
 		return tag, nil, nil
 	}
-	body, err := e.viewLocked(actor)
+	// Detach every mutable task and ledger before running potentially
+	// expensive whole-history redaction outside the scheduler mutex.
+	view := e.dashboardLocked(actor)
+	view.Tasks = e.visibleTaskPaths(view.Tasks)
+	view.RoleSpend = maps.Clone(view.RoleSpend)
+	e.mu.Unlock()
+	cache := publicTextCache{}
+	for _, t := range view.Tasks {
+		cache.task(t)
+	}
+	body, err := json.Marshal(view)
 	return tag, body, err
 }

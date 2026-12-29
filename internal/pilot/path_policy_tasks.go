@@ -71,21 +71,56 @@ func taskPathsAllowed(r Repo, t *Task) bool {
 
 const hiddenTaskTitle = "旧任务 · 路径范围已变更"
 
-// Every public projection and search predicate must see the same redaction.
-func (e *Engine) hideTaskContent(t *Task) bool {
+// A goal's description and title are copied into every member's instruction.
+// The reverse index has at most 24 contiguous entries per validated goal.
+// Cache decisions only for one read or admission pass under the engine lock.
+type goalVisibility map[string]bool
+
+func (e *Engine) outsideTaskScope(t *Task) bool {
 	r, ok := e.cfg.repo(t.Repo)
-	return !ok || !taskPathsAllowed(r, t)
+	return !ok || !taskPathsAllowed(r, t) || namesExcludedPath(r, t.Title) || namesExcludedPath(r, t.Description)
+}
+
+func (e *Engine) hiddenGoal(id string, checked goalVisibility) bool {
+	if id == "" {
+		return false
+	}
+	if blocked, found := checked[id]; found {
+		return blocked
+	}
+	g := Goal{ID: id}
+	blocked := false
+	for i := range maxGoalSteps {
+		t := e.goalTasks[g.taskID(i)]
+		if t == nil {
+			break
+		}
+		if e.outsideTaskScope(t) {
+			blocked = true
+			break
+		}
+	}
+	if checked != nil {
+		checked[id] = blocked
+	}
+	return blocked
+}
+
+// Every public projection and search predicate must see the same redaction.
+func (e *Engine) hideTaskContent(t *Task, checked goalVisibility) bool {
+	if t.GoalID != "" && e.goalTasks[t.ID] == t {
+		return e.hiddenGoal(t.GoalID, checked)
+	}
+	return e.outsideTaskScope(t)
 }
 
 // Work only on the authenticated task selection. Never erase private
 // recovery data or change task identity while preparing the HTTP projection.
 func (e *Engine) visibleTaskPaths(tasks []*Task) []*Task {
 	out := slices.Clone(tasks)
+	checked := goalVisibility{}
 	for i, t := range tasks {
-		hidden := e.hideTaskContent(t)
-		if !hidden && t.PathInfo.Scope == "" && len(t.PathInfo.Origin) == 0 && len(t.PathInfo.Published) == 0 && t.Repetition == (repeatState{}) {
-			continue
-		}
+		hidden := e.hideTaskContent(t, checked)
 		item := *t
 		item.PathInfo = taskPathInfo{}
 		item.Repetition = repeatState{}
@@ -93,6 +128,8 @@ func (e *Engine) visibleTaskPaths(tasks []*Task) []*Task {
 			item.Title = hiddenTaskTitle
 			item.Description, item.Feedback, item.Diff, item.Summary = "", "", "", ""
 			item.Files, item.Logs, item.Labels = nil, nil, nil
+			item.Calls = hiddenCalls(item.Calls)
+			item.PR, item.Head, item.Branch, item.JournalDigest, item.Key, item.Base = "", "", "", "", "", ""
 			item.Error = errTaskPathScope.Error()
 		}
 		out[i] = &item

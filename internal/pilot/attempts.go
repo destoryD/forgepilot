@@ -224,7 +224,7 @@ func (e *Engine) AttemptHistory(id string) ([]AttemptRecord, bool) {
 		return nil, false
 	}
 	out := []AttemptRecord{}
-	if !taskPathsAllowed(repo, t) {
+	if e.hideTaskContent(t, nil) {
 		return out, true
 	}
 	for _, a := range slices.Backward(e.db.History[id]) {
@@ -232,6 +232,11 @@ func (e *Engine) AttemptHistory(id string) ([]AttemptRecord, bool) {
 			continue
 		}
 		a.Files = slices.Clone(a.Files)
+		if a.Hidden || attemptSensitive.MatchString(a.Diff) || slices.ContainsFunc(a.Files, attemptSensitive.MatchString) {
+			a.Hidden = true
+			a.Diff, a.Summary, a.Review, a.Files = "", "", "", nil
+		}
+		a.Summary, a.Review, a.Failure = publicText(a.Summary), publicText(a.Review), publicText(a.Failure)
 		out = append(out, a)
 	}
 	return out, true

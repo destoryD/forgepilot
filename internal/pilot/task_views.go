@@ -72,16 +72,20 @@ type taskSummary struct {
 	IssueNumber int       `json:"issue_number,omitempty"`
 }
 
-func (e *Engine) publicTitleLabels(t *Task) (string, []string) {
-	if e.hideTaskContent(t) {
-		return hiddenTaskTitle, nil
+func (e *Engine) publicTitleLabels(t *Task, checked goalVisibility) (string, []string, bool) {
+	if e.hideTaskContent(t, checked) {
+		return hiddenTaskTitle, nil, true
 	}
-	return t.Title, t.Labels
+	return publicText(t.Title), publicLabels(t.Labels), false
 }
 
-func (e *Engine) summarizeTask(t *Task) taskSummary {
-	title, labels := e.publicTitleLabels(t)
-	return taskSummary{t.stats(), title, t.Paused, labels, t.Prioritized, t.Max, t.Next, t.PR, t.GoalID, t.DependsOn, t.IssueNumber}
+func (e *Engine) summarizeTask(t *Task, checked goalVisibility) taskSummary {
+	title, labels, hidden := e.publicTitleLabels(t, checked)
+	pr := t.PR
+	if hidden || publicText(pr) == privateText {
+		pr = ""
+	}
+	return taskSummary{t.stats(), title, t.Paused, labels, t.Prioritized, t.Max, t.Next, pr, t.GoalID, t.DependsOn, t.IssueNumber}
 }
 
 type summaryView struct {
@@ -93,8 +97,9 @@ type summaryView struct {
 func (e *Engine) summaryLocked(actor AccessEntry) summaryView {
 	view := e.dashboardLocked(actor)
 	rows := make([]taskSummary, len(view.Tasks))
+	checked := goalVisibility{}
 	for i, t := range view.Tasks {
-		rows[i] = e.summarizeTask(t)
+		rows[i] = e.summarizeTask(t, checked)
 	}
 	view.Tasks = nil
 	view.RoleSpend = maps.Clone(view.RoleSpend)
@@ -147,9 +152,14 @@ func (e *Engine) reportLocked(actor AccessEntry) reportView {
 		out.Spent = e.db.Spent
 		out.Tasks = make([]reportTask, 0, len(e.db.Tasks))
 	}
+	checked := goalVisibility{}
 	for _, t := range e.db.Tasks {
 		if actor.AllowsRepo(t.Repo) {
-			out.Tasks = append(out.Tasks, reportTask{t.stats(), t.Calls})
+			calls := t.Calls
+			if len(calls) > 0 && e.hideTaskContent(t, checked) {
+				calls = hiddenCalls(calls)
+			}
+			out.Tasks = append(out.Tasks, reportTask{t.stats(), calls})
 		}
 	}
 	return out
@@ -192,6 +202,17 @@ func (e *Engine) StateView(actor AccessEntry, view, prior string) (TaskView, err
 	if value == nil {
 		return out, nil
 	}
+	if report, ok := value.(reportView); ok {
+		cache := publicTextCache{}
+		for i, task := range report.Tasks {
+			report.Tasks[i].Calls = cache.calls(task.Calls)
+		}
+		if report.Planning != nil {
+			for i, p := range *report.Planning {
+				(*report.Planning)[i].Call = cache.call(p.Call)
+			}
+		}
+	}
 	var err error
 	out.Body, err = json.Marshal(value)
 	return out, err
@@ -211,6 +232,7 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	task := *e.visibleTaskPaths([]*Task{t})[0]
 	out := TaskView{StateTag: actor.ViewTag(e.revisionPulse.tag)}
 	e.mu.Unlock()
+	publicTextCache{}.task(&task)
 	body, err := json.Marshal(task)
 	if err != nil {
 		return TaskView{}, err

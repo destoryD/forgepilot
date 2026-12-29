@@ -69,7 +69,7 @@ func (q *TaskQuery) normalize() error {
 	return nil
 }
 
-func (q TaskQuery) matches(e *Engine, t *Task) bool {
+func (q TaskQuery) matches(e *Engine, t *Task, checked goalVisibility) bool {
 	if q.Repo != "" && t.Repo != q.Repo || q.Source != "" && t.Source != q.Source ||
 		q.Status != "" && t.Status != q.Status || q.Archived != "all" && t.Archived != (q.Archived == "true") ||
 		q.Paused != "all" && t.Paused != (q.Paused == "true") {
@@ -80,7 +80,7 @@ func (q TaskQuery) matches(e *Engine, t *Task) bool {
 	}
 	// Redact first. Even a count or the presence of a next page must not
 	// reveal a historical title or label outside the current path policy.
-	title, labels := e.publicTitleLabels(t)
+	title, labels, _ := e.publicTitleLabels(t, checked)
 	if q.Label != "" && !slices.ContainsFunc(labels, func(s string) bool { return strings.EqualFold(s, q.Label) }) {
 		return false
 	}
@@ -113,6 +113,7 @@ func (e *Engine) taskPageLocked(actor AccessEntry, q TaskQuery, prior string) (T
 	q.Cursor = ""
 	binding := digest([]any{tag, actor.ID, q})
 	var after *Task
+	checked := goalVisibility{}
 	if cursor != "" {
 		key, hash, ok := strings.Cut(cursor, ".")
 		id, err := base64.RawURLEncoding.Strict().DecodeString(key)
@@ -123,7 +124,7 @@ func (e *Engine) taskPageLocked(actor AccessEntry, q TaskQuery, prior string) (T
 			return TaskView{}, nil, ErrStaleTaskCursor
 		}
 		after = e.find(string(id))
-		if after == nil || !actor.AllowsRepo(after.Repo) || !q.matches(e, after) {
+		if after == nil || !actor.AllowsRepo(after.Repo) || !q.matches(e, after, checked) {
 			return TaskView{}, nil, ErrStaleTaskCursor
 		}
 	}
@@ -137,7 +138,7 @@ func (e *Engine) taskPageLocked(actor AccessEntry, q TaskQuery, prior string) (T
 	page := &taskPage{Limit: q.Limit}
 	rows := make([]*Task, 0, q.Limit+1)
 	for _, t := range e.db.Tasks {
-		if !actor.AllowsRepo(t.Repo) || !q.matches(e, t) {
+		if !actor.AllowsRepo(t.Repo) || !q.matches(e, t, checked) {
 			continue
 		}
 		page.Total++
@@ -160,7 +161,7 @@ func (e *Engine) taskPageLocked(actor AccessEntry, q TaskQuery, prior string) (T
 	}
 	page.Tasks = make([]taskSummary, len(rows))
 	for i, t := range rows {
-		page.Tasks[i] = e.summarizeTask(t)
+		page.Tasks[i] = e.summarizeTask(t, checked)
 	}
 	return out, page, nil
 }

@@ -148,6 +148,13 @@ func (e *Engine) CreateGoal(input GoalRequest) (id string, created bool, err err
 		return "", false, errors.New("请选择已启用的仓库")
 	}
 	g := Goal{GoalRequest: plan, Base: r.Base, ID: goalID(plan, r.Base), Created: now()}
+	if len(r.ExcludePaths) > 0 {
+		for i := range g.Steps {
+			if namesExcludedPath(r, g.instruction(i)) {
+				return "", false, errTaskPathScope
+			}
+		}
+	}
 	for _, old := range e.db.Goals {
 		if old.ID == g.ID {
 			return old.ID, false, nil

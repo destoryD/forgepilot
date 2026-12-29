@@ -132,9 +132,13 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 	}
 	e.repoLoad = e.currentRepoLoad()
 	var estimates routeEstimates
+	checked := goalVisibility{}
 	for i := len(e.db.Tasks) - 1; i >= 0; i-- {
 		t := e.db.Tasks[i]
 		if t.Status != "queued" || t.Paused || e.disabled(t.Repo) || e.active[t.ID] != nil || t.Next.After(now()) || !e.dependenciesMet(t) || e.busy(t, t.Files) {
+			continue
+		}
+		if e.hiddenGoal(t.GoalID, checked) {
 			continue
 		}
 		if t.Number == 0 && !t.ReservedPR && e.db.PRs >= e.cfg.PRs {
@@ -576,7 +580,7 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 			case s.State == "closed":
 				cur.move("closed", "GitHub 已关闭 PR")
 			case s.State == "failed" || s.State == "changes_requested" || s.State == "conflict":
-				if r, ok := e.cfg.repo(cur.Repo); !ok || !taskPathsAllowed(r, cur) {
+				if e.hideTaskContent(cur, nil) {
 					cur.fail(errTaskPathScope.Error())
 					break
 				}

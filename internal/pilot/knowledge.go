@@ -164,18 +164,19 @@ func (e *Engine) SearchKnowledge(name, query, kind string, page int) (KnowledgeP
 	out = KnowledgePage{Repo: name, Base: r.Base, Page: page, Languages: map[string]int{}, Files: []IndexFile{}, History: []KnowledgeHistory{}}
 	idx, indexed := e.db.Knowledge[name]
 	if kind != "files" {
+		checked := goalVisibility{}
 		for _, t := range e.db.Tasks {
 			if t.Repo != name || kind == "prs" && (e.cfg.Mode != "live" || t.Number <= 0) || kind == "failures" && t.Status != "failed" {
 				continue
 			}
-			if (len(r.ExcludePaths) > 0 || fileScanner(t.Source)) && !taskPathsAllowed(r, t) {
+			if e.hideTaskContent(t, checked) {
 				continue
 			}
 			if len(words) == 0 && (out.HistoryMatches < offset || len(out.History) >= limit) {
 				out.HistoryMatches++
 				continue
 			}
-			item := KnowledgeHistory{ID: t.ID, Title: clip(t.Title, 480), Status: t.Status, Updated: t.Updated, Archived: t.Archived, Failure: failureGroup(t)}
+			item := KnowledgeHistory{ID: t.ID, Title: clip(publicText(t.Title), 480), Status: t.Status, Updated: t.Updated, Archived: t.Archived, Failure: failureGroup(t)}
 			if e.cfg.Mode == "live" && t.Number > 0 {
 				item.PR = t.Number
 				// Never trust URLs returned by external services or old state.

@@ -30,8 +30,10 @@ func (e *Engine) PlanHistory() []PlanRecord {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := make([]PlanRecord, len(e.db.Plans))
+	cache := publicTextCache{}
 	for i, p := range e.db.Plans {
 		out[i] = p.PlanRecord
+		out[i].Call = cache.call(p.Call)
 	}
 	return out
 }

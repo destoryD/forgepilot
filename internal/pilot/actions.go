@@ -34,12 +34,13 @@ func (e *Engine) Batch(ids []string, action string) error {
 		}
 	}
 	changes := make([]string, 0, len(ids))
+	checked := goalVisibility{}
 	for _, id := range ids {
 		t := selected[id]
 		if t == nil {
 			return errors.New("找不到任务")
 		}
-		if err := e.checkAction(t, action); err == taskControlSettled {
+		if err := e.checkAction(t, action, checked); err == taskControlSettled {
 			continue
 		} else if err != nil {
 			return err
@@ -124,7 +125,7 @@ func (e *Engine) Batch(ids []string, action string) error {
 
 // Only a failed publication may be retried with its journal intact. Dropping
 // the journal could lose a PR whose creation succeeded but whose response did not.
-func (e *Engine) checkAction(t *Task, action string) error {
+func (e *Engine) checkAction(t *Task, action string, checked goalVisibility) error {
 	_, active := e.active[t.ID]
 	_, pending := e.db.Pending[t.ID]
 	if t.Archived && action != "restore" {
@@ -138,7 +139,7 @@ func (e *Engine) checkAction(t *Task, action string) error {
 		if action == "resume" {
 			if r, ok := e.cfg.repo(t.Repo); !ok || r.Base != t.Base || e.disabled(t.Repo) {
 				return errors.New("仓库已停用、已移除或目标分支已变更")
-			} else if !taskPathsAllowed(r, t) {
+			} else if e.hideTaskContent(t, checked) {
 				return errTaskPathScope
 			}
 		}
@@ -161,7 +162,7 @@ func (e *Engine) checkAction(t *Task, action string) error {
 	case "retry", "prioritize":
 		if r, ok := e.cfg.repo(t.Repo); !ok || r.Base != t.Base || e.disabled(t.Repo) {
 			return errors.New("仓库已停用、已移除或目标分支已变更")
-		} else if !taskPathsAllowed(r, t) {
+		} else if e.hideTaskContent(t, checked) {
 			return errTaskPathScope
 		}
 		if action == "retry" {

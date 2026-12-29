@@ -62,9 +62,20 @@ func (e *Engine) GoalsFor(actor AccessEntry) GoalBoard {
 			continue
 		}
 		r, ok := e.cfg.repo(g.Repo)
-		p := GoalProgress{ID: g.ID, Repo: g.Repo, Base: g.Base, Title: g.Title, Description: g.Description, Created: g.Created, Disabled: !ok || r.Base != g.Base || e.disabled(g.Repo)}
+		hidden := e.hiddenGoal(g.ID, nil)
+		p := GoalProgress{ID: g.ID, Repo: g.Repo, Base: g.Base, Created: g.Created, Disabled: hidden || !ok || r.Base != g.Base || e.disabled(g.Repo)}
+		if hidden {
+			p.Title, p.Base = "旧目标 · 路径范围已变更", ""
+		} else {
+			p.Title, p.Description = publicText(g.Title), publicText(g.Description)
+		}
 		for i, s := range g.Steps {
 			t := e.goalTasks[g.taskID(i)]
+			if hidden {
+				s.Title, s.Description, s.Milestone = hiddenTaskTitle, "", ""
+			} else {
+				s.Title, s.Description, s.Milestone = publicText(s.Title), publicText(s.Description), publicText(s.Milestone)
+			}
 			s.DependsOn = slices.Clone(s.DependsOn)
 			item := GoalStepProgress{GoalStep: s, ID: t.ID, Status: t.Status, Archived: t.Archived, Paused: t.Paused, StatusPriority: t.Prioritized}
 			if e.goalDone(t) {

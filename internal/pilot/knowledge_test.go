@@ -138,7 +138,7 @@ func TestKnowledgeHistoryAndPagination(t *testing.T) {
 	// The substring 12 must not pick up unrelated opaque task IDs.
 	e.db.Tasks[1].ID = "12ea1234bcde9900"
 	task.Number, task.PR, task.Archived = 17, "https://invalid.example/incorrect", true
-	task.Files = []string{"src/cart.ts", "src/secret.txt", "other/data"}
+	task.Files = []string{"src/cart.ts"}
 	task.fail("Docker test failed private-body")
 	k, err := e.SearchKnowledge(repo, "Order", "tasks", 2)
 	if err != nil || k.Pages != 2 || k.HistoryMatches != 13 || len(k.History) != 1 {
@@ -166,6 +166,17 @@ func TestKnowledgeHistoryAndPagination(t *testing.T) {
 	k, err = e.SearchKnowledge(repo, "12ea1234", "tasks", 1)
 	if err != nil || k.HistoryMatches != 1 || k.History[0].ID != e.db.Tasks[1].ID {
 		t.Fatal("task prefix mismatch", k, err)
+	}
+	// A mixed historical patch is now hidden as a whole. Filtering only
+	// its filenames would still let search reveal its title and PR number.
+	task.Files = []string{"src/cart.ts", "src/secret.txt", "other/data"}
+	for kind, term := range map[string]string{"failures": "测试失败 cart", "prs": "#17 order", "all": "Order 12", "tasks": task.ID} {
+		if k, err = e.SearchKnowledge(repo, term, kind, 1); err != nil || k.HistoryMatches != 0 || len(k.History) != 0 {
+			t.Fatal("mixed-scope task matched", kind, err)
+		}
+	}
+	if k, err = e.SearchKnowledge(repo, "Order", "tasks", 1); err != nil || k.HistoryMatches != 12 || k.Pages != 1 {
+		t.Fatal("mixed-scope task contributed to page count", err)
 	}
 }
 

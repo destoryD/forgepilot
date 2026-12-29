@@ -33,7 +33,7 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 		if !ok || e.disabled(t.Repo) || repo.Base != pub.Base || t.Base != pub.Base || pub.Repo != t.Repo || pub.ExpectedHead != t.Head || pub.Branch != t.Branch || pub.ExpectedPR != t.Number {
 			return errors.New("仓库已停用或任务基准已变更")
 		}
-		if !taskPathsAllowed(repo, t) || namesExcludedPath(repo, t.Title) || namesExcludedPath(repo, t.Description) {
+		if e.hideTaskContent(t, nil) {
 			return errTaskPathScope
 		}
 		if err := checkDiscoveryPatch(*t, pub.Original, pub.Changes); err != nil {

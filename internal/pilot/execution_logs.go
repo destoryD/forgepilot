@@ -119,7 +119,7 @@ func logText(s string) string {
 	if safe := attemptText(s); safe != "" {
 		return safe
 	}
-	return "内容已隐藏"
+	return privateText
 }
 func (r logRow) event() logEvent {
 	s := r.source
@@ -218,13 +218,14 @@ func (e *Engine) QueryLogs(ctx context.Context, actor AccessEntry, q LogQuery, p
 		return out, nil
 	}
 	var sources []logSource
+	checked := goalVisibility{}
 	for _, t := range e.db.Tasks {
 		if ctx.Err() != nil {
 			e.mu.Unlock()
 			return TaskView{}, ctx.Err()
 		}
 		if !actor.AllowsRepo(t.Repo) || q.Repo != "" && q.Repo != t.Repo ||
-			q.Task != "" && !strings.HasPrefix(t.ID, q.Task) || e.hideTaskContent(t) {
+			q.Task != "" && !strings.HasPrefix(t.ID, q.Task) || e.hideTaskContent(t, checked) {
 			continue
 		}
 		sources = append(sources, logSource{id: t.ID, repo: t.Repo, title: t.Title, logs: t.Logs, calls: t.Calls})

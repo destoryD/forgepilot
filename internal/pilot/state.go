@@ -270,12 +270,6 @@ func (e *Engine) View() ([]byte, error) {
 	return body, err
 }
 
-func (e *Engine) viewLocked(actor AccessEntry) ([]byte, error) {
-	view := e.dashboardLocked(actor)
-	view.Tasks = e.visibleTaskPaths(view.Tasks)
-	return json.Marshal(view)
-}
-
 func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 	repos := []string{}
 	visible := make([]Repo, 0, len(e.cfg.Repos))
@@ -320,11 +314,12 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 		}
 	}
 	actions := map[string][]string{}
+	checked := goalVisibility{}
 	prices := e.cfg.routeEstimates()
 	estimates := map[string]TaskEstimate{}
 	for _, t := range public.Tasks {
 		// Route metadata can reveal the length of redacted requirements.
-		if t.Status == "queued" && !e.hideTaskContent(t) {
+		if t.Status == "queued" && !e.hideTaskContent(t, checked) {
 			_, replay := e.db.Pending[t.ID]
 			estimates[t.ID] = prices.forTask(t, replay)
 		}
@@ -334,7 +329,7 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 			candidates = []string{"restore"}
 		}
 		for _, name := range candidates {
-			if e.checkAction(t, name) == nil {
+			if e.checkAction(t, name, checked) == nil {
 				actions[t.ID] = append(actions[t.ID], name)
 			}
 		}
