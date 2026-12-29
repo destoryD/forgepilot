@@ -57,9 +57,11 @@ func run() (result error) {
 		return healthcheck()
 	}
 	failure = observability.ConfigFailed
+	// Secret references must be structurally valid before they are read.
+	// Early validation errors may quote an untrusted configuration value.
 	c, err := pilot.ReadConfig(*config)
 	if err != nil {
-		return err
+		return errors.New("invalid deployment configuration")
 	}
 	if *addr != "" {
 		c.Listen = *addr
@@ -68,7 +70,7 @@ func run() (result error) {
 		c.Data = *data
 	}
 	if err = c.Validate(); err != nil {
-		return err
+		return errors.New("invalid deployment configuration")
 	}
 	if *validate {
 		observability.Record(observability.ConfigChecked)
@@ -143,23 +145,24 @@ func run() (result error) {
 	}
 	keys, err := providerSecrets(c, "/run/secrets/forgepilot")
 	if err != nil {
-		return err
+		return errors.New("invalid model provider credentials")
 	}
 	pools, err := modelKeyPools(c, "/run/secrets/forgepilot", ai.APIKey, keys)
 	if err != nil {
-		return err
+		return errors.New("invalid model provider credentials")
 	}
 	failure = observability.OpenFailed
-	e, err := pilot.Open(c, gh, ai, test)
+	e, err := pilot.OpenWithProviderKeys(c, gh, ai, test, keys, pools)
 	if err != nil {
+		if errors.Is(err, pilot.ErrConfigCredential) {
+			failure = observability.CredentialsInvalid
+		}
 		return err
 	}
 	defer e.Close()
 	if hookSecret != "" {
 		e.EnableWebhooks()
 	}
-	e.SetProviderKeys(keys)
-	e.SetProviderPools(pools)
 	if sidecar != nil {
 		e.SetRunnerProbe(sidecar.Ping)
 	}

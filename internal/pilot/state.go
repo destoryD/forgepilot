@@ -139,7 +139,16 @@ type Engine struct {
 }
 
 func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
-	if err := c.Validate(); err != nil {
+	return OpenWithProviderKeys(c, f, m, test, nil, nil)
+}
+
+// OpenWithProviderKeys verifies the deployment and active overrides with
+// all loaded credentials before startup recovery can mutate the volume.
+func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[string]string, pools map[string]*agent.KeyPool) (*Engine, error) {
+	e := &Engine{cfg: c, forge: f, models: m, test: test, active: map[string]context.CancelFunc{}, delay: 700 * time.Millisecond}
+	e.SetProviderKeys(keys)
+	e.SetProviderPools(pools)
+	if err := e.ValidateConfig(c); err != nil {
 		return nil, err
 	}
 	if c.Mode == "live" && (f == nil || m == nil || test == nil) {
@@ -152,7 +161,7 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lock state (already running?): %w", err)
 	}
-	e := &Engine{cfg: c, forge: f, models: m, test: test, dirlock: guard, path: filepath.Join(c.Data, c.Mode+".json"), active: map[string]context.CancelFunc{}, delay: 700 * time.Millisecond}
+	e.dirlock, e.path = guard, filepath.Join(c.Data, c.Mode+".json")
 	e.defaults, e.started, e.changed = c, now(), make(chan struct{})
 	e.accountKDF = make(chan struct{}, 2)
 	b, err := os.ReadFile(e.path)

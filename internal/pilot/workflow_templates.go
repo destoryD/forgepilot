@@ -234,7 +234,7 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 	} else if !slices.Contains(modelComplexities, req.Complexity) {
 		return out, errors.New("请选择有效的任务复杂度")
 	}
-	cfg, err := overlay(current, req.Values)
+	cfg, err := applyOverlay(current, req.Values, e.ValidateConfig)
 	if err != nil {
 		return out, err
 	}
@@ -254,7 +254,7 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 	if err != nil {
 		return out, err
 	}
-	cfg, err = overlay(cfg, fields{"agents": raw})
+	cfg, err = applyOverlay(cfg, fields{"agents": raw}, e.ValidateConfig)
 	if err != nil {
 		return out, err
 	}

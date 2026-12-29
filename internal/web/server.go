@@ -157,7 +157,7 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 			if cfg.Mode != "live" {
 				return "", fmt.Errorf("仅校验实仓部署配置")
 			}
-			return "部署配置格式已通过校验", cfg.Validate()
+			return "部署配置格式已通过校验", e.ValidateConfig(cfg)
 		}
 	})
 	bind("batch", func() (any, func(*http.Request) (string, error)) {

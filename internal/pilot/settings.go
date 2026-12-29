@@ -103,6 +103,10 @@ func fieldName(k string, live bool) string {
 	return editable[k]
 }
 func overlay(base Config, patch fields) (Config, error) {
+	return applyOverlay(base, patch, Config.Validate)
+}
+
+func applyOverlay(base Config, patch fields, validate func(Config) error) (Config, error) {
 	for k, raw := range patch {
 		if fieldName(k, base.Mode == "live") == "" {
 			return base, errors.New("请求包含未知字段或需要在部署文件中修改的配置")
@@ -141,7 +145,10 @@ func overlay(base Config, patch fields) (Config, error) {
 	if err = decoder.Decode(&out); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return base, errors.New("设置类型不正确，请检查数值和选项")
 	}
-	return out, out.Validate()
+	if err := validate(out); err != nil {
+		return Config{}, err
+	}
+	return out, nil
 }
 func (e *Engine) restoreSettings() error {
 	c := e.defaults
@@ -161,7 +168,7 @@ func (e *Engine) restoreSettings() error {
 			p.record("部署配置已变更，已清除旧的在线覆盖并暂停调度，请核对设置后恢复")
 		}
 	}
-	cfg, err := overlay(e.defaults, p.Values)
+	cfg, err := applyOverlay(e.defaults, p.Values, e.ValidateConfig)
 	if err != nil {
 		return fmt.Errorf("读取在线设置失败: %w", err)
 	}
@@ -217,7 +224,10 @@ func (e *Engine) rollbackTarget(id string) (Config, uint64, error) {
 		if v.ID != id {
 			continue
 		}
-		c, err := overlay(e.defaults, v.Values)
+		c, err := applyOverlay(e.defaults, v.Values, e.ValidateConfig)
+		if errors.Is(err, ErrConfigCredential) {
+			return Config{}, 0, ErrConfigCredential
+		}
 		if err != nil || versionID(v.Version, c) != id {
 			return Config{}, 0, errors.New("历史配置与当前部署不兼容")
 		}
@@ -278,11 +288,13 @@ func (e *Engine) UpdateSettings(req SettingsPatch) error {
 		candidate = cfg
 		prefix = fmt.Sprintf("回滚到版本 %d · ", version)
 	} else if !req.Reset {
-		cfg, err := overlay(e.cfg, req.Values)
+		cfg, err := applyOverlay(e.cfg, req.Values, e.ValidateConfig)
 		if err != nil {
 			return err
 		}
 		candidate = cfg
+	} else if err := e.ValidateConfig(candidate); err != nil {
+		return err
 	}
 	old, base, next := configFields(e.cfg), configFields(e.defaults), configFields(candidate)
 	p := *e.db.Settings

@@ -146,7 +146,7 @@ func (e *Engine) PreviewPrompts(req PromptPreviewRequest) (PromptPreview, error)
 	if req.Values == nil {
 		return PromptPreview{}, errors.New("缺少设置草稿，请使用空对象预览当前配置")
 	}
-	draft, err := overlay(cfg, req.Values)
+	draft, err := applyOverlay(cfg, req.Values, e.ValidateConfig)
 	if err != nil {
 		return PromptPreview{}, err
 	}
