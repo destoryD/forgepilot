@@ -131,6 +131,10 @@
         <summary>高级工作流设置</summary>
         <div class="setup-embedded" id="setup-workflow"></div>
       </details>
+      <details class="setup-advanced" id="setup-policies-panel">
+        <summary>仓库策略</summary>
+        <div class="setup-embedded" id="setup-policies"></div>
+      </details>
       <details class="setup-advanced" id="setup-deployment-panel">
         <summary>部署主机与 Docker 沙箱</summary>
         <div class="setup-deployment">
@@ -378,7 +382,10 @@ sh scripts/deploy.sh live status --secrets</pre>
     const providers = config.model_providers || [];
     const team = config.agents || {};
     const roles = 2 + [team.planner, team.repair, ...(team.specialists || [])].filter(r => r?.enabled).length;
-    show('summary', `已启用 ${repos.length - config.disabled_repos.length} / ${repos.length} 个仓库 · ${roles} 个 Agent · ${providers.length + 1} 个模型服务商 · ${scan} · ${config.require_approval ? '人工批准后发布' : '自动发布草稿'}`);
+    const enabled=repos.map(r=>r.name).filter(name=>!config.disabled_repos.includes(name));
+    const mode=window.ForgeRepoPolicies.approvalMode(config,enabled);
+    const approval=!enabled.length?'所有仓库已停用':mode==='manual'?'人工批准后发布':mode==='mixed'?'按仓库分别审批或自动发布草稿':'自动发布草稿';
+    show('summary', `已启用 ${repos.length - config.disabled_repos.length} / ${repos.length} 个仓库 · ${roles} 个 Agent · ${providers.length + 1} 个模型服务商 · ${scan} · ${approval}`);
     show('preview', JSON.stringify(config, null, 2));
     const images = [...new Set(repos.map(repo => repo.test_image))];
     show('prepare', images.map(image => `docker image inspect '${image}' >/dev/null || docker pull '${image}'`).join('\n'));
@@ -427,7 +434,7 @@ sh scripts/deploy.sh live status --secrets</pre>
     let step = 0;
     let busy = false;
     let initialized = false;
-    let agentEditor, workflowEditor;
+    let agentEditor, workflowEditor, policyEditor;
     let initialAgents, initialWorkflow;
 
     function refreshRepos() {
@@ -599,6 +606,7 @@ sh scripts/deploy.sh live status --secrets</pre>
       });
     }
     function updateHints() {
+      if (step===2) policyEditor?.validate();
       get('reserve').textContent = reserveLabel();
       if (step === 1) note.textContent = '每次预留 ' + get('reserve').textContent;
       get('sandbox-slots').placeholder = value('workers') || '并行执行器数';
@@ -611,6 +619,7 @@ sh scripts/deploy.sh live status --secrets</pre>
       const approval = get('require_approval').checked;
       get('approval-hint').textContent = approval
         ? '验证和模型审查完成后，先在看板核对补丁。合并仍由维护者决定。'
+        : policyEditor?.getValue().some(p=>p.require_approval) ? '仓库策略要求审批的仓库仍需人工批准。其余仓库会自动发布草稿 PR。'
         : '关闭后，验证和审查通过即自动推送并创建或更新草稿 PR。';
       get('approval-hint').classList.toggle('setup-alert', !approval);
       const scan = get('schedule-hint');
@@ -664,6 +673,7 @@ sh scripts/deploy.sh live status --secrets</pre>
       if (index === 2) {
         if (value('issue_label').includes(',')) problem(get('issue_label'), '请填写单个 Issue 标签。');
         validateEditor('workflow', workflowEditor);
+        validateEditor('policies', policyEditor);
         return deploymentConfig();
       }
     }
@@ -676,6 +686,8 @@ sh scripts/deploy.sh live status --secrets</pre>
       if (!cfg.model_providers.length) delete cfg.model_providers;
       if (Object.keys(keyEnvs).length) cfg.model_key_envs = keyEnvs;
       cfg.workflow = workflowEditor ? workflowEditor.getValue() : initialWorkflow;
+      const policies=policyEditor.getValue();
+      if (policies.length) cfg.repo_policies=policies;
       cfg.disabled_repos = all('.setup-repo').flatMap((row, i) =>
         row.querySelector('[name="enabled"]').checked ? [] : [cfg.repositories[i].name]);
       return cfg;
@@ -700,7 +712,7 @@ sh scripts/deploy.sh live status --secrets</pre>
       step = to;
       error.hidden = true;
       draw();
-      if (step === 2) workflowEditor?.refresh?.();
+      if (step === 2) {workflowEditor?.refresh?.();updateHints();}
       const body = dlg.querySelector('.body');
       body.scrollTop = 0;
       body.tabIndex = -1;
@@ -759,6 +771,12 @@ sh scripts/deploy.sh live status --secrets</pre>
         });
         workflowEditor = window.ForgeWorkflow?.mount(get('workflow'), draft.workflow || {}, editorChanged, {
           config: workflowConfig,
+        });
+        policyEditor=window.ForgeRepoPolicies.mount(get('policies'),live?draft.repo_policies:[],editorChanged,{
+          setup:true,
+          config:()=>({...workflowConfig(),workflow:workflowEditor?.getValue() || initialWorkflow,
+            disabled_repos:all('.setup-repo').filter(row=>!row.querySelector('[name="enabled"]').checked)
+              .map(row=>row.querySelector('[name="name"]').value.trim())})
         });
         get('loading').hidden = true;
         get('panels').hidden = false;

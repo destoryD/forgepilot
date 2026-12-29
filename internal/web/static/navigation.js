@@ -46,6 +46,7 @@
     {id:"prompts",title:"提示词库",icon:"prompts",settings:true,keywords:"提示词 模板 指令 prompt library"},
     {id:"workflow",title:"工作流",icon:"workflow",settings:true,keywords:"重试 流程"},
     {id:"repos",title:"仓库管理",icon:"repo",settings:true,keywords:"repository GitHub"},
+    {id:"repo-policies",title:"仓库策略",icon:"repo",settings:true,launcher:true,keywords:"仓库工作流 审批 返修 限制 模板"},
     {id:"models",title:"模型与预算",icon:"wallet",settings:true,keywords:"费用 models"},
     {id:"providers",title:"模型服务商",icon:"providers",open:window.ForgeProviders?.open,modal:"providers-dialog",privilege:"admin",keywords:"服务商中心 模型目录 密钥 协议 延迟 费用 providers"},
     {id:"routes",title:"模型路由",icon:"workflow",settings:true,launcher:true,keywords:"模型 来源 覆盖 服务商"},

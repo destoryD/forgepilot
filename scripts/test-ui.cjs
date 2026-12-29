@@ -500,11 +500,13 @@ async function liveCatalog(page,config,data,token,snap) {
       await page.click("#report-close");
       await adaptiveCosts(page,url,headers,repo.name,snap);
       const templates=await promptLibrary(page,url,headers,snap);
+      const policies=await require("./test-repo-policies.cjs")({page,url,headers,templates,snap});
       await page.goto("about:blank");
       await stop(live);
       await startControl();
       const persisted=await (await fetch(url+"/api/settings",{headers})).json();
       assert.deepEqual(persisted.config.prompt_templates,templates);
+      assert.deepEqual(persisted.config.repo_policies,policies);
       assert.equal(persisted.config.agents.main.prompt_template,templates[0].id);
       await page.goto(url);
       await page.waitForSelector("#rows .task-link");
@@ -621,6 +623,9 @@ async function main() {
     await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");
     await page.reload();
     await visible("#nav-theme");
+    // The theme is applied before the first authorized state response.
+    // Keyboard commands become available once the empty task view renders.
+    await visible("#empty-action");
     assert.equal(await page.getAttribute("html","data-theme"),"dark");
     await page.keyboard.press("Control+k");
     await visible("#nav-launcher[open]");
@@ -1401,6 +1406,8 @@ async function main() {
     console.log("Mobile layout, reset and logout verified");
     await liveCatalog(page,structuredClone(config),data,token,name=>snap("native-"+name));
     const compatible=structuredClone(config);
+    compatible.require_approval=false;
+    compatible.repositories.push({...compatible.repositories[0],name:"demo/supplier"});
     delete compatible.model_providers[0].protocol;
     const compatData=path.join(data,"compatible");
     fs.mkdirSync(compatData);

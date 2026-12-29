@@ -63,6 +63,7 @@
       </div>
       <p id="wt-status" role="status"></p>
       <div id="wt-result" hidden>
+        <p id="wt-policy" hidden></p>
         <ul id="wt-changes"></ul>
         <div class="wt-heading"><h4 id="wt-match" role="status"></h4><span id="wt-cap"></span></div>
         <div class="wt-mode" role="group" aria-label="执行轮次">
@@ -72,7 +73,7 @@
         <details id="wt-details"><summary>核对模板产生的 Agent 配置</summary><pre id="wt-json"></pre></details>
       </div>`;
     const get=key=>root.querySelector("#wt-"+key);
-    let catalog, loading=false, version=0, result, key, pending=false;
+    let catalog, loading=false, version=0, result, key, pending=false, requestedRepo="";
     function note(msg, warn=false) {
       const el=get("status");
       el.textContent=msg;
@@ -86,6 +87,7 @@
       get("result").hidden=get("apply").hidden=true;
       get("preview").disabled=!catalog || !get("repo").value;
       get("graph").replaceChildren();
+      get("policy").textContent="";
       get("json").textContent="";
       get("details").open=false;
       note(msg);
@@ -106,6 +108,13 @@
       }
       get("repo").disabled=!options.length;
       get("preview").disabled=!options.length || pending;
+      if (requestedRepo && repos.some(r=>r.name===requestedRepo)) {
+        get("repo").value=requestedRepo;
+        requestedRepo="";
+        get("template").value="";
+        describe();
+        get("preview").focus();
+      }
       if (!options.length) note("请先在部署配置中接入一个仓库。",true);
     }
     async function open() {
@@ -168,6 +177,8 @@
         if (!root.isConnected || version!==id) return;
         if (key!==JSON.stringify(request())) return reset("参数已更改，请重新试算。");
         result=res;
+        get("policy").hidden=!res.policy;
+        if (res.policy) get("policy").textContent="仓库策略 · "+window.ForgeRepoPolicies.describe(res.policy);
         const changes=res.changes || [], warnings=res.warnings || [];
         const list=get("changes");
         list.replaceChildren(...changes.map(c=>element("li",c)), ...warnings.map(w=>element("li",w,"wt-warn")));
@@ -206,7 +217,13 @@
       reset();
       describe();
     };
-    return {open,refresh};
+    function forRepo(repo) {
+      reset();
+      requestedRepo=repo;
+      if (catalog) controls();
+      else open();
+    }
+    return {open,refresh,forRepo};
   }
   window.ForgeTemplates={mount};
 })();

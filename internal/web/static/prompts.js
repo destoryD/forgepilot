@@ -32,15 +32,17 @@
     if (total(items)>36864) return {message:"正文总量超过 36 KiB，请缩短或移除部分模板。"};
   }
 
-  function resolve(profile,items=[]) {
+  function resolve(profile,items=[],repoID="") {
     const id=profile.prompt_template;
     const ref=id && items.find(t=>t.id===id);
-    const text=[ref?.body,profile.prompt].filter(Boolean).join("\n\n");
+    const extra=repoID && repoID!==id ? items.find(t=>t.id===repoID) : null;
+    const missing=!!(id && !ref || repoID && repoID!==id && !extra);
+    const text=[ref?.body,profile.prompt,extra?.body].filter(Boolean).join("\n\n");
     const length=bytes(text);
-    const message=id && !ref ? "引用的提示词模板不存在，请选择其他模板或解除引用。" :
+    const message=missing ? "引用的提示词模板不存在，请选择其他模板或解除引用。" :
       invalid(text) || length>6000 ? "模板与附加指令合计不得超过 6,000 字节，请检查文本及长度。" :
       secret.test(text) ? "附加内容疑似含凭据，请先移除。" : "";
-    return {length,message,missing:!!id && !ref};
+    return {length,message,missing};
   }
 
   function populate(select,items=[]) {
@@ -86,7 +88,7 @@
       .map(([name,profile={}],index)=>({index,profile,name:name+(profile.enabled===false?"（未启用）":"")}));
   }
 
-  function mount(root,initial,changed,{team,assign,read}) {
+  function mount(root,initial,changed,{team,assign,read,policies,repositories=[],editPolicy}) {
     root.innerHTML=`
       <div class="pl-tools">
         <button class="btn primary" type="button" id="prompt-add">新建模板</button>
@@ -95,6 +97,7 @@
         <button class="btn" type="button" id="prompt-export">导出 JSON</button>
         <button class="btn" type="button" id="prompt-preview">预览生效内容</button>
       </div>
+      <label>预览范围<select id="prompt-preview-repo"></select></label>
       <div id="prompt-status" role="status"></div>
       <section id="prompt-preview-panel" hidden>
         <div class="pl-head"><h4>角色附加内容</h4><button class="plain" type="button" id="prompt-preview-close">收起预览</button></div>
@@ -129,7 +132,7 @@
           <div id="prompt-bytes"></div>
           <div id="prompt-error" role="alert"></div>
           <div class="pl-links">
-            <h4>引用角色</h4>
+            <h4>角色和仓库引用</h4>
             <div id="prompt-references"></div>
             <div class="pl-assign">
               <label>分配给角色<select id="prompt-assign-role"></select></label>
@@ -142,6 +145,8 @@
     const el=id=>root.querySelector("#prompt-"+id);
     const selected=()=>items[index];
     const roster=()=>roles(team());
+    const scope=el("preview-repo");
+    scope.replaceChildren(new Option("全局角色",""),...repositories.map(r=>new Option(r.name,r.name)));
     let items=[],index=0,issue,fileVersion=0,preview,request,key;
     const owners=new Map();
     const getValue=()=>structuredClone(items);
@@ -186,7 +191,8 @@
       // transfer its role links to a different draft.
       for (const [id,owner] of owners) if (!items.includes(owner) || owner.id!==id) owners.delete(id);
       for (const t of items) if (t.id && !owners.has(t.id)) owners.set(t.id,t);
-      const links=t=>members.filter(r=>owners.get(t.id)===t && r.profile.prompt_template===t.id);
+      const usedBy=[...members,...window.ForgeRepoPolicies.references(policies?.()?.getValue() || [])];
+      const links=t=>usedBy.filter(r=>owners.get(t.id)===t && r.profile.prompt_template===t.id);
       const refs=links(item);
       const locked=!!refs.length;
       const entries=items.map((t,i)=>{
@@ -220,6 +226,12 @@
       const chips=refs.map(r=>{
         const b=document.createElement("button");
         b.type="button";
+        if (r.repo) {
+          b.dataset.promptPolicy=r.repo;
+          b.textContent=r.name+" · 查看策略";
+          b.onclick=()=>editPolicy(r.repo);
+          return b;
+        }
         b.dataset.promptUnbind=r.index;
         b.textContent=r.name+" · 解除";
         b.setAttribute("aria-label","解除 "+r.name+" 的模板引用");
@@ -316,6 +328,8 @@
         try {raw=new TextDecoder("utf-8",{fatal:true}).decode(data);}
         catch {throw new Error("请使用 UTF-8 编码的 JSON 文件。");}
         const library=parse(raw);
+        const conflict=policies?.()?.checkLibrary(library);
+        if (conflict) throw new Error(conflict);
         for (const role of roster()) {
           const error=resolve(role.profile,library).message;
           if (error) throw new Error(role.name+" · "+error);
@@ -339,25 +353,28 @@
     }
     function showRole() {
       const role=preview[el("preview-role").value];
-      el("preview-meta").textContent=(role.prompt_template?"模板 "+role.prompt_template:"未引用模板")+" · "+role.bytes+" / 6,000 字节";
+      const extra=role.repo_prompt_template;
+      el("preview-meta").textContent=(role.prompt_template?"角色模板 "+role.prompt_template:"无角色模板")+
+        (extra?" · 仓库模板 "+extra+(extra===role.prompt_template?"（已去重）":""):"")+" · "+role.bytes+" / 6,000 字节";
       el("preview-text").textContent=role.prompt || "暂无附加指令";
     }
     function refreshPreview() {
       if (!key) return;
       const {revision,values,error}=read();
-      if (error || key!==JSON.stringify({revision,values})) {
+      if (error || key!==JSON.stringify({revision,values,repo:scope.value || undefined})) {
         resetPreview();
         note("草稿已变化，请重新预览。");
       }
     }
     el("preview-role").onchange=showRole;
+    scope.onchange=()=>{resetPreview();note();};
     el("preview-close").onclick=()=>{resetPreview();note();el("preview").focus();};
     el("preview").onclick=async()=>{
       if (request) return;
       resetPreview();
       const {revision,values,error}=read();
       if (error) return note("请先修正设置中的错误。"+error,true);
-      const input={revision,values}, controller=new AbortController();
+      const input={revision,values,repo:scope.value || undefined}, controller=new AbortController();
       request=controller;
       key=JSON.stringify(input);
       el("preview").disabled=true;
@@ -365,13 +382,15 @@
       try {
         const data=await window.pilotAPI("/api/agents/prompts/preview",input,controller.signal);
         if (request!==controller || !root.isConnected) return;
-        if (data.revision!==revision || !Array.isArray(data.roles) || data.roles.length<4 ||
+        if (data.revision!==revision || (data.repo || "")!==scope.value || !Array.isArray(data.roles) || data.roles.length<4 ||
             data.roles.some(r=>typeof r?.name!=="string" || typeof r.prompt!=="string" || r.bytes!==bytes(r.prompt)))
           throw new Error("预览数据不完整，请重新加载。");
         preview=data.roles;
         el("preview-role").replaceChildren(...preview.map((r,i)=>new Option(r.name+(r.enabled?"":"（未启用）"),i)));
         const id=selected()?.id;
-        const first=preview.findIndex(r=>id && r.prompt_template===id);
+        let first=scope.value?preview.findIndex(r=>id && r.repo_prompt_template===id):-1;
+        if (first<0 && scope.value) first=preview.findIndex(r=>r.repo_prompt_template);
+        if (first<0) first=preview.findIndex(r=>id && r.prompt_template===id);
         el("preview-role").value=Math.max(0,first);
         showRole();
         el("preview-panel").hidden=false;
@@ -390,7 +409,13 @@
       }
     };
     setValue(initial);
-    return {getValue,setValue,validate,focusError,show,refreshPreview,dispose:resetPreview};
+    function previewRepo(repo) {
+      resetPreview();
+      scope.value=repo;
+      scope.focus();
+      el("preview").click();
+    }
+    return {getValue,setValue,validate,focusError,show,refreshPreview,previewRepo,dispose:resetPreview};
   }
   window.ForgePrompts={mount,parse,resolve,populate,schema};
 })();

@@ -20,6 +20,7 @@
     models:"M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5m-9 15V12",
     routes:"M5 6h7m-2-3 3 3-3 3M5 6v12h14m-3-3 3 3-3 3M19 6v5M17 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
     repos:"M19 21V3H7a2 2 0 0 0-2 2v14m14-2H7a2 2 0 0 0 0 4h12M9 3v8l3-2 3 2V3",
+    "repo-policies":"M4 4h16v16H4zM8 8h8m-8 5 3 3 5-5",
     deploy:"M3 4h18v7H3zM3 14h18v6H3zM6 7.5h2M6 17h2",
     checks:"M2 12h5l3-7 4 14 3-7h5",
     history:"M3 10a9 9 0 1 1 2 8M3 4v6h6m3-3v5l3 2",
@@ -39,6 +40,7 @@
     models:["模型与预算","设置每日费用上限，控制模型调用。"],
     routes:["模型路由","按仓库、任务来源和复杂度选择主 Agent 或审查模型，可为每条规则设置每轮费用上限。保存后从下次领取生效。"],
     repos:["仓库管理","启用或停用已部署的仓库。仓库和测试环境由部署配置指定。"],
+    "repo-policies":["仓库策略","选择仓库即可调整审批、返修和附加指令。修改会自动加入草稿，保存设置后生效。"],
     deploy:["部署信息","查看当前服务使用的部署参数。修改部署文件后需要重启服务。"],
     checks:["状态与诊断","检查运行环境及已保存的连接配置。不会创建任务或提交 PR。"],
     history:["变更历史","查看已保存的设置与部署默认值的差异，以及近期的变更记录。"]
@@ -73,7 +75,7 @@
   };
   const sets = {scanners:["scan","扫描来源"],disabled_repos:["repos","停用仓库"],require_approval:["policy","发布前人工批准"]};
   const names = {...specs,...sets,agents:["agents","Agent 控制台"],prompt_templates:["prompts","提示词库"],
-    workflow:["workflow","工作流细节"],model_routes:["routes","模型路由"]};
+    workflow:["workflow","工作流细节"],model_routes:["routes","模型路由"],repo_policies:["repo-policies","仓库策略"]};
   const liveOnly = ["model","review_model","input_per_million_usd","output_per_million_usd"];
   const decimal = key => key.endsWith("_usd");
   // String lists are sets. Structured lists preserve their saved order and
@@ -85,6 +87,7 @@
     ? JSON.stringify([...a].sort()) === JSON.stringify([...b].sort()) : serialized(a) === serialized(b);
   const show = (key,value) => {
     if (key==="model_routes") return value?.length ? JSON.stringify(value,null,2) : "无路由规则";
+    if (key==="repo_policies") return value?.length ? JSON.stringify(value,null,2) : "全部继承全局策略";
     if (key==="prompt_templates") return value?.length ? JSON.stringify(value,null,2) : "无提示词模板";
     if (Array.isArray(value)) return value.map(x => key === "scanners" ? scans[x]?.[0] || x : x).join("、") || "无";
     if (typeof value === "boolean") return value ? "开启" : "关闭";
@@ -102,7 +105,7 @@
   const current = id => id === generation && modal.open;
   const setting = (key, cfg = snapshot.config) => {
     if (key === "agents" || key === "workflow") return cfg[key] || {};
-    if (["scanners","disabled_repos","model_routes","prompt_templates"].includes(key)) return cfg[key] || [];
+    if (["scanners","disabled_repos","model_routes","prompt_templates","repo_policies"].includes(key)) return cfg[key] || [];
     if (key === "model_concurrency") return cfg[key] || 0;
     if (key === "require_approval") return Boolean(cfg[key]);
     return cfg[key] ?? "";
@@ -188,7 +191,9 @@
         ? note("本地演示只运行固定样例，不调用模型，也不产生费用。可在 Agent 控制台预设各角色的模型与单价。")
         : note("","reservation") + block("模型选择",field("model")+field("review_model")) +
           block("计费单价",field("input_per_million_usd")+field("output_per_million_usd"))),
-      repos: block("任务接入",repos || note("尚未部署仓库。")) + note("","repo-note"),
+      repos: '<button type="button" class="btn" id="pref-policies-link">编辑仓库策略 '+svg("arrow")+'</button>'+
+        block("任务接入",repos || note("尚未部署仓库。")) + note("","repo-note"),
+      "repo-policies":'<div id="pref-policies"></div>',
       deploy: `<div class="pf-setup"><div><h4>实仓配置向导</h4><p>生成用于连接 GitHub、模型和测试环境的配置。</p></div>
         <button type="button" class="btn" id="pref-wizard">打开向导 ${svg("arrow")}</button></div>` +
         block("服务信息",facts([["当前版本",rt.version], ["启动时间",when(rt.started_at)],
@@ -220,7 +225,7 @@
   }
 
   function comparison(key, from, to) {
-    if (["agents","workflow","model_routes","prompt_templates"].includes(key)) {
+    if (["agents","workflow","model_routes","prompt_templates","repo_policies"].includes(key)) {
       return `<details class="pf-compare"><summary>查看参数差异</summary>
         <p>原值</p><pre>${escape(show(key,from))}</pre>
         <p>目标值</p><pre>${escape(show(key,to))}</pre></details>`;
@@ -273,7 +278,7 @@
     byId("reset").onclick = restore;
     byId("mobile").onchange = e => choose(e.target.value);
     byId("editor").oninput = e => {
-      if (!e.target.closest("#pref-agents,#pref-workflow,#pref-routes,#pref-templates,#pref-prompts")) modified();
+      if (!e.target.closest("#pref-agents,#pref-workflow,#pref-routes,#pref-templates,#pref-prompts,#pref-policies")) modified();
     };
     byId("back").onclick = () => byId("prompt").close();
     byId("accept").onclick = () => {
@@ -335,6 +340,9 @@
     editors = {
       prompt_templates:window.ForgePrompts.mount(byId("prompts"),setting("prompt_templates"),modified,{
         team:()=>editors.agents?.getValue() || snapshot.config.agents || {},
+        repositories:snapshot.config.repositories || [],
+        policies:()=>editors.repo_policies,
+        editPolicy:repo=>{choose("repo-policies");editors.repo_policies.show(repo);document.getElementById("rp-repo").focus();},
         assign:(index,id)=>editors.agents.setPromptTemplate(index,id),
         read:()=>({revision:snapshot.revision,values:edits,error:Object.values(errors)[0]})
       }),
@@ -347,6 +355,16 @@
       }),
       workflow:window.ForgeWorkflow.mount(byId("workflow"),setting("workflow"),modified)
     };
+    editors.repo_policies=window.ForgeRepoPolicies.mount(byId("policies"),setting("repo_policies"),modified,{
+      config:()=>({
+        mode:snapshot.config.mode,repositories:snapshot.config.repositories,disabled_repos:read("disabled_repos"),
+        max_files:read("max_files"),max_lines:read("max_lines"),require_approval:read("require_approval"),
+        prompt_templates:editors.prompt_templates.getValue(),agents:editors.agents.getValue(),workflow:editors.workflow.getValue()
+      }),
+      preview:repo=>{choose("prompts");editors.prompt_templates.previewRepo(repo);},
+      workflow:repo=>{choose("workflow");templates.forRepo(repo);}
+    });
+    byId("policies-link").onclick=()=>{choose("repo-policies");document.getElementById("rp-repo").focus();};
     // Editors may materialize defaults that were omitted in the deployment.
     initialValues = Object.fromEntries(Object.entries(editors).map(([k,editor])=>[k,editor.getValue()]));
     templates=window.ForgeTemplates.mount(byId("templates"),{
@@ -448,6 +466,7 @@
     byId("scan-note").textContent = "没有启用扫描来源，仍可以手动创建任务。";
     byId("approval-note").textContent = values.require_approval
       ? "补丁通过检查后会等待人工批准。合并仍需在 GitHub 上操作。"
+      : values.repo_policies.some(p=>p.require_approval) ? "部分仓库要求人工审批。其余仓库通过检查后将自动创建或更新草稿 PR，请在仓库策略中核对。"
       : "补丁通过检查后会自动创建或更新草稿 PR，不会自动合并。";
     const enabled = (snapshot.config.repositories || []).length - values.disabled_repos.length;
     byId("repo-note").textContent = (enabled ? `启用 ${enabled} 个仓库。` : "所有仓库已停用。") +
@@ -550,6 +569,15 @@
     }
   }
 
+  function approvalWarning(changes) {
+    const from=snapshot.config, to={...from,...changes};
+    const {needsApproval}=window.ForgeRepoPolicies;
+    const lost=(from.repositories || []).filter(r=>needsApproval(from,r.name) && !needsApproval(to,r.name));
+    if (!lost.length && !(from.require_approval && !to.require_approval)) return "";
+    return "<p><strong>"+(lost.length ? escape(lost.map(r=>r.name).join("、"))+
+      " 将取消发布前人工审批。通过检查的补丁可直接写入草稿 PR。" : "将关闭全局审批。仓库单独要求的审批仍然有效。")+"</strong></p>";
+  }
+
   function save() {
     if (!snapshot || busy || byId("prompt").open || snapshot.runtime.storage_fault) return;
     evaluate();
@@ -563,8 +591,9 @@
     }
     if (!dirty()) return;
     const commit = () => persist({revision:snapshot.revision,values:edits});
-    if (!isDemo() && edits.require_approval === false) {
-      prompt("关闭发布前审批？","之后通过检查的补丁可以直接写入 GitHub 草稿 PR。","保存并关闭审批",commit);
+    const warning=approvalWarning(edits);
+    if (!isDemo() && warning) {
+      prompt("关闭发布前审批？",warning,"保存并关闭审批",commit);
     } else commit();
   }
 
@@ -583,7 +612,7 @@
         `<li><b>${escape(names[key]?.[1] || key)}</b>${comparison(key,setting(key),setting(key,data.changes))}</li>`).join("");
       if (!items) return message("当前设置与这个版本相同。");
       message("");
-      const warning = data.changes.require_approval === false ? "<p><strong>此版本将关闭发布前人工审批。</strong></p>" : "";
+      const warning = approvalWarning(data.changes);
       const draft = dirty() ? "<p>未保存的编辑将被丢弃。</p>" : "";
       prompt("回滚到版本 " + version.version + "？",
         "左侧为当前设置，右侧为目标设置。确认后立即生效，任务记录将保留。" + warning + draft +
@@ -600,7 +629,7 @@
     const deltas = snapshot.overrides.map(key => `<li><b>${escape(names[key]?.[1] || key)}</b>${comparison(key,
       setting(key),setting(key,snapshot.defaults))}</li>`).join("");
     prompt("恢复部署默认值？",
-      `这将清除已保存的覆盖值和当前未保存的修改。任务记录及部署文件会保留。<ul class="pf-deltas">${deltas}</ul>`,
+      `这将清除已保存的覆盖值和当前未保存的修改。任务记录及部署文件会保留。${approvalWarning({...snapshot.defaults,repo_policies:snapshot.defaults.repo_policies || []})}<ul class="pf-deltas">${deltas}</ul>`,
       "确认恢复",() => persist({revision:snapshot.revision,reset:true}));
   }
 

@@ -105,7 +105,7 @@
 
   // Keep drafts and retry payloads solely in this authenticated page. Never
   // send the draft on a state notification or rotate a key on an unknown reply.
-  let repos=[], blocked=true, phase="edit", generation=0, request=null;
+  let repos=[], blocked=true, phase="edit", generation=0, request=null, approvalMask="";
   const rowField=(node,key)=>node.querySelector('[data-bulk="'+key+'"]');
   const rows=()=>Array.from(el("rows").children);
   const mutable=()=>phase==="edit" || phase==="preview";
@@ -222,6 +222,15 @@
   }
 
   function controls() {
+    if (state && el("policy")) {
+      const targets=rows().map(r=>rowField(r,"repo").value).filter(repo=>repos.includes(repo));
+      const approval=window.ForgeRepoPolicies.approvalMode(state,targets);
+      const policy=!targets.length ? "请选择已启用的仓库。" :
+        approval==="mixed" ? "部分仓库需人工审批，其余仓库检查通过后自动发布草稿。" :
+        approval==="manual" ? "任务检查通过后等待人工审批。" : "任务检查通过后自动创建草稿 PR。";
+      el("policy").textContent=(state.mode==="demo"?"演示使用固定补丁，不会写入 GitHub。":"")+policy+
+        (state.paused?" 调度已暂停，新任务会排队等待。":"")+" 预览不占用名额，费用以实际调用为准。";
+    }
     const editing=mutable(), done=phase==="done", busy=phase==="submitting";
     const count=el("rows").children.length;
     const enabled=!blocked && window.pilotCanOperate() && repos.length;
@@ -334,7 +343,8 @@
         if (item.blocked) blockedCount++;
         else total+=item.attempt_usd || 0;
         text=(done?"已创建":"可创建")+" · "+window.ForgeAgents.describeRoute(item,money)+
-          (item.blocked?" · 默认角色需 ":" · 首轮预估 ")+money(item.attempt_usd || 0);
+          (item.blocked?" · 默认角色需 ":" · 首轮预估 ")+money(item.attempt_usd || 0)+
+          (window.ForgeRepoPolicies.needsApproval(state,rowField(node,"repo").value)?" · 人工审批":" · 自动发布草稿");
       }
       result.textContent=text;
       if (item.task_id) {
@@ -530,6 +540,7 @@
     phase="edit";
     request=null;
     repos=[];
+    approvalMask="";
     blocked=true;
     if (dialog.open) dialog.close();
     dialog.replaceChildren();
@@ -545,6 +556,9 @@
     opener.disabled=blocked || !snapshot.repositories.length;
     const changed=JSON.stringify(repos)!==JSON.stringify(snapshot.repositories);
     repos=snapshot.repositories;
+    const mask=repos.map(repo=>Number(window.ForgeRepoPolicies.needsApproval(snapshot,repo))).join("");
+    const approvalChanged=mask!==approvalMask;
+    approvalMask=mask;
     if (!el("rows")) return;
     if (changed && !pending() && phase!=="done") {
       generation++;
@@ -554,10 +568,11 @@
       }
       invalidate(true);
       error("可用仓库已变化，请核对候选清单并重新预览。");
+    } else if (approvalChanged && ["preview","previewing"].includes(phase)) {
+      generation++;
+      invalidate();
+      error("仓库审批要求已变化，请核对候选清单并重新预览。");
     }
-    const policy=snapshot.mode==="demo" ? "演示只使用固定补丁，不会写入 GitHub。" :
-      snapshot.require_approval ? "实仓任务检查通过后等待人工审批。" : "实仓任务检查通过后会自动创建草稿 PR。";
-    el("policy").textContent=policy+(snapshot.paused?" 调度已暂停，新任务会排队等待。":"")+" 预览不占用名额，费用以实际调用为准。";
     controls();
   }
 

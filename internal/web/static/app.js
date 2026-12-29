@@ -350,7 +350,9 @@ function render() {
   $("footnote").textContent = demo
     ? "演示模式使用本地样例，模拟提交草稿 PR，不会写入 GitHub。"
     : "仅创建草稿 PR，请在 GitHub 上审核和合并。";
-  if (state.require_approval) $("footnote").textContent += " 已启用发布前人工审批。";
+  const approvalMode=window.ForgeRepoPolicies.approvalMode(state,repositories);
+  if (approvalMode==="manual") $("footnote").textContent += " 已启用发布前人工审批。";
+  if (approvalMode==="mixed") $("footnote").textContent += " 部分仓库启用了发布前人工审批。";
   const awaiting = tasks.filter(t => t.status === "awaiting_approval").length;
   $("review-notice").hidden = !awaiting;
   $("review-count").textContent = awaiting + " 个补丁等待审批，通过后才能发布。";
@@ -387,6 +389,7 @@ function render() {
     }
     $("repo").value = "";
   }
+  if ($("create").open) updateApprovalHelp();
   options("repo-filter", [...new Set([...repositories, ...tasks.map(t => t.repo)])].sort().map(r => [r,r]), "全部仓库");
   options("source-filter", [...new Set(tasks.map(source))].sort().map(s => [s,s]), "全部来源");
   const tags = new Map();
@@ -917,6 +920,14 @@ $("scan").onclick = () => {
 function hasSingleDraft() {
   return !!($("title").value || $("description").value);
 }
+function updateApprovalHelp() {
+  const repo=$("repo").value;
+  const approval=window.ForgeRepoPolicies.needsApproval(state,repo);
+  $("create-help").textContent=!state.repositories.includes(repo) ? "请选择已启用的仓库。" :
+    state.mode==="demo" ? "演示模式下，手动任务使用修正收据拼写的固定补丁。"+(approval?"检查通过后等待人工审批。":"其他样例可在扫描仓库时选择。") :
+    approval ? "检查完成后等待人工审批，通过后创建草稿 PR。" : "任务会进入执行队列。检查通过后，系统会在所选仓库创建草稿 PR。";
+}
+$("repo").addEventListener("change",updateApprovalHelp);
 function openCreateForm(copy) {
   const demo = state.mode === "demo";
   $("create-error").hidden = true;
@@ -926,9 +937,7 @@ function openCreateForm(copy) {
   }
   if (copy) window.ForgeTasks.prefill(copy);
   $("title").placeholder = demo ? "例如，修正收据上的英文拼写" : "例如，统一导出文件的命名规则";
-  $("create-help").textContent = demo
-    ? "演示模式下，手动任务统一使用修正收据拼写的固定补丁。其他样例可在扫描仓库时选择。"
-    : state.require_approval ? "检查完成后等待人工审批，通过后创建草稿 PR。" : "任务会进入执行队列。检查通过后，系统会在所选仓库创建草稿 PR。";
+  updateApprovalHelp();
   $("create").showModal();
   updateButtons();
 }
