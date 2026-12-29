@@ -1,0 +1,66 @@
+# 测试与验收
+
+每次验收都记录提交、系统、测试数据来源与边界。不能将离线模拟、回环 HTTP 协议验证、真实容器执行和生产第三方调用等同。当前版本及缺口见[功能矩阵](../TASKS.md)。工作流入口为 [CI](../.github/workflows/ci.yml) 和 [Compose](../.github/workflows/compose.yml)。
+
+## 可复现实验
+
+在隔离工作目录执行。测试使用临时状态目录，不读取或写入现有项目数据。下面的 Docker 步骤会拉取镜像和运行一次性测试容器。仅在专用 Linux 主机执行。
+
+```sh
+go vet ./...
+go test -count=1 ./...
+go run ./cmd/forgepilot -config config.example.json -check
+go run ./cmd/forgepilot -config examples/multi-agent.json -check
+python3 -B -I scripts/test-maintenance.py
+docker pull alpine:3.22
+FORGEPILOT_TEST_IMAGE=alpine:3.22 go test -count=1 -race -v ./...
+```
+
+没有 FORGEPILOT_TEST_IMAGE 时，真实容器用例会跳过。核对日志中的 TestLinuxSandbox、TestRunnerDocker 和 TestLiveDockerFlow 是否实际运行。Compose 工作流使用临时部署目录和演示卷，包含备份、拒绝在线覆盖、错误模式、升级、回滚、恢复和 ARM64 ELF 架构检查。真实 ARM64 主机运行仍需单独验收。
+
+浏览器测试使用已安装的 Chrome 或 Edge、Node.js 和 playwright-core。临时目录内安装依赖，提供可执行文件路径，勿指向现存服务。可用 UI_SHOTS 指定已创建的本地截图目录，留存前需核对脱敏。
+
+```sh
+tmp="$(mktemp -d)"
+npm install --prefix "$tmp" --no-package-lock --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
+export NODE_PATH="$tmp/node_modules"
+export CHROME_BIN="$(command -v google-chrome)"
+export PILOT_BIN="$tmp/forgepilot"
+go build -o "$PILOT_BIN" ./cmd/forgepilot
+node scripts/test-ui.cjs
+```
+
+脚本在本机临时端口新建令牌和模拟模型目录。演示走真实界面、调度、审批与文件持久化。实仓模式的目录测试仅对回环服务发送只读请求，不派发任务。覆盖移动端与桌面、导航、主题切换后文字对比、审批拒绝与重试、版本回滚、仓库限额、服务商、角色导入导出、目标、知识库、定时任务和只读撤权。
+
+## 场景证据
+
+测试名可通过 `go test -run 名称 -v ./...` 单独定位。每项的证据仅覆盖对应边界。
+
+| 场景 | 证据 | 覆盖边界 |
+|---|---|---|
+| 1 安装初始化 | Compose smoke 与 scripts/test-ui.cjs | GitHub Ubuntu 托管环境，非任意发行版 |
+| 2 管理员与普通用户 | TestAccessAuthorization、TestAccessRegistryPersistence、浏览器撤销测试 | 环境令牌与委派身份。注册、账户密码与 MFA 未实现 |
+| 3 不同服务商 | TestNativeCatalogPagination、TestNativePlanProposeAndReview、TestCatalogUsesOnlyDeployedCredentials | 本地协议模拟，无真实余额与计费 |
+| 4 自定义角色 | TestTeamSettingsValidationReplacementAndReset、浏览器导入与复制 | 角色生效和限制，非任意工具调用 |
+| 5 多 Agent 流程 | TestOrchestrationParallelCallsAndVeto、TestOrchestrationWaveCancellation | 受控并发传输层、否决和取消 |
+| 6 接入仓库 | TestCredentialsAndIssueFilter、TestSnapshot、TestArchiveRedirect | 模拟 GitHub，未验证实仓权限 |
+| 7 从 Issue 发现 | TestCredentialsAndIssueFilter、TestReviewAndFeedback | 模拟 API 与引擎入队 |
+| 8 生成补丁 | TestProposeAndIndependentReview、TestEditsAllOrNothing | 模拟模型，真实补丁应用和拒绝 |
+| 9 执行测试 | TestLinuxSandbox、TestRunnerDocker | 独立 Linux Docker 测试，非演示模式运行 |
+| 10 失败后返修 | TestTeamDispatchReviewVetoAndRepair、TestLiveDockerFlow | 受控反馈与隔离测试 |
+| 11 独立审查 | TestOrchestrationParallelCallsAndVeto | 有否决即阻止发布 |
+| 12 人工审批 | TestApprovalReplayAndPRRevision、TestApprovalRechecksPolicyAndStaleBase | 过期审批、基准漂移与重放 |
+| 13 草稿 PR | TestPublicationLifecycle、TestPublicationRecovery | HTTP 仿真，非线上创建 |
+| 14 CI 更新原 PR | TestReviewAndFeedback、TestPublicationReconciliation | 模拟 CI、已有 PR 与外部改动 |
+| 15 重启恢复 | TestCrashRecovery、TestCallSurvivesInterruptedAttempt、TestStateUpgradeAndRecovery | 临时卷重新打开、迁移与记账 |
+| 16 执行器离线 | TestReadinessBlocksDispatch、TestSocketCancellation | 就绪门控与取消，多节点租约接管未实现 |
+| 17 模型故障切换 | TestFailoverAndNativeReview、TestAllowancePrimaryAndFailover | 超时与状态码模拟，费用按模拟用量 |
+| 18 预算耗尽 | TestBudgetAndBlockedTest、TestRepoLimitsConcurrentClaims、TestAllowanceAdmissionPersistsAndRollsOver | 单实例预留、并发、重启与 UTC 跨日 |
+| 19 设置回滚 | TestRollbackAndPreview、TestHistoryLimit、TestSettingsPersistConflictAndReset | 包含部署变化及并发修改，浏览器验证差异 |
+| 20 升级保留数据 | Compose smoke、scripts/test-maintenance.py | 同格式镜像回滚、演示卷恢复，跨格式使用匹配备份 |
+
+## 验收门槛
+
+- 任何失败需保留原断言和日志，按根因修复并重跑。浏览器需检查控制台异常、移动布局、刷新与重登。
+- 使用生产前需另行授权测试仓库、限定写权限和费用上限。用非生产凭证逐项核实模型兼容性、仓库规则、草稿创建与同分支更新，记录 PR 与检查结果。禁止使用客户源码进行未授权验证。
+- 尚无跨节点、百仓长稳、未预装依赖的裸机及真实付费模型数据。不要据此承诺吞吐、成本或可用性。

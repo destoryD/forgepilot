@@ -1,0 +1,41 @@
+# 配置参考
+
+使用 [最小实仓示例](../config.example.json) 或 [多角色示例](../examples/multi-agent.json)。用 `forgepilot -config config.json -check` 校验，未知字段会被拒绝。默认值由 [Defaults](../internal/pilot/config.go) 给出。
+
+## 生效顺序
+
+内置基础值 → 部署 JSON → -listen 与 -data 覆盖路径 → 已保存的在线策略 → 角色参数。角色独立选择服务商，不继承主角色密钥。仓库与全局并发、预算取更严格限制，不能扩大已有范围。领取后冻结参数；发布检查当前与领取时的审批要求。仅部署参数需要重启，在线参数可热更新，历史与重置见 [控制台](console.md)。
+
+| 参数 | 缺省及约束 | 生效方式 |
+|---|---|---|
+| mode、listen、data_dir | demo 或 live，默认 demo、127.0.0.1:8080、data | 部署 |
+| repositories | 实仓非空。每项 name 为 owner/repo，base 为基准分支，paths 为相对目录或文件，test_image 和 test_command 指定镜像和参数数组。可附 workers、daily_usd 收紧每仓额度 | 部署 |
+| disabled_repos | 已配置仓库名数组，默认空 | 在线 |
+| workers、model_concurrency | 任务并发 1–64 默认 2，单模型并发 0–64 默认 0，0 不额外限制 | 在线 |
+| daily_tasks、daily_prs | 各 1–1000000，默认 20、5。UTC 零点重置 | 在线 |
+| timeout_minutes、max_retries | 1–180 分钟、0–8 次，默认 20、2 | 在线 |
+| scan_minutes、poll_minutes | 自动扫描 0–525600 默认 0 关闭，PR 轮询 1–525600 默认 5 | 在线 |
+| issue_label、scanners | 默认 forgepilot 与 issue、todo、duplicate、missing_test。ci、fixme、missing_doc 须主动选择，空数组只接受主动任务 | 在线 |
+| max_files、max_lines、require_approval | 1–50、1–5000、布尔值。内置默认 5、300、false。实仓示例启用人工审批。始终草稿 PR 和人工合并 | 在线 |
+| model_endpoint、model_protocol | 默认地址实仓必填，协议 openai、anthropic、gemini。HTTPS 或本机回环 HTTP | 部署 |
+| model_providers | 最多 8 个额外服务商，每项 id、endpoint 及可选 protocol、anonymous。凭据单独注入 | 部署 |
+| model_key_envs | 按 default 或服务商 ID 声明最多 3 把备用密钥的变量名，详见 [服务商配置](providers.md)。不含密钥值 | 部署 |
+| model、review_model | 实仓编码模型必填，未设置审查模型时继承主角色的有效模型，均为单行 ≤256 字节 | 实仓在线 |
+| input_per_million_usd、output_per_million_usd、daily_usd | 每百万 Token 美元单价实仓必填，总预算默认 10 美元。均须大于零且 ≤10 亿。预算须足够预留一次 | 在线 |
+| agents | 角色、模型与指令见下文 | 在线 |
+| workflow | 超时、分支、扫描及人工介入策略见下文 | 在线 |
+| sandbox | CPU、内存、临时目录、进程及执行槽位见下文 | 部署 |
+
+## 角色与工作流
+
+[定时扫描](schedules.md) 由管理员单独维护，独立于 scan_minutes。两个机制都遵守启用的扫描器、仓库范围、任务去重、暂停与额度限制。默认无 Cron 计划。
+
+- agents.main 与 reviewer 分别为编码和独立审查。planner、repair 另带 enabled，默认关闭。specialists 最多 6 个，name 唯一且不超过 64 字节，stage 为 plan 或 review，enabled 控制启用。when 为 first、repair 或空。parallel 控制并行，depends_on 指向同阶段之前的角色名称。见 [编排规则](orchestration.md)。
+- 每个角色可覆盖 provider、model、prompt、temperature、top_p、reasoning_effort、token_field、response_format、max_tokens、context_kib、timeout_seconds 和输入输出单价。prompt 为附加指令，最多 6000 字节。温度 0–2、Top P 0–1，显式 0 有效。max_tokens 0–65536，context_kib 为 0 或 8–256，timeout_seconds 0–1800，0 继承默认。推理强度可空或 minimal、low、medium、high、xhigh。协议限制和 Token 字段见 [服务商](providers.md) 与 [Agent 参数](agents.md)。
+- 角色 fallback 为备用 provider、model，可独立覆盖 input_per_million_usd 和 output_per_million_usd。显式授权其读取同一代码。仅暂时性故障最多切换一次。备用费率未填时沿用本角色实际费率。角色 max_concurrency、daily_usd、attempt_usd 默认 0 不另设限制。
+- workflow 的 retry_delay_seconds、retry_cap_seconds 默认 5、320，上限 3600、86400。scan_timeout_seconds、poll_timeout_seconds、test_timeout_seconds 默认 180、45、900，上限 220、120、900。0 取默认。scan_limit 单轮上限 0–10000。branch_group 最多 48 字符，pr_title_prefix 最多 80 字节，pr_body_suffix 最多 4000 字节。manual_ci、manual_review、manual_conflict 各自控制是否遇到相应反馈即暂停自动返修。
+- sandbox 的 cpu 默认 2，范围 0.25–16。memory_mib 默认 1024，范围 256–32768。pids 默认 256，范围 32–4096。workspace_mib 默认 128，范围 32–16384。tmp_mib 默认 768，范围 64–32768。slots 为 1–64，默认继承部署 workers。0 代表使用原默认值，在线编辑不能更改这些项。
+
+## 凭据与服务器
+
+环境变量见 [.env.example](../.env.example) 与 [Docker 指南](docker.md)。FORGEPILOT_TOKEN、FORGEPILOT_MODEL_KEY、FORGEPILOT_GITHUB_TOKEN 支持对应 _FILE。App 使用 FORGEPILOT_APP_ID、FORGEPILOT_INSTALLATION_ID 与 FORGEPILOT_PRIVATE_KEY_FILE。额外服务商使用 FORGEPILOT_PROVIDER_大写ID_KEY 或其 _FILE。禁止把密钥写入 URL、指令、命令、输入文本或角色导出文件。

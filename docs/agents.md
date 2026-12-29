@@ -15,14 +15,14 @@
 | 顺序 | 配置 | 作用 | 默认 |
 |---|---|---|---|
 | 1 | `agents.planner` | 只读规划，分析验收条件和改动范围 | 关闭 |
-| 2 | `agents.specialists` 中 `stage=plan` | 顺序分析，每个角色可参考前面的建议 | 无 |
+| 2 | `agents.specialists` 中 `stage=plan` | 默认顺序分析，可参考上一批建议，可按依赖并行 | 无 |
 | 3 | `agents.main` 或 `agents.repair` | 主 Agent 编码。启用返修且任务含上次反馈时，改用返修 Agent 编写完整补丁 | 主 Agent 必选，返修关闭 |
 | 4 | 路径、改动规模及测试 | 检查实际文件并在隔离容器中运行允许的测试命令 | 实仓必经 |
 | 5 | `agents.reviewer` | 独立审查已测试的补丁 | 必选 |
-| 6 | `agents.specialists` 中 `stage=review` | 按列表顺序复审，任一角色拒绝即停止本轮发布 | 无 |
+| 6 | `agents.specialists` 中 `stage=review` | 可并行复审，任一角色拒绝即停止本轮发布 | 无 |
 | 7 | `require_approval` | 启用时由操作员审阅并批准草稿 | 以部署和看板设置为准 |
 
-最多 6 个自定义角色，每个名称不超过 64 个 UTF-8 字节，忽略大小写后唯一。用 `enabled` 控制可选角色。相同阶段按列表排序，不同阶段按上表顺序执行。规划建议作为独立的数据字段传递，每人最多返回 4096 字节，总共最多传递 16 KiB。上下文不足时本次请求会失败，审查不会通过裁掉变更内容来绕过上限。
+最多 6 个自定义角色，每个名称不超过 64 个 UTF-8 字节，忽略大小写后唯一。用 `enabled` 控制可选角色。默认相同阶段按列表排序，开启并行后按[依赖和条件](orchestration.md)分批执行。角色复制、导入导出和预置模板见[角色库](role-library.md)。规划建议作为独立的数据字段传递，每人最多返回 4096 字节，总共最多传递 16 KiB。上下文不足时本次请求会失败，审查不会通过裁掉变更内容来绕过上限。
 
 任务领取时保存配置快照，已在执行的任务不会中途换模型或价格。新一轮重试重新读取配置。已验证补丁的发布重放不发起新的模型调用。模型只能提交结构化建议、文本改动或审查结论，不能直接控制宿主机命令、测试隔离、仓库授权或合并。
 
@@ -50,7 +50,7 @@
 
 ## 多服务商和独立密钥
 
-支持提供兼容 `POST /chat/completions` 的服务。默认地址与密钥沿用 `model_endpoint` 和 `FORGEPILOT_MODEL_KEY` 或对应文件变量。顶层 `model_providers` 最多添加 8 个额外服务商，ID 使用小写字母开头，后续可含数字和下划线，最多 32 位，不使用 default。地址需要 HTTPS，回环地址允许 HTTP。
+可使用兼容 `POST /chat/completions` 的服务或 [Anthropic 和 Gemini 原生协议](providers.md)。模型并发与主备预算见[额度说明](allowance.md)。默认地址与密钥沿用 `model_endpoint` 和 `FORGEPILOT_MODEL_KEY` 或对应文件变量。顶层 `model_providers` 最多添加 8 个额外服务商，ID 使用小写字母开头，后续可含数字和下划线，最多 32 位，不使用 default。地址需要 HTTPS，回环地址允许 HTTP。
 
 例如 [多 Agent 完整样例](../examples/multi-agent.json) 中的 quality 使用独立密钥。替换仓库、模型、价格和示例地址，确认所有接收代码和评审内容的服务商均已获得授权。
 
