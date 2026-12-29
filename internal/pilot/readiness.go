@@ -2,8 +2,9 @@ package pilot
 
 import (
 	"context"
-	"log"
 	"time"
+
+	"forgepilot/internal/observability"
 )
 
 // SetRunnerProbe installs a readiness gate before Run. A missing sidecar
@@ -30,9 +31,9 @@ func (e *Engine) checkRunner(ctx context.Context) {
 	defer e.mu.Unlock()
 	if e.runnerDown != (err != nil) {
 		if err != nil {
-			log.Printf("test runner unavailable, waiting to dispatch: %v", err)
+			observability.Record(observability.RunnerUnavailable)
 		} else {
-			log.Print("test runner ready")
+			observability.Record(observability.RunnerReady)
 		}
 	}
 	e.runnerDown = err != nil

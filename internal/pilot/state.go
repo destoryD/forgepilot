@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +17,7 @@ import (
 
 	"forgepilot/internal/agent"
 	"forgepilot/internal/forge"
+	"forgepilot/internal/observability"
 )
 
 type Event struct {
@@ -221,7 +221,7 @@ func (e *Engine) save() error {
 	e.refreshPauseLocked()
 	err := replace(e.path, e.db)
 	if err != nil {
-		log.Printf("state write failed: %v", err)
+		observability.Record(observability.StorageFailed)
 		e.fault = err
 		e.db.Paused = true
 		for _, cancel := range e.active {

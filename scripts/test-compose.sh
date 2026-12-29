@@ -11,10 +11,11 @@ dc=(docker compose --env-file "$scratch/empty.env" --project-name "$project" -f 
 cleanup() {
   result=$?
   if (( result != 0 )); then
-    "${dc[@]}" logs --no-color --tail 100 >&2 || true
+    # A regression can expose request contents. Never publish unchecked logs.
+    "${dc[@]}" ps --all >&2 || true
   fi
   "${dc[@]}" down --volumes --remove-orphans --rmi local || result=1
-  rm -f -- "$scratch/live.json" "$scratch/empty.env" "$scratch/before" "$scratch/after" "$scratch/secrets/dashboard" "$scratch/secrets/provider-critic"
+  rm -f -- "$scratch/live.json" "$scratch/empty.env" "$scratch/before" "$scratch/after" "$scratch/runner-requests" "$scratch/secrets/dashboard" "$scratch/secrets/provider-critic"
   if [[ -d "$scratch/secrets" ]]; then rmdir "$scratch/secrets"; fi
   rmdir "$scratch"
   exit "$result"
@@ -24,6 +25,7 @@ unset FORGEPILOT_TOKEN_FILE FORGEPILOT_PRIVATE_KEY_FILE FORGEPILOT_APP_ID \
   FORGEPILOT_INSTALLATION_ID FORGEPILOT_MODEL_KEY_FILE FORGEPILOT_GITHUB_TOKEN_FILE
 export FORGEPILOT_TOKEN="disposable-dashboard-$project"
 export FORGEPILOT_PORT=18081
+export FORGEPILOT_LOG_FORMAT=json FORGEPILOT_LOG_LEVEL=info
 export FORGEPILOT_API_CPUS=0.75 FORGEPILOT_API_MEMORY=768m FORGEPILOT_API_PIDS=160
 export FORGEPILOT_RUNNER_CPUS=0.5 FORGEPILOT_RUNNER_MEMORY=384m FORGEPILOT_RUNNER_PIDS=128
 
@@ -203,9 +205,10 @@ ipc="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/run/forgepilot
 docker run --rm -i --network none --read-only --user 10001:10001 \
   --cap-drop ALL --security-opt no-new-privileges \
   --mount "type=volume,src=$ipc,dst=/run/forgepilot,readonly" \
-  python:3.13-alpine python -I - <<'PY'
+  python:3.13-alpine python -I - > "$scratch/runner-requests" <<'PY'
 import http.client
 import json
+import re
 import socket
 
 def run(command, script, expected):
@@ -214,11 +217,15 @@ def run(command, script, expected):
     conn.sock.settimeout(60)
     conn.sock.connect("/run/forgepilot/runner.sock")
     data = {"image": "alpine:3.22", "command": command, "files": {"check.sh": script}}
-    conn.request("POST", "/v1/test", json.dumps(data), {"Content-Type": "application/json"})
+    conn.request("POST", "/v1/test?probe=forgepilot-log-probe", json.dumps(data),
+                 {"Content-Type": "application/json", "X-Request-ID": "forgepilot-log-probe"})
     response = conn.getresponse()
     body = response.read()
     conn.close()
     assert response.status == expected, (response.status, body[:300])
+    request_id = response.getheader("X-Request-ID")
+    assert re.fullmatch("[0-9a-f]{32}", request_id)
+    print(response.status, request_id)
     return body
 
 command = ["sh", "check.sh"]
@@ -239,6 +246,74 @@ failed = json.loads(run(command, "exit 23", 422))
 assert failed["passed"] is False, failed
 run(["sh", "-c", "echo unlisted"], smoke, 403)
 PY
+
+echo 'Verifying structured control and runner logs against real response IDs'
+python3 -I - "$scratch/runner-requests" "$("${dc[@]}" ps -q forgepilot)" "$("${dc[@]}" ps -q runner)" <<'PY'
+import http.client
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+expected = {}
+for line in Path(sys.argv[1]).read_text().splitlines():
+    status, request_id = line.split()
+    expected[request_id] = ("runner", "POST", "/v1/test", int(status))
+assert sorted(v[-1] for v in expected.values()) == [200, 403, 422]
+
+marker = "forgepilot-log-probe"
+for method, path, route, code in [
+    ("GET", "/api/v1/access/me", "/api/access/me", 200),
+    ("POST", f"/api/v1/tasks/{marker}/{marker}?key={marker}", "/api/tasks/{id}/{action}", 401),
+]:
+    conn = http.client.HTTPConnection("127.0.0.1", int(os.environ["FORGEPILOT_PORT"]), timeout=10)
+    token = os.environ["FORGEPILOT_TOKEN"] if code == 200 else marker
+    conn.request(method, path, None if code == 200 else json.dumps({"title": marker}),
+                 {"Content-Type": "application/json", "Authorization": "Bearer " + token,
+                  "X-Request-ID": marker, "User-Agent": marker})
+    response = conn.getresponse()
+    request_id = response.getheader("X-Request-ID")
+    body = json.loads(response.read())
+    conn.close()
+    assert response.status == code and re.fullmatch("[0-9a-f]{32}", request_id)
+    if code == 401:
+        assert body["request_id"] == request_id
+    assert request_id not in expected
+    expected[request_id] = ("control", method, route, code)
+
+private = [marker, "sample/offline", "sample/draft", "model.invalid", "critic.invalid",
+           "alpine:3.22", "check.sh", "isolated-ok", "unlisted", "Bearer ", "https://", "?"]
+private.extend(os.environ[k] for k in ("FORGEPILOT_TOKEN", "FORGEPILOT_GITHUB_TOKEN",
+                                        "FORGEPILOT_MODEL_KEY", "TEST_CRITIC_KEY"))
+base = {"time", "level", "msg", "service"}
+http_fields = base | {"request_id", "method", "route", "status", "duration_ms"}
+for _ in range(20):
+    found = set()
+    for service, container in zip(("control", "runner"), sys.argv[2:]):
+        raw = subprocess.check_output(["docker", "logs", container], stderr=subprocess.STDOUT, text=True, timeout=10)
+        assert not any(value in raw for value in private), "application log exposed private data"
+        for line in raw.splitlines():
+            row = json.loads(line)
+            assert row["service"] == service and set(row) in (base, http_fields)
+            key = row.get("request_id")
+            if key not in expected:
+                continue
+            assert key not in found
+            assert row["msg"] == "http_request"
+            assert (service, row["method"], row["route"], row["status"]) == expected[key]
+            assert row["level"] == ("WARN" if row["status"] >= 400 else "INFO")
+            assert isinstance(row["duration_ms"], int) and row["duration_ms"] >= 0
+            found.add(key)
+    if found == expected.keys():
+        break
+    time.sleep(.25)
+else:
+    raise AssertionError("missing correlated HTTP traces")
+PY
+
 echo 'Checking runner failure detection and recovery'
 "${dc[@]}" stop runner
 wait_ready() {

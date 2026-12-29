@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"maps"
 	"slices"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	"forgepilot/internal/agent"
 	"forgepilot/internal/forge"
+	"forgepilot/internal/observability"
 )
 
 func (e *Engine) Run(ctx context.Context) {
@@ -88,7 +88,7 @@ func (e *Engine) schedule(ctx context.Context, scan bool) {
 		}
 		_, err := e.Scan(ctx, "")
 		if err != nil {
-			log.Printf("scan: %v", err)
+			observability.Record(observability.ScanFailed)
 		}
 	}
 }
@@ -531,7 +531,7 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 		stop()
 		if err != nil {
 			problem = errors.New("无法读取 PR 的最新状态，请核对仓库权限和服务日志")
-			log.Printf("check %s PR #%d: %v", t.Repo, t.Number, err)
+			observability.Record(observability.SyncFailed)
 			continue
 		}
 		e.mu.Lock()

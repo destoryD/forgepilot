@@ -52,6 +52,8 @@ services:
     group_add:
       - "${FORGEPILOT_DOCKER_GID:?Set FORGEPILOT_DOCKER_GID to the Docker socket group ID}"
     environment:
+      FORGEPILOT_LOG_FORMAT: "${FORGEPILOT_LOG_FORMAT:-text}"
+      FORGEPILOT_LOG_LEVEL: "${FORGEPILOT_LOG_LEVEL:-info}"
       DOCKER_HOST: unix:///var/run/docker.sock
       DOCKER_CONFIG: /tmp/.docker
     volumes:

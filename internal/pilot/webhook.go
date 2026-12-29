@@ -3,12 +3,12 @@ package pilot
 import (
 	"context"
 	"errors"
-	"log"
 	"slices"
 	"strings"
 	"time"
 
 	"forgepilot/internal/forge"
+	"forgepilot/internal/observability"
 )
 
 // EnableWebhooks is a startup-only deployment option. A restored state file
@@ -241,7 +241,7 @@ func (e *Engine) webhookStep(ctx context.Context) {
 			cur.Next = now().Add([]time.Duration{5 * time.Second, 30 * time.Second}[cur.Attempts-1])
 		default:
 			cur.Status = "failed"
-			log.Printf("webhook %s: %s failed after %d attempt(s)", cur.ID, cur.Kind, cur.Attempts)
+			observability.Record(observability.WebhookFailed)
 		}
 		_ = e.save()
 		return

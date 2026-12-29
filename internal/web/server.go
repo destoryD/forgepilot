@@ -2,9 +2,7 @@
 package web
 
 import (
-	"crypto/rand"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -14,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 
+	"forgepilot/internal/observability"
 	"forgepilot/internal/pilot"
 )
 
@@ -31,6 +30,10 @@ func reply(w http.ResponseWriter, status int, key, msg string) {
 	json.NewEncoder(w).Encode(body)
 }
 func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handler {
+	return loggedHandler(observability.Current(), e, token, webhookSecret...)
+}
+
+func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, webhookSecret ...string) http.Handler {
 	mux := http.NewServeMux()
 	githubWebhookRoutes(mux, e, webhookSecret...)
 	limits := newRequestLimits()
@@ -214,21 +217,13 @@ func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handle
 			return "调度状态已更新", e.Pause(*p.Paused)
 		}
 	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var requestID [16]byte
-		_, _ = rand.Read(requestID[:])
-		w.Header().Set("X-Request-ID", hex.EncodeToString(requestID[:]))
+	protected := logger.Web(mux, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("X-API-Version", "1")
-			if rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/"); ok {
-				r = r.Clone(r.Context())
-				r.URL.Path = "/api/" + rest
-				r.URL.RawPath = ""
-			}
 			host := r.Host
 			if name, _, err := net.SplitHostPort(host); err == nil {
 				host = name
@@ -253,6 +248,15 @@ func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handle
 			}
 		}
 		mux.ServeHTTP(w, r)
+	}))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Route aliases share the same fixed log template and authorization.
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/"); ok {
+			r = r.Clone(r.Context())
+			r.URL.Path = "/api/" + rest
+			r.URL.RawPath = ""
+		}
+		protected.ServeHTTP(w, r)
 	})
 }
 

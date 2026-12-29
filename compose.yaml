@@ -13,6 +13,8 @@ services:
     pids_limit: ${FORGEPILOT_API_PIDS:-256}
     stop_grace_period: 45s
     environment:
+      FORGEPILOT_LOG_FORMAT: "${FORGEPILOT_LOG_FORMAT:-text}"
+      FORGEPILOT_LOG_LEVEL: "${FORGEPILOT_LOG_LEVEL:-info}"
       FORGEPILOT_TOKEN: "${FORGEPILOT_TOKEN:-}"
       FORGEPILOT_TOKEN_FILE: "${FORGEPILOT_TOKEN_FILE:-}"
     ports:

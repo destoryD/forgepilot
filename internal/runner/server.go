@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -19,6 +18,7 @@ import (
 	"unicode"
 
 	"forgepilot/internal/agent"
+	"forgepilot/internal/observability"
 	"forgepilot/internal/pilot"
 )
 
@@ -94,14 +94,16 @@ func Serve(ctx context.Context, path string, c pilot.Config) error {
 func (s *service) serve(ctx context.Context, l net.Listener) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	logger := observability.Current()
 	srv := &http.Server{
-		Handler: s, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 30 * time.Second,
+		Handler: logger.Runner(s), ErrorLog: logger.HTTPErrorLog(), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: s.timeout + time.Minute, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8192,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	srv.SetKeepAlivesEnabled(false)
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(l) }()
+	observability.Record(observability.Starting)
 	var result error
 	select {
 	case result = <-done:
@@ -180,7 +182,6 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err != nil {
-			log.Print("sandbox test failed")
 			w.WriteHeader(http.StatusUnprocessableEntity)
 		}
 		_ = json.NewEncoder(w).Encode(verdict{Passed: err == nil, Output: feedback(out), CommandFailed: errors.Is(err, agent.ErrTestFailed)})

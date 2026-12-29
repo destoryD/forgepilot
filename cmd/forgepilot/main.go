@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
 	"net"
 	"net/http"
 	"os"
@@ -16,31 +15,48 @@ import (
 
 	"forgepilot/internal/agent"
 	"forgepilot/internal/forge"
+	"forgepilot/internal/observability"
 	"forgepilot/internal/pilot"
 	"forgepilot/internal/runner"
 	"forgepilot/internal/web"
 )
 
 func main() {
+	if err := observability.Configure(observability.Control); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 	if err := run(); err != nil {
-		log.Fatal(err)
+		os.Exit(1)
 	}
 }
-func run() error {
-	config := flag.String("config", "", "JSON configuration (defaults to offline demo)")
-	addr := flag.String("listen", "", "override listen address")
-	data := flag.String("data", "", "override state directory")
-	validate := flag.Bool("check", false, "validate configuration and exit")
-	health := flag.Bool("healthcheck", false, "probe the container readiness endpoint and exit")
-	socket := flag.String("runner-socket", "", "live mode: connect to a dedicated test runner over this Unix socket")
-	checkState := flag.String("check-state", "", "validate demo or live state from stdin without starting")
-	flag.Parse()
+func run() (result error) {
+	failure := observability.FlagsFailed
+	defer func() {
+		if result != nil {
+			observability.Record(failure)
+		}
+	}()
+	flags := flag.NewFlagSet("forgepilot", flag.ContinueOnError)
+	config := flags.String("config", "", "JSON configuration (defaults to offline demo)")
+	addr := flags.String("listen", "", "override listen address")
+	data := flags.String("data", "", "override state directory")
+	validate := flags.Bool("check", false, "validate configuration and exit")
+	health := flags.Bool("healthcheck", false, "probe the container readiness endpoint and exit")
+	socket := flags.String("runner-socket", "", "live mode: connect to a dedicated test runner over this Unix socket")
+	checkState := flags.String("check-state", "", "validate demo or live state from stdin without starting")
+	if help, err := observability.ParseFlags(flags, os.Args[1:]); help || err != nil {
+		return err
+	}
 	if *checkState != "" {
+		failure = observability.StateInvalid
 		return pilot.CheckState(*checkState, os.Stdin)
 	}
 	if *health {
+		failure = observability.HealthFailed
 		return healthcheck()
 	}
+	failure = observability.ConfigFailed
 	c, err := pilot.ReadConfig(*config)
 	if err != nil {
 		return err
@@ -55,9 +71,10 @@ func run() error {
 		return err
 	}
 	if *validate {
-		log.Println("configuration OK")
+		observability.Record(observability.ConfigChecked)
 		return nil
 	}
+	failure = observability.CredentialsInvalid
 	token, err := secret("FORGEPILOT_TOKEN")
 	if err != nil {
 		return err
@@ -73,6 +90,7 @@ func run() error {
 	var sidecar *runner.Client
 	if *socket != "" {
 		if c.Mode != "live" {
+			failure = observability.ConfigFailed
 			return errors.New("-runner-socket requires live configuration")
 		}
 		sidecar = runner.NewClient(*socket)
@@ -118,6 +136,7 @@ func run() error {
 		ai = &agent.Client{APIKey: modelKey, BaseURL: c.Endpoint, Model: c.Model, ReviewModel: c.Reviewer}
 		if sidecar == nil {
 			if _, err = exec.LookPath("docker"); err != nil {
+				failure = observability.RuntimeUnavailable
 				return fmt.Errorf("live testing requires Docker or -runner-socket: %w", err)
 			}
 		}
@@ -130,6 +149,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	failure = observability.OpenFailed
 	e, err := pilot.Open(c, gh, ai, test)
 	if err != nil {
 		return err
@@ -143,30 +163,40 @@ func run() error {
 	if sidecar != nil {
 		e.SetRunnerProbe(sidecar.Ping)
 	}
+	failure = observability.ListenFailed
 	listener, err := net.Listen("tcp", c.Listen)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	srv := &http.Server{Handler: web.Handler(e, token, hookSecret), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, WriteTimeout: 4 * time.Minute, MaxHeaderBytes: 16384, BaseContext: func(net.Listener) context.Context { return ctx }}
+	failure = observability.ServiceFailed
+	srv := &http.Server{
+		Handler: web.Handler(e, token, hookSecret), ErrorLog: observability.Current().HTTPErrorLog(),
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
+		IdleTimeout: 60 * time.Second, WriteTimeout: 4 * time.Minute, MaxHeaderBytes: 16384,
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
 	done := make(chan struct{})
 	go func() { e.Run(ctx); close(done) }()
 	failed := make(chan error, 1)
 	go func() { failed <- srv.Serve(listener) }()
-	log.Printf("ForgePilot [%s] http://%s   state=%s", c.Mode, listener.Addr(), c.Data)
+	observability.Record(observability.Starting)
 	select {
 	case <-ctx.Done():
 	case err = <-failed:
 		cancel()
 	}
-	deadline, stop := context.WithTimeout(context.Background(), 15*time.Second)
-	defer stop()
-	if shutdown := srv.Shutdown(deadline); shutdown != nil {
+	// BaseContext has been cancelled. Keep the state lock until both HTTP
+	// handlers (including paid planning calls) and workers have settled.
+	// A supervisor may still kill a wedged process after its grace period.
+	shutdown := srv.Shutdown(context.Background())
+	<-done
+	if shutdown != nil {
 		return shutdown
 	}
-	<-done
-	if errors.Is(err, http.ErrServerClosed) {
+	if err == nil || errors.Is(err, http.ErrServerClosed) {
+		observability.Record(observability.Stopped)
 		return nil
 	}
 	return err
