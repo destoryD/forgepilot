@@ -391,8 +391,8 @@ sh scripts/deploy.sh live status --secrets</pre>
     show('prepare', images.map(image => `docker image inspect '${image}' >/dev/null || docker pull '${image}'`).join('\n'));
     const common = '使用密钥管理工具，在项目 secrets/ 目录准备 dashboard-token（至少 24 字节的随机看板令牌）、model-key（模型服务密钥）和 ';
     show('secrets', common + (app
-      ? 'app.pem（GitHub App 的 PEM 私钥）。安装 App 后将下方两个占位符换成实际的 App ID 和安装 ID。请清除旧的 GitHub 令牌变量。'
-      : 'github-token（有指定仓库权限的访问令牌）。请清除旧的 App 变量。'));
+      ? 'app.pem（GitHub App 的 PEM 私钥）。为目标仓库启用 Checks 和 Commit statuses 读取权限。安装 App 后将下方两个占位符换成实际的 App ID 和安装 ID。请清除旧的 GitHub 令牌变量。'
+      : 'github-token（有指定仓库权限的访问令牌）。细粒度 PAT 无法读取私仓 Checks，建议改用 GitHub App。使用令牌时请清除旧的 App 变量。'));
     const files = providers.filter(p => !p.anonymous).map(p => 'secrets/provider-' + p.id);
     for (const name of Object.values(config.model_key_envs || {}).flat()) files.push('secrets/' + name);
     dlg.querySelector('#setup-provider-secrets').hidden = !files.length;

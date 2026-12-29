@@ -542,8 +542,10 @@ const publicationNotes=new Map([
   }]
 ]);
 function actOn(ids,action,publication) {
+  const repair=state.mode==="live" && ids.some(id=>state.tasks.find(t=>t.id===id)?.pr_number>0);
+  const retryNote=repair ? "已有 PR 的任务会先核对原分支和提交。没有待发布补丁时，本次手动返修即使当前没有失败信号也可能调用模型并产生费用。仍需通过测试、审查和适用的发布审批。" : "任务将重新排队，实仓可能产生新的模型费用。";
   const note={archive:"归档后仍保留历史、费用和去重记录。",restore:"仅恢复显示，不会重新执行。",
-    retry:publication?.retry || "任务将重新排队，实仓可能产生新的模型费用。",cancel:"将停止执行和自动返修，保留已有费用与 PR。如需继续，请在原任务中重新执行。",
+    retry:publication?.retry || retryNote,cancel:"将停止执行和自动返修，保留已有费用与 PR。如需继续，请在原任务中重新执行。",
     pause:"仅暂停所选任务的调度。保留队列顺序和重试间隔，其他任务照常处理。",
     resume:"重新允许调度所选任务。仍需满足全局调度、仓库、依赖、限额与重试条件。",
     prioritize:"将选中的任务移至队首，仍受限额和重试间隔约束。"};
@@ -763,6 +765,7 @@ function paintDetail(task) {
       <dt>合并请求</dt><dd>${pull(t,true)}</dd>
     </dl>
     ${section("排队原因",waiting)}
+    ${t.manual_repair ? section("手动返修","本次派发会先核对原 PR。即使失败信号已消失，仍可按人工要求返修。已关闭、合并或分支变更时停止。") : ""}
     ${estimate ? section("模型路由与预留",hasJournal ? "已有发布记录，无需重新调用模型" :
       window.ForgeAgents.describeRoute(estimate,preciseMoney)+(estimate.blocked?" · 默认角色需 ":" · 预计预留 ")+preciseMoney(attemptUSD)) : ""}
     ${window.pilotCanOperate() ? `<div class="task-tools">

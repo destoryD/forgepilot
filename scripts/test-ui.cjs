@@ -770,6 +770,8 @@ async function main() {
     await fill("#setup-sandbox-slots","2");
     await click("#setup-next");
     await visible("#setup-preview");
+    assert.match(await page.innerText("#setup-secrets"),/Checks 和 Commit statuses/);
+    assert.match(await page.innerText("#setup-env"),/FORGEPILOT_PRIVATE_KEY_FILE=/);
     await snap("setup");
     const download=page.waitForEvent("download");
     await click("#setup-next");
@@ -804,6 +806,15 @@ async function main() {
     assert.equal(config.sandbox.cpu,1.5);
     assert.equal(config.sandbox.slots,2);
     assert.ok(!JSON.stringify(config).includes(token));
+    for (let i=0;i<3;i++) await click("#setup-back");
+    await page.selectOption("#setup-auth","token");
+    for (let i=0;i<3;i++) await click("#setup-next");
+    await visible("#setup-preview");
+    assert.match(await page.innerText("#setup-secrets"),/细粒度 PAT 无法读取私仓 Checks/);
+    assert.match(await page.innerText("#setup-env"),/FORGEPILOT_GITHUB_TOKEN_FILE=/);
+    assert.doesNotMatch(await page.innerText("#setup-env"),/FORGEPILOT_PRIVATE_KEY_FILE=/);
+    await page.locator("#setup-secrets").scrollIntoViewIfNeeded();
+    await snap("setup-permissions");
     await click("#setup-close");
     if(await page.locator("#settings").isVisible()) await click("#pref-close");
     await page.reload();

@@ -39,11 +39,13 @@
   function card(a) {
     const box = node("article", "", "attempt-card");
     const top = node("div", "", "attempt-top");
-    const outcome = a.decision === "approve" ? "人工已批准" : a.decision === "reject" ? "人工已退回" : status[a.status];
+    const outcome = a.pr_rechecked && a.status==="pr_open" ? "继续跟踪" :
+      a.decision === "approve" ? "人工已批准" : a.decision === "reject" ? "人工已退回" : status[a.status];
     const badge = node("span", outcome, "attempt-status");
     badge.dataset.outcome = a.decision || a.status;
     top.append(node("h3", "第 " + a.attempt + " 次执行"), badge);
     const resolved=a.status==="closed" || a.status==="merged";
+    if (a.pr_rechecked) top.append(node("small","返修前核对"));
     if (a.replay) top.append(node("small", resolved ? "核对发布" : "重放发布"));
     if (a.pr_number) top.append(node("small", "PR #" + a.pr_number));
     const metrics = node("p", "", "attempt-metrics");
@@ -69,6 +71,7 @@
     }
     if (info.children.length) box.append(info);
     if (a.hidden) box.append(node("p","部分内容可能含敏感信息或超出保存上限，未保存变更预览。","muted"));
+    if (a.pr_rechecked) box.append(node("p",(resolved ? "原 PR "+status[a.status] : "当前提交已无返修信号")+"，本轮未调用模型，也未写入仓库。","muted"));
     if (a.replay) box.append(node("p",(resolved ? "本轮核对时发现 PR "+status[a.status]+"。" : "本轮仅恢复发布。")+"变更记录保留在生成补丁的轮次。","muted"));
     if (a.diff) box.append(changes(a));
     return box;

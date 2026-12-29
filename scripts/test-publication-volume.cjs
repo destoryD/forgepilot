@@ -37,6 +37,12 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
       attempt:2,max_attempts:2,error:stage==="legacy"?"旧版发布进度无法确认":"发布结果未确认，请核对后重试",created_at:when,updated_at:when});
     ids.push(id);
   }
+  const recheck="ba5e000000001117";
+  state.tasks.push({id:recheck,repo:repo.name,base:repo.base,branch:"forgepilot/"+recheck,source:"manual",
+    key:digest([recheck]),title:"核对原 PR 的测试状态",files,path_info:{scope,published:files},
+    pr_number:18,head:"9".repeat(40),pr_url:"https://github.com/"+repo.name+"/pull/18",
+    status:"failed",attempt:2,max_attempts:3,error:"工作流设置要求人工处理",created_at:when,updated_at:when});
+  state.history[recheck]=[{attempt:2,started_at:when,finished_at:when,status:"pr_open",pr_number:18,pr_rechecked:true,cost_usd:0,calls:0}];
   fs.writeFileSync(volume,JSON.stringify(state));
   await startControl();
   const response=await fetch(url+"/api/state",{headers});
@@ -78,4 +84,26 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
   }
   await page.setViewportSize({width:1360,height:880});
   console.log("Persisted publication stages, restricted actions and queued reconciliation verified");
+  await page.evaluate(id=>window.openPilotTask(id),recheck);
+  await page.click("#attempts-open");
+  const card=page.locator("#attempts-dialog .attempt-card").first();
+  await card.waitFor();
+  assert.match(await card.innerText(),/继续跟踪/);
+  assert.match(await card.innerText(),/未调用模型，也未写入仓库/);
+  await snap("repair-check");
+  await page.setViewportSize({width:360,height:760});
+  assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await snap("mobile-repair-check");
+  await page.click("#attempts-close");
+  await page.click('#detail-actions [data-action="retry"]');
+  assert.match(await page.innerText("#confirm-copy"),/手动返修.*模型.*费用/);
+  const retry=page.waitForResponse(r=>r.url()===url+"/api/batch");
+  await page.click("#confirm-action");
+  assert.equal((await retry).status(),200);
+  await page.waitForSelector('#detail-actions [data-action="pause"]');
+  assert.match(await page.innerText("#detail-body"),/手动返修.*|本次派发会先核对原 PR/);
+  assert.equal((await (await fetch(url+"/api/tasks/"+recheck,{headers})).json()).manual_repair,true);
+  await page.click("#detail [data-close]");
+  await page.setViewportSize({width:1360,height:880});
+  console.log("PR status checks and one-shot manual repair authorization verified");
 };
