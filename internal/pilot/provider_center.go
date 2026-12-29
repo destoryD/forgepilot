@@ -1,0 +1,438 @@
+package pilot
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"math"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"forgepilot/internal/agent"
+)
+
+const (
+	providerCooldown     = 30 * time.Second
+	providerCatalogLimit = 1024
+)
+
+var (
+	ErrProviderDemo     = errors.New("演示模式不连接模型服务")
+	ErrProviderUnknown  = errors.New("请选择已部署的模型服务商")
+	ErrProviderBusy     = errors.New("此服务商正在检查目录")
+	ErrProviderCooldown = errors.New("检查过于频繁，请稍后重试")
+)
+
+// ProviderOverview contains no endpoint paths, credential references, prompts,
+// repository names, task data or model IDs obtained from the remote catalog.
+type ProviderOverview struct {
+	Mode       string            `json:"mode"`
+	Message    string            `json:"message"`
+	Providers  []ProviderSummary `json:"providers"`
+	Unassigned ProviderUsage     `json:"unassigned"`
+}
+
+type ProviderSummary struct {
+	CheckBlocked bool              `json:"check_blocked,omitempty"`
+	ID           string            `json:"id"`
+	Protocol     string            `json:"protocol"`
+	Host         string            `json:"host"`
+	Anonymous    bool              `json:"anonymous"`
+	Keys         ProviderKeys      `json:"keys"`
+	Bindings     []ProviderBinding `json:"bindings"`
+	Usage        ProviderUsage     `json:"usage"`
+	Checking     bool              `json:"checking"`
+	LastCheck    *ProviderCheck    `json:"last_check,omitempty"`
+}
+
+type ProviderKeys struct {
+	Total     int    `json:"total"`
+	Preferred int    `json:"preferred"`
+	Rejected  uint64 `json:"rejected"`
+	Limited   uint64 `json:"limited"`
+	Switches  uint64 `json:"switches"`
+}
+
+type ProviderBinding struct {
+	Name     string `json:"name"`
+	Stage    string `json:"stage"`
+	Model    string `json:"model"`
+	Fallback bool   `json:"fallback"`
+	Route    int    `json:"route"`
+	Matched  *bool  `json:"matched,omitempty"`
+}
+
+type ProviderCheck struct {
+	KeyNumber  int       `json:"key_number"`
+	At         time.Time `json:"at"`
+	RetryAt    time.Time `json:"retry_at"`
+	Duration   int64     `json:"duration_ms"`
+	Status     string    `json:"status"`
+	ModelCount int       `json:"model_count"`
+	Limited    bool      `json:"limited"`
+}
+
+type ProviderUsage struct {
+	Calls           int     `json:"calls"`
+	Errors          int     `json:"errors"`
+	Estimated       int     `json:"estimated"`
+	PlanningCalls   int     `json:"planning_calls"`
+	Input           int64   `json:"prompt_tokens"`
+	Output          int64   `json:"completion_tokens"`
+	CacheRead       int64   `json:"cache_read_tokens"`
+	CacheWrite      int64   `json:"cache_write_tokens"`
+	Cost            float64 `json:"cost_usd"`
+	CacheReadUSD    float64 `json:"cache_read_usd"`
+	CacheWriteUSD   float64 `json:"cache_write_usd"`
+	DurationSamples int     `json:"duration_samples"`
+	P50             int64   `json:"p50_ms"`
+	P95             int64   `json:"p95_ms"`
+}
+
+// Only immutable, bounded results indexed by deployed ID. Matching keys
+// are hashes of configured bindings, never entries from the remote catalog.
+type providerCheckState struct {
+	checking bool
+	until    time.Time
+	last     ProviderCheck
+	matches  map[string]bool
+}
+
+type providerTotals struct {
+	usage     ProviderUsage
+	durations []int64
+}
+
+func (t *providerTotals) add(c *CallRecord, planning, estimated bool) {
+	u := &t.usage
+	switch c.Status {
+	case "ok":
+	case "failed", "interrupted":
+		u.Errors++
+	default:
+		return // simulated, still in progress or an unrecognized legacy status
+	}
+	u.Calls++
+	if planning {
+		u.PlanningCalls++
+	}
+	if estimated {
+		u.Estimated++
+	}
+	tokens := c.Usage.Normalized()
+	addTokens := func(total *int64, n int) {
+		*total += min(math.MaxInt64-*total, int64(n))
+	}
+	addTokens(&u.Input, tokens.Input)
+	addTokens(&u.Output, tokens.Output)
+	addTokens(&u.CacheRead, tokens.CacheRead)
+	addTokens(&u.CacheWrite, tokens.CacheWrite)
+	u.Cost += c.Cost
+	u.CacheReadUSD += c.CacheReadUSD
+	u.CacheWriteUSD += c.CacheWriteUSD
+	// Recovery placeholders are not zero-latency samples. The same
+	// distinction applies to standalone planning and ordinary task calls.
+	if c.Status != "interrupted" && c.Duration >= 0 && (!estimated || tokens.Input > 0 || tokens.Output > 0) {
+		t.durations = append(t.durations, c.Duration)
+	}
+}
+
+func (t *providerTotals) result() ProviderUsage {
+	u := t.usage
+	if n := len(t.durations); n != 0 {
+		slices.Sort(t.durations)
+		u.DurationSamples = n
+		u.P50 = t.durations[(n-1)/2]
+		u.P95 = t.durations[n-1-n/20] // nearest rank, ceil(.95*n)-1
+	}
+	return u
+}
+
+// Read only retained task calls (including archived tasks) and standalone
+// planning receipts. Attempt history is a second copy of the same calls.
+// Capture immutable call slice headers and copy the mutable planning
+// receipts under the lock. Sum and sort only after releasing the scheduler.
+func (e *Engine) providerSnapshot() (Config, map[string]providerCheckState, map[string]*providerTotals) {
+	e.mu.Lock()
+	cfg := e.cfg
+	if cfg.Mode != "live" {
+		e.mu.Unlock()
+		return cfg, nil, nil
+	}
+	checks := maps.Clone(e.providerChecks)
+	calls := make([][]CallRecord, 0, len(e.db.Tasks))
+	for _, task := range e.db.Tasks {
+		if len(task.Calls) > 0 {
+			calls = append(calls, task.Calls)
+		}
+	}
+	plans := make([]PlanRecord, len(e.db.Plans))
+	for i := range e.db.Plans {
+		plans[i] = e.db.Plans[i].PlanRecord
+	}
+	e.mu.Unlock()
+	totals := map[string]*providerTotals{"default": {}, "": {}}
+	for _, p := range cfg.Providers {
+		totals[p.ID] = &providerTotals{}
+	}
+	bucket := func(id string) *providerTotals {
+		if t := totals[id]; t != nil {
+			return t
+		}
+		return totals[""]
+	}
+	for _, rows := range calls {
+		for i := range rows {
+			c := &rows[i]
+			bucket(c.Provider).add(c, false, c.Estimated)
+		}
+	}
+	for i := range plans {
+		p := &plans[i]
+		bucket(p.Call.Provider).add(&p.Call, true, p.Estimated || p.Call.Estimated)
+	}
+	return cfg, checks, totals
+}
+
+// ProviderOverview never makes a request, alters scheduling or writes state.
+// Health counters reflect actual key rotation since the process started.
+func (e *Engine) ProviderOverview() ProviderOverview {
+	cfg, checks, totals := e.providerSnapshot()
+	out := ProviderOverview{Mode: cfg.Mode, Providers: []ProviderSummary{}}
+	if cfg.Mode != "live" {
+		out.Message = "演示模式仅使用内置样例，未连接模型服务商，无法检查目录。"
+		return out
+	}
+	out.Unassigned = totals[""].result()
+	out.Providers = e.configuredProviders(cfg)
+	for i := range out.Providers {
+		p := &out.Providers[i]
+		p.Usage = totals[p.ID].result()
+		check := checks[p.ID]
+		if p.ID != "default" && e.providerLabel(p.ID) == hiddenProviderLabel {
+			p.ID = hiddenProviderLabel
+			p.CheckBlocked = true
+			continue
+		}
+		p.Checking = check.checking
+		if !check.last.At.IsZero() {
+			p.LastCheck = &check.last
+			// A later credential switch invalidates the evidence about model access.
+			if check.last.KeyNumber != p.Keys.Preferred {
+				continue
+			}
+			for j := range p.Bindings {
+				binding := &p.Bindings[j]
+				if ok, known := check.matches[digest(*binding)]; known {
+					binding.Matched = &ok
+				}
+			}
+		}
+	}
+	return out
+}
+
+const hiddenProviderLabel = "已隐藏"
+
+// Credentials are fixed at deployment. Redact even a deployment mistake
+// where a model or specialist name contains a credential from another pool.
+func (e *Engine) providerLabel(s string) string {
+	if s == "" || strings.Contains(s, "://") || strings.HasPrefix(s, "//") ||
+		strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) }) >= 0 ||
+		agent.SensitivePrompt(s) || e.containsModelCredential(s) {
+		return hiddenProviderLabel
+	}
+	return s
+}
+
+func (e *Engine) configuredProviders(cfg Config) []ProviderSummary {
+	rows := make([]ProviderSummary, 0, 1+len(cfg.Providers))
+	indices := make(map[string]int, len(cfg.Providers)+1)
+	add := func(p Provider, hasKey bool) {
+		id := p.ID
+		if id == "" {
+			id = "default"
+		}
+		row := ProviderSummary{ID: id, Protocol: p.Protocol, Anonymous: p.Anonymous, Bindings: []ProviderBinding{}}
+		if row.Protocol == "" {
+			row.Protocol = "openai"
+		}
+		if endpoint, err := url.Parse(p.Endpoint); err == nil {
+			row.Host = e.providerLabel(endpoint.Host)
+		}
+		if !row.Anonymous {
+			if pool := e.providerPools[id]; pool != nil {
+				h := pool.Health()
+				row.Keys = ProviderKeys{Total: h.Total, Preferred: h.Preferred, Rejected: h.Rejected, Limited: h.Limited, Switches: h.Switches}
+			} else if hasKey {
+				row.Keys = ProviderKeys{Total: 1, Preferred: 1}
+			}
+		}
+		indices[p.ID] = len(rows)
+		rows = append(rows, row)
+	}
+	base, _ := e.models.(*agent.Client)
+	hasKey := base != nil && base.APIKey != ""
+	add(Provider{Endpoint: cfg.Endpoint, Protocol: cfg.Protocol, Anonymous: !hasKey && e.providerPools["default"] == nil}, hasKey)
+	for _, p := range cfg.Providers {
+		add(p, e.providerKeys[p.ID] != "")
+	}
+	appendBinding := func(r role, route int, fallback bool) {
+		i, ok := indices[r.profile.Provider]
+		if !ok {
+			return
+		}
+		rows[i].Bindings = append(rows[i].Bindings, ProviderBinding{Name: e.providerLabel(r.name), Stage: r.stage,
+			Model: e.providerLabel(r.profile.Model), Fallback: fallback, Route: route})
+	}
+	bind := func(r role, route int) {
+		appendBinding(r, route, false)
+		if r.profile.Fallback != nil {
+			appendBinding(r.fallback(), route, true)
+		}
+	}
+	path := cfg.route(false)
+	bind(path.writer, 0)
+	for _, r := range path.before {
+		bind(r, 0)
+	}
+	for _, r := range path.after {
+		bind(r, 0)
+	}
+	if cfg.team().Repair.Enabled {
+		bind(cfg.route(true).writer, 0)
+	}
+	if cfg.team().Planner.Enabled {
+		// Standalone goal planning uses only the planner's primary model.
+		r := path.before[0]
+		r.stage = "goal"
+		appendBinding(r, 0, false)
+	}
+	for i, rule := range cfg.ModelRoutes {
+		routed := cfg.withModelRoute(i + 1).route(false)
+		if rule.Main != nil {
+			bind(routed.writer, i+1)
+		}
+		if rule.Reviewer != nil {
+			bind(routed.after[0], i+1)
+		}
+	}
+	return rows
+}
+
+func (e *Engine) startProviderCheck(id string) (Config, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cfg.Mode != "live" {
+		return Config{}, ErrProviderDemo
+	}
+	if id != "default" && (!slices.ContainsFunc(e.cfg.Providers, func(p Provider) bool { return p.ID == id }) || e.providerLabel(id) == hiddenProviderLabel) {
+		return Config{}, ErrProviderUnknown
+	}
+	check := e.providerChecks[id]
+	if check.checking {
+		return Config{}, ErrProviderBusy
+	}
+	if time.Now().Before(check.until) {
+		return Config{}, ErrProviderCooldown
+	}
+	if e.providerChecks == nil {
+		e.providerChecks = make(map[string]providerCheckState)
+	}
+	check.checking = true
+	e.providerChecks[id] = check
+	return e.cfg, nil
+}
+
+// A nonempty result is subject to both the adapter's limits and this
+// view's independent cap. An incomplete list cannot prove absence.
+func (c *providerCheckState) compare(p ProviderSummary, ids []string) {
+	c.last.Status = "ok"
+	keep := make(map[string]bool, min(providerCatalogLimit, len(ids)))
+	for _, id := range ids {
+		if len(keep) == providerCatalogLimit {
+			c.last.Limited = true
+			break
+		}
+		if agent.SensitivePrompt(id) {
+			c.last.Limited = true
+			continue
+		}
+		keep[id] = true
+	}
+	c.last.ModelCount = len(keep)
+	if len(keep) == 0 {
+		return
+	}
+	c.matches = make(map[string]bool, len(p.Bindings))
+	for _, b := range p.Bindings {
+		if b.Model == hiddenProviderLabel || b.Name == hiddenProviderLabel {
+			continue
+		}
+		found := keep[agent.ModelID(p.Protocol, b.Model)]
+		if found || !c.last.Limited {
+			c.matches[digest(b)] = found
+		}
+	}
+}
+
+// The network call runs without e.mu. Always release this provider's seat,
+// including on cancellation. A failed check replaces any previous matches.
+func (e *Engine) runProviderCheck(ctx context.Context, cfg Config, id string) {
+	started := time.Now()
+	result := providerCheckState{last: ProviderCheck{Status: "failed"}}
+	defer func() {
+		finished := time.Now()
+		result.until = finished.Add(providerCooldown)
+		result.last.At = finished.UTC()
+		result.last.RetryAt = result.until.UTC()
+		result.last.Duration = finished.Sub(started).Milliseconds()
+		e.mu.Lock()
+		e.providerChecks[id] = result
+		e.mu.Unlock()
+	}()
+	provider := id
+	if provider == "default" {
+		provider = ""
+	}
+	ai, err := e.catalogClient(provider)
+	if err != nil {
+		return
+	}
+	catalog, err := ai.InspectCatalog(ctx)
+	result.last.KeyNumber = catalog.KeyNumber
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	if !catalog.Supported {
+		result.last.Status = "unsupported"
+		return
+	}
+	ids := e.visibleModelIDs(catalog.IDs)
+	result.last.Limited = catalog.Limited || len(ids) != len(catalog.IDs)
+	for _, p := range e.configuredProviders(cfg) {
+		if p.ID == id {
+			result.compare(p, ids)
+			return
+		}
+	}
+}
+
+// CheckProvider only reads the deployed catalog. Upstream errors and model
+// names are never returned. Admission errors are safe to present verbatim.
+func (e *Engine) CheckProvider(ctx context.Context, id string) (ProviderSummary, error) {
+	cfg, err := e.startProviderCheck(id)
+	if err != nil {
+		return ProviderSummary{}, err
+	}
+	e.runProviderCheck(ctx, cfg, id)
+	for _, p := range e.ProviderOverview().Providers {
+		if p.ID == id {
+			return p, nil
+		}
+	}
+	return ProviderSummary{}, ErrProviderUnknown
+}

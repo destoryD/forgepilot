@@ -40,6 +40,7 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 	goalRoutes(mux, e)
 	workflowTemplateRoutes(mux, e)
 	promptTemplateRoutes(mux, e)
+	providerRoutes(mux, e)
 	bulkTaskRoutes(mux, e)
 	knowledgeRoutes(mux, e)
 	scheduleRoutes(mux, e)

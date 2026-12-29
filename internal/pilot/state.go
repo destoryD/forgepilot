@@ -105,6 +105,7 @@ type Models interface {
 }
 type Tester func(context.Context, string, []string, map[string]string) (string, error)
 type Engine struct {
+	providerChecks  map[string]providerCheckState
 	accountSessions []accountSession // oldest first, never persisted
 	accountKDF      chan struct{}
 	logReaders      int

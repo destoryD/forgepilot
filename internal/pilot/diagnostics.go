@@ -18,10 +18,13 @@ type Check struct {
 }
 
 // Clients can select only a deployed provider, never a URL supplied by HTTP.
-func (e *Engine) ModelCatalog(ctx context.Context, provider string) ([]string, error) {
+func (e *Engine) catalogClient(provider string) (*agent.Client, error) {
 	cfg := e.configuration()
 	if cfg.Mode != "live" {
 		return nil, errors.New("演示模式不连接模型服务")
+	}
+	if provider != "" && e.providerLabel(provider) == hiddenProviderLabel {
+		return nil, ErrProviderUnknown
 	}
 	client, err := e.clientFor(cfg, agent.Profile{Provider: provider})
 	if err != nil {
@@ -31,16 +34,33 @@ func (e *Engine) ModelCatalog(ctx context.Context, provider string) ([]string, e
 	if !ok {
 		return nil, errors.New("适配器不支持模型目录")
 	}
+	return ai, nil
+}
+
+// Remove a label that contains any configured credential, including one
+// belonging to a different provider. Never return a synthetic model ID.
+func (e *Engine) visibleModelIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id != "" && e.providerLabel(id) != hiddenProviderLabel {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (e *Engine) ModelCatalog(ctx context.Context, provider string) ([]string, error) {
+	ai, err := e.catalogClient(provider)
+	if err != nil {
+		return nil, err
+	}
 	sub, stop := context.WithTimeout(ctx, 8*time.Second)
 	defer stop()
 	models, err := ai.Catalog(sub)
 	if err != nil {
 		return nil, errors.New("无法读取模型目录，请检查网络、服务地址和密钥")
 	}
-	if len(models) == 0 {
-		return []string{}, nil
-	}
-	return models, nil
+	return e.visibleModelIDs(models), nil
 }
 
 func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
@@ -115,7 +135,7 @@ func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
 			if id == "" {
 				return "模型服务"
 			}
-			return "模型服务 · " + id
+			return "模型服务 · " + e.providerLabel(id)
 		}
 		reportKeys := func(id string, active bool) {
 			keyID := id
@@ -148,9 +168,10 @@ func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
 				if other.profile.Provider != id {
 					continue
 				}
-				names = append(names, other.name)
+				name := e.providerLabel(other.name)
+				names = append(names, name)
 				if !slices.Contains(ids, agent.ModelID(cfg.protocol(id), other.profile.Model)) {
-					missing = append(missing, other.name+" ("+other.profile.Model+")")
+					missing = append(missing, name+" ("+e.providerLabel(other.profile.Model)+")")
 				}
 			}
 			if len(missing) > 0 {
