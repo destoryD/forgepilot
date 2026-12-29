@@ -43,6 +43,12 @@ func text(s string) bool {
 	return !strings.ContainsRune(s, 0) && utf8.ValidString(s)
 }
 
+// ContextFileEligible applies the agent's path and text filters to a file
+// from the current repository snapshot. Repository grants are checked upstream.
+func ContextFileEligible(name, body string) bool {
+	return visible(name) && text(body)
+}
+
 // clip cuts on a UTF-8 boundary. max is in bytes.
 func clip(s string, max int) string {
 	if len(s) <= max {
@@ -55,13 +61,14 @@ func clip(s string, max int) string {
 }
 
 type request struct {
-	Title       string            `json:"title"`
-	Description string            `json:"description"`
-	Feedback    string            `json:"feedback,omitempty"`
-	Advice      string            `json:"advice,omitempty"`
-	Allowed     []string          `json:"allowed_paths,omitempty"`
-	Files       map[string]string `json:"file_excerpts,omitempty"`
-	Changes     []change          `json:"changes,omitempty"`
+	Title            string            `json:"title"`
+	Description      string            `json:"description"`
+	Feedback         string            `json:"feedback,omitempty"`
+	Advice           string            `json:"advice,omitempty"`
+	Allowed          []string          `json:"allowed_paths,omitempty"`
+	Files            map[string]string `json:"file_excerpts,omitempty"`
+	Changes          []change          `json:"changes,omitempty"`
+	goalContextFiles int               // local accounting only
 }
 
 func taskRequest(t Task) (request, error) {
@@ -81,7 +88,7 @@ func taskRequest(t Task) (request, error) {
 
 // Give preferred files precedence, then use filenames, task terms and
 // observed failures to select relevant neighborhoods deterministically.
-func rankFiles(t Task, req request) ([]string, map[string]int) {
+func rankFiles(t Task, req request) ([]string, map[string]int, map[string]int) {
 	preferred := make(map[string]bool)
 	for _, name := range t.Paths {
 		preferred[name] = true
@@ -100,7 +107,7 @@ func rankFiles(t Task, req request) ([]string, map[string]int) {
 	offsets := make(map[string]int)
 	var names []string
 	for name, src := range t.Files {
-		if !visible(name) || !text(src) {
+		if !ContextFileEligible(name, src) {
 			continue
 		}
 		names = append(names, name)
@@ -143,14 +150,34 @@ func rankFiles(t Task, req request) ([]string, map[string]int) {
 		}
 		scores[name] += hits
 	}
+	// Only break ties. Neither a prior path nor its position can displace
+	// a file with a stronger signal from the current task. Every eligible
+	// file has a score, including those with zero hits.
+	const maxDependencies = 8
+	var priority map[string]int
+	if len(t.DependencyPaths) != 0 {
+		priority = make(map[string]int, maxDependencies)
+		for _, name := range t.DependencyPaths {
+			if _, ok := scores[name]; !ok || priority[name] != 0 {
+				continue
+			}
+			priority[name] = maxDependencies - len(priority)
+			if len(priority) == maxDependencies {
+				break
+			}
+		}
+	}
 	sort.Slice(names, func(i, j int) bool {
 		a, b := names[i], names[j]
 		if scores[a] == scores[b] {
+			if priority[a] != priority[b] {
+				return priority[a] > priority[b]
+			}
 			return a < b
 		}
 		return scores[a] > scores[b]
 	})
-	return names, offsets
+	return names, offsets, priority
 }
 
 func codingInput(t Task, userBytes int) (request, error) {
@@ -164,7 +191,7 @@ func codingInput(t Task, userBytes int) (request, error) {
 	if left < 1024 {
 		return req, fmt.Errorf("task exceeds model context budget")
 	}
-	names, offsets := rankFiles(t, req)
+	names, offsets, priority := rankFiles(t, req)
 	for _, name := range names {
 		if left < 256 || len(req.Files) >= 48 {
 			break
@@ -180,6 +207,9 @@ func codingInput(t Task, userBytes int) (request, error) {
 			pair, _ := json.Marshal(map[string]string{name: s})
 			if len(pair) <= left {
 				req.Files[name] = s
+				if priority[name] != 0 {
+					req.goalContextFiles++
+				}
 				left -= len(pair)
 				break
 			}

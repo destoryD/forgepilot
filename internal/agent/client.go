@@ -28,6 +28,8 @@ type Task struct {
 	Files                        map[string]string
 	Paths                        []string
 	Allowed                      []string
+	// Ranking hints only. The request contains current file excerpts, never the hints.
+	DependencyPaths []string `json:"-"`
 }
 
 type Plan struct {
@@ -49,6 +51,7 @@ type Review struct {
 
 type Usage struct {
 	// Internal provenance, persisted separately on the call and attempt.
+	GoalContextFiles int        `json:"-"`
 	RateLimitRetries RetryCount `json:"-"`
 	Estimated        bool       `json:"-"`
 	Input            int        `json:"prompt_tokens"`
@@ -206,10 +209,12 @@ func (c *Client) chat(ctx context.Context, model string, spec promptSpec, input 
 			u = u.Normalized()
 		}
 		u.RateLimitRetries = retries
+		u.GoalContextFiles = input.goalContextFiles
 		return u, err
 	}
 	content, u, err := wire.answer(b)
 	u.RateLimitRetries = retries
+	u.GoalContextFiles = input.goalContextFiles
 	// Preserve reported usage even on truncated or malformed completions.
 	u.Estimated = u.Input <= 0 || u.Output <= 0
 	if u.Input <= 0 {
