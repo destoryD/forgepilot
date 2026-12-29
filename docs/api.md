@@ -29,12 +29,15 @@
 | POST /api/schedules | `{"action":"create","repo":"demo/checkout","source":"duplicate","cron":"0 9 * * 1-5","enabled":true}`，或 `{"action":"disable","id":"计划 ID"}`。支持 enable、disable、remove。实仓创建及启用另传 confirm_live 为 true。返回 id |
 | POST /api/tasks/{id}/cancel | `{}` |
 | POST /api/tasks/{id}/retry | `{}`，失败或取消后重试。也支持 prioritize、archive 和 restore |
-| POST /api/batch | `{"ids":["任务 ID"],"action":"archive"}`，支持上述五种任务操作，最多 200 项 |
+| POST /api/tasks/{id}/pause 或 resume | `{}`，只对 queued 生效，保留退避及审批记录，重复相同状态不改任务 |
+| POST /api/tasks/{id}/labels | `{"labels":["P1","结算"]}` 替换任务标签，空数组清空。详见 [任务控制](task-controls.md) |
+| POST /api/batch | `{"ids":["任务 ID"],"action":"archive"}`，支持 cancel、retry、prioritize、archive、restore、pause 和 resume，最多 200 项 |
 | POST /api/decide | `{"id":"任务 ID","approval_id":"当前审批 ID","decision":"approve"}`，退回时使用 reject 并填写 feedback |
 | POST /api/sync | `{"id":"任务 ID"}`，主动检查该 PR 最新状态，按反馈可能触发返修 |
 | GET /api/settings/versions/{id} | 管理员预览历史版本。ID 来自 settings.versions，返回当前 revision 与 changes，只有差异字段 |
 | POST /api/settings（回滚） | `{"revision":"预览时版本","rollback":"历史版本 ID"}`，不能同时提交 reset 或 values |
 | GET /api/goals | [目标和进度](goals.md)，包含仓库、剩余任务数、等待依赖、费用、步骤状态 |
+| POST /api/goals/preview | `{"repo":"demo/checkout","outline":"- 核对接口\n- 补充文档","order":"serial"}` 返回 steps、skipped、remaining。只供操作员与管理员预览，支持 phase、serial、independent。不写入任务 |
 | POST /api/goals | `{"repo":"demo/checkout","title":"结算","steps":[{"title":"确认边界"},{"title":"补充测试","depends_on":[1]}]}`。返回 id 和 created，重复提交相同计划不扣额度 |
 | GET /api/knowledge | 参数 repo 必填，q、kind、page 可选。kind 可选 all、files、tasks、prs、failures。返回文件、符号、历史和分页，见 [项目知识库](knowledge.md) |
 | POST /api/knowledge | `{"repo":"demo/checkout"}` 重新读取允许范围的仓库索引 |

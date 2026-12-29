@@ -87,7 +87,7 @@ func TestAccessAuthorization(t *testing.T) {
 		t.Fatal("read or denied traffic rewrote state")
 	}
 	for _, role := range []string{"viewer", "approver"} {
-		for _, path := range []string{"tasks", "tasks/some/retry", "pause", "scan", "sync", "batch", "goals"} {
+		for _, path := range []string{"tasks", "tasks/some/retry", "tasks/some/pause", "tasks/some/resume", "tasks/some/labels", "pause", "scan", "sync", "batch", "goals"} {
 			call(tokens[role].Token, path, "{}", 403)
 		}
 		call(tokens[role].Token, "knowledge?repo=demo%2Fcheckout", "", 403)
@@ -95,10 +95,34 @@ func TestAccessAuthorization(t *testing.T) {
 	call(tokens["viewer"].Token, "decide", "{}", 403)
 	op := tokens["operator"].Token
 	call(op, "decide", "{}", 403)
+	const outline = `{"repo":"demo/checkout","outline":"- A\n- B","order":"serial"}`
+	call(tokens["viewer"].Token, "goals/preview", outline, 403)
+	call(tokens["approver"].Token, "goals/preview", outline, 403)
+	if !strings.Contains(call(op, "goals/preview", outline, 200), `"depends_on":[1]`) {
+		t.Fatal("preview lost dependencies")
+	}
+	call(op, "v1/goals/preview", strings.Replace(outline, "serial", "unknown", 1), 409)
 	call(op, "knowledge?repo=demo%2Fcheckout", "", 200)
 	call(op, "pause", `{"paused":true}`, 200)
 	call(op, "tasks", `{"repo":"demo/checkout","title":"private-test-input"}`, 200)
 	call(op, "tasks/missing/cancel", "{}", 409)
+	var snapshot struct {
+		Tasks []pilot.Task `json:"tasks"`
+	}
+	if err := json.Unmarshal([]byte(call(op, "state", "", 200)), &snapshot); err != nil || len(snapshot.Tasks) != 1 {
+		t.Fatal("task not created")
+	}
+	taskPath := "v1/tasks/" + snapshot.Tasks[0].ID + "/"
+	call(op, taskPath+"pause", "{}", 200)
+	call(op, taskPath+"labels", `{"labels":[" 发布 ","P1"]}`, 200)
+	for _, invalid := range []string{"{}", `{"labels":null}`, `{"labels":["P1","p1"]}`} {
+		call(op, taskPath+"labels", invalid, 409)
+	}
+	if err := json.Unmarshal([]byte(call(op, "state", "", 200)), &snapshot); err != nil || !snapshot.Tasks[0].Paused || strings.Join(snapshot.Tasks[0].Labels, ",") != "发布,P1" {
+		t.Fatal("task controls not applied")
+	}
+	call(op, taskPath+"resume", "{}", 200)
+	call(op, taskPath+"labels", `{"labels":[]}`, 200)
 	call(tokens["approver"].Token, "decide", "{}", 409)
 	listing := call(root, "access", "", 200)
 	for _, secret := range []string{root, op, tokens["approver"].Token, tokens["viewer"].Token, "private-test-input", "digest"} {
@@ -106,7 +130,7 @@ func TestAccessAuthorization(t *testing.T) {
 			t.Fatal("registry contained a secret or task input")
 		}
 	}
-	for _, action := range []string{"tasks", "tasks.cancel", "decide", "pause", "token.create"} {
+	for _, action := range []string{"tasks", "tasks.cancel", "tasks.pause", "tasks.resume", "tasks.labels", "decide", "pause", "token.create"} {
 		if !strings.Contains(listing, `"action":"`+action+`"`) {
 			t.Error("missing accepted write", action)
 		}

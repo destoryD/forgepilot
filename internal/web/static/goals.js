@@ -29,6 +29,24 @@
         </div>
         <label>目标说明（可选）<textarea rows="2" maxlength="800" id="goal-description" placeholder="所有任务共享的背景、约束和验收标准"></textarea></label>
         <div class="goal-caption"><h3>拆分任务</h3><span id="goal-count-steps"></span></div>
+        <details id="goal-import">
+          <summary>从 Markdown 清单拆分</summary>
+          <p class="goal-help">每个列表项生成一项任务，标题作为里程碑，缩进文本作为说明。自动忽略已完成的复选框。只生成预览，不调用模型。</p>
+          <label>需求清单<textarea id="goal-outline" rows="5" maxlength="22000" spellcheck="false" placeholder="## 实现&#10;- [ ] 核对金额边界&#10;  保留旧接口&#10;## 验收&#10;- 补充回归测试"></textarea></label>
+          <div class="goal-import-actions">
+            <label>依赖方式<select id="goal-order">
+              <option value="phase">同阶段并行，阶段间串行</option>
+              <option value="serial">按清单顺序逐项执行</option>
+              <option value="independent">所有任务互相独立</option>
+            </select></label>
+            <button type="button" class="btn" id="goal-preview">预览拆分</button>
+          </div>
+          <div id="goal-preview-box" hidden>
+            <p id="goal-preview-count" role="status"></p>
+            <ol id="goal-preview-list"></ol>
+            <button id="goal-apply" type="button" class="btn primary">填入任务列表</button>
+          </div>
+        </details>
         <div id="goal-steps"></div>
         <button id="goal-add" type="button" class="btn">${icon("plus")}添加任务</button>
         <p id="goal-guidance"></p>
@@ -47,6 +65,67 @@
   };
   let board, selected, timer, serial = 0, counter = 0, loading = false, saving = false, dirty = false;
   let lastRender;
+  let preview, previewGeneration=0;
+  function clearPreview(){
+    previewGeneration++;
+    preview=undefined;
+    byId("goal-preview-list").replaceChildren();
+    byId("goal-preview-box").hidden=true;
+    byId("goal-preview").disabled=false;
+    byId("goal-preview").textContent="预览拆分";
+  }
+  for(const id of ["goal-outline","goal-order","goal-repo"]) byId(id).addEventListener("input",clearPreview);
+  byId("goal-preview").onclick=async()=>{
+    const outline=byId("goal-outline").value.trim();
+    clearPreview();
+    if(!outline)return explain("请先粘贴任务清单。");
+    explain("");
+    const ticket=previewGeneration;
+    byId("goal-preview").disabled=true;
+    byId("goal-preview").textContent="正在拆分…";
+    try{
+      const result=await window.pilotAPI("goals/preview",{outline,repo:byId("goal-repo").value,order:byId("goal-order").value});
+      if(ticket!==previewGeneration || saving || form.hidden || !dialog.open) return;
+      preview=result;
+      const available=Math.min(board.max_tasks,board.remaining,result.remaining);
+      byId("goal-preview-count").textContent="共 "+result.steps.length+" 项，已略过 "+result.skipped+" 项已完成任务。"+
+        (available<result.steps.length?"今日剩余 "+available+" 个名额，请减少任务或重新加载。":"可在填入后继续编辑。");
+      byId("goal-apply").disabled=result.steps.length>available;
+      byId("goal-preview-list").replaceChildren(...result.steps.map(item=>{
+        const line=document.createElement("li"),caption=document.createElement("small");
+        line.textContent=item.title;
+        caption.textContent=[item.milestone,item.depends_on?.length?"等待 "+item.depends_on.map(n=>"#"+n).join("、"):"无依赖"].filter(Boolean).join(" · ");
+        line.append(caption);
+        return line;
+      }));
+      byId("goal-preview-box").hidden=false;
+      byId("goal-preview-box").scrollIntoView({block:"nearest"});
+    }catch(err){if(ticket===previewGeneration) explain(err.message);}
+    finally{if(ticket===previewGeneration){byId("goal-preview").disabled=false;byId("goal-preview").textContent="预览拆分";}}
+  };
+  byId("goal-apply").onclick=()=>{
+    if(!preview || saving || !operate() || byId("goal-apply").disabled)return;
+    const edited=steps.children.length>1 || [...steps.querySelectorAll("input,textarea")].some(el=>el.type==="checkbox"?el.checked:el.value.trim());
+    if(edited && !window.confirm("用预览内容替换当前尚未提交的任务列表？"))return;
+    steps.replaceChildren();
+    for(const item of preview.steps){
+      const row=addStep(false),f=fields(row);
+      f.title.value=item.title;
+      f.description.value=item.description||"";
+      f.milestone.value=item.milestone||"";
+    }
+    dependencies();
+    preview.steps.forEach((item,i)=>{
+      const inputs=steps.children[i].querySelectorAll("[data-goal-dependency]");
+      for(const parent of item.depends_on||[]) inputs[parent-1].checked=true;
+    });
+    clearPreview();
+    byId("goal-outline").value="";
+    byId("goal-import").open=false;
+    dirty=true;
+    explain("");
+    fields(steps.firstElementChild).title.focus();
+  };
   const explain = message => {
     byId("goal-error").textContent = message;
     byId("goal-error").hidden = !message;
@@ -61,6 +140,7 @@
     dialog.close();
   }
   function reset() {
+    clearPreview();
     clearInterval(timer);
     serial++;
     board = lastRender = undefined;
@@ -93,7 +173,7 @@
         if (finished) m.done++;
         milestoneCounts.set(task.milestone,m);
       }
-      const label = finished && demo ? "演示完成" : task.waiting ? "等待前置任务" :
+      const label = task.paused ? "已暂停" : finished && demo ? "演示完成" : task.waiting ? "等待前置任务" :
         task.blocked && task.status === "queued" ? "前置任务受阻" : stateText[task.status] || task.status;
       const meta = [
         task.milestone, task.prioritized ? "优先" : "", task.archived ? "已归档" : "",
@@ -195,7 +275,7 @@
     byId("goal-count-steps").textContent = nodes.length + " / " + limit;
     byId("goal-add").disabled = nodes.length >= limit;
   }
-  function addStep() {
+  function addStep(update=true) {
     if (steps.children.length >= Math.min(board.remaining,board.max_tasks)) return;
     const node = document.createElement("fieldset");
     node.dataset.step = String(++counter);
@@ -209,7 +289,7 @@
       <label class="goal-priority"><input type="checkbox" data-goal-priority> 优先调度</label>
       <div class="goal-deps"></div>`;
     steps.append(node);
-    dependencies();
+    if(update) dependencies();
     return node;
   }
   function start() {
@@ -217,6 +297,8 @@
     serial++;
     loading = false;
     form.reset();
+    clearPreview();
+    byId("goal-import").open=false;
     byId("goal-repo").replaceChildren(...board.repositories.map(r => new Option(r,r)));
     byId("goal-browser").hidden = true;
     byId("goal-heading").textContent = "新建长期目标";
@@ -233,6 +315,7 @@
     byId("goal-title").focus();
   }
   function back(nextID) {
+    clearPreview();
     dirty = false;
     form.hidden = true;
     form.reset();
@@ -265,6 +348,7 @@
   form.onsubmit = async event => {
     event.preventDefault();
     if (saving || !board || !operate()) return;
+    if(byId("goal-outline").value.trim() && !window.confirm("清单尚未填入任务列表。忽略清单，仅提交下方已编辑的任务？"))return;
     const nodes = [...steps.children];
     const payload = {
       title:byId("goal-title").value.trim(), repo:byId("goal-repo").value,description:byId("goal-description").value.trim(),

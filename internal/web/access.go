@@ -28,6 +28,8 @@ func accessPolicy(r *http.Request) (scope, action string) {
 	}
 	if r.Method == http.MethodPost {
 		switch r.URL.Path {
+		case "/api/goals/preview":
+			return "operator", ""
 		case "/api/tasks", "/api/batch", "/api/goals", "/api/pause", "/api/sync", "/api/scan":
 			return "operator", strings.TrimPrefix(r.URL.Path, "/api/")
 		case "/api/decide":
