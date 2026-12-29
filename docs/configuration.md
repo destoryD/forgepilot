@@ -28,7 +28,7 @@
 | input_per_million_usd、output_per_million_usd、daily_usd | 每百万 Token 美元单价实仓必填，总预算默认 10 美元。均须大于零且 ≤10 亿。预算须足够预留一次 | 在线 |
 | agents | 角色、模型与指令见下文 | 在线 |
 | 工作流模板 | [试算](workflow-templates.md)不会写入配置，应用并保存后使用现有 agents 字段记录指令和子角色。对全部仓库生效 | 在线 |
-| model_routes | 最多 32 条。按仓库或来源选择主模型和审查模型。显式单价不得低于对应角色有效单价。见[路由字段及示例](model-routes.md) | 在线 |
+| model_routes | 最多 32 条。按仓库、来源及 complexity 选择模型。max_attempt_usd 为单轮预估上限，0 或省略表示不设规则上限。显式单价不得低于角色有效单价。见[路由字段及示例](model-routes.md) | 在线 |
 | repositories[].exclude_paths | 最多 128 个相对路径，排除项优先。目录以 / 结尾，测试沙箱同样排除。见[目录和文件规则](path-policy.md) | 部署 |
 | workflow | 超时、分支、扫描及人工介入策略见下文 | 在线 |
 | workflow.repeat_failure_limit | [连续失败保护](repeated-failures.md)。省略取 2，0 关闭，接受 2–9 的整数。与总重试次数同时生效 | 在线 |

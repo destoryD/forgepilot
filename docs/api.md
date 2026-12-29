@@ -64,7 +64,8 @@
 
 - 指定仓库令牌必须在扫描时传入 repo，不能访问全局暂停或监控接口。单项、批量、审批、目标与查询都按[仓库范围](access.md#仓库范围)检查。越界返回 403。共享总计仍可见，任务通知、预留和动作按仓库过滤，last_scan 为空，role_spend_usd 省略。更换身份后请重新获取状态。
 - 任务调用、执行轮次和检索到的调用可含 `estimated: true`，表示记账包含估算，金额已计入总计。[中断恢复](call-recovery.md)记录不含可确认的耗时和 Token 数。状态查询不公开 `inflight_calls`。
-- 排队任务的 task_estimates 按 ID 返回 route 和 attempt_usd。编号 0 使用默认角色，发布重放费用为零。设置接口可整组替换 values.model_routes，空数组清空规则。见[配置和计价](model-routes.md)。
+- 排队任务的 `task_estimates` 按 ID 返回 `route`、`attempt_usd` 与 `complexity`。编号 0 表示默认角色。超限时另有 `matched_route` 标明原规则，`max_attempt_usd` 表示本轮上限，`blocked=true` 时默认组也超限。授权内容被隐藏的任务不提供估价。发布重放费用为零，不分类。设置接口可整组替换 `values.model_routes`，空数组清空规则。[匹配规则和计价](model-routes.md)。
+- 工作流预览接受可选 `complexity`，默认 `standard`。首轮与返修分别返回估价字段，顶层 `route` 指首轮。批量创建的可创建项也包含相同的首轮估价字段。
 
 tasks[].paused 表示单项暂停，缺省为 false。顶层 paused 仍表示整个调度器暂停。tasks[].labels 为本地分类数组。agent_calls 中的 usage.cache_read_tokens、usage.cache_write_tokens 是 prompt_tokens 的子集，cache_read_usd 和 cache_write_usd 均已计入 cost_usd。零值或旧记录可能省略这些字段。
 

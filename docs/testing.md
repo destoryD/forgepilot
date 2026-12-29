@@ -4,6 +4,10 @@
 
 ## 可复现实验
 
+1.11 使用 `go test -count=3 -run 'Storage|Ambiguous|ModelRouteAdaptive|ModelPanic' ./...` 检查重名字段、错误编码、模板配置、复杂度边界、费用上限、超支与停机同时发生、主备和并行适配器异常。可用 `go test -fuzz=FuzzRequest -fuzztime=10s ./internal/jsoncheck` 对 JSON 输入校验进行模糊测试。Go 结构变更后运行 `go generate ./internal/pilot` 并检查维护脚本字段清单。
+
+Edge 与 Chrome 用隔离的正式模式测试费用上限。根据后端试算金额设置上限，检查工作流预览与任务实际估价，验证刷新、移动端、过小输入和热更新。测试期间调度暂停，无远端访问。另用内存 HTTP 传输核对执行时的模型、主备顺序和费用。
+
 1.10 使用 `go test -count=3 -run 'CallRecovery|ExecutionLog|PartialUsage|UpgradeV3' ./...` 检查调用登记、缺失用量、并行结算、跨日、重复恢复、旧回执迁移、查询授权及翻页。使用 `go test -run '^$' -bench BenchmarkExecutionLogs -benchmem ./internal/pilot` 复测合成日志检索。浏览器测试包含桌面和移动端检索、过期游标、任务跳转，另从隔离的在途快照启动两次控制服务，核对同一笔估算费用和未重发请求。测试只使用本机模拟服务。
 
 Linux 升级测试分别构建 1.5 和 1.8 的旧镜像，保留格式 2 和 3 的真实旧卷副本，验证旧镜像拒读格式 4、还原后回退与再次迁移。维护脚本测试使用 `python3 -B -I scripts/test-maintenance.py`。

@@ -18,8 +18,9 @@
 - [x] P1 管理员确认后用模型拆分需求，按原始输入找回草稿，独立记账。服务和执行器提供结构化日志。
 - [x] P0 保护实仓任务中断时未结算的模型调用。新增状态格式 4 的离线校验、原样备份和跨格式回退保护。
 - [x] P1 按任务和角色检索执行日志。估算用量可从任务详情追溯到当轮调用。
-- [ ] P0 启动、离线读取和备份恢复拒绝重复键与结构字段别名，保留区分大小写的用户映射。
-- [ ] P1 成本与复杂度路由，提示词模板管理及历史版本。
+- [x] P0 保护适配器异常和并行未结算费用。启动、离线读取和备份恢复拒绝重复键与结构字段别名，保留区分大小写的用户映射。
+- [x] P1 用复杂度和估价选择模型。超限提示覆盖任务详情、批量任务、工作流试算和设置预览。
+- [ ] P1 提示词库、角色引用和版本回退。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -55,12 +56,14 @@
 | 批量创建 | 多仓库并行维护 | 已有 | 表格与清单导入 | 原子准入、幂等重放 | 256 批回执 | tasks/bulk | 模拟、并发、浏览器 | 恢复较早备份后需人工核对 | P1 | 断网重试返回相同 ID 和计数 | TestBulkTasksPreviewCommitOrderAndRestart、scripts/test-ui.cjs |
 | 工作流试算 | 选择模板、对比返修 | 已有 | 阶段图和草稿 | 9 个内置模板 | 已有角色版本 | workflows/preview | 模拟、权限、浏览器 | 作用域为全局 | P1 | 预览不写入，模板不能削弱审批与测试 | TestWorkflowTemplateApprovalAndRollback、TestWorkflowTemplatesHTTP |
 | 状态恢复 | 容器重建 | 已有 | 故障提示 | 单写锁与校验 | 旧格式分版备份 | state | 重启 | 整库快照写入 | P0 | 拒绝未知版本并保留原数据 | TestStateUpgradeAndRecovery、TestMigrationPreservesLegacyGlobalToken |
-| 模型路由 | 按来源选主模型和审查模型 | 部分 | 匹配预览和导入导出 | 领取时冻结 | 在线覆盖与历史 | settings/state | 协议、并发、浏览器 | 缺少成本和复杂度自动选型 | P1 | 费用与模型对应，不影响已派发任务 | TestModelRouteFrozenDispatchAndProviderFailover、TestModelRouteSharedConcurrency |
+| 模型路由 | 按来源、复杂度和费用选择主模型与审查模型 | 已有 | 匹配、导入、超限提示 | 领取时冻结，调用前复核 | 在线覆盖与历史 | settings/state/workflows | HTTP、并发、浏览器 | 启发式分类，估价无法限制上游实际账单 | P1 | 超限回到默认模型，仍超限不派发，不消耗尝试次数 | TestModelRouteAdaptiveLiveHTTPAndFrozenPricing、TestModelRouteAdaptiveSettledOverage、scripts/test-ui.cjs |
+| JSON 校验 | 安全迁移和还原 | 已有 | 配置错误反馈 | 字段清单、嵌套检查 | 失败保留原件 | 启动和离线校验 | Go、Python、模糊测试 | 不修复历史损坏文件 | P0 | 拒绝冲突拼写，保留不同大小写的路径 | TestStorageAmbiguousInputNeverRewritten、TestStorageFieldManifest、scripts/test-maintenance.py |
+| 适配器异常 | 单次模型内部错误 | 已有 | 复用估算标记和手动重试 | 调用边界捕获 panic | 复用在途账本 | 任务详情 | 故障注入、取消、并行 | 普通网络超时仍遵守主备策略 | P0 | 原始异常不落盘，其他任务无影响，不重复调用 | TestModelPanicParallelReviewPreservesOtherTask、TestModelPanicSettlementStorageFault |
 | 仓库路径 | 限制代码上下文 | 已有 | 向导及只读详情 | 过滤、重放复核 | 部署与路径指纹 | config/validate | 跨重启 | GitHub 整仓下载，自由文本可能有间接引用 | P0 | 排除内容不进入模型文件及测试目录 | TestPathPolicySnapshotSandboxAndModels、TestPathPolicyDeploymentNarrowing |
 | 仓库授权 | 多团队分工 | 已有 | 勾选、签发及撤销 | 资源范围校验 | 格式 3 | access、业务接口 | 双仓、迁移、浏览器 | 共享平台总量，无组织隔离 | P0 | 跨仓读写及混合批次全部阻断 | TestScopedTokenCannotCrossRepositories、TestRepositoryGrantPersistence |
 | 设置 | 参数误改 | 已有 | 比较与回滚 | 并发版本 | 20 版 | settings | 重启及浏览器 | 不能跨部署强行回滚 | P0 | 拒绝过期请求 | TestRollbackAndPreview |
 | 预算 | 控制支出 | 部分 | 在线限额 | 四级准入 | 即时结算 | state/settings | 跨日和取消 | 上游未报用量可能有偏差 | P0 | 中断后保留已计费用 | TestCallSurvivesInterruptedAttempt、TestAllowancePaidShutdownConsumesAttempt |
-| 服务商 | 按角色选模型 | 部分 | 向导和目录 | 三协议、主备 | 部署文件 | models | 回环测试 | 成本路由、能力发现、真实权限 | P0 | 协议正确、拒绝串钥 | TestNativePlanProposeAndReview、TestFailoverAndNativeReview |
+| 服务商 | 按角色选模型 | 部分 | 向导和目录 | 三协议、主备 | 部署文件 | models | 回环测试 | 能力发现、真实权限 | P0 | 协议正确、拒绝串钥 | TestNativePlanProposeAndReview、TestFailoverAndNativeReview |
 | 沙箱 | 执行不可信测试 | 已有 | 向导 | 私有套接字 | 部署资源限制 | 内部 | Linux 容器 | 需要隔离主机 | P0 | 断网并限制命令，失败阻止发布 | TestRunnerDocker、TestLinuxSandbox |
 | 发布 | 维护一个 PR | 部分 | 详情 | App/PAT 与重放 | 完整发布日志 | sync | 丢响应 | 签名提交分支和实仓未验 | P0 | 保留人工编辑，复用原 PR | TestPublicationRecovery、TestManagedBodyKeepsHumanEdits |
 | 审批 | 核对差异 | 已有 | 退回和批准 | 独立权限 | 待发布内容 | decide | 模拟与浏览器 | 实仓待验 | P0 | 旧审批失效，批准不重调模型 | TestApprovalReplayAndPRRevision |
