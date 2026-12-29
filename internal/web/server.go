@@ -50,10 +50,16 @@ func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handle
 		reply(w, http.StatusOK, "status", "ok")
 	})
 	mux.HandleFunc("GET /api/metrics", metrics(e))
+	mux.HandleFunc("GET /api/events", events(e))
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
-		b, err := e.View()
+		tag, b, err := e.ViewSince(r.Header.Get("If-None-Match"))
 		if err != nil {
 			reply(w, 500, "error", "状态不可用")
+			return
+		}
+		w.Header().Set("ETag", tag)
+		if b == nil {
+			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")

@@ -17,7 +17,7 @@ type actorContext struct{}
 func accessPolicy(r *http.Request) (scope, action string) {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		switch r.URL.Path {
-		case "/api/access/me", "/api/state", "/api/goals", "/api/metrics":
+		case "/api/access/me", "/api/state", "/api/events", "/api/goals", "/api/metrics":
 			return "read", ""
 		case "/api/knowledge", "/api/attempts":
 			return "operator", ""

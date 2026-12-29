@@ -95,6 +95,7 @@ type Models interface {
 }
 type Tester func(context.Context, string, []string, map[string]string) (string, error)
 type Engine struct {
+	revisionPulse  revisionPulse
 	webhookEnabled bool
 	allowance      allowanceState
 	repoLoad       map[string]repoLoad
@@ -190,6 +191,7 @@ func (e *Engine) Close() error { return e.dirlock.Close() }
 func (e *Engine) day() {
 	d := now().Format("2006-01-02")
 	if e.db.Day != d {
+		e.invalidateView()
 		e.db.Day = d
 		e.db.Today = 0
 		e.db.PRs = 0
@@ -205,6 +207,7 @@ func (e *Engine) day() {
 // Mutations are serialized with state replacement. A failed write stalls the
 // queue, including publication, until an operator fixes the storage issue.
 func (e *Engine) save() error {
+	e.invalidateView()
 	if e.fault != nil {
 		return e.fault
 	}
@@ -241,9 +244,11 @@ func replace(path string, db State) error {
 	return syncParent(path)
 }
 func (e *Engine) View() ([]byte, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.day()
+	_, body, err := e.ViewSince("")
+	return body, err
+}
+
+func (e *Engine) viewLocked() ([]byte, error) {
 	repos := []string{}
 	for _, r := range e.cfg.Repos {
 		if e.disabled(r.Name) {

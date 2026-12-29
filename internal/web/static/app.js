@@ -66,6 +66,8 @@ try { token = sessionStorage.getItem(tokenKey) || ""; } catch {}
 let page = 1, group = 0, selected, mutating = false;
 let requestID = 0, pendingRead, lastRows, lastDetail, toastTimer;
 let sessionID = 0, lastSync, readiness, lastProbe, probing;
+let eventStream, streamTimer, stateTag = "";
+const responseTag = Symbol("snapshot");
 
 function relative(value) {
   const sec = Math.max(0, (Date.now() - new Date(value)) / 1000);
@@ -88,6 +90,8 @@ function notify(message, isError = false) {
 }
 
 function lock() {
+  stopEvents();
+  stateTag = "";
   requestID++;
   sessionID++;
   accessRole=accessName="";
@@ -130,6 +134,7 @@ function lock() {
 async function api(path, body) {
   const session = sessionID;
   const headers = {Accept: "application/json"};
+  if(path==="state" && state && stateTag) headers["If-None-Match"]=stateTag;
   if (token) headers.Authorization = "Bearer " + token;
   const res = await fetch("/api/" + path, {
     headers: body ? {...headers, "Content-Type":"application/json"} : headers,
@@ -140,6 +145,7 @@ async function api(path, body) {
     if (session === sessionID) lock();
     throw new Error("令牌无效，请重新输入。");
   }
+  if(res.status===304 && path==="state" && state && session===sessionID) return state;
   let data;
   try {
     data = await res.json();
@@ -148,6 +154,7 @@ async function api(path, body) {
   }
   if (session !== sessionID) throw new Error("会话已结束");
   if (!res.ok) throw Object.assign(new Error(data.error || "请求失败，状态码 " + res.status),{status:res.status});
+  if(path==="state") data[responseTag]=res.headers.get("ETag") || "";
   return data;
 }
 window.pilotAPI = (path,body) => api(path.replace(/^\/api\//,""),body);
@@ -235,7 +242,10 @@ async function refresh(login = false) {
       accessName=who.name;
     }
     if (requestID !== id) return;
-    state = {...data, tasks:data.tasks || [], repositories:data.repositories || []};
+    if(data!==state){
+      stateTag=data[responseTag];
+      state = {...data, tasks:data.tasks || [], repositories:data.repositories || []};
+    }
     render();
     if (login) {
       try { sessionStorage.setItem(tokenKey, token); } catch {}
@@ -246,6 +256,7 @@ async function refresh(login = false) {
     $("heartbeat").className = "heartbeat online";
     $("network").hidden = true;
     probe();
+    startEvents();
   } catch (e) {
     if (login) {
       token = "";
@@ -774,10 +785,62 @@ document.addEventListener("keydown", e => {
   }
 });
 
+// Fetch streams keep the bearer token out of URLs and proxy logs. The event
+// payload is only a revision, so after disconnects a single GET resynchronizes.
+function stopEvents() {
+  clearTimeout(streamTimer);
+  streamTimer=undefined;
+  eventStream?.abort();
+  eventStream=undefined;
+}
+async function startEvents() {
+  if(eventStream || streamTimer || !state || document.hidden || $("login").open || !window.TextDecoderStream) return;
+  const session=sessionID, controller=new AbortController();
+  eventStream=controller;
+  let connected=false;
+  const deadline=setTimeout(()=>controller.abort(),105000);
+  try {
+    const headers={Accept:"text/event-stream"};
+    if(token) headers.Authorization="Bearer "+token;
+    const result=await fetch("/api/events",{headers,signal:controller.signal,redirect:"error",cache:"no-store"});
+    if(session!==sessionID || eventStream!==controller) return;
+    if(result.status===401){lock();return;}
+    if(!result.ok || !result.headers.get("Content-Type")?.startsWith("text/event-stream")) return;
+    const reader=result.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer="";
+    while(!controller.signal.aborted){
+      const {value,done}=await reader.read();
+      if(done || eventStream!==controller || session!==sessionID) break;
+      buffer+=value;
+      if(buffer.length>16384) break;
+      const messages=buffer.split("\n\n");
+      buffer=messages.pop();
+      for(const msg of messages){
+        if(msg.startsWith("event: expired\n")){lock();return;}
+        if(msg.startsWith("event: state\ndata: ")){
+          connected=true;
+          controller.active=true;
+          if(msg.slice(msg.indexOf("data: ")+6)!==stateTag) refresh();
+        }
+      }
+    }
+  } catch {
+    // Some reverse proxies buffer streams. Conditional polling stays available.
+  } finally {
+    clearTimeout(deadline);
+    controller.abort();
+    if(eventStream===controller){
+      eventStream=undefined;
+      streamTimer=setTimeout(()=>{streamTimer=undefined;startEvents();},connected?900:15000);
+    }
+  }
+}
 refresh();
 setInterval(() => {
-  if (!document.hidden && !mutating && !$("login").open) refresh();
+  if (!document.hidden && !mutating && !$("login").open &&
+      (!eventStream?.active || !lastSync || Date.now()-lastSync>=12000 || !$("network").hidden)) refresh();
 }, 3000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh();
+  else stopEvents();
 });
