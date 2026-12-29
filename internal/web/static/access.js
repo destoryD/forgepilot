@@ -9,6 +9,7 @@
   };
   const actions = {
     "token.create":"创建令牌", "token.revoke":"撤销令牌", tasks:"创建任务", batch:"批量操作",
+    "tasks.bulk":"批量创建任务",
     "tasks.cancel":"取消任务", "tasks.retry":"重新执行", "tasks.prioritize":"调整优先级",
     "tasks.pause":"暂停单项", "tasks.resume":"恢复排队", "tasks.labels":"编辑任务标签",
     "tasks.archive":"归档任务", "tasks.restore":"恢复任务", decide:"处理审批", settings:"更改设置",

@@ -10,10 +10,13 @@
   <link rel="stylesheet" href="/settings.css">
   <link rel="stylesheet" href="/agents.css">
   <link rel="stylesheet" href="/workflow.css">
+  <link rel="stylesheet" href="/templates.css">
   <link rel="stylesheet" href="/setup.css">
   <link rel="stylesheet" href="/reports.css">
   <link rel="stylesheet" href="/tasks.css">
   <script src="/tasks.js" defer></script>
+  <link rel="stylesheet" href="/bulk.css">
+  <script src="/bulk.js" defer></script>
   <script src="/app.js" defer></script>
   <link rel="stylesheet" href="/role-library.css">
   <script src="/role-library.js" defer></script>
@@ -23,6 +26,7 @@
   <link rel="stylesheet" href="/routes.css">
   <script src="/routes.js" defer></script>
   <script src="/workflow.js" defer></script>
+  <script src="/templates.js" defer></script>
   <script src="/setup.js" defer></script>
   <script src="/settings.js" defer></script>
   <script src="/reports.js" defer></script>
@@ -157,7 +161,11 @@
   <dialog id="settings" aria-label="系统设置"></dialog>
   <dialog id="create" aria-labelledby="new-title">
     <form id="create-form">
-      <header class="dialog-title"><h2 id="new-title">新建任务</h2><button class="plain square" type="button" data-close aria-label="关闭"><i data-icon="close"></i></button></header>
+      <header class="dialog-title">
+        <h2 id="new-title">新建任务</h2>
+        <button class="plain" type="button" id="bulk-open" aria-haspopup="dialog" hidden>批量创建</button>
+        <button class="plain square" type="button" data-close aria-label="关闭"><i data-icon="close"></i></button>
+      </header>
       <div class="body">
         <div id="copy-source" hidden>
           <strong id="copy-origin"></strong>
@@ -174,6 +182,7 @@
       <footer><button class="btn" type="button" data-close>取消</button><button class="btn primary" id="submit">创建任务</button></footer>
     </form>
   </dialog>
+  <dialog id="bulk-dialog" aria-labelledby="bulk-title"></dialog>
   <dialog id="detail" aria-labelledby="detail-title">
     <header class="dialog-title"><h2 id="detail-title">任务详情</h2><button class="plain square" data-close aria-label="关闭"><i data-icon="close"></i></button></header>
     <div class="body" id="detail-body"></div>

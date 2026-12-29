@@ -1,0 +1,202 @@
+(() => {
+  "use strict";
+  const money = value => value > 0 && value < 1e-8 ? "< $0.00000001" : "$" +
+    Number(value).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:8});
+  const stageNames = {plan:"规划",code:"编写",review:"审查"};
+  function element(tag, text, cls) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    if (cls) el.className = cls;
+    return el;
+  }
+  function diagram(root, data, phase) {
+    const flow=data[phase], demo=data.mode==="demo";
+    const timeline=element("ol","","wt-flow");
+    function step(title,info) {
+      const row=element("li","");
+      const order=String(timeline.children.length+1).padStart(2,"0");
+      const body=element("div","");
+      body.append(element("strong",title));
+      if (info) body.append(element("small",info));
+      row.append(element("span",order,"wt-order"),body);
+      timeline.append(row);
+      return body;
+    }
+    for (const wave of flow.waves || []) {
+      const label=stageNames[wave.stage] || wave.stage;
+      const batch=wave.stage==="code"?"":" · 第 "+wave.wave+" 组";
+      const body=step(label+batch+(wave.roles.length>1?" · 并行":""));
+      for (const role of wave.roles) {
+        const node=element("div","","wt-role");
+        node.append(element("span",role.name),element("code",role.provider+" / "+role.model),
+          element("span",money(role.reserved_usd),"wt-cost"));
+        if (role.fallback) {
+          const b=role.fallback;
+          node.append(element("small","含备用 "+b.provider+" / "+b.model+" · "+money(b.reserved_usd)));
+        }
+        body.append(node);
+      }
+      if (wave.stage==="code") {
+        step("补丁校验与测试",demo ? "演示环境仅解析样例并检查类型" :
+          "隔离测试 · 最长 "+data.test.timeout_seconds+" 秒，失败会阻止发布");
+      }
+    }
+    if (data.require_approval) step("人工审批","批准后复用已验证的补丁");
+    step(demo?"模拟草稿 PR":"创建或更新草稿 PR",demo?"不会写入 GitHub":"由维护者在 GitHub 决定合并");
+    root.replaceChildren(timeline);
+  }
+  function mount(root, {read, confirm, setTeam}) {
+    root.innerHTML=`
+      <div class="wt-heading"><h4>工作流模板与试算</h4><span>仅预览 · 不调用模型</span></div>
+      <p>先选择场景，按指定仓库和来源试算执行顺序与费用。模板应用到全局 Agent 草稿，保存后才生效。</p>
+      <div class="wt-grid">
+        <label>工作流<select id="wt-template" disabled></select></label>
+        <label>测试仓库<select id="wt-repo" disabled></select></label>
+        <label>任务来源<select id="wt-source" disabled></select></label>
+      </div>
+      <p id="wt-info"></p>
+      <div class="wt-actions">
+        <button type="button" class="btn" id="wt-preview" disabled>试算工作流</button>
+        <button type="button" class="btn" id="wt-reload" hidden>重新读取</button>
+        <button type="button" class="btn primary" id="wt-apply" hidden>应用到草稿</button>
+      </div>
+      <p id="wt-status" role="status"></p>
+      <div id="wt-result" hidden>
+        <ul id="wt-changes"></ul>
+        <div class="wt-heading"><h4 id="wt-match"></h4><span>预留金额含备用模型</span></div>
+        <div class="wt-mode" role="group" aria-label="执行轮次">
+          <button id="wt-first" type="button"></button><button id="wt-repair" type="button"></button>
+        </div>
+        <div id="wt-graph"></div>
+        <details id="wt-details"><summary>核对模板产生的 Agent 配置</summary><pre id="wt-json"></pre></details>
+      </div>`;
+    const get=key=>root.querySelector("#wt-"+key);
+    let catalog, loading=false, version=0, result, key, pending=false;
+    function note(msg, warn=false) {
+      const el=get("status");
+      el.textContent=msg;
+      el.hidden=!msg;
+      el.classList.toggle("wt-warn",warn);
+    }
+    function reset(msg="") {
+      version++;
+      pending=false;
+      result=key=undefined;
+      get("result").hidden=get("apply").hidden=true;
+      get("preview").disabled=!catalog || !get("repo").value;
+      get("graph").replaceChildren();
+      get("json").textContent="";
+      get("details").open=false;
+      note(msg);
+    }
+    function describe() {
+      const selected=catalog?.templates.find(t=>t.id===get("template").value);
+      get("info").textContent=selected?.description || "仅验证当前设置及尚未保存的编辑，不增加角色。";
+    }
+    function controls() {
+      const {repos,disabled}=read();
+      const options=repos.map(r=>[r.name,r.name+(disabled.includes(r.name)?"（已停用）":"")]);
+      const current=get("repo").value;
+      const signature=JSON.stringify(options);
+      if(get("repo").dataset.options!==signature) {
+        get("repo").replaceChildren(...options.map(([v,label])=>new Option(label,v)));
+        get("repo").dataset.options=signature;
+        if (repos.some(r=>r.name===current)) get("repo").value=current;
+      }
+      get("repo").disabled=!options.length;
+      get("preview").disabled=!options.length || pending;
+      if (!options.length) note("请先在部署配置中接入一个仓库。",true);
+    }
+    async function open() {
+      if (catalog || loading) return;
+      loading=true;
+      get("reload").hidden=true;
+      note("正在读取模板…");
+      try {
+        const response=await window.pilotAPI("/api/workflows/templates");
+        if (!root.isConnected) return;
+        catalog=response;
+        get("template").replaceChildren(new Option("当前草稿",""), ...catalog.templates.map(t=>new Option(t.name,t.id)));
+        get("source").replaceChildren(...catalog.sources.map(s=>new Option(window.ForgeAgents.routeSources[s] || s,s)));
+        get("source").value="manual";
+        get("template").disabled=get("source").disabled=false;
+        note("");
+        describe();
+        controls();
+      } catch (err) {
+        if (!root.isConnected) return;
+        catalog=undefined;
+        get("reload").hidden=false;
+        note(err.message,true);
+      } finally {loading=false;}
+    }
+    function request() {
+      const {revision,values}=read();
+      return {revision,values,template:get("template").value,repo:get("repo").value,source:get("source").value};
+    }
+    function refresh() {
+      if (!catalog) return;
+      if (key && key!==JSON.stringify(request())) reset("草稿已更改，请重新试算。");
+      controls();
+    }
+    function phase(key) {
+      if (!result) return;
+      for (const k of ["first","repair"]) {
+        get(k).setAttribute("aria-pressed",String(k===key));
+        get(k).textContent=(k==="first"?"首次执行":"返修")+" · "+money(result[k].reserved_usd);
+      }
+      diagram(get("graph"),result,key);
+    }
+    async function preview() {
+      if (!catalog || pending) return;
+      reset();
+      const {error}=read();
+      if (error) return note("请先修正设置中的错误。"+error,true);
+      const input=request(),id=version;
+      key=JSON.stringify(input);
+      get("preview").disabled=pending=true;
+      note("正在核对配置和预算…");
+      try {
+        const res=await window.pilotAPI("/api/workflows/preview",input);
+        if (!root.isConnected || version!==id) return;
+        if (key!==JSON.stringify(request())) return reset("参数已更改，请重新试算。");
+        result=res;
+        const changes=res.changes || [], warnings=res.warnings || [];
+        const list=get("changes");
+        list.replaceChildren(...changes.map(c=>element("li",c)), ...warnings.map(w=>element("li",w,"wt-warn")));
+        list.hidden=!list.children.length;
+        get("match").textContent=res.route ? "使用模型路由 #"+res.route : "使用角色默认模型";
+        get("details").hidden=!input.template;
+        if (input.template) get("json").textContent=JSON.stringify(res.agents,null,2);
+        phase("first");
+        get("result").hidden=false;
+        get("apply").hidden=!input.template || !changes.length;
+        note(input.template && !changes.length ? "当前草稿已包含此模板。" : "");
+      } catch (err) {
+        if (root.isConnected && version===id) {reset(); note(err.message,true);}
+      } finally {
+        if (root.isConnected && version===id) {pending=false;controls();}
+      }
+    }
+    get("apply").onclick=()=>{
+      if (!result?.changes?.length || key!==JSON.stringify(request())) return reset("请重新试算。");
+      const id=version;
+      confirm(()=>{
+        if (!root.isConnected || id!==version || !result || key!==JSON.stringify(request())) return;
+        const agents=result.agents;
+        reset();
+        setTeam(agents);
+        get("template").value="";
+        describe();
+        note("模板已应用到草稿。可在 Agent 控制台调整，保存设置后生效。");
+      });
+    };
+    get("preview").onclick=preview;
+    get("reload").onclick=open;
+    get("first").onclick=()=>phase("first");
+    get("repair").onclick=()=>phase("repair");
+    for(const name of ["template","repo","source"]) get(name).onchange=()=>{reset();describe();};
+    return {open,refresh};
+  }
+  window.ForgeTemplates={mount};
+})();

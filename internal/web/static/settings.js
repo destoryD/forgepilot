@@ -91,7 +91,7 @@
 
   let snapshot, page, generation = 0, busy = false, checking = false;
   let fields = [], values = {}, edits = {}, errors = {};
-  let editors = {}, initialValues = {};
+  let editors = {}, initialValues = {}, templates;
   let confirmation;
   const isDemo = () => snapshot.config.mode === "demo";
   const dirty = () => Object.keys(edits).length > 0;
@@ -170,7 +170,7 @@
     const sections = {
       agents:'<div id="pref-agents"></div>',
       routes:'<div id="pref-routes"></div>',
-      workflow:'<div id="pref-workflow"></div>',
+      workflow:'<section id="pref-templates" aria-label="工作流试算"></section><div id="pref-workflow"></div>',
       jobs: block("执行策略",field("workers")+field("model_concurrency")+field("timeout_minutes")+field("max_retries")) +
         block("每日限额",field("daily_tasks")+field("daily_prs")),
       scan: block("运行计划",field("scan_minutes")+field("poll_minutes")) +
@@ -268,7 +268,7 @@
     byId("reset").onclick = restore;
     byId("mobile").onchange = e => choose(e.target.value);
     byId("editor").oninput = e => {
-      if (!e.target.closest("#pref-agents,#pref-workflow,#pref-routes")) modified();
+      if (!e.target.closest("#pref-agents,#pref-workflow,#pref-routes,#pref-templates")) modified();
     };
     byId("back").onclick = () => byId("prompt").close();
     byId("accept").onclick = () => {
@@ -297,6 +297,7 @@
     }
     byId("mobile").value = id;
     byId("editor").scrollTop = 0;
+    if (id==="workflow") templates?.open();
   }
 
   function message(text, error = false) {
@@ -333,6 +334,14 @@
     };
     // Editors may materialize defaults that were omitted in the deployment.
     initialValues = Object.fromEntries(Object.entries(editors).map(([k,editor])=>[k,editor.getValue()]));
+    templates=window.ForgeTemplates.mount(byId("templates"),{
+      read:()=>({
+        revision:snapshot.revision,values:edits,error:Object.values(errors)[0],
+        repos:snapshot.config.repositories || [],disabled:values.disabled_repos || []
+      }),
+      confirm:fn=>prompt("应用工作流模板？","这会调整全局 Agent 草稿。所选仓库和来源仅用于试算。保存设置后，所有仓库新领取的任务都会使用修改后的角色，可能增加模型费用。","应用到草稿",fn),
+      setTeam:team=>{editors.agents.setValue(team); modified();}
+    });
     for (const b of all("[data-default]")) b.onclick = () => {
       const key = b.dataset.default;
       byId(key).value = setting(key,snapshot.defaults);
@@ -438,6 +447,7 @@
       option.textContent = pages[tab.dataset.page][0] + (count ? ` · ${count} 项修改` : "");
     }
     byId("dirty").textContent = dirty() ? `${keys.length} 项未保存` : "";
+    templates?.refresh();
     updateControls();
   }
 
@@ -646,6 +656,7 @@
   }
 
   function clear() {
+    templates=undefined;
     generation++;
     snapshot = confirmation = null;
     busy = checking = false;

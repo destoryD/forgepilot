@@ -191,6 +191,7 @@ function updateButtons() {
   $("scan").title = noRepos || !scanOptions().length ? "请先在系统设置中启用仓库和扫描来源" : "";
   for (const button of document.querySelectorAll("#detail-actions [data-mutate],#batch-actions button")) button.disabled = offline || mutating;
   window.ForgeTasks.update(offline || mutating);
+  window.ForgeBulk.update(state,offline || mutating);
   $("environment").disabled = !state && !token;
   $("environment").title = token ? "运行环境与退出登录" : "查看运行环境";
   $("refresh").disabled = mutating;
@@ -354,7 +355,16 @@ function render() {
   }
   const targetBefore = $("repo").value;
   options("repo", repositories.map(repo => [repo, repo]));
-  if ($("create").open && !repositories.includes(targetBefore)) $("repo").value = "";
+  // A hidden single-task draft survives the bulk dialog. Losing access to
+  // its repository must not retarget that draft to the first remaining one.
+  if (($("create").open || hasSingleDraft()) && !repositories.includes(targetBefore)) {
+    if (!$("repo").querySelector('option[value=""]')) {
+      const placeholder = new Option("请重新选择已启用的仓库","");
+      placeholder.disabled = true;
+      $("repo").prepend(placeholder);
+    }
+    $("repo").value = "";
+  }
   options("repo-filter", [...new Set([...repositories, ...tasks.map(t => t.repo)])].sort().map(r => [r,r]), "全部仓库");
   options("source-filter", [...new Set(tasks.map(source))].sort().map(s => [s,s]), "全部来源");
   const tags = new Map();
@@ -785,10 +795,16 @@ $("scan").onclick = () => {
     }, true);
 };
 
+function hasSingleDraft() {
+  return !!($("title").value || $("description").value);
+}
 function openCreateForm(copy) {
   const demo = state.mode === "demo";
   $("create-error").hidden = true;
-  if (!copy && state.repositories.includes($("repo-filter").value)) $("repo").value = $("repo-filter").value;
+  if (!copy && !hasSingleDraft()) {
+    if (state.repositories.includes($("repo-filter").value)) $("repo").value = $("repo-filter").value;
+    else if (!state.repositories.includes($("repo").value)) $("repo").value = state.repositories[0] || "";
+  }
   if (copy) window.ForgeTasks.prefill(copy);
   $("title").placeholder = demo ? "例如，修正收据上的英文拼写" : "例如，统一导出文件的命名规则";
   $("create-help").textContent = demo
@@ -802,6 +818,12 @@ $("create-form").onsubmit = event => {
   event.preventDefault();
   if ($("submit").disabled || !window.pilotCanOperate()) return;
   const data = {repo:$("repo").value, title:$("title").value.trim(), description:$("description").value.trim()};
+  if (!state?.repositories.includes(data.repo)) {
+    $("create-error").textContent = "目标仓库不可用，请重新选择。";
+    $("create-error").hidden = false;
+    $("repo").focus();
+    return;
+  }
   if (!data.title) {
     $("create-error").textContent = "请填写任务标题。";
     $("create-error").hidden = false;
