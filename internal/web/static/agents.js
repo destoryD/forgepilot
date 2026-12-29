@@ -358,6 +358,7 @@
       expand(cards()[0],true);
       refresh();
       validate();
+      window.ForgeRoleLibrary?.mount({root,getValue,setValue,changed,config,validate});
     }
     const changed = () => { refresh(); validate(); onChange(); };
     root.oninput = e => {
