@@ -128,7 +128,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 	}
 	for i := len(e.db.Tasks) - 1; i >= 0; i-- {
 		t := e.db.Tasks[i]
-		if t.Status != "queued" || e.disabled(t.Repo) || e.active[t.ID] != nil || t.Next.After(now()) || e.busy(t, t.Files) {
+		if t.Status != "queued" || e.disabled(t.Repo) || e.active[t.ID] != nil || t.Next.After(now()) || !e.dependenciesMet(t) || e.busy(t, t.Files) {
 			continue
 		}
 		if t.Number == 0 && !t.ReservedPR && e.db.PRs >= e.cfg.PRs {

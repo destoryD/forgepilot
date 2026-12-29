@@ -2,8 +2,9 @@
 package web
 
 import (
-	"crypto/subtle"
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -27,6 +28,9 @@ func reply(w http.ResponseWriter, status int, key, msg string) {
 }
 func Handler(e *pilot.Engine, token string) http.Handler {
 	mux := http.NewServeMux()
+	goalRoutes(mux, e)
+	knowledgeRoutes(mux, e)
+	accessRoutes(mux, e, token)
 	static, _ := fs.Sub(content, "static")
 	mux.Handle("GET /", http.FileServer(http.FS(static)))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, "status", "ok") })
@@ -172,6 +176,9 @@ func Handler(e *pilot.Engine, token string) http.Handler {
 		}
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var requestID [16]byte
+		_, _ = rand.Read(requestID[:])
+		w.Header().Set("X-Request-ID", hex.EncodeToString(requestID[:]))
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
@@ -192,8 +199,7 @@ func Handler(e *pilot.Engine, token string) http.Handler {
 					return
 				}
 			}
-			if token != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
-				reply(w, 401, "error", "请输入有效访问令牌")
+			if !authorize(w, r, e, token) {
 				return
 			}
 		}

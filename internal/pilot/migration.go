@@ -72,7 +72,13 @@ func (e *Engine) validateState() error {
 			return errors.New("orphaned publication journal")
 		}
 	}
-	return nil
+	if err := s.Access.validate(); err != nil {
+		return err
+	}
+	if err := validateKnowledge(s.Knowledge); err != nil {
+		return err
+	}
+	return e.validateGoals()
 }
 
 // Preserve exact bytes before the first replacement. Never overwrite a

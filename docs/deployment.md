@@ -2,6 +2,8 @@
 
 首次安装、初始化控制台、配置真实模型、接入仓库和提交首个草稿 PR，按 [Docker 操作指南](docker.md) 执行。下文以已运行的同名 Compose 项目、`live` 模式和文件密钥为例。使用环境变量时去掉 `--secrets`。演示环境将 `live` 换成 `demo`。
 
+恢复备份将暂停调度，并清空委派令牌，防止备份时有效、随后已撤销的令牌重新生效。审计保留。请在核对 GitHub 和权限后再重新签发。普通升级保留现有令牌。
+
 ## 部署边界
 
 - 使用 Linux AMD64 或 ARM64 的本机 Docker Engine、BuildKit、支持 `--wait` 的 Compose 插件、`flock`（util-linux）。备份等维护操作需要主机 Python 3.8 以上标准库。切勿在公网开放 Docker 守护进程。Docker 管理员、runner 和部署目录写入者均属于受信任管理员。

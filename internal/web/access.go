@@ -1,0 +1,139 @@
+package web
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"forgepilot/internal/pilot"
+)
+
+type actorContext struct{}
+
+// Exact paths and verbs intentionally default to administrator-only. Future
+// endpoints must be explicitly reviewed before they are delegated.
+func accessPolicy(r *http.Request) (scope, action string) {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		switch r.URL.Path {
+		case "/api/access/me", "/api/state", "/api/goals", "/api/metrics":
+			return "read", ""
+		case "/api/knowledge":
+			return "operator", ""
+		}
+	}
+	if r.Method == http.MethodPost {
+		switch r.URL.Path {
+		case "/api/tasks", "/api/batch", "/api/goals", "/api/pause", "/api/sync", "/api/scan":
+			return "operator", strings.TrimPrefix(r.URL.Path, "/api/")
+		case "/api/decide":
+			return "approver", "decide"
+		case "/api/settings":
+			return "admin", "settings"
+		case "/api/knowledge":
+			return "admin", "knowledge"
+		}
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/api/tasks/"); ok {
+			id, action, found := strings.Cut(rest, "/")
+			if found && id != "" && id != "." && id != ".." {
+				switch action {
+				case "cancel", "retry", "prioritize", "archive", "restore":
+					return "operator", "tasks." + action
+				}
+			}
+		}
+	}
+	return "admin", ""
+}
+
+func authorize(w http.ResponseWriter, r *http.Request, e *pilot.Engine, root string) bool {
+	actor := pilot.AdminEntry()
+	if root == "" && len(r.Header.Values("Authorization")) != 0 {
+		// A previously delegated credential must not silently become an
+		// administrator when a local demo is restarted without a root key.
+		reply(w, 401, "error", "本地演示未启用令牌登录，请清除已保存的登录信息并刷新")
+		return false
+	}
+	if root != "" {
+		auth := r.Header.Values("Authorization")
+		if len(auth) != 1 {
+			reply(w, 401, "error", "请输入有效访问令牌")
+			return false
+		}
+		if subtle.ConstantTimeCompare([]byte(auth[0]), []byte("Bearer "+root)) != 1 {
+			raw, ok := strings.CutPrefix(auth[0], "Bearer ")
+			delegated, valid := e.AuthenticateToken(raw)
+			if !ok || !valid {
+				reply(w, 401, "error", "请输入有效访问令牌")
+				return false
+			}
+			actor = delegated
+		}
+	}
+	scope, action := accessPolicy(r)
+	if actor.Role != "admin" && scope != "read" && actor.Role != scope {
+		reply(w, 403, "error", "当前角色无权执行此操作")
+		return false
+	}
+	if action != "" {
+		if err := e.AuditAccess(actor, action); err != nil {
+			reply(w, http.StatusServiceUnavailable, "error", err.Error())
+			return false
+		}
+	}
+	*r = *r.WithContext(context.WithValue(r.Context(), actorContext{}, actor))
+	return true
+}
+
+func accessRoutes(mux *http.ServeMux, e *pilot.Engine, root string) {
+	send := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		json.NewEncoder(w).Encode(v)
+	}
+	mux.HandleFunc("GET /api/access/me", func(w http.ResponseWriter, r *http.Request) {
+		actor := r.Context().Value(actorContext{}).(pilot.AccessEntry)
+		out := map[string]any{"id": actor.ID, "name": actor.Name, "role": actor.Role, "managed": root != ""}
+		if !actor.Expires.IsZero() {
+			out["expires_at"] = actor.Expires
+		}
+		send(w, out)
+	})
+	mux.HandleFunc("GET /api/access", func(w http.ResponseWriter, r *http.Request) {
+		tokens, audit := e.AccessList()
+		send(w, map[string]any{"managed": root != "", "tokens": tokens, "audit": audit})
+	})
+	mux.HandleFunc("POST /api/access/tokens", func(w http.ResponseWriter, r *http.Request) {
+		if root == "" {
+			reply(w, 409, "error", "请先在服务器设置管理员访问令牌并重启")
+			return
+		}
+		var p struct {
+			Name, Role string
+			Days       int
+		}
+		if !decode(w, r, &p) {
+			return
+		}
+		if strings.Contains(p.Name, root) {
+			reply(w, 400, "error", "名称中不能包含管理员凭据")
+			return
+		}
+		raw, entry, err := e.MintToken(p.Name, p.Role, p.Days)
+		if err != nil {
+			reply(w, 409, "error", err.Error())
+			return
+		}
+		send(w, map[string]any{"token": raw, "entry": entry})
+	})
+	mux.HandleFunc("POST /api/access/tokens/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
+		if !decode(w, r, &struct{}{}) {
+			return
+		}
+		if err := e.RevokeToken(r.PathValue("id")); err != nil {
+			reply(w, 409, "error", err.Error())
+			return
+		}
+		reply(w, 200, "message", "令牌已撤销")
+	})
+}

@@ -67,6 +67,20 @@ class Snapshots(unittest.TestCase):
                 deployment.restore(path)
             self.assertEqual(run.call_count, 1)
 
+    def test_restore_cannot_revive_pre_revocation_tokens(self):
+        access = {"tokens": [{"id": "old", "digest": "sensitive"}], "audit": [{"action": "token.create"}]}
+        path = ops.backup(json.dumps(dict(STATE, access=access)).encode(), "demo")
+        deployment = object.__new__(ops.Deployment)
+        deployment.mode = "demo"
+        deployment.offline = Mock(return_value=["mock"])
+        deployment.read_offline = Mock()
+        with patch.object(ops, "run") as run:
+            run.side_effect = lambda *args, data: setattr(deployment.read_offline, "return_value", data)
+            deployment.restore(path)
+            restored = json.loads(run.call_args.kwargs["data"])
+            self.assertEqual(restored["access"], {"tokens": [], "audit": access["audit"]})
+            self.assertEqual(ops.verify(path, "demo")["access"], access)
+
     def test_unsafe_rollback(self):
         deployment = object.__new__(ops.Deployment)
         deployment.mode = "demo"

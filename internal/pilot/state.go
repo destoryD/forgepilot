@@ -24,6 +24,8 @@ type Event struct {
 	Message string    `json:"message"`
 }
 type Task struct {
+	GoalID      string       `json:"goal_id,omitempty"`
+	DependsOn   []string     `json:"depends_on,omitempty"`
 	Calls       []CallRecord `json:"agent_calls,omitempty"`
 	dispatch    *Config      // immutable, per-attempt snapshot on the worker's copy only
 	ApprovalID  string       `json:"approval_id,omitempty"`
@@ -57,17 +59,20 @@ type Task struct {
 	ReservedPR  bool      `json:"reserved_pr"`
 }
 type State struct {
-	Schema   int                          `json:"schema_version"`
-	Settings *preferences                 `json:"settings,omitempty"`
-	Pending  map[string]forge.Publication `json:"pending,omitempty"`
-	Mode     string                       `json:"mode"`
-	Paused   bool                         `json:"paused"`
-	Day      string                       `json:"day"`
-	Today    int                          `json:"today_tasks"`
-	PRs      int                          `json:"today_prs"`
-	Spent    float64                      `json:"spent_usd"`
-	Tasks    []*Task                      `json:"tasks"`
-	Scan     string                       `json:"last_scan"`
+	Knowledge map[string]RepoIndex         `json:"knowledge,omitempty"`
+	Access    *AccessState                 `json:"access,omitempty"`
+	Goals     []Goal                       `json:"goals,omitempty"`
+	Schema    int                          `json:"schema_version"`
+	Settings  *preferences                 `json:"settings,omitempty"`
+	Pending   map[string]forge.Publication `json:"pending,omitempty"`
+	Mode      string                       `json:"mode"`
+	Paused    bool                         `json:"paused"`
+	Day       string                       `json:"day"`
+	Today     int                          `json:"today_tasks"`
+	PRs       int                          `json:"today_prs"`
+	Spent     float64                      `json:"spent_usd"`
+	Tasks     []*Task                      `json:"tasks"`
+	Scan      string                       `json:"last_scan"`
 }
 type Forge interface {
 	BaseFailure(context.Context, string, string) (string, string, error)
@@ -82,6 +87,7 @@ type Models interface {
 }
 type Tester func(context.Context, string, []string, map[string]string) (string, error)
 type Engine struct {
+	goalTasks    map[string]*Task
 	providerKeys map[string]string
 	defaults     Config
 	started      time.Time
@@ -228,6 +234,9 @@ func (e *Engine) View() ([]byte, error) {
 	}
 	public := e.db
 	public.Settings = nil
+	public.Access = nil
+	public.Knowledge = nil
+	public.Goals = nil
 	public.Pending = nil // only the operator's diff, never the private replay data
 	actions := map[string][]string{}
 	for _, t := range e.db.Tasks {

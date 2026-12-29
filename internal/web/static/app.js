@@ -32,7 +32,7 @@ function icon(key) {
 document.querySelectorAll("[data-icon]").forEach(el => el.outerHTML = icon(el.dataset.icon));
 
 const sources = new Map(Object.entries({
-  manual: "手动创建", issue: "GitHub Issue", duplicate: "重复代码",
+  goal:"长期目标", manual: "手动创建", issue: "GitHub Issue", duplicate: "重复代码",
   missing_test: "缺失测试", todo: "代码待办", ci: "持续集成"
 }));
 const labels = new Map(Object.entries({
@@ -90,6 +90,7 @@ function notify(message, isError = false) {
 function lock() {
   requestID++;
   sessionID++;
+  accessRole=accessName="";
   window.dispatchEvent(new Event("forgepilot:logout"));
   batching = false;
   batchIDs.clear();
@@ -99,6 +100,8 @@ function lock() {
   $("feedback").value = "";
   $("settings-open").disabled = true;
   $("report-open").disabled = true;
+  $("goals-open").disabled = true;
+  $("knowledge-open").hidden = true;
   token = "";
   try { sessionStorage.removeItem(tokenKey); } catch {}
   state = lastRows = lastDetail = selected = lastSync = readiness = lastProbe = probing = undefined;
@@ -154,12 +157,22 @@ function scanOptions() {
     .map(k => [k,state.mode === "live" ? sources.get(k) : demo[k]]);
 }
 
+let accessRole = "", accessName = "";
+window.pilotCanOperate = () => accessRole==="admin" || accessRole==="operator";
+window.pilotIsAdmin = () => accessRole==="admin";
+
 function updateButtons() {
   const offline = !state || state.storage_fault || !$("network").hidden;
   for (const id of ["new","scan","pause","submit"]) $(id).disabled = offline || mutating;
   const noRepos = !state?.repositories.length;
+  const operate=window.pilotCanOperate();
+  for (const id of ["new","scan","pause","toggle-batch"]) $(id).hidden = !operate;
+  $("settings-open").hidden = $("access-open").hidden = !window.pilotIsAdmin();
   $("settings-open").disabled = !state || mutating;
   $("report-open").disabled = !state;
+  $("goals-open").disabled = !state;
+  $("knowledge-open").hidden=!operate || !state;
+  $("knowledge-open").disabled=noRepos;
   $("new").disabled ||= noRepos;
   $("scan").disabled ||= noRepos || !scanOptions().length;
   $("scan").title = noRepos || !scanOptions().length ? "请先在系统设置中启用仓库和扫描来源" : "";
@@ -212,6 +225,13 @@ async function refresh(login = false) {
   pendingRead = id;
   try {
     const data = await api("state");
+    if (requestID !== id) return;
+    if (!accessRole || login) {
+      const who=await api("access/me");
+      if(requestID!==id) return;
+      accessRole=who.role;
+      accessName=who.name;
+    }
     if (requestID !== id) return;
     state = {...data, tasks:data.tasks || [], repositories:data.repositories || []};
     render();
@@ -385,7 +405,7 @@ function list() {
     <p class="muted">${onlyArchive ? "你可以恢复已归档的任务，或添加新任务。" : hasTasks ? "尝试更换关键词或调整筛选条件。" :
       state.mode === "demo" ? "扫描样例仓库，查看任务从排队、验证到生成模拟 PR 的过程。" :
       "扫描已连接的仓库，或手动添加一个具体的修复任务。"}</p>
-    <button class="btn" id="empty-action">${onlyArchive ? "查看归档" : hasTasks ? "清除筛选" : !state.repositories.length || !scanOptions().length ? "打开系统设置" : "扫描仓库"}</button></div>`;
+    <button class="btn" id="empty-action" ${!hasTasks && (!window.pilotCanOperate() || !window.pilotIsAdmin() && (!state.repositories.length || !scanOptions().length)) ? "hidden":""}>${onlyArchive ? "查看归档" : hasTasks ? "清除筛选" : !state.repositories.length || !scanOptions().length ? "打开系统设置" : "扫描仓库"}</button></div>`;
   if (lastRows !== markup) {
     lastRows = markup;
     const focusPick = document.activeElement.matches(".pick");
@@ -497,7 +517,7 @@ function agentHistory(task) {
   const items=task.agent_calls.slice().reverse().map(item=>{
     const demo=item.status==="simulated";
     const cost=demo?"离线演示":`${item.usage.prompt_tokens} 输入 · ${item.usage.completion_tokens} 输出 · $${item.cost_usd.toFixed(6)} · ${(item.duration_ms/1000).toFixed(2)} 秒`;
-    return `<li><div><b>${esc(item.name)}</b><span>第 ${item.attempt} 次 · ${stage[item.stage]||"执行"}</span>
+    return `<li><div><b>${esc(item.name)}${item.fallback?" · 备用":""}</b><span>第 ${item.attempt} 次 · ${stage[item.stage]||"执行"}</span>
       <strong class="${item.status==="failed"?"call-failed":""}">${status[item.status]||"—"}</strong></div>
       <code>${esc(item.provider)} / ${esc(item.model)}</code>
       <small>${cost}</small></li>`;
@@ -563,13 +583,13 @@ function showDetail() {
     b.onclick=run;
     footer.append(b);
   }
-  for (const action of state.actions[t.id] || []) {
+  for (const action of window.pilotCanOperate() ? state.actions[t.id] || [] : []) {
     control(actionNames[action],()=>actOn([t.id],action),action==="cancel"?"danger":action==="retry"?"primary":"");
   }
-  if (t.status==="pr_open" && t.pr_number && state.repositories.includes(t.repo)) {
+  if (window.pilotCanOperate() && t.status==="pr_open" && t.pr_number && state.repositories.includes(t.repo)) {
     control("同步 PR",()=>post("sync",{id:t.id},"已同步"));
   }
-  if (t.status==="awaiting_approval") {
+  if (t.status==="awaiting_approval" && ["admin","approver"].includes(accessRole)) {
     control("退回修改",()=>decide(t,false),"danger");
     if(state.repositories.includes(t.repo)) control("批准发布",()=>decide(t,true),"primary");
   }
@@ -615,7 +635,11 @@ $("rows").onclick = event => {
     list();
     return;
   }
-  selected = row.dataset.id;
+  window.openPilotTask(row.dataset.id);
+};
+window.openPilotTask = id => {
+  if (!state?.tasks.some(t=>t.id===id)) return;
+  selected = id;
   lastDetail = undefined;
   $("detail-body").replaceChildren();
   showDetail();
@@ -625,6 +649,8 @@ $("rows").onclick = event => {
 };
 
 function renderSystem() {
+  const roleNames={admin:"管理员",operator:"操作员",approver:"审批人员",viewer:"只读"};
+  $("sys-user").textContent = accessName ? (accessName===roleNames[accessRole]?accessName:accessName+" · "+roleNames[accessRole]) : "未登录";
   const connected = state && $("network").hidden;
   const runner = connected ? readiness : "unknown";
   $("sys-connection").className = connected ? "good" : "bad";

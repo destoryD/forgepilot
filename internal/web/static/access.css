@@ -1,0 +1,42 @@
+#access {width:min(800px,95%);max-height:92dvh}
+#access[open] {display:flex;flex-direction:column}
+#access .body {overflow:auto;overscroll-behavior:contain;align-content:start;gap:16px}
+#access-close {font-size:24px;font-weight:400}
+#access :is(section, .access-rows li>div, #access-issued) {display:grid;gap:12px;min-width:0}
+#access :is(.access-bar,.access-inline,.access-switch) {display:flex;align-items:center;gap:12px}
+#access .access-bar {justify-content:space-between}
+#access .access-inline {flex-wrap:wrap}
+#access .access-switch {gap:2px;background:var(--subtle);padding:4px;border-radius:10px}
+#access .access-switch button {color:var(--muted);border:0;white-space:nowrap;font-size:13px;background:none;padding:6px 12px;border-radius:7px}
+#access .access-switch [aria-pressed=true] {background:white;color:var(--ink);font-weight:600;box-shadow:0 1px 3px #172c4b22}
+#access-form {display:grid;align-items:end;grid-template-columns:minmax(0,2fr) 124px 92px auto;gap:12px;padding-bottom:16px;border-bottom:1px solid var(--line)}
+#access-form input,#access-form select {width:100%;height:40px}
+#access-form label {min-width:0}
+#access-hint {grid-column:1/-1;font-weight:400}
+#access-issued {border:1px solid #afe1cc;background:#f3fcf8;border-radius:10px;padding:14px;color:#106149}
+#access-token {width:100%;font:13px/1.5 var(--mono);letter-spacing:.2px}
+#access-confirmation,#access-unmanaged {margin-bottom:0}
+#access-confirmation p {margin-bottom:10px}
+#access-confirmation .btn {height:34px;font-size:13px}
+#access .access-rows {display:grid;list-style:none;border:1px solid var(--line);padding:0;border-radius:10px;margin:0}
+#access .access-rows li {display:grid;grid-template-columns:minmax(0,1fr) minmax(150px,.8fr) 48px;align-items:center;gap:14px;padding:13px 16px;font-size:13px}
+#access .access-rows li>div {gap:4px}
+#access .access-rows li+li {border-top:1px solid var(--line)}
+#access .access-rows li.muted {display:block;text-align:center;padding:28px 12px}
+#access .access-rows small {font-size:12px;color:var(--muted)}
+#access .access-rows code {font:12px var(--mono);color:var(--muted)}
+#access #access-audit li:not(.muted) {grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
+#access .access-danger {color:#b6372b;height:32px}
+#access-message {color:#106149;font-size:13px}
+#access-message.bad {color:#b6372b}
+@media(max-width:640px) {
+  #access-form {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+  #access-form label:first-child,#access-mint {grid-column:1/-1}
+  #access .access-rows li,#access #access-audit li:not(.muted) {grid-template-columns:minmax(0,1fr) auto;gap:9px;padding:12px}
+  #access .access-rows li>div:first-child {grid-column:1}
+  #access .access-rows li>div:nth-child(2) {grid-area:2/1}
+  #access-list .access-danger {grid-area:1/2/3/3}
+  #access-audit li>small {grid-area:3/1}
+  #access .access-switch button {padding:6px 9px}
+  #access .access-inline {gap:8px}
+}

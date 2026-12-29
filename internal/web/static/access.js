@@ -1,0 +1,275 @@
+"use strict";
+(() => {
+  const byId = id => document.getElementById(id);
+  const roles = {admin:"管理员", operator:"操作员", approver:"审批员", viewer:"只读"};
+  const help = {
+    viewer:"仅查看任务、补丁、目标和运行指标。所有仓库的内容均可见。",
+    operator:"可管理任务与目标、调度、扫描和同步，读取知识库。不能审批或更改设置。",
+    approver:"可查看任务和目标，批准或退回补丁。不能创建任务或更改设置。"
+  };
+  const actions = {
+    "token.create":"创建令牌", "token.revoke":"撤销令牌", tasks:"创建任务", batch:"批量操作",
+    "tasks.cancel":"取消任务", "tasks.retry":"重新执行", "tasks.prioritize":"调整优先级",
+    "tasks.archive":"归档任务", "tasks.restore":"恢复任务", decide:"处理审批", settings:"更改设置",
+    scan:"扫描仓库", sync:"同步 PR", pause:"切换调度状态", goals:"创建目标", knowledge:"更新知识库"
+  };
+  const stamp = new Intl.DateTimeFormat("zh-CN",{year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23"});
+  const format = value => stamp.format(new Date(value));
+  const dialog = document.createElement("dialog");
+  dialog.id = "access";
+  dialog.setAttribute("aria-labelledby","access-title");
+  dialog.innerHTML = `
+    <div class="dialog-title">
+      <h2 id="access-title">访问权限</h2>
+      <button type="button" class="plain square" id="access-close" aria-label="关闭访问权限">×</button>
+    </div>
+    <div class="body">
+      <div class="access-bar">
+        <div class="access-switch">
+          <button id="access-tokens-tab" type="button" aria-pressed="true">访问令牌</button>
+          <button id="access-audit-tab" type="button" aria-pressed="false">操作审计</button>
+        </div>
+        <button class="plain" type="button" id="access-refresh">刷新</button>
+      </div>
+      <p id="access-message" role="status" hidden></p>
+      <section id="access-tokens">
+        <form id="access-form" autocomplete="off" hidden>
+          <label>令牌名称<input id="access-name" placeholder="例如　发布值班组" required maxlength="48" autocomplete="off"></label>
+          <label>访问角色<select id="access-role" aria-describedby="access-hint">
+            <option value="viewer">只读</option><option value="operator">操作员</option><option value="approver">审批员</option>
+          </select></label>
+          <label>有效天数<input type="number" id="access-days" min="1" max="365" required value="30"></label>
+          <button class="btn primary" type="submit" id="access-mint">创建令牌</button>
+          <p class="muted" id="access-hint"></p>
+        </form>
+        <p class="banner" id="access-unmanaged" hidden>本地免登录模式。请在服务器配置 FORGEPILOT_TOKEN 并重启，再分配访问权限。</p>
+        <div id="access-issued" hidden>
+          <label>完整令牌仅显示一次，请妥善保存
+            <input id="access-token" readonly autocomplete="off" spellcheck="false">
+          </label>
+          <div class="access-inline">
+            <button class="btn" id="access-copy" type="button">复制令牌</button>
+            <button class="plain" id="access-dismiss" type="button">已保存，清除明文</button>
+          </div>
+        </div>
+        <div class="access-bar">
+          <h3>已签发的令牌</h3><span id="access-count" class="muted"></span>
+        </div>
+        <div id="access-confirmation" class="banner" hidden>
+          <p id="access-confirm-copy"></p>
+          <div class="access-inline">
+            <button class="btn danger" id="access-confirm" type="button">确认撤销</button>
+            <button class="plain" id="access-cancel" type="button">取消</button>
+          </div>
+        </div>
+        <ul class="access-rows" id="access-list"></ul>
+      </section>
+      <section id="access-history" hidden>
+        <p class="muted">保留最近 500 条记录。令牌操作记录保存结果，其他记录仅表示写入请求通过授权。时间按本地时区显示。</p>
+        <ul class="access-rows" id="access-audit"></ul>
+      </section>
+      <div class="access-bar" id="access-pages" hidden>
+        <span class="muted" id="access-page"></span>
+        <div class="access-inline">
+          <button class="plain" id="access-prev" type="button">上一页</button>
+          <button class="plain" id="access-next" type="button">下一页</button>
+        </div>
+      </div>
+    </div>`;
+  document.body.append(dialog);
+  let data, pending, page = 1, history = false, busy = false, epoch = 0;
+  const count = 10;
+  const form = byId("access-form"), token = byId("access-token");
+  function message(text, error = false) {
+    const box = byId("access-message");
+    box.textContent = text;
+    box.hidden = !text;
+    box.classList.toggle("bad",error);
+  }
+  function clearKey() {
+    token.value = "";
+    byId("access-issued").hidden = true;
+    byId("access-mint").disabled = busy;
+  }
+  function cancel() {
+    pending = undefined;
+    byId("access-confirmation").hidden = true;
+    byId("access-confirm-copy").textContent = "";
+  }
+  function wipe() {
+    epoch++;
+    busy = history = false;
+    page = 1;
+    data = undefined;
+    clearKey();
+    cancel();
+    form.reset();
+    form.hidden = byId("access-unmanaged").hidden = byId("access-pages").hidden = true;
+    byId("access-list").replaceChildren();
+    byId("access-audit").replaceChildren();
+    byId("access-count").textContent = "";
+    message("");
+  }
+  function disabled(value) {
+    busy = value;
+    for(const el of dialog.querySelectorAll("button:not(#access-close), #access-form :is(input, select)")) el.disabled = value;
+    if(!busy) {
+      byId("access-mint").disabled = !!token.value;
+      byId("access-prev").disabled = page <= 1;
+      byId("access-next").disabled = !data || page * count >= (history ? data.audit : data.tokens).length;
+    }
+  }
+  function element(tag,text,className) {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    if(className) node.className = className;
+    return node;
+  }
+  function tokenRow(item) {
+    const row = element("li","");
+    const expired = Date.parse(item.expires_at) <= Date.now();
+    const main = element("div","");
+    main.append(element("strong",item.name),element("code",item.id));
+    const info = element("div","");
+    info.append(element("span",roles[item.role]),element("small",item.revoked_at ? "已撤销 · "+format(item.revoked_at) : (expired ? "已过期 · " : "到期 · ")+format(item.expires_at)));
+    row.append(main,info);
+    if(!expired && !item.revoked_at) {
+      const button = element("button","撤销","plain access-danger");
+      button.type = "button";
+      button.dataset.revoke = item.id;
+      button.setAttribute("aria-label","撤销 "+item.name);
+      button.onclick = () => {
+        pending = item.id;
+        byId("access-confirm-copy").textContent = "撤销「"+item.name+"」后，该令牌的后续请求将被拒绝。";
+        byId("access-confirmation").hidden = false;
+        byId("access-cancel").focus();
+      };
+      row.append(button);
+    }
+    return row;
+  }
+  function auditRow(event) {
+    const row = element("li","");
+    const actor = element("div","");
+    actor.append(element("strong",event.name+" · "+roles[event.role]),element("code",event.actor_id));
+    const action = element("div","");
+    action.append(element("span",actions[event.action] || event.action));
+    if(event.target_id) action.append(element("code",event.target_id));
+    row.append(actor,action,element("small",format(event.at)));
+    return row;
+  }
+  function draw() {
+    byId("access-tokens-tab").setAttribute("aria-pressed",String(!history));
+    byId("access-audit-tab").setAttribute("aria-pressed",String(history));
+    byId("access-tokens").hidden = history;
+    byId("access-history").hidden = !history;
+    byId("access-hint").textContent = help[byId("access-role").value];
+    if(!data) return;
+    form.hidden = !data.managed;
+    byId("access-unmanaged").hidden = data.managed;
+    const active = data.tokens.filter(x=>!x.revoked_at && Date.parse(x.expires_at)>Date.now()).length;
+    byId("access-count").textContent = active+" 个有效 · 共 "+data.tokens.length+" 个";
+    const list = byId(history ? "access-audit" : "access-list");
+    const items = history ? data.audit : data.tokens;
+    const pages = Math.max(1, Math.ceil(items.length/count));
+    page = Math.max(1, Math.min(page,pages));
+    list.replaceChildren(...items.slice((page-1)*count,page*count).map(history ? auditRow : tokenRow));
+    if(!items.length) list.append(element("li",history ? "暂无授权写入记录" : "尚未签发访问令牌","muted"));
+    byId("access-pages").hidden = pages === 1;
+    byId("access-page").textContent = "第 "+page+" / "+pages+" 页";
+    disabled(busy);
+  }
+  async function refresh(change) {
+    if(busy) return;
+    const request = ++epoch;
+    message(change ? "正在保存…" : "正在读取权限…");
+    disabled(true);
+    try {
+      if(change) await change();
+      if(request!==epoch) return;
+      const received = await window.pilotAPI("/api/access");
+      if(request!==epoch) return;
+      data = received;
+      message(change?"已更新访问权限":"");
+      draw();
+    } catch(err) {
+      if(request===epoch) message(err.message,true);
+    } finally {
+      if(request===epoch) disabled(false);
+    }
+  }
+  function switchView(next) {
+    if(!history && next && token.value) {
+      message("请先保存令牌并清除明文。",true);
+      token.focus();
+      return;
+    }
+    cancel();
+    history = next;
+    page = 1;
+    draw();
+  }
+  byId("access-role").onchange = () => {byId("access-hint").textContent = help[byId("access-role").value]};
+  byId("access-tokens-tab").onclick = () => switchView(false);
+  byId("access-audit-tab").onclick = () => switchView(true);
+  byId("access-prev").onclick = () => {cancel(); page--; draw()};
+  byId("access-next").onclick = () => {cancel(); page++; draw()};
+  byId("access-refresh").onclick = () => {cancel(); refresh()};
+  byId("access-dismiss").onclick = () => {clearKey(); message(""); byId("access-name").focus()};
+  byId("access-copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(token.value);
+      if(dialog.open) message("已复制。保存后请清除明文。");
+    } catch {
+      if(dialog.open) {token.focus(); token.select(); message("浏览器不允许直接复制，已选中令牌，请手动复制。",true)}
+    }
+  };
+  byId("access-cancel").onclick = cancel;
+  byId("access-confirm").onclick = () => {
+    const id = pending;
+    if(!id) return;
+    refresh(async () => {
+      const request = epoch;
+      await window.pilotAPI("/api/access/tokens/"+encodeURIComponent(id)+"/revoke",{});
+      if(request!==epoch) return;
+      cancel();
+      if(token.value.startsWith("fp1_"+id+"_")) clearKey();
+    });
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if(!data?.managed || token.value || busy) return;
+    const input = {name:byId("access-name").value.trim(),role:byId("access-role").value,days:byId("access-days").valueAsNumber};
+    if(!input.name) {message("请填写访问令牌的名称。",true); return}
+    cancel();
+    refresh(async () => {
+      const request = epoch;
+      const created = await window.pilotAPI("/api/access/tokens",input);
+      if(!dialog.open || request!==epoch) return;
+      page = 1;
+      form.reset();
+      token.value = created.token;
+      byId("access-issued").hidden = false;
+      token.focus();
+      token.select();
+    });
+  };
+  function close(event) {
+    if(busy || (token.value && !window.confirm("关闭后将无法再次查看完整令牌，确定关闭吗？"))) {
+      event.preventDefault();
+      return;
+    }
+    clearKey();
+    dialog.close();
+  }
+  dialog.oncancel = close;
+  dialog.onclose = wipe;
+  byId("access-close").onclick = close;
+  byId("access-open").addEventListener("click",() => {
+    wipe();
+    draw();
+    dialog.showModal();
+    refresh();
+  });
+  window.addEventListener("forgepilot:logout",() => {wipe(); dialog.close()});
+})();

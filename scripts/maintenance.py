@@ -189,6 +189,15 @@ class Deployment:
     def restore(self, path):
         state = verify(path, self.mode)
         state["paused"] = True
+        # Revocations after a backup are unknowable. Never grant access based
+        # on a historical token registry, even for a previously trusted volume.
+        require(all(k == "access" or k.lower() != "access" for k in state), "Ambiguous access registry")
+        access = state.get("access")
+        if access is not None:
+            require(isinstance(access, dict) and all(k == "tokens" or k.lower() != "tokens"
+                                                   for k in access), "Invalid access registry")
+            access["tokens"] = []
+            print("Delegated tokens cleared. Reissue credentials after verifying restored state.")
         raw = (json.dumps(state, ensure_ascii=False, allow_nan=False) + "\n").encode()
         previous = f"{self.mode}.json.before-restore-{secrets.token_hex(6)}"
         run(*self.offline(writable=True), RESTORE, "restore", self.mode, digest(raw), previous,
