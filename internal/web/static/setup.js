@@ -4,6 +4,7 @@
 
   const steps = ['仓库与测试', '模型与预算', '调度与审批', '导出与部署'];
   const maxProviders = 8;
+  const protocols = '<option value="">OpenAI 兼容 · Chat Completions</option><option value="anthropic">Anthropic · Messages</option><option value="gemini">Google Gemini · GenerateContent</option>';
   const providerID = /^[a-z][a-z0-9_]{0,31}$/;
   const defaultListen = '127.0.0.1:8080';
   const defaultData = 'data';
@@ -57,9 +58,10 @@
 
     <section class="setup-step" hidden>
       <h3>默认模型服务</h3>
-      <p class="muted">使用兼容 Chat Completions 且支持 JSON 对象响应的服务。所有密钥均在服务器上配置，请勿在向导中填写。</p>
+      <p class="muted">服务需要能按角色约定返回 JSON。密钥仅在服务器上配置。</p>
+      <label>接口协议<select id="setup-model_protocol">${protocols}</select></label>
       <label>接口根地址<input id="setup-model_endpoint" type="url" placeholder="https://models.example.com/v1" required>
-        <small>系统会追加 /chat/completions。容器内 127.0.0.1 指向容器自身。</small>
+        <small>按服务商填写带版本的根地址，如 /v1 或 Gemini 的 /v1beta。容器内 127.0.0.1 指向容器自身。</small>
       </label>
       <div class="setup-grid">
         <label>编码模型<input id="setup-model" placeholder="服务商提供的模型 ID" required></label>
@@ -202,10 +204,12 @@ sh scripts/deploy.sh live status --secrets</pre>
         <label>服务商 ID<input name="provider_id" required autocapitalize="none" spellcheck="false" placeholder="例如 reviewer_eu"></label>
         <label>接口根地址<input name="provider_endpoint" type="url" required placeholder="https://models.example.com/v1"></label>
       </div>
+      <label>接口协议<select name="provider_protocol">${protocols}</select></label>
       <label class="setup-enabled"><input name="provider_anonymous" type="checkbox">此服务商无需 API 密钥</label>
       <p class="muted setup-provider-key"></p>`;
     row.querySelector('[name="provider_id"]').value = provider.id || '';
     row.querySelector('[name="provider_endpoint"]').value = provider.endpoint || '';
+    row.querySelector('[name="provider_protocol"]').value = provider.protocol || '';
     row.querySelector('[name="provider_anonymous"]').checked = !!provider.anonymous;
     return row;
   }
@@ -222,6 +226,8 @@ sh scripts/deploy.sh live status --secrets</pre>
       validateModel(endpoint);
     }
     const provider = {id, endpoint: endpoint.value.trim()};
+    const protocol = row.querySelector('[name="provider_protocol"]').value;
+    if (protocol) provider.protocol = protocol;
     if (row.querySelector('[name="provider_anonymous"]').checked) provider.anonymous = true;
     return provider;
   }
@@ -433,6 +439,7 @@ sh scripts/deploy.sh live status --secrets</pre>
     // Do not call getValue() from this callback or validate incomplete input here.
     function optionsConfig() {
       const cfg = {mode: 'live'};
+      if (value('model_protocol')) cfg.model_protocol = value('model_protocol');
       for (const name of textFields) cfg[name] = value(name);
       for (const [name] of fields) cfg[name] = Number(value(name));
       cfg.model_providers = all('.setup-provider').map(row => readProvider(row));
@@ -619,6 +626,7 @@ sh scripts/deploy.sh live status --secrets</pre>
         get('auth').value = runtime?.github === 'GitHub 访问令牌' ? 'token' : 'app';
         refreshRepos();
         for (const key of [...textFields, ...fields.map(([name]) => name)]) get(key).value = draft[key] ?? '';
+        get('model_protocol').value = draft.model_protocol || '';
         loadDeployment(draft);
         for (const box of all('[name="scanner"]')) box.checked = (draft.scanners || []).includes(box.value);
         get('require_approval').checked = !!draft.require_approval;

@@ -13,7 +13,7 @@ import (
 
 func TestCatalogUsesOnlyDeployedCredentials(t *testing.T) {
 	e, _ := liveHarness(t)
-	e.cfg.Providers = []Provider{{"vendor", "https://catalog.invalid/v1", false}, {"public", "https://public.invalid/v1", true}}
+	e.cfg.Providers = []Provider{{"vendor", "https://catalog.invalid/v1", false, ""}, {"public", "https://public.invalid/v1", true, ""}}
 	e.SetProviderKeys(map[string]string{"vendor": "catalog-test-secret", "public": "unused"})
 	requests := 0
 	tr := settingsTransport(func(r *http.Request) (*http.Response, error) {
@@ -48,10 +48,10 @@ func TestCatalogUsesOnlyDeployedCredentials(t *testing.T) {
 func TestProviderValidationAndReadOnlySettings(t *testing.T) {
 	e, _ := liveHarness(t)
 	for _, items := range [][]Provider{
-		{{"default", "https://models.invalid", false}}, {{"invalid.name", "https://models.invalid", false}},
-		{{"dup", "https://a.invalid", false}, {"dup", "https://b.invalid", false}},
-		{{"name", "http://notlocal.invalid", false}}, {{"name", "https://secret@models.invalid/", false}},
-		{{"name", "https://models.invalid/v1?token=secret", false}},
+		{{"default", "https://models.invalid", false, ""}}, {{"invalid.name", "https://models.invalid", false, ""}},
+		{{"dup", "https://a.invalid", false, ""}, {"dup", "https://b.invalid", false, ""}},
+		{{"name", "http://notlocal.invalid", false, ""}}, {{"name", "https://secret@models.invalid/", false, ""}},
+		{{"name", "https://models.invalid/v1?token=secret", false, ""}},
 	} {
 		c := e.cfg
 		c.Providers = items

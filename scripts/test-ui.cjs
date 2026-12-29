@@ -37,9 +37,12 @@ async function stop(child) {
 async function liveCatalog(page,config,data,token,snap) {
   const requests=[];
   const providerKey=randomBytes(25).toString("hex");
+  const native=config.model_providers[0].protocol==="anthropic";
+  const catalogPath=native?"/secondary/models?limit=100":"/secondary/models";
   const catalog=http.createServer((req,res)=>{
     requests.push(req.url);
-    if(req.method!=="GET"||req.url!=="/secondary/models"||req.headers.authorization!=="Bearer "+providerKey){
+    const validKey=native ? req.headers['x-api-key']===providerKey && !req.headers.authorization : req.headers.authorization==="Bearer "+providerKey;
+    if(req.method!=="GET"||req.url!==catalogPath||!validKey){
       res.writeHead(403).end();
       return;
     }
@@ -86,7 +89,7 @@ async function liveCatalog(page,config,data,token,snap) {
     assert.equal(settings.config.agents.reviewer.model,"reviewer-v2");
     assert.equal(settings.config.agents.main.model,"writer-v2");
     assert.ok(!JSON.stringify(settings).includes(providerKey));
-    assert.deepEqual(requests,["/secondary/models"]);
+    assert.deepEqual(requests,[catalogPath]);
     console.log("Live configuration round trip, provider isolation and catalog switching verified");
   } finally {
     await stop(live);
@@ -164,6 +167,8 @@ async function main() {
     await click(card("main")+" .ag-advanced summary");
     await fill(field("main","temperature"),"0");
     await fill(field("main","max_tokens"),"4096");
+    await fill(card("main")+' [data-fb="model"]',"standby-v1");
+    await fill(card("main")+' [data-fb="input_per_million_usd"]',"2.5");
     await page.selectOption(field("main","reasoning_effort"),"low");
     await fill(field("main","prompt"),"请优先考虑向后兼容。");
     await page.locator(field("planner","enabled")).check();
@@ -205,9 +210,16 @@ async function main() {
     await click("#setup-add-provider");
     await fill('.setup-provider [name="provider_id"]',"secondary");
     await fill('.setup-provider [name="provider_endpoint"]',"https://secondary.invalid/v1");
+    await page.selectOption('.setup-provider [name="provider_protocol"]',"anthropic");
     await click("#setup-agents-panel > summary");
     await click('#setup-agents [data-role="reviewer"] .ag-fold');
     await page.selectOption('#setup-agents [data-role="reviewer"] [data-key="provider"]',"secondary");
+    const reviewCard = page.locator('#setup-agents [data-role="reviewer"]');
+    await reviewCard.locator('summary').click();
+    await reviewCard.locator('[data-key="temperature"]').scrollIntoViewIfNeeded();
+    assert.equal(await reviewCard.locator('[data-key="temperature"]').getAttribute("max"),"1");
+    assert.equal(await reviewCard.locator('[data-key="token_field"]').isVisible(),false);
+    await snap("native");
     await click("#setup-next");
     await visible("#setup-require_approval");
     await click("#setup-deployment-panel > summary");
@@ -225,6 +237,10 @@ async function main() {
     assert.equal(config.agents.main.temperature,0);
     assert.equal(config.agents.reviewer.provider,"secondary");
     assert.equal(config.model_providers[0].id,"secondary");
+    assert.equal(config.model_providers[0].protocol,"anthropic");
+    assert.equal(config.agents.main.fallback.model,"standby-v1");
+    assert.equal(config.agents.main.fallback.input_per_million_usd,2.5);
+    assert.ok(!JSON.stringify(config).includes("api_key"));
     assert.equal(config.agents.specialists[0].stage,"review");
     assert.equal(config.agents.planner.enabled,true);
     assert.equal(config.workflow.branch_group,"maintenance");
@@ -324,7 +340,12 @@ async function main() {
     await visible("#login[open]");
     assert.equal(await page.locator("#rows tr").count(),0);
     console.log("Mobile layout, reset and logout verified");
-    await liveCatalog(page,config,data,token,snap);
+    await liveCatalog(page,structuredClone(config),data,token,name=>snap("native-"+name));
+    const compatible=structuredClone(config);
+    delete compatible.model_providers[0].protocol;
+    const compatData=path.join(data,"compatible");
+    fs.mkdirSync(compatData);
+    await liveCatalog(page,compatible,compatData,token,snap);
     assert.deepEqual(errors,[]);
   } catch(e) {
     await snap("failure").catch(()=>{});

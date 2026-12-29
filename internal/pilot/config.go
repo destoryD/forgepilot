@@ -41,6 +41,7 @@ type Config struct {
 	Files       int            `json:"max_files"`
 	Lines       int            `json:"max_lines"`
 	Endpoint    string         `json:"model_endpoint"`
+	Protocol    string         `json:"model_protocol,omitempty"`
 	Model       string         `json:"model"`
 	Reviewer    string         `json:"review_model"`
 	Budget      float64        `json:"daily_usd"`
@@ -133,7 +134,7 @@ func (c Config) Validate() error {
 		return nil
 	}
 	u, err := url.Parse(c.Endpoint)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && IsLocal(u.Hostname()))) {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && IsLocal(u.Hostname()))) {
 		return errors.New("model_endpoint requires HTTPS or local HTTP")
 	}
 	if c.Model == "" || c.Label == "" || len(c.Repos) == 0 || c.InputPrice <= 0 || c.OutputPrice <= 0 {

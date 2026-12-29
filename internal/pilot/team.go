@@ -20,6 +20,7 @@ type Provider struct {
 	ID        string `json:"id"`
 	Endpoint  string `json:"endpoint"`
 	Anonymous bool   `json:"anonymous,omitempty"`
+	Protocol  string `json:"protocol,omitempty"`
 }
 type OptionalAgent struct {
 	agent.Profile
@@ -47,7 +48,19 @@ func (c Config) team() AgentTeam {
 	return *c.Team
 }
 
+func (c Config) protocol(provider string) string {
+	for _, p := range c.Providers {
+		if p.ID == provider {
+			return p.Protocol
+		}
+	}
+	return c.Protocol
+}
+
 func (c Config) validateAgents() error {
+	if err := agent.ValidateProtocol(c.Protocol); err != nil {
+		return err
+	}
 	if len(c.Providers) > 8 {
 		return errors.New("最多可配置 8 个额外模型服务商")
 	}
@@ -57,8 +70,11 @@ func (c Config) validateAgents() error {
 			return errors.New("模型服务商 ID 无效或重复")
 		}
 		u, err := url.Parse(p.Endpoint)
-		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && IsLocal(u.Hostname()))) {
+		if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Scheme != "https" && !(u.Scheme == "http" && IsLocal(u.Hostname()))) {
 			return fmt.Errorf("%s 需要 HTTPS 或本机 HTTP 模型地址，地址不能包含密钥或查询参数", p.ID)
+		}
+		if err := agent.ValidateProtocol(p.Protocol); err != nil {
+			return err
 		}
 		providers[p.ID] = true
 	}
@@ -70,8 +86,21 @@ func (c Config) validateAgents() error {
 		if !providers[p.Provider] {
 			return fmt.Errorf("%s 使用的模型服务商未部署", name)
 		}
-		if err := p.Validate(); err != nil {
+		if err := p.ValidateFor(c.protocol(p.Provider)); err != nil {
 			return fmt.Errorf("%s 参数无效 (%w)", name, err)
+		}
+		if p.Fallback != nil {
+			fb := (role{profile: p}).fallback()
+			if !providers[fb.profile.Provider] {
+				return fmt.Errorf("%s 备用服务商未部署", name)
+			}
+			protocol := c.protocol(fb.profile.Provider)
+			if err := fb.profile.ValidateFor(protocol); err != nil {
+				return fmt.Errorf("%s 备用参数无效 (%w)", name, err)
+			}
+			if p.Provider == fb.profile.Provider && agent.ModelID(protocol, p.Model) == agent.ModelID(protocol, fb.profile.Model) {
+				return fmt.Errorf("%s 备用模型与主模型重复", name)
+			}
 		}
 		return nil
 	}
@@ -91,6 +120,13 @@ func (c Config) validateAgents() error {
 			return errors.New("子 Agent 阶段必须是 plan 或 review")
 		}
 		if err := check(s.Name, s.Profile); err != nil {
+			return err
+		}
+	}
+	// Check IDs after model inheritance, including cross-protocol roles.
+	path := c.route(false)
+	for _, r := range append(append([]role{path.writer, c.route(true).writer}, path.before...), path.after...) {
+		if err := check(r.name, r.profile); err != nil {
 			return err
 		}
 	}
@@ -154,7 +190,27 @@ func (c Config) route(repair bool) route {
 func (r role) cost(u agent.Usage) float64 {
 	return (float64(max(u.Input, 0))*r.profile.InputPrice + float64(max(u.Output, 0))*r.profile.OutputPrice) / 1e6
 }
+func (r role) fallback() role {
+	f := r.profile.Fallback
+	r.profile.Fallback = nil
+	r.profile.Provider, r.profile.Model = f.Provider, f.Model
+	if f.InputPrice > 0 {
+		r.profile.InputPrice = f.InputPrice
+	}
+	if f.OutputPrice > 0 {
+		r.profile.OutputPrice = f.OutputPrice
+	}
+	return r
+}
+
 func (r role) estimate() float64 {
+	total := r.callEstimate()
+	if r.profile.Fallback != nil {
+		total += r.fallback().callEstimate()
+	}
+	return total
+}
+func (r role) callEstimate() float64 {
 	ctx, out := r.profile.ContextKiB, r.profile.MaxTokens
 	if ctx == 0 {
 		ctx = 48
@@ -199,6 +255,7 @@ func (e *Engine) clientFor(cfg Config, p agent.Profile) (Models, error) {
 	}
 	client := *base
 	client.Options = p
+	client.Protocol = cfg.protocol(p.Provider)
 	client.Model, client.ReviewModel = p.Model, p.Model
 	if p.Provider == "" {
 		client.BaseURL = cfg.Endpoint
@@ -221,6 +278,7 @@ func (e *Engine) clientFor(cfg Config, p agent.Profile) (Models, error) {
 }
 
 type CallRecord struct {
+	Fallback bool        `json:"fallback,omitempty"`
 	Time     time.Time   `json:"time"`
 	Attempt  int         `json:"attempt"`
 	Name     string      `json:"name"`
@@ -263,6 +321,13 @@ type planner interface {
 // Every call is bound to the immutable dispatch snapshot. Approval replays
 // bypass this path entirely. Never expose prompts, source or keys in the trace.
 func (e *Engine) invoke(ctx context.Context, t Task, r role, fn func(Models) (agent.Usage, error)) error {
+	err := e.callModel(ctx, t, r, fn, false)
+	if err != nil && ctx.Err() == nil && r.profile.Fallback != nil && agent.IsTransient(err) {
+		return e.callModel(ctx, t, r.fallback(), fn, true)
+	}
+	return err
+}
+func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) (agent.Usage, error), fallback bool) error {
 	cfg := *t.dispatch
 	status := "running"
 	if r.stage == "review" {
@@ -277,13 +342,16 @@ func (e *Engine) invoke(ctx context.Context, t Task, r role, fn func(Models) (ag
 		model = "内置样例"
 	}
 	msg := r.name + " · " + provider + " / " + model
+	if fallback {
+		msg = "服务暂不可用，切换备用模型 · " + msg
+	}
 	if cfg.Mode == "demo" {
 		msg = "模拟 " + msg
 	}
 	if err := e.stage(ctx, t.ID, status, msg, nil, ""); err != nil {
 		return err
 	}
-	rec := CallRecord{Attempt: t.Attempt, Name: r.name, Stage: r.stage, Provider: provider, Model: model, Status: "simulated"}
+	rec := CallRecord{Fallback: fallback, Attempt: t.Attempt, Name: r.name, Stage: r.stage, Provider: provider, Model: model, Status: "simulated"}
 	if cfg.Mode == "demo" {
 		return e.recordCall(t.ID, rec, 0)
 	}
@@ -300,7 +368,7 @@ func (e *Engine) invoke(ctx context.Context, t Task, r role, fn func(Models) (ag
 	if err != nil {
 		rec.Status = "failed"
 	}
-	if saveErr := e.recordCall(t.ID, rec, r.estimate()); saveErr != nil {
+	if saveErr := e.recordCall(t.ID, rec, r.callEstimate()); saveErr != nil {
 		return saveErr
 	}
 	if err != nil {

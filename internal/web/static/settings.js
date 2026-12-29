@@ -178,8 +178,8 @@
         block("服务信息",facts([["当前版本",rt.version], ["启动时间",when(rt.started_at)],
           ["监听地址",cfg.listen], ["数据目录",cfg.data_dir],["执行环境",rt.runner]])) +
         block("连接与凭据",facts([["看板认证",rt.auth ? "已启用" : "未启用"],["GitHub",rt.github],
-          ["模型地址",cfg.model_endpoint],["模型密钥",rt.model_key ? "已配置" : "未配置"],
-          ...(cfg.model_providers||[]).map(p=>[p.id,p.endpoint+" · "+(p.anonymous?"匿名访问":"独立密钥")])])) +
+          ["模型协议",cfg.model_protocol||"openai"],["模型地址",cfg.model_endpoint],["模型密钥",rt.model_key ? "已配置" : "未配置"],
+          ...(cfg.model_providers||[]).map(p=>[p.id,(p.protocol||"openai")+" · "+p.endpoint+" · "+(p.anonymous?"匿名访问":"独立密钥")])])) +
         block("测试沙箱",facts([["并发槽位",cfg.sandbox?.slots || snapshot.defaults.workers],
           ["CPU 上限",(cfg.sandbox?.cpu||2)+" 核"],["内存上限",(cfg.sandbox?.memory_mib||1024)+" MiB"],
           ["进程数",cfg.sandbox?.pids||256],["工作区",(cfg.sandbox?.workspace_mib||128)+" MiB"],

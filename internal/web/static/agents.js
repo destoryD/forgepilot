@@ -40,8 +40,13 @@
     const output = review ? 1536 : plan ? 2048 : 8192;
     const inputPrice = profile.input_per_million_usd || Number(config.input_per_million_usd) || 0;
     const outputPrice = profile.output_per_million_usd || Number(config.output_per_million_usd) || 0;
-    const cost = (((profile.context_kib || context)*1024 + 2656)*inputPrice +
+    let cost = (((profile.context_kib || context)*1024 + 2656)*inputPrice +
       (profile.max_tokens || output)*outputPrice)/1e6;
+    if (profile.fallback) {
+      const f = profile.fallback;
+      cost += (((profile.context_kib || context)*1024 + 2656)*(f.input_per_million_usd || inputPrice) +
+        (profile.max_tokens || output)*(f.output_per_million_usd || outputPrice))/1e6;
+    }
     return {cost,context,output,model:profile.model || baseline || (config.mode==="demo" ? "内置样例" : "未指定"),
       inherited:role === "main" ? config.model : baseline, priced:inputPrice > 0 && outputPrice > 0};
   }
@@ -102,9 +107,18 @@
             <p>留空或填 0 使用默认值。输出最多 65,536 Token，上下文 8–256 KiB，超时不超过 1,800 秒。</p>
             <div class="ag-triple">${number("temperature")}${number("top_p")}${selector("reasoning_effort")}</div>
             <div class="ag-pair">${selector("token_field")}${selector("response_format")}</div>
-            <p>采样和推理参数请按模型兼容性填写。选择 text 时仍要求模型返回符合约定的 JSON。</p>
+            <p class="ag-protocol"></p>
             <div class="ag-pair">${number("input_per_million_usd")}${number("output_per_million_usd")}</div>
             <p>每百万 Token 的美元单价。留空或填 0 继承全局默认单价。</p>
+            <div class="ag-pair">
+              <label>备用模型 ID<input type="text" data-fb="model" autocomplete="off" placeholder="留空关闭故障切换"></label>
+              <label>备用服务商<select data-fb="provider"></select></label>
+            </div>
+            <div class="ag-pair">
+              <label>备用输入单价<input data-fb="input_per_million_usd" type="number" min="0" max="1000000000" step="any" placeholder="继承角色单价"></label>
+              <label>备用输出单价<input data-fb="output_per_million_usd" type="number" min="0" max="1000000000" step="any" placeholder="继承角色单价"></label>
+            </div>
+            <p>仅在超时、限流、网络或服务端故障时切换一次。两次请求都预留预算。备用服务商也将收到相同的代码和任务内容。</p>
             <label>附加系统指令<textarea data-key="prompt" rows="3" placeholder="补充角色关注点，请勿填入密钥或个人数据。"></textarea></label>
             <p class="ag-counter"></p>
           </div>
@@ -117,6 +131,10 @@
       if (key === "enabled") input.checked = Boolean(profile.enabled);
       else if (key === "provider") input.add(new Option(profile.provider || "",profile.provider || ""));
       else input.value = profile[key] ?? (key==="stage" ? "plan" : "");
+    }
+    for (const el of find(card,"[data-fb]")) {
+      const val=profile.fallback?.[el.dataset.fb] ?? "";
+      if (el.dataset.fb==="provider") el.add(new Option(val,val)); else el.value=val;
     }
     return card;
   }
@@ -132,11 +150,17 @@
         if (el.value !== "" && (value !== 0 || key==="temperature" || key==="top_p")) data[key] = value;
       } else if (el.value !== "" || key==="name") data[key] = el.value;
     }
+    const fallback = {};
+    for (const el of find(card,"[data-fb]")) {
+      if (el.type==="number") {
+        if (el.value!=="") fallback[el.dataset.fb]=Number(el.value);
+      } else fallback[el.dataset.fb]=el.value;
+    }
+    if (fallback.model || fallback.provider || Object.keys(fallback).length>2) data.fallback=fallback;
     return data;
   }
 
-  function providers(card, list) {
-    const select = control(card,"provider");
+  function providers(select, list) {
     const previous = select.value;
     const ids = [...new Set((list || []).map(p=>p.id).filter(Boolean))];
     const signature = JSON.stringify(ids);
@@ -146,6 +170,11 @@
       select.value = previous;
       select.dataset.choices = signature;
     }
+  }
+
+  function protocolSet(cfg,p) {
+    const protocol = id => (id ? cfg.model_providers?.find(v=>v.id===id)?.protocol : cfg.model_protocol) || "openai";
+    return new Set([protocol(p.provider),...(p.fallback?[protocol(p.fallback.provider)]:[])]);
   }
 
   async function catalog(card) {
@@ -220,6 +249,25 @@
             } else if (key==="context_kib" && n>0 && n<8) problem(el,"上下文为 0 或 8–256 KiB。");
           }
         }
+        const cfg=config(), p=readCard(card), f=p.fallback;
+        for (const el of find(card,"[data-fb]")) {
+          el.removeAttribute("aria-invalid");
+          if (el.type==="number" && !el.validity.valid) problem(el,"请检查备用单价。");
+        }
+        if (f) {
+          const input=card.querySelector('[data-fb="model"]');
+          if (!f.model || f.model.trim()!==f.model || byteLength(f.model)>256) problem(input,"请填写有效的备用模型 ID，或清空所有备用字段。");
+          if (f.provider && !ids.includes(f.provider)) problem(card.querySelector('[data-fb="provider"]'),"请重新选择备用服务商。");
+          if ((p.provider||"")===f.provider && resolve(cfg,role,p).model===f.model) problem(input,"备用模型与主模型重复。");
+        }
+        const set = protocolSet(cfg,p);
+        if (set.has("anthropic")) {
+          if (p.temperature>1 || p.temperature!=null && p.top_p!=null) problem(control(card,"temperature"),"Anthropic 温度最大为 1，与 Top P 只能选择一项。");
+          if (p.response_format==="json_object") problem(control(card,"response_format"),"Anthropic 请使用默认或 text。");
+        }
+        if (set.has("anthropic") || set.has("gemini")) for (const key of ["reasoning_effort","token_field"]) {
+          if (p[key]) problem(control(card,key),"原生协议需要留空此参数。");
+        }
         const box = card.querySelector(".ag-error");
         box.hidden = !issues.length;
         box.textContent = issues.join(" ");
@@ -243,8 +291,21 @@
       let priced = true;
       for (const card of cards()) {
         const role = card.dataset.role;
-        providers(card,cfg.model_providers);
+        providers(control(card,"provider"),cfg.model_providers);
+        providers(card.querySelector('[data-fb="provider"]'),cfg.model_providers);
         const p = readCard(card);
+        const set=protocolSet(cfg,p), native=set.has("anthropic")||set.has("gemini");
+        for(const key of ["reasoning_effort","token_field"]) {
+          const el=control(card,key);
+          el.closest("label").hidden = native && !el.value;
+        }
+        control(card,"temperature").max = set.has("anthropic") ? "1" : "2";
+        control(card,"temperature").closest("label").firstChild.nodeValue=set.has("anthropic")?"温度（0–1）":"温度（0–2）";
+        const format=control(card,"response_format");
+        format.options[0].text=set.has("anthropic")?"默认 · 文本":"默认 · JSON";
+        format.querySelector('option[value="json_object"]').disabled=set.has("anthropic");
+        card.querySelector(".ag-protocol").textContent=[...set].join(" / ") + " · " +
+          (set.has("anthropic") ? "温度和 Top P 只填写一项。" : "")+"所有协议都需要模型按约定返回 JSON。";
         const resolved = resolve(cfg,role,p);
         if (!optional(role) || p.enabled) priced &&= resolved.priced;
         const name = p.name || roles[role][0];

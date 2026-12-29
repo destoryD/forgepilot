@@ -77,6 +77,13 @@ func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
 		if cfg.team().Repair.Enabled {
 			roles = append(roles, cfg.route(true).writer)
 		}
+		for _, r := range roles {
+			if r.profile.Fallback != nil {
+				fb := r.fallback()
+				fb.name += "备用"
+				roles = append(roles, fb)
+			}
+		}
 		seen := map[string]bool{}
 		for _, r := range roles {
 			id := r.profile.Provider
@@ -99,7 +106,7 @@ func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
 					continue
 				}
 				names = append(names, other.name)
-				if !slices.Contains(ids, other.profile.Model) {
+				if !slices.Contains(ids, agent.ModelID(cfg.protocol(id), other.profile.Model)) {
 					missing = append(missing, other.name+" ("+other.profile.Model+")")
 				}
 			}
