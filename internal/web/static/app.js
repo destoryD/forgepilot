@@ -426,8 +426,8 @@ function statusBadge(t) {
 }
 
 function pull(t, long = false) {
-  const link = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/i.test(t.pr_url) && state.mode === "live";
-  if (link) return `<a class="tag" target="_blank" rel="noopener noreferrer" href="${esc(t.pr_url)}">${icon(long ? "external" : "pr")}${long ? "查看 PR " : ""}#${esc(t.pr_number || t.pr_url.split("/").pop())}</a>`;
+  const link = window.ForgePulls?.url(t);
+  if (link) return `<a class="tag" target="_blank" rel="noopener noreferrer" href="${esc(link)}">${icon(long ? "external" : "pr")}${long ? "查看 PR " : ""}#${t.pr_number}</a>`;
   if (state.mode === "demo" && (t.pr_number || t.status === "pr_open")) {
     return `<span class="tag" title="模拟草稿 PR">${icon("pr")}模拟${t.pr_number ? " #" + esc(t.pr_number) : ""}</span>`;
   }
@@ -798,6 +798,8 @@ function paintDetail(task) {
   if (key === lastDetail) return;
   lastDetail = key;
   const t = task;
+  const canCheckFailed = t.status==="failed" && t.can_check_failed_pr===true && t.pr_identity==="verified" &&
+    state.mode==="live" && !state.restore_required && window.pilotCanOperate() && state.repositories.includes(t.repo);
   const container = $("detail-body");
   const focused = $("detail").contains(document.activeElement) ? document.activeElement : null;
   const scroll = container.scrollTop;
@@ -818,6 +820,7 @@ function paintDetail(task) {
       <p>请在 GitHub 按任务分支查找 PR（包括已关闭或已合并的 PR），核对目标分支、最新提交和代码变更。确认前请勿复制任务或手动重复提交。</p>
     </section>` : ""}
     ${t.error ? `<p class="error">${esc(t.error)}</p>` : ""}
+    ${canCheckFailed ? '<p id="failed-pr-note" class="muted">核对原 PR 只读取 GitHub 状态。若已合并或关闭，将更新本地任务。仍开放则保留失败原因，不会启动返修。</p>' : ""}
     ${reviewRetry}
     <dl class="meta">
       <dt>目标仓库</dt><dd class="code">${esc(t.repo)}</dd>
@@ -876,6 +879,11 @@ function paintDetail(task) {
     control(actionNames[action],()=>actOn([t.id],action,publication),action==="cancel"?"danger":action==="retry" && !reviewRetry?"primary":"").dataset.action=action;
   }
   const canWatch=t.status==="cancelled" && t.pr_url && t.head && state.actions[t.id]?.includes("retry");
+  if (canCheckFailed) {
+    const check=control("核对原 PR",()=>post("sync",{id:t.id,check_failed:true},"已核对原 PR"));
+    check.id="failed-pr-check";
+    check.setAttribute("aria-describedby","failed-pr-note");
+  }
   if (!identity.legacy && window.pilotCanOperate() && (t.status==="pr_open" || canWatch) && t.pr_number && state.repositories.includes(t.repo)) {
     control("同步 PR",()=>post("sync",{id:t.id},"已同步"));
   }

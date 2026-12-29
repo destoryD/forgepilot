@@ -37,7 +37,7 @@
     {id:"tasks",title:"任务看板",icon:"grid",tab:"全部",keywords:"dashboard 工作台"},
     {id:"goals",title:"长期目标",icon:"goals",trigger:"goals-open",modal:"goals-dialog",keywords:"goals"},
     {id:"approvals",title:"待审批",icon:"approval",tab:"待审批",count:"awaiting_approval"},
-    {id:"prs",title:"已提 PR",icon:"pr",tab:"已提 PR",count:"pr_open",keywords:"pull request 草稿"},
+    {id:"prs",title:"合并请求",icon:"pr",open:window.ForgePulls?.open,modal:"pulls-dialog",keywords:"pull requests 已提 PR 草稿 需关注 已合并 已关闭"},
     {id:"failed",title:"失败任务",icon:"failure",tab:"失败",count:"failed",keywords:"错误"},
     {id:"knowledge",title:"项目知识库",icon:"book",trigger:"knowledge-open",modal:"knowledge",privilege:"operator",keywords:"搜索 代码 符号 历史"},
     {id:"logs",title:"运行日志",icon:"logs",open:window.ForgeLogs?.open,modal:"logs-dialog",privilege:"operator",keywords:"日志 执行记录 Agent 模型调用 logs"},
@@ -176,7 +176,7 @@
   function tabSelected() {
     if (!data) return;
     const selected = by("tabs").querySelector('[aria-pressed="true"]')?.firstChild?.textContent;
-    const tab = views.find(v => v.tab === selected);
+    const tab = selected==="已提 PR" ? items.get("tasks") : views.find(v => v.tab === selected);
     if (!tab || current === tab.id) return;
     current = tab.id;
     if (!overlay) route(current);

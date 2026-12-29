@@ -126,9 +126,13 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
   assert.ok(!body.pending && !body.publication_proofs && !body.pr_bindings && body.paused);
   await page.goto(url);
   await page.waitForSelector("#rows .task-link");
+  const failedDetail=async()=> (await fetch(url+"/api/tasks/"+recheck,{headers})).json();
+  assert.equal((await failedDetail()).can_check_failed_pr,undefined);
   await reviewRestore({page,url,headers,snap,source:state.restore_review,body});
+  assert.equal((await failedDetail()).can_check_failed_pr,true);
   await page.evaluate(id=>window.openPilotTask(id),unbound);
   await page.waitForSelector("#pr-identity-open");
+  assert.equal(await page.locator("#failed-pr-check").count(),0);
   assert.equal(await page.locator('#detail-actions [data-action="retry"]').count(),0);
   await page.click("#detail [data-close]");
   await page.waitForSelector("#detail-body .meta",{state:"detached"});
@@ -140,6 +144,7 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
     if (stage==="patch") await page.setViewportSize({width:360,height:760});
     await page.evaluate(id=>window.openPilotTask(id),id);
     await page.waitForSelector("#publication-note");
+    assert.equal(await page.locator("#failed-pr-check").count(),0);
     await page.waitForSelector("#toast:visible",{state:"hidden",timeout:5000});
     assert.equal(await page.isDisabled("#task-copy"),true);
     assert.ok(await page.locator("#detail-body > .error").evaluate(el=>
@@ -165,8 +170,52 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
   }
   await page.setViewportSize({width:1360,height:880});
   console.log("Persisted publication stages, restricted actions and queued reconciliation verified");
-  await page.evaluate(id=>window.openPilotTask(id),recheck);
+  await page.click('#nav-panel [data-nav="prs"]');
+  await page.waitForSelector('#pulls-dialog[data-phase="ready"]');
+  await page.click('[data-pull-group="attention"]');
+  await page.waitForSelector('#pulls-dialog[data-phase="ready"]');
+  const result=page.locator('[data-pull-task="'+recheck+'"]');
+  await result.waitFor();
+  assert.match(await result.innerText(),/核对原 PR 的测试状态/);
+  await result.click();
   await page.waitForSelector("#pr-identity-verified");
+  await page.waitForSelector("#failed-pr-check:not(:disabled)");
+  await snap("failed-pr");
+  // Only intercept the sync POST. The board, detail and permission checks
+  // use real authenticated reads. Go tests exercise the actual POST handler.
+  const path=url+"/api/sync", requests=[];
+  let release;
+  const hold=new Promise(resolve=>{release=resolve;});
+  const intercept=async route=>{
+    requests.push(route.request().postDataJSON());
+    await hold;
+    return requests.length===1 ? route.fulfill({status:409,json:{error:"核对期间状态已变化"}}) :
+      route.fulfill({status:200,json:{message:"原 PR 仍开放，已保留任务失败状态和原因，未触发返修"}});
+  };
+  await page.route(path,intercept);
+  try {
+    const sent=page.waitForRequest(r=>r.url()===path);
+    await page.click("#failed-pr-check");
+    await sent;
+    assert.ok(await page.isDisabled("#failed-pr-check"));
+    release();
+    await page.waitForSelector("#detail #toast.bad:visible");
+    assert.match(await page.innerText("#toast"),/核对期间状态已变化/);
+    await page.setViewportSize({width:360,height:760});
+    await page.waitForSelector("#failed-pr-check:not(:disabled)");
+    await page.waitForSelector("#toast:visible",{state:"hidden",timeout:5500});
+    assert.ok(await page.locator("#detail-actions").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await snap("mobile-failed-pr");
+    await page.click("#failed-pr-check");
+    await page.waitForSelector("#detail #toast:not(.bad):visible");
+    assert.match(await page.innerText("#toast"),/原 PR 仍开放/);
+    assert.deepEqual(requests,[1,2].map(()=>({id:recheck,check_failed:true})));
+    assert.equal((await failedDetail()).status,"failed");
+  } finally {
+    release();
+    await page.unroute(path,intercept);
+    await page.setViewportSize({width:1360,height:880});
+  }
   await page.click("#attempts-open");
   const card=page.locator("#attempts-dialog .attempt-card").first();
   await card.waitFor();
@@ -184,6 +233,7 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
   assert.equal((await retry).status(),200);
   await page.waitForSelector('#detail-actions [data-action="pause"]');
   assert.match(await page.innerText("#detail-body"),/手动返修.*|本次派发会先核对原 PR/);
+  assert.equal(await page.locator("#failed-pr-check").count(),0);
   assert.equal((await (await fetch(url+"/api/tasks/"+recheck,{headers})).json()).manual_repair,true);
   await page.click("#detail [data-close]");
   await page.setViewportSize({width:1360,height:880});

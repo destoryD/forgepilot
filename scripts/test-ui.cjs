@@ -562,6 +562,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await require("./test-review-retry.cjs")({page,url,id:task.id,snap});
       await require("./test-goal-context.cjs").detail({page,url,id:task.id,snap});
       await require("./test-schedule-limits.cjs")({page,url,headers,snap});
+      await require("./test-pulls.cjs")({page,url,headers,snap});
       await require("./test-publication-overlap.cjs")({page,url,id:task.id,token,snap});
       await page.goto("about:blank");
       await stop(live);
@@ -926,6 +927,17 @@ async function main() {
     assert.equal((await attemptsRefresh).status(),200);
     await click("#attempts-close");
     await page.setViewportSize({width:1360,height:880});
+    await button("#detail-actions","关闭");
+    await click('#nav-panel [data-nav="prs"]');
+    await visible('#pulls-dialog[data-phase="ready"]');
+    await click('[data-pull-group="tracking"]');
+    await visible('#pulls-dialog[data-phase="ready"]');
+    assert.equal(await page.locator("#pulls-results [data-pull-task]").count(),1);
+    assert.equal(await page.locator("#pulls-results a").count(),0);
+    assert.match(await page.innerText("#pulls-results"),/模拟 PR/);
+    await click("#pulls-results [data-pull-task]");
+    await visible("#detail .pr_open");
+    assert.equal(await page.locator("#failed-pr-check").count(),0);
     await button("#detail-actions","关闭");
     await page.locator("#tabs .tab").first().click();
     await click("#toggle-batch");
