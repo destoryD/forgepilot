@@ -4,6 +4,10 @@
 
 ## 可复现实验
 
+1.10 使用 `go test -count=3 -run 'CallRecovery|ExecutionLog|PartialUsage|UpgradeV3' ./...` 检查调用登记、缺失用量、并行结算、跨日、重复恢复、旧回执迁移、查询授权及翻页。使用 `go test -run '^$' -bench BenchmarkExecutionLogs -benchmem ./internal/pilot` 复测合成日志检索。浏览器测试包含桌面和移动端检索、过期游标、任务跳转，另从隔离的在途快照启动两次控制服务，核对同一笔估算费用和未重发请求。测试只使用本机模拟服务。
+
+Linux 升级测试分别构建 1.5 和 1.8 的旧镜像，保留格式 2 和 3 的真实旧卷副本，验证旧镜像拒读格式 4、还原后回退与再次迁移。维护脚本测试使用 `python3 -B -I scripts/test-maintenance.py`。
+
 1.9 使用 `go test -count=3 -run 'GoalPlan|Decompose|Trace|PanicAndCancellation' ./...`。覆盖三种模型协议的内存模拟、管理员权限、使用原请求重放、过期报价、估算与超额、存储故障、崩溃恢复及日志脱敏。浏览器在隔离的正式模式连接本机 HTTP 模型，验证未确认不发送、依赖重排、保留已有任务、刷新后找回成功草稿、费用导出及未自动入队。该场景故意不启动测试执行器，无真实模型或 GitHub 写入。
 
 Compose 脚本在一次性环境启用 JSON 日志，核对控制服务和执行器的 HTTP 响应编号及对应日志，检查路径参数、密钥和请求正文没有进入日志。

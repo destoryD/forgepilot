@@ -16,8 +16,10 @@
 - [x] P1 多仓库批量创建、逐行预览与重试去重，工作流模板、阶段与费用试算。
 - [x] P1 连续相同失败保护，按需读取任务与报表，服务端查询分页。
 - [x] P1 管理员确认后用模型拆分需求，按原始输入找回草稿，独立记账。服务和执行器提供结构化日志。
-- [ ] P0 保护普通任务中断时未结算的模型调用，兼容旧状态和卷回退。
-- [ ] P1 成本与复杂度路由，按任务和角色检索执行日志。
+- [x] P0 保护实仓任务中断时未结算的模型调用。新增状态格式 4 的离线校验、原样备份和跨格式回退保护。
+- [x] P1 按任务和角色检索执行日志。估算用量可从任务详情追溯到当轮调用。
+- [ ] P0 启动、离线读取和备份恢复拒绝重复键与结构字段别名，保留区分大小写的用户映射。
+- [ ] P1 成本与复杂度路由，提示词模板管理及历史版本。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -34,6 +36,8 @@
 
 [1.8.0 发布检查](https://github.com/destoryD/forgepilot/commit/ffa8fa245238c15bf802dbd6853e00319f89ac25/checks) 四项均通过。Linux 在实际升级、回退、还原后校验任务摘要、筛选分页和按需详情。并发快照通过竞态检测。
 
+[1.9.0 发布检查](https://github.com/destoryD/forgepilot/commit/0528aaa102a5c0cb25fa221497eeba1269e02bdb/checks) 四项均通过。Linux Compose 验证控制服务和执行器的请求关联及脱敏。Chrome 通过本机模拟模型验证规划、依赖编辑、刷新后找回及计费。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -41,7 +45,9 @@
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | AI 拆分需求 | 生成可编辑的计划 | 已有 | 估价、确认、找回、选择和记录 | 规划角色、预算、二次校验 | 64 条回执 | goals/plan | 协议、浏览器、进程恢复 | 只读用户输入，未接入仓库上下文 | P1 | 只确认一次付费，生成不自动排队，过期或未知账单不可自动重发 | TestGoalPlanHTTP、TestGoalPlanningCrashConsumesEstimateOnce、scripts/test-ui.cjs |
-| 运行日志 | 从请求定位异常 | 部分 | 可取响应头 | 控制服务、执行器 | Docker 轮转 | X-Request-ID | 进程和 HTTP 测试 | 无集中检索 | P1 | 两个进程均不记录用户路径参数、密钥和业务输入 | TestHTTPTracePrivacyAndAuthorization、TestRunnerTraceRedactsJobAndResult |
+| 中断后记账 | 防止自动重发付费请求 | 已有 | 明细、报告、重试 | 调用前登记，完成时原子结算 | 格式 4 | 任务、指标 | 存储故障、重启、并行、跨日 | 无法获知上游实际扣款 | P0 | 登记仅结算一次，不自动重发，保留 PR 关联 | TestCallRecoveryParallelPartialAndCancelled、TestCallRecoveryPreservesPreviousPRAndFeedback、TestUpgradeV3RetainsPlanningReceipt |
+| 运行日志 | 查询失败调用 | 已有 | 桌面和移动检索与翻页 | 按身份、仓库和路径过滤 | 复用任务记录 | GET logs | HTTP、浏览器、基准 | 每任务 80 条事件及 100 次调用，手动刷新 | 过期重查，禁止越权检索，无密钥及完整响应 | TestExecutionLogsHTTP、BenchmarkExecutionLogs、scripts/test-ui.cjs |
+| 进程日志 | 从请求定位异常 | 部分 | 可取响应头 | 控制服务、执行器 | Docker 轮转 | X-Request-ID | 进程和 HTTP 测试 | 未集中采集 | P1 | 两个进程均不记录用户路径参数、密钥和业务输入 | TestHTTPTracePrivacyAndAuthorization、TestRunnerTraceRedactsJobAndResult |
 | 连续失败保护 | 避免重复返修 | 已有 | 设置与向导 | 基准、补丁和失败阶段校验 | 任务摘要值及次数 | settings | 模型、执行器模拟与重启 | 不判断测试报错语义 | P0 | 相同失败停止，审批重放仍不调模型 | TestRepeatedReviewRestartAndManualRecovery、TestRepeatedFailuresStageSwitchApprovalAndReplay |
 | 查询与详情 | 大量历史任务 | 部分 | 摘要、详情和报告分开读 | 游标和条件请求 | 进程版本 | tasks、state | 并发、权限、浏览器 | 看板仍取全部摘要 | P1 | 不可跨授权查阅，失效游标拒绝，旧补丁不可审批 | TestTaskQueryKeysetPagination、TestTaskViewsContentAndScope、scripts/test-ui.cjs |
 | 批量创建 | 多仓库并行维护 | 已有 | 表格与清单导入 | 原子准入、幂等重放 | 256 批回执 | tasks/bulk | 模拟、并发、浏览器 | 恢复较早备份后需人工核对 | P1 | 断网重试返回相同 ID 和计数 | TestBulkTasksPreviewCommitOrderAndRestart、scripts/test-ui.cjs |

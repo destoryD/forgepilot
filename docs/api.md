@@ -12,6 +12,7 @@
 
 | 请求 | 请求体或结果 |
 |---|---|
+| GET /api/logs | 管理员和操作员。按 repo、task、agent、kind、q 过滤，使用 limit 和 cursor 翻页。返回 events、total、limit、next_cursor，支持 ETag，游标失效返回 409。[完整参数](execution-logs.md) |
 | GET /api/state | 模式、已启用仓库、并发、UTC 配额、任务、日志、补丁、各任务可用操作和最近扫描 |
 | POST /api/goals/plan/preview | 仅管理员。传 repo、title、description。只读返回 revision、provider、model、estimate_usd 和 remaining。详见[规划调用](goal-planning-ui.md) |
 | POST /api/goals/plan | 仅管理员。携带预览输入、revision、confirm 为 true 和 idempotency_key。可能产生费用，返回 steps、provider、model、cost_usd、estimated、remaining 及 replayed，不创建任务 |
@@ -62,6 +63,7 @@
 ## 客户端约定
 
 - 指定仓库令牌必须在扫描时传入 repo，不能访问全局暂停或监控接口。单项、批量、审批、目标与查询都按[仓库范围](access.md#仓库范围)检查。越界返回 403。共享总计仍可见，任务通知、预留和动作按仓库过滤，last_scan 为空，role_spend_usd 省略。更换身份后请重新获取状态。
+- 任务调用、执行轮次和检索到的调用可含 `estimated: true`，表示记账包含估算，金额已计入总计。[中断恢复](call-recovery.md)记录不含可确认的耗时和 Token 数。状态查询不公开 `inflight_calls`。
 - 排队任务的 task_estimates 按 ID 返回 route 和 attempt_usd。编号 0 使用默认角色，发布重放费用为零。设置接口可整组替换 values.model_routes，空数组清空规则。见[配置和计价](model-routes.md)。
 
 tasks[].paused 表示单项暂停，缺省为 false。顶层 paused 仍表示整个调度器暂停。tasks[].labels 为本地分类数组。agent_calls 中的 usage.cache_read_tokens、usage.cache_write_tokens 是 prompt_tokens 的子集，cache_read_usd 和 cache_write_usd 均已计入 cost_usd。零值或旧记录可能省略这些字段。

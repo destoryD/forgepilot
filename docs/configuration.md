@@ -2,6 +2,8 @@
 
 使用 [最小实仓示例](../config.example.json) 或 [多角色示例](../examples/multi-agent.json)。用 `forgepilot -config config.json -check` 校验，未知字段会被拒绝。默认值由 [Defaults](../internal/pilot/config.go) 给出。
 
+1.10 的实仓调用登记默认生效，无需新增环境变量或密钥。登记与任务使用同一个持久卷。部署时请遵循[升级与回退说明](deployment.md)，发生异常退出后按[中断核账指南](call-recovery.md)检查估价。
+
 ## 生效顺序
 
 内置基础值 → 部署 JSON → -listen 与 -data 覆盖路径 → 已保存的在线策略 → 角色参数。角色独立选择服务商，不继承主角色密钥。仓库与全局并发、预算取更严格限制，不能扩大已有范围。领取后冻结参数；发布检查当前与领取时的审批要求。仅部署参数需要重启，在线参数可热更新，历史与重置见 [控制台](console.md)。

@@ -36,9 +36,11 @@ scrape_configs:
 | `daily_pr_slots_used`、`daily_pr_limit` | 当日已占用的新草稿发布名额和上限。发布失败也可能占用名额 |
 | `daily_budget_usd`、`daily_spent_usd`、`reserved_usd` | 当日调度预算、当日估算支出、仍在运行任务预留金额。服务商实际费用以账单为准 |
 | `agent_calls{outcome="ok"}` 等 | 每个任务最近 100 条调用，以及独立规划最近 64 条中的成功与失败。排除运行中和进程中断的规划 |
+| `task_calls_inflight` | 实仓任务已持久登记且未结算的模型请求数。持续不降时先排查上游和超时 |
+| `task_calls_estimated`、`task_calls_estimated_usd` | 各任务保留的用量估算调用数和估算部分的美元金额。含异常退出后恢复的登记，已计入费用。窗口裁剪可能使数值下降 |
 | `goal_plans_interrupted` | 最近保留的独立规划中因进程退出而中断的次数 |
 | `goal_plans_estimated`、`goal_plans_estimated_usd` | 保留的独立规划中用量不完整或中断的调用数和已计入账本的金额，不重复累加 |
-| `agent_call_failure_ratio`、`agent_call_mean_duration_seconds` | 保留的非模拟调用中失败的占比和平均耗时。包含审查退回与协议错误，不可直接用来判断服务商故障率 |
+| `agent_call_failure_ratio`、`agent_call_mean_duration_seconds` | 保留的非模拟调用中失败的占比和平均耗时。中断恢复的任务调用计入失败，不用未知耗时计算平均值。包含审查退回与协议错误，不可直接用来判断服务商故障率 |
 | `model_tokens{direction="input"}` / `output` | 保留的非模拟调用中记录的输入、输出 Token，缺少 usage 时可能为估算值 |
 | `go_goroutines`、`go_heap_objects_bytes` | 主服务的 Go 协程数和堆对象字节数 |
 | `go_user_cpu_seconds_total` | Go 运行时估算用户代码累计 CPU 秒数，类型为 counter。详细口径参见 [runtime/metrics](https://pkg.go.dev/runtime/metrics) |
