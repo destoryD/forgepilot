@@ -9,6 +9,7 @@
   };
   const actions = {
     "restore.confirm":"确认实仓还原记录",
+    "pr.identity":"核对旧 PR 数字身份",
     "token.create":"创建令牌", "token.revoke":"撤销令牌", tasks:"创建任务", batch:"批量操作",
     "account.invite":"邀请用户","account.update":"修改用户","account.reset":"重新邀请","account.disable":"停用账户",
     "account.activate":"激活账户","account.login":"账户登录","account.logout":"退出会话",

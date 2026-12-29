@@ -73,7 +73,7 @@ async function reviewRestore({page,url,headers,snap,source,body}) {
 module.exports=async function publicationVolume({page,url,repo,volume,headers,snap,startControl}) {
   assert.equal(new URL(url).hostname,"127.0.0.1");
   const state=JSON.parse(fs.readFileSync(volume,"utf8"));
-  assert.ok(state.paused && state.mode==="live" && state.schema_version===7 && !state.restore_review);
+  assert.ok(state.paused && state.mode==="live" && state.schema_version===8 && !state.restore_review);
   assert.ok(!state.pending && !state.publication_proofs);
   const when=new Date().toISOString().replace(/\.\d{3}Z$/,"Z");
   const scope=digest([repo.name,repo.base,repo.paths,repo.exclude_paths]);
@@ -108,20 +108,30 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
     pr_number:18,head:"9".repeat(40),pr_url:"https://github.com/"+repo.name+"/pull/18",
     status:"failed",attempt:2,max_attempts:3,error:"工作流设置要求人工处理",created_at:when,updated_at:when});
   state.history[recheck]=[{attempt:2,started_at:when,finished_at:when,status:"pr_open",pr_number:18,pr_rechecked:true,cost_usd:0,calls:0}];
+  state.pr_bindings={[recheck]:{repo_id:35,pr_id:124}};
+  const unbound="ba5e000000001119";
+  state.tasks.push({...state.tasks.at(-1),id:unbound,key:digest([unbound]),title:"旧版 PR 的数字身份",
+    branch:"forgepilot/"+unbound,pr_number:19,pr_url:"https://github.com/"+repo.name+"/pull/19"});
   state.restore_review={id:randomBytes(16).toString("hex"),source_sha256:digest(state),restored_at:when,
     webhooks:0,interrupted_calls:0,spent_usd:0};
-  state.restore_source_schema=6;
+  state.restore_source_schema=8;
   fs.writeFileSync(volume,JSON.stringify(state));
   await startControl();
   const migrated=JSON.parse(fs.readFileSync(volume,"utf8"));
-  assert.ok(migrated.schema_version===7 && !Object.hasOwn(migrated,"restore_source_schema") && migrated.restore_review);
+  assert.ok(migrated.schema_version===8 && !Object.hasOwn(migrated,"restore_source_schema") && migrated.restore_review);
+  assert.deepEqual(migrated.pr_bindings[ids[2]],{repo_id:35,pr_id:123});
   const response=await fetch(url+"/api/state",{headers});
   assert.equal(response.status,200);
   const body=await response.json();
-  assert.ok(!body.pending && !body.publication_proofs && body.paused);
+  assert.ok(!body.pending && !body.publication_proofs && !body.pr_bindings && body.paused);
   await page.goto(url);
   await page.waitForSelector("#rows .task-link");
   await reviewRestore({page,url,headers,snap,source:state.restore_review,body});
+  await page.evaluate(id=>window.openPilotTask(id),unbound);
+  await page.waitForSelector("#pr-identity-open");
+  assert.equal(await page.locator('#detail-actions [data-action="retry"]').count(),0);
+  await page.click("#detail [data-close]");
+  await page.waitForSelector("#detail-body .meta",{state:"detached"});
   for(const [i,id] of ids.entries()){
     const stage=stages[i];
     const detail=await (await fetch(url+"/api/tasks/"+id,{headers})).json();
@@ -156,6 +166,7 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
   await page.setViewportSize({width:1360,height:880});
   console.log("Persisted publication stages, restricted actions and queued reconciliation verified");
   await page.evaluate(id=>window.openPilotTask(id),recheck);
+  await page.waitForSelector("#pr-identity-verified");
   await page.click("#attempts-open");
   const card=page.locator("#attempts-dialog .attempt-card").first();
   await card.waitFor();

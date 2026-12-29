@@ -23,6 +23,8 @@
   <script src="/accounts.js" defer></script>
   <link rel="stylesheet" href="/restore-review.css">
   <script src="/restore-review.js" defer></script>
+  <link rel="stylesheet" href="/pr-identity.css">
+  <script src="/pr-identity.js" defer></script>
   <script src="/app.js" defer></script>
   <link rel="stylesheet" href="/prompts.css">
   <script src="/prompts.js" defer></script>
@@ -251,6 +253,42 @@
     <header class="dialog-title"><h2 id="detail-title">任务详情</h2><button class="plain square" data-close aria-label="关闭"><i data-icon="close"></i></button></header>
     <div class="body" id="detail-body"></div>
     <footer id="detail-actions"></footer>
+  </dialog>
+  <dialog id="pr-identity-dialog" aria-labelledby="pr-identity-title">
+    <form id="pr-identity-form" autocomplete="off">
+      <header class="dialog-title">
+        <h2 id="pr-identity-title">核对旧 PR 的数字身份</h2>
+        <button id="pr-identity-close" class="plain square" data-close type="button" aria-label="关闭身份核对"><i data-icon="close"></i></button>
+      </header>
+      <div class="body">
+        <p id="pr-identity-status" role="status" hidden></p>
+        <div id="pr-identity-preview" aria-live="polite" hidden>
+          <div class="pri-pull">
+            <i data-icon="pr"></i><strong id="pr-identity-repo"></strong>
+            <span id="pr-identity-state" class="status"></span>
+          </div>
+          <dl class="pri-numbers">
+            <div><dt>仓库 ID</dt><dd id="pr-identity-repo-id"></dd></div>
+            <div><dt>PR ID</dt><dd id="pr-identity-pr-id"></dd></div>
+          </dl>
+          <dl class="pri-refs">
+            <dt>任务分支</dt><dd id="pr-identity-branch"></dd>
+            <dt>目标分支</dt><dd id="pr-identity-base"></dd>
+            <dt>提交 SHA</dt><dd id="pr-identity-head"></dd>
+          </dl>
+          <p class="banner">仓库同名、PR 编号相同仍可能是不同记录。请与原发布时留存的 GitHub API 响应、备份或审计日志逐项比对。无法核实时请取消。</p>
+          <label><input type="checkbox" id="pr-identity-checked" required>
+            <span>我已核对外部记录，确认仓库 ID、PR ID、分支和提交均与原任务一致。</span>
+          </label>
+          <p class="muted" id="pr-identity-help">仅保存身份，不会写入 GitHub。任务仍按原调度和审批规则处理。</p>
+        </div>
+      </div>
+      <footer>
+        <button class="btn" type="button" id="pr-identity-back" data-close>取消</button>
+        <button class="btn" type="button" id="pr-identity-reload" hidden>重新预览</button>
+        <button class="btn primary" id="pr-identity-confirm" type="submit" aria-describedby="pr-identity-help" disabled>确认身份</button>
+      </footer>
+    </form>
   </dialog>
   <dialog id="task-labels-dialog" aria-labelledby="task-labels-title">
     <form id="task-labels-form">

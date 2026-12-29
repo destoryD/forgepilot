@@ -448,7 +448,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await stop(live);
       const volume=path.join(data,"live.json");
       const interrupted=JSON.parse(fs.readFileSync(volume,"utf8"));
-      assert.equal(interrupted.schema_version,7);
+      assert.equal(interrupted.schema_version,8);
       assert.equal(interrupted.tasks?.length||0,0);
       const id="feeddad000000001",repo=config.repositories[0],when=new Date().toISOString();
       interrupted.paused=true;
@@ -552,6 +552,7 @@ async function liveCatalog(page,config,data,token,snap) {
       console.log("Cancellation retained the recovered charge and prevented duplicate creation");
       await require("./test-publication.cjs")({page,url,id:task.id,snap});
       await require("./test-restore-review.cjs")({page,url,id:task.id,snap});
+      await require("./test-pr-identity.cjs")({page,url,id:task.id,snap});
       await page.goto("about:blank");
       await stop(live);
       await require("./test-publication-volume.cjs")({page,url,repo:config.repositories[0],volume:path.join(data,"live.json"),headers,snap,startControl});

@@ -198,6 +198,7 @@ function updateButtons() {
   const offline = !state || state.storage_fault || !$("network").hidden;
   const review=!!state?.restore_required;
   window.ForgeRestoreReview.update(state,offline || mutating);
+  window.ForgePRIdentity.update();
   for (const id of ["new","scan","pause","submit"]) $(id).disabled = offline || mutating;
   const noRepos = !state?.repositories.length;
   const operate=window.pilotCanOperate();
@@ -643,6 +644,7 @@ function agentHistory(task) {
 
 let detailRequest, detailCache, detailFailure;
 function clearDetail() {
+  window.ForgePRIdentity.close();
   detailRequest?.abort();
   detailRequest=detailCache=detailFailure=lastDetail=undefined;
   $("detail-body").replaceChildren();
@@ -657,6 +659,15 @@ $("detail").addEventListener("close",()=>{
 });
 function detailReady() {
   return Boolean(!detailRequest && detailCache && detailCache.data.id===selected && detailCache.tag===stateTag);
+}
+async function refreshAfterPRIdentity(id) {
+  // An identity is a detail-only field. Discard the old representation even
+  // when neither the task's visible status nor the table rows changed.
+  if (selected===id && $("detail").open && detailCache?.data.pr_identity==="legacy") {
+    clearDetail();
+    detailMessage();
+  }
+  await window.refreshPilot();
 }
 function detailMessage(error) {
   const area=$("detail-body");
@@ -731,6 +742,7 @@ async function loadDetail() {
 }
 function paintDetail(task) {
   const repoLimits=state.repo_limits?.[task.repo];
+  const identity=window.ForgePRIdentity.summary(task);
   const publication=publicationNotes.get(task.publication_stage);
   const hasJournal=Boolean(publication || task.journal_digest);
   const estimate=state.task_estimates?.[task.id];
@@ -738,6 +750,7 @@ function paintDetail(task) {
   const pendingParents=(task.depends_on||[]).map(id=>state.tasks.find(t=>t.id===id)).filter(t=>t && t.status!=="merged" && !(state.mode==="demo" && t.status==="pr_open"));
   const waiting = task.status === "queued" ? state.storage_fault ? "任务记录写入失败" :
     state.restore_required ? "等待管理员核对还原记录并恢复调度" :
+    identity.legacy ? "等待部署管理员核对旧 PR 的数字身份" :
     task.paused ? "此任务已单独暂停。恢复排队后才会参与调度。" :
     !state.repositories.includes(task.repo) ? "仓库已停用或移除" :
     readiness === "unavailable" ? "等待执行环境恢复" :
@@ -767,6 +780,7 @@ function paintDetail(task) {
     <h3>${esc(t.title)}</h3>
     ${window.ForgeTasks.chips(t.labels)}
     ${state.restore_required && t.status!=="queued" ? '<p class="banner">等待管理员核对还原记录，暂不可审批、重新执行或同步 PR。</p>' : ""}
+    ${identity.note || ""}
     ${publication ? `<section id="publication-note" class="banner" aria-labelledby="publication-title">
       <h4 id="publication-title">${icon("pr")}GitHub 发布待核对</h4>
       <p>${publication.detail}${publication.retry}</p>
@@ -782,7 +796,7 @@ function paintDetail(task) {
       <dt>累计费用</dt><dd>${esc(preciseMoney(t.cost_usd))}${t.agent_calls?.some(c=>c.estimated)?" · 含估算":""}</dd>
       <dt>创建时间</dt><dd>${timestamp(t.created_at)}</dd>
       <dt>更新时间</dt><dd>${timestamp(t.updated_at)}</dd>
-      <dt>合并请求</dt><dd>${pull(t,true)}</dd>
+      <dt>合并请求</dt><dd>${pull(t,true)}${identity.badge || ""}</dd>
     </dl>
     ${section("排队原因",waiting)}
     ${t.manual_repair ? section("手动返修","本次派发会先核对原 PR。即使失败信号已消失，仍可按人工要求返修。已关闭、合并或分支变更时停止。") : ""}
@@ -823,15 +837,16 @@ function paintDetail(task) {
     return b;
   }
   for (const action of window.pilotCanOperate() ? state.actions[t.id] || [] : []) {
+    if (identity.legacy && action==="retry") continue;
     control(actionNames[action],()=>actOn([t.id],action,publication),action==="cancel"?"danger":action==="retry"?"primary":"").dataset.action=action;
   }
   const canWatch=t.status==="cancelled" && t.pr_url && t.head && state.actions[t.id]?.includes("retry");
-  if (window.pilotCanOperate() && (t.status==="pr_open" || canWatch) && t.pr_number && state.repositories.includes(t.repo)) {
+  if (!identity.legacy && window.pilotCanOperate() && (t.status==="pr_open" || canWatch) && t.pr_number && state.repositories.includes(t.repo)) {
     control("同步 PR",()=>post("sync",{id:t.id},"已同步"));
   }
   if (t.status==="awaiting_approval" && ["admin","approver"].includes(accessRole)) {
     control("退回修改",()=>decide(t,false),"danger");
-    if(t.approval_id && t.diff && state.repositories.includes(t.repo)) control("批准发布",()=>decide(t,true),"primary");
+    if(!identity.legacy && t.approval_id && t.diff && state.repositories.includes(t.repo)) control("批准发布",()=>decide(t,true),"primary");
   }
   const close = document.createElement("button");
   close.className = "btn";
