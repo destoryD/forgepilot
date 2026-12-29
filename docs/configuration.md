@@ -33,6 +33,7 @@
 | agents | 角色、模型与指令见下文 | 在线 |
 | 工作流模板 | [试算](workflow-templates.md)不会写入配置，应用并保存后使用现有 agents 字段记录指令和子角色。对全部仓库生效 | 在线 |
 | prompt_templates | 全局可复用的[附加指令](prompt-templates.md)。最多 24 条，总正文 36 KiB，每个角色可通过 prompt_template 指向其中一个 ID。单项正文最多 4000 字节，与角色自己的 prompt 组合不超过 6000 字节 | 在线 |
+| repo_policies | 最多 256 条，默认空数组。按部署的 repo 名称收紧审批、补丁和测试限制，引用角色附加模板。详见[仓库策略](repository-policies-ui.md) | 在线 |
 | model_routes | 最多 32 条。按仓库、来源及 complexity 选择模型。max_attempt_usd 为单轮预估上限，0 或省略表示不设规则上限。显式单价不得低于角色有效单价。见[路由字段及示例](model-routes.md) | 在线 |
 | repositories[].exclude_paths | 最多 128 个相对路径，排除项优先。目录以 / 结尾，测试沙箱同样排除。见[目录和文件规则](path-policy.md) | 部署 |
 | workflow | 超时、分支、扫描及人工介入策略见下文 | 在线 |
@@ -50,6 +51,14 @@
 - 角色 fallback 为备用 provider、model，可独立覆盖 input_per_million_usd 和 output_per_million_usd。显式授权其读取同一代码。仅暂时性故障最多切换一次。备用费率未填时沿用本角色实际费率。角色 max_concurrency、daily_usd、attempt_usd 默认 0 不另设限制。
 - workflow 的 retry_delay_seconds、retry_cap_seconds 默认 5、320，上限 3600、86400。scan_timeout_seconds、poll_timeout_seconds、test_timeout_seconds 默认 180、45、900，上限 220、120、900。0 取默认。scan_limit 单轮上限 0–10000。branch_group 最多 48 字符，pr_title_prefix 最多 80 字节，pr_body_suffix 最多 4000 字节。manual_ci、manual_review、manual_conflict 各自控制是否遇到相应反馈即暂停自动返修。
 - sandbox 的 cpu 默认 2，范围 0.25–16。memory_mib 默认 1024，范围 256–32768。pids 默认 256，范围 32–4096。workspace_mib 默认 128，范围 32–16384。tmp_mib 默认 768，范围 64–32768。slots 为 1–64，默认继承部署 workers。0 代表使用原默认值，在线编辑不能更改这些项。
+
+## 仓库策略字段
+
+每项必填 `repo`，须精确匹配已部署仓库，不得重复。可选 `max_files`（0–50）、`max_lines`（0–5000）、`test_timeout_seconds`（0–900）。省略或 0 表示继承，正数与全局有效值取较小值。`require_approval`、`manual_ci`、`manual_review`、`manual_conflict` 分别与全局值取逻辑或，默认 false。
+
+`code_prompt_template` 对主 Agent 和独立返修角色生效，`review_prompt_template` 对内置审查角色生效。缺省或空字符串表示不追加。依次拼接角色模板、角色附加指令和仓库模板，非空段以两个换行分隔。相同模板 ID 仅使用一次。每个组合上限 6000 UTF-8 字节，包括停用角色。详见[部署示例](../examples/multi-agent.json)。
+
+在线提交 `repo_policies` 会替换完整数组。省略保留当前值，显式 `[]` 清空所有仓库策略，恢复部署默认值会重新使用部署文件的配置。不接受 null。更改测试命令、授权范围或密钥仍需部署权限。
 
 ## 凭据与服务器
 

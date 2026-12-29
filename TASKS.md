@@ -27,7 +27,9 @@
 - [x] P1 增加模型服务商中心，按服务商核对角色、密钥轮换、目录、留存调用与延迟。
 - [x] P0 在启动、配置预览和保存前拦截已加载的模型密钥。修复并发超额结算与新调用登记的先后顺序。
 - [x] P0 已取消且已发布或产生费用的任务继续去重。同步原 PR 时不自动触发返修。
-- [ ] P1 按仓库控制审批、测试和补丁上限，按仓库追加角色模板，核对提示词及工作流试算。
+- [x] P0 修复新增文件行数，保留旧审批差异并检查现在的上限。
+- [ ] P0 记录 GitHub 发布阶段、验证身份和精确提交。中断恢复覆盖已关闭、合并和第三方同分支 PR。
+- [x] P1 按仓库控制审批、测试和补丁上限，按仓库追加角色模板，核对提示词及工作流试算。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -54,6 +56,8 @@
 
 [1.13.0 发布检查](https://github.com/destoryD/forgepilot/commit/46898f28559edbc4cc3ad983ac712f7a6274be19/checks) 四项均通过。Linux Compose 实测用户激活、重启与撤权，还原备份后旧密码、邀请和会话失效，审计保留。1.5、1.8、1.11、1.12 旧卷均经过升级、回退保护与再次迁移。ARM64 仅验证交叉编译。
 
+[1.14.0 发布检查](https://github.com/destoryD/forgepilot/commit/2b369a256bd36e7fdf4eb483eee1938fe7d602bc/checks) 四项均通过。Linux 容器验证凭据防泄漏、无密钥的服务商汇总和旧版卷升级、回退、恢复。未使用商业模型。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -75,6 +79,7 @@
 | 连续失败保护 | 避免重复返修 | 已有 | 设置与向导 | 基准、补丁和失败阶段校验 | 任务摘要值及次数 | settings | 模型、执行器模拟与重启 | 不判断测试报错语义 | P0 | 相同失败停止，审批重放仍不调模型 | TestRepeatedReviewRestartAndManualRecovery、TestRepeatedFailuresStageSwitchApprovalAndReplay |
 | 查询与详情 | 大量历史任务 | 部分 | 摘要、详情和报告分开读 | 游标和条件请求 | 进程版本 | tasks、state | 并发、权限、浏览器 | 看板仍取全部摘要 | P1 | 不可跨授权查阅，失效游标拒绝，旧补丁不可审批 | TestTaskQueryKeysetPagination、TestTaskViewsContentAndScope、scripts/test-ui.cjs |
 | 批量创建 | 多仓库并行维护 | 已有 | 表格与清单导入 | 原子准入、幂等重放 | 256 批回执 | tasks/bulk | 模拟、并发、浏览器 | 恢复较早备份后需人工核对 | P1 | 断网重试返回相同 ID 和计数 | TestBulkTasksPreviewCommitOrderAndRestart、scripts/test-ui.cjs |
+| 仓库策略 | 核心仓库需审批且审查规范不同 | 已有 | 策略、预览、导入及回滚 | 派发隔离、审批复核、反馈分流 | 设置及历史 | settings、两种 preview | 本地模型协议、Edge、恢复 | 不能替换自定义角色或覆盖测试命令 | P1 | 全局约束不放松，热更新不串仓，原审批仍可复核 | TestRepoPolicyRuntimePerRepoIsolation、TestRepoPolicyLegacyAdditionReview、test-repo-policies.cjs |
 | 工作流试算 | 选择模板、对比返修 | 已有 | 阶段图和草稿 | 9 个内置模板 | 已有角色版本 | workflows/preview | 模拟、权限、浏览器 | 作用域为全局 | P1 | 预览不写入，模板不能削弱审批与测试 | TestWorkflowTemplateApprovalAndRollback、TestWorkflowTemplatesHTTP |
 | 状态恢复 | 容器重建 | 已有 | 故障提示 | 单写锁与校验 | 旧格式分版备份 | state | 重启 | 整库快照写入 | P0 | 拒绝未知版本并保留原数据 | TestStateUpgradeAndRecovery、TestMigrationPreservesLegacyGlobalToken |
 | 模型路由 | 按来源、复杂度和费用选择主模型与审查模型 | 已有 | 匹配、导入、超限提示 | 领取时冻结，调用前复核 | 在线覆盖与历史 | settings/state/workflows | HTTP、并发、浏览器 | 启发式分类，估价无法限制上游实际账单 | P1 | 超限回到默认模型，仍超限不派发，不消耗尝试次数 | TestModelRouteAdaptiveLiveHTTPAndFrozenPricing、TestModelRouteAdaptiveSettledOverage、scripts/test-ui.cjs |

@@ -8,7 +8,7 @@
 
 启用令牌时，同一直接连接地址一分钟内认证失败达到 20 次会暂时被拒绝。已授权身份每分钟最多 120 次 POST，业务校验失败也计数。限流返回 429 和 Retry-After 秒数。窗口从首个计数开始，重启清空。服务不采信转发地址，多人共用反向代理时共用认证失败限额，建议代理侧也按客户端限流。
 
-`GET /healthz` 返回进程存活状态。`GET /readyz` 返回调度就绪状态，遇到状态存储故障或独立执行器失联时返回 503。人为暂停仍算就绪。除下表的激活和登录外，业务接口在设置令牌后要求 `Authorization: Bearer <token>`。POST 必须带 `Content-Type: application/json`，请求体最多 128 KiB。常规变更成功返回带 `message` 的 JSON，目标和令牌创建返回独立结果，错误返回 `error` 和非 2xx 状态。
+`GET /healthz` 返回进程存活状态。`GET /readyz` 返回调度就绪状态，遇到状态存储故障或独立执行器失联时返回 503。人为暂停仍算就绪。除下表的激活和登录外，业务接口在设置令牌后要求 `Authorization: Bearer <token>`。POST 必须带 `Content-Type: application/json`，请求体通常最多 128 KiB。登录、激活为 4 KiB，设置保存、部署配置校验、提示词和工作流试算为 512 KiB。常规变更成功返回带 `message` 的 JSON，目标和令牌创建返回独立结果，错误返回 `error` 和非 2xx 状态。
 
 | 请求 | 请求体或结果 |
 |---|---|
@@ -26,10 +26,10 @@
 | GET /api/attempts?id=任务ID | 管理员和操作员按需查阅[执行历史](attempts.md)，返回 attempts 倒序数组 |
 | GET /api/inbox | 当前登录身份的订阅和已读偏好，返回 muted 与 read 数组。事件引用由 state.inbox_events 提供 |
 | POST /api/inbox | `{"action":"read","ids":["事件ID"]}` 或 unread，`{"action":"mute","kind":"pr_open"}` 或 unmute，`{"action":"reset"}` 恢复默认。仅操作本人偏好 |
-| POST /api/agents/prompts/preview | 仅管理员。提交 revision 与 values 草稿，返回 roles 中各角色的 name、stage、enabled、prompt_template、prompt 和 bytes。无模型调用和写入。[模板与限制](prompt-templates.md) |
+| POST /api/agents/prompts/preview | 仅管理员。提交 revision 与 values 草稿，可传 repo 核对仓库策略，返回选中的 repo 和 roles 中各角色的 name、stage、enabled、prompt_template、prompt 和 bytes。无模型调用和写入。[模板与限制](prompt-templates.md) |
 | GET /api/settings | 有效设置、部署默认值、revision、覆盖字段、变更历史和运行状态 |
 | GET /api/workflows/templates | 管理员读取内置 templates 列表与可试算的来源 sources |
-| POST /api/workflows/preview | 管理员提交 `{"revision":"当前版本","template":"tests","repo":"demo/checkout","source":"manual","values":{}}`。返回 agents、changes、warnings、first、repair、route、test、require_approval。template 留空检查当前草稿，不修改设置。见[模板和试算](workflow-templates.md) |
+| POST /api/workflows/preview | 管理员提交 `{"revision":"当前版本","template":"tests","repo":"demo/checkout","source":"manual","values":{}}`。返回 agents、changes、warnings、first、repair、route、test、require_approval 和 policy（所选仓库的生效限制与模板 ID）。template 留空检查当前草稿，不修改设置。见[模板和试算](workflow-templates.md) |
 | POST /api/settings | `{"revision":"当前版本","values":{"workers":3}}` 或 `{"revision":"当前版本","reset":true}` |
 | GET /api/providers | 仅管理员。本地汇总 mode、message、providers、unassigned，演示返回空数组。见[字段和检查规则](#服务商检查) |
 | POST /api/providers/check | 仅管理员。提交 `{"provider":"default"}` 或已部署的服务商 ID。只请求该服务商的目录，返回对应服务商的单项汇总 |
@@ -99,7 +99,7 @@ GET /api/state 返回 ETag。再次读取时通过 If-None-Match 提交上次标
 
 可选的 [GitHub 事件入口](webhooks.md) 使用 `POST /hooks/github` 和独立签名，不使用控制台 Bearer，不提供 v1 别名。默认关闭。
 
-- GET /api/state 的 tasks 是快照。空集合可为 null。actions 按任务 ID 给出状态允许的动作，还需应用登录角色约束。repo_limits 按配置仓库名给出并发、预留和费用。role_spend_usd 按角色槽位计费。详情包含源代码，仅授权人员可见。
+- GET /api/state 的 tasks 是快照。空集合可为 null。actions 按任务 ID 给出状态允许的动作，还需应用登录角色约束。repo_limits 按授权仓库名给出并发、预留、费用和 require_approval。settings 的 repo_policies 按[完整数组](configuration.md)替换。role_spend_usd 按角色槽位计费。详情包含源代码，仅授权人员可见。
 - GET /api/settings 的 defaults 为部署值，config 为当前生效值，overrides 为在线覆盖字段，versions 为最多 20 个变更前版本，changes 为最多 100 条变更说明。写入应使用最新 revision。agents 和 workflow 更新提交完整子对象，未提交的顶层字段不变。服务地址、仓库、沙箱和凭据只能在部署侧调整。
 - 普通请求只接受一个 JSON 对象。未知字段、非法值、跨站请求会被拒绝。HTTP 400 表示格式错误，401 为认证无效，403 为权限或来源不符，409 为状态冲突或业务校验失败，415 为请求类型不符，503 表示当前服务不可用。错误体中 error 可供展示，探针使用 status。
 - 扫描、排队任务和权限操作可产生副作用。任务重名冲突时先查状态。创建令牌响应丢失需核对并撤销旧令牌后重建。决定审批时必须传当前 approval_id，批准后异步发布。无需给前端 GitHub 凭据。

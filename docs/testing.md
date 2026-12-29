@@ -4,6 +4,8 @@
 
 ## 可复现实验
 
+1.15 使用 `go test -count=3 -run 'RepoPolicy|Approval' ./...`。三仓并发测试通过本地模拟模型核对主备请求，另测超时、反馈、热更新、待审批旧补丁及缩小路径范围。[界面用例](../scripts/test-repo-policies.cjs)覆盖两仓审批提示、指令预览、版本回滚和移动端。Compose 脚本从固定 1.14.0 升级，检查格式 5 下当前或历史策略阻止不兼容切换。远程结果按[提交](../TASKS.md)记录。
+
 1.14 使用 `go test -count=3 -run 'Provider|Catalog|ConfigCredential|BudgetAfterSeat|Cancelled' ./...` 覆盖三种目录协议、错误响应、分页、异步轮换、跨服务商凭据隔离、权限、超额登记及取消去重。[浏览器测试](../scripts/test-providers.cjs)由主脚本调用，检查打开页面不访问网关、点击检查的实际请求数、冷却、费用、重启和移动布局。Linux Compose 使用虚拟凭据和不可解析的域名，仅读取本地汇总并检查配置错误不会回显密钥。
 
 使用 `go test -run '^$' -bench '^BenchmarkProviderOverview$' -benchtime=5x -benchmem ./internal/pilot` 统计 1,000 个任务共 100,000 条模拟调用。Windows amd64、Go 1.27.5、i5-12600KF 本次五轮平均约 5.24 毫秒，每次约 3.95 MB 分配。不含 HTTP 编码、磁盘与上游延迟。

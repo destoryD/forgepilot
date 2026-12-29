@@ -82,8 +82,10 @@
 }
 ```
 
+可在顶层传入 `repo`，查看[仓库策略](repository-policies-ui.md)对角色的影响。省略时预览全局设置。选定仓库时响应带 `repo`，角色的 `repo_prompt_template` 表示仓库引用，`prompt` 和 `bytes` 已按组合结果计算。
+
 响应含 `revision` 和 `roles`。角色顺序为主 Agent、审查、规划、返修，随后是按配置排列的自定义角色。每项包含 `name`、`stage`、`enabled`、`prompt_template`、`prompt` 和 `bytes`。其中 `prompt` 是实际附加文本，不含内置系统指令，`bytes` 是它的 UTF-8 字节数。**保存时应提交原始指令和引用。直接把预览结果写回角色会重复添加模板正文。**
 
-预览需要管理员身份，不额外授权给委派令牌。预览不会写入版本历史、创建任务或调用模型。请求格式错误返回 400，版本过期或设置校验失败返回 409。单次 JSON 请求上限为 128 KiB。确认后将相同的版本与设置改动提交到 `POST /api/settings`。回滚和恢复部署默认值遵循[设置管理](configuration.md)的版本规则。
+预览需要管理员身份，不额外授权给委派令牌。预览不会写入版本历史、创建任务或调用模型。请求格式错误返回 400，版本过期或设置校验失败返回 409。单次 JSON 请求上限为 512 KiB。确认后将相同的版本与设置改动提交到 `POST /api/settings`。回滚和恢复部署默认值遵循[设置管理](configuration.md)的版本规则。
 
 可运行 `go test -count=1 -run TestPromptTemplate ./internal/agent ./internal/pilot ./internal/web` 离线验证。测试使用本地模拟的模型响应。

@@ -50,4 +50,6 @@
 
 `values` 是未保存的设置差量，按保存接口的规则校验。`agents`、`workflow`、`model_routes` 等嵌套字段一旦提供便须传入完整值。`template` 为空字符串时只试算草稿。版本过期、无效仓库或来源、配置冲突会返回 HTTP 409。
 
+返回的 `policy` 包含所选仓库的审批、返修条件、改动上限、测试超时和附加模板 ID。正式模式的 `test.timeout_seconds` 应与策略一致。候选 `agents` 仍为全局角色配置，仓库指令只在该仓库执行时拼接。
+
 成功响应包含完整候选 `agents`、变更清单 `changes`、提示 `warnings`、路由序号 `route`（0 表示默认）、`test` 和 `require_approval`。`first` 与 `repair` 分别含 `reserved_usd` 和 `waves`，每组以 `stage`、`wave`、`roles` 标记阶段、组号和角色列表。确认应用时只将候选 `agents` 合并回原草稿，保留其他差量，再用同一 `revision` 调用原设置保存接口。若草稿或服务器设置发生变化，应重新试算。
