@@ -4,6 +4,10 @@
 
 ## 可复现实验
 
+1.26 使用 `go test -count=3 -run 'Issue|KeyPool|PublicationBindsFullContent|ReviewCandidate' ./internal/forge ./internal/agent ./internal/pilot` 验证扫描与单条 Issue 摘录一致、撤销、换钥、退避、备用模型、重审、审批恢复与历史去重。设置 `FORGEPILOT_TEST_LOOPBACK=1` 后运行 TestCheckIssueMatchesScan，使用本机 TCP 复验请求路径和响应。并发测试明确控制模型席位和角色完成顺序，需再跑 `go test -race ./...`。
+
+`scripts/test-issue-source.cjs` 使用真实暂停服务和拦截的详情 GET 检查来源、只读用户、错链、手机布局及标签校验。`scripts/test-publication-volume.cjs` 另从真实临时卷读取 Issue 详情。均不会打开外部链接或启用生产调度。
+
 1.25 运行 `go test -count=3 -run 'PullQuery|PullPagination|FailedPR|TaskQuery' ./internal/pilot ./internal/web`，覆盖分组与路径过滤、旧游标、角色权限、核对期间状态改变、回滚、归档、重启和依赖解锁。运行 `go test -run '^$' -bench BenchmarkPullQuery -benchmem ./internal/pilot` 测量 1,000 条本地记录分页与搜索。仅反映当前机器的内存查询和 JSON 编码。
 
 浏览器脚本 `test-ui.cjs` 验证真实演示 PR。`test-pulls.cjs` 读取实际空列表后拦截列表 GET 测试 26 条样本、分页冲突、错链和移动布局。`test-publication-volume.cjs` 使用真实暂停卷读取失败任务和权限，浏览器拦截核对 POST。服务端提交与 GitHub 协议由 `TestSyncFailedPRHTTP` 在本地独立验证。

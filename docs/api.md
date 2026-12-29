@@ -84,6 +84,12 @@
 | POST /api/access/tokens/{id}/revoke | `{}` 撤销指定委派令牌，重复撤销有效记录安全 |
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
 
+## Issue 来源
+
+`GET /api/tasks/{id}` 对可见、具有正编号且尚无 PR 与发布记录的实仓 Issue 任务附加 `issue_guard: "preflight"`。它表示后续模型请求适用[来源复查](discovery.md#调用模型前核对-issue)，不表示已查询或通过，也不授予执行权限。界面使用 repo 和 issue_number 构造本站支持的 GitHub 链接。查询详情不访问 GitHub。
+
+实仓 `POST /api/settings` 修改 issue_label 时仅接受单个标签。既有的旧设置仍能加载，含英文逗号的无效值需要更正。重试原任务仍须通过核对。
+
 ## 核对失败返修的原 PR
 
 仅操作员或管理员在授权仓库中使用。先读取 `GET /api/tasks/{id}`。只有返回 `can_check_failed_pr: true` 时才显示按钮。失败任务必须满足实仓、原 PR 身份已绑定、分支与路径授权仍匹配、没有待审批、未完成写入或运行中尝试。归档状态不影响该权限。还原核对期间禁止使用。

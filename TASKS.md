@@ -40,8 +40,10 @@
 - [x] P0 同仓库同基准的开放 PR 和待审批补丁出现路径交集时，阻止静默发布，重新核对审批时的冲突清单。
 - [x] P0 实仓生成后发现其他活动任务占用目标路径时停止自动收费重试。原 PR 确认终态后解除尚未尝试写分支的返修记录。
 - [x] P1 限制定时计划新增数，合并同一分钟的候选，格式 10 阻止旧版忽略限额。实际容器升级仍待验证。
-- [ ] P0 支持对失败返修的原 PR 单独核对终态，避免必须主动重试或继续卡住相关任务。
-- [ ] P1 汇总已结束、返修中与状态待核对的 PR，提供按仓库及状态的检索。
+- [x] P0 支持对失败返修的原 PR 单独核对终态，避免必须主动重试或继续卡住相关任务。
+- [x] P1 汇总已结束、返修中与状态待核对的 PR，提供按仓库及状态的检索。
+- [x] P0 付费前核对 Issue 开放状态、标签、任务用到的文案，覆盖并发、换钥、备用模型、重审及返修。
+- [ ] P0 复核全新 Linux 主机部署，找出并修复安装、更新与健康检查的阻碍。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -91,6 +93,8 @@
 1.24.0 通过 Go 全量、三轮专项、Windows 全量竞态、两轮回环 TCP、84 项 Python 测试、545 个 Go CLI 离线场景、299 组 Go 与 Python 对照及 4 组备份恢复。Edge 桌面及手机完成真实临时服务限额编辑与冲突验收。1.21、1.22、1.23 三套旧程序各跑五阶段演示升级及回退，容器和卷操作模拟。Linux AMD64 和 ARM64 两程序交叉构建与 Bash 语法检查通过。远程推送受限，Linux Docker、ARM64 运行及真实外部调用待验。
 
 1.25.0 通过 Go 全量、三轮专项、Windows 竞态、两轮回环 TCP、84 项 Python、545 个离线 CLI 场景以及 Linux 双架构交叉构建和部署脚本语法检查。Edge 实际打开模拟 PR 和暂停实仓卷的失败任务，核对请求用浏览器拦截，另以 Go 测试验证服务端。单机合成 1,000 条记录时，首 25 条约 0.4 毫秒，关键词检索约 2.3 毫秒。远程推送受限，Linux Docker、ARM64 运行及真实外部调用待验。
+
+1.26.0 通过 Go 全量、三轮专项、Windows 全量竞态、两轮回环 TCP、84 项 Python、545 个离线 CLI 场景、Linux 双架构交叉构建和脚本语法检查。新增 10 个并发时序单独通过五轮竞态检测。Edge 核实暂停实仓测试卷的详情、扫描设置校验和窄屏深色展示。Issue 授权与模型费用使用本地协议模拟，尚未直接连接第三方服务。远程推送受限，本版未在 Linux Docker 上执行。
 
 ## 功能矩阵
 
@@ -143,6 +147,7 @@
 | 定时扫描 | 每轮限制新任务数 | 已有 | 创建、编辑、继承预览、冲突恢复 | UTC 五段 Cron、扫描后去重计数 | 格式 10 整组分钟和单项上限 | schedules | 并发、取消、重启、Edge、回退 | 不补跑错过时段，限额不控制其他来源 | P1 | 同分钟只扫一次且按最严值，重启、删除与修改不能重复领取 | TestScheduleLimitAtAdmission、TestScheduleLimitCoalescedAndDurable、TestScheduleLimitHTTP、test-schedule-limits.cjs |
 | 目标前置文件 | 子任务选取当前源码 | 已有 | 工作流、向导、详情与调用 | 合并身份校验、同分排序和请求计数 | 格式 9 可选字段 | settings、tasks/{id}、logs | 协议、恢复、权限、Edge | 当前限直接依赖，不能证明模型引用了内容 | P1 | 不传历史正文，优先项不扩大窗口，计数与实际请求一致 | TestGoalContextUsesNewSnapshotAfterDependencyMerge、TestGoalContextWireAndUsage、TestGoalContextHTTP、test-goal-context.cjs |
 | 长期目标 | 分阶段交付 | 部分 | 手工、清单和模型拆分 | 依赖图 | 目标与任务 | goals/preview、goals/plan | 并发、重启 | 随仓库变化跨轮调整 | P1 | 预览不入队，前置 PR 合并再派发 | TestPreviewOutline、TestGoalLiveRequiresMergedPR |
+| Issue 费用保护 | 防止对关闭或撤标的需求继续消费 | 已有 | 任务来源、扫描设置 | 单项读取、并行阻止、去重与模型重发 | 格式 10 任务与调用账本 | tasks/{id}、settings | GitHub 模拟、回环、重启、竞态、浏览器 | 摘录外修改、同名仓库替换、外部请求发出后的变化无法完全识别 | P0 | 授权失效后拦截后续调用，已计费的任务不重扫，不妨碍发布核对 | TestCheckIssueMatchesScan、TestIssueGuardDenialBeforeResend、TestIssueConcurrencyParallelRoles、scripts/test-issue-source.cjs |
 | 仓库与发现 | Issue、CI、FIXME | 部分 | 多仓向导 | 七类来源 | 仓库限额 | scan | 受控 GitHub | OAuth、自动发现、依赖更新 | P1 | 不重复创建，文档任务不能改实现 | TestDiscoveryDocumentationBoundary、TestCIScanner |
 | 返修前核对 | CI 重跑、审查撤销、排队期间合并 | 已有 | 重试确认、任务详情、执行历史 | 当前反馈复查、混合条件与人工处理 | 格式 6 可选字段 | sync、retry、attempts | 模拟 GitHub、并发、重启及 Edge | 读取次数增加，实际平台额度待验 | P0 | 过时反馈不触发付费，人工意图只用一次，合并证据不全不解锁目标 | TestPublishedPRIdentityAndDependentAdmission、TestRepairChecksBeforeSpend、TestRepairWaitRevalidation、TestStatusRechecksBeforeRepair |
 | PR 跟踪 | 批量维护、查找归档任务 | 部分 | 合并请求、详情 | 本地分组、过滤、分页、轮询 | 任务、分支、SHA、PR | pulls、sync | HTTP、权限、浏览器、千条分页 | 只覆盖本地关联记录，远端关闭与自动合并未开放 | P1 | 搜索和统计不暴露受限历史，错链退为纯文本 | TestPullQueryHTTP、TestPullQueryOrder、scripts/test-pulls.cjs |

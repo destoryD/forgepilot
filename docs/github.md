@@ -2,6 +2,10 @@
 
 ForgePilot 使用 GitHub.com REST API，支持在同一次安装授权下管理多个仓库。`demo` 模式不访问 GitHub。第一次接入建议选一个已有提交、已启用 Issue、支持创建草稿 PR 的测试仓库。
 
+## Issue 读取权限
+
+实仓从 Issue 派发任务时，保留 [Issues 读取权限](https://docs.github.com/en/rest/issues/issues?apiVersion=2022-11-28#get-an-issue)。每次发送模型请求前与新建发布记录前会读取单条 Issue。检查不写评论、不修改标签，也不关闭 Issue。详见[来源失效时的处置](discovery.md#调用模型前核对-issue)。
+
 ## 查找关联的合并请求
 
 侧栏「合并请求」或 `#/prs` 可以搜索标题、任务 ID、仓库名、PR 号或关联 Issue 号。点击标题看本地任务，点击编号打开 GitHub。刷新只会重新读取本地记录。要获取远端进展，使用任务详情里的同步或核对操作。编号链接仅指向对应仓库、对应编号的标准 GitHub 地址。

@@ -55,10 +55,10 @@ jobs:
           files="$(gofmt -l .)"
           if [ -n "$files" ]; then echo "$files"; exit 1; fi
       - run: go vet ./...
-      - name: Verify retry limits, interrupted requests and PR identity over loopback TCP
+      - name: Verify retry limits, interrupted requests, issue authorization and PR identity over loopback TCP
         env:
           FORGEPILOT_TEST_LOOPBACK: "1"
-        run: go test -count=2 -run 'TestUncertainResult|TestLostResponse|TestPullIdentityHTTP|TestRateLimitRetries' ./internal/agent ./internal/pilot ./internal/web
+        run: go test -count=2 -run 'TestUncertainResult|TestLostResponse|TestCheckIssue|TestSyncFailedPRHTTP|TestPullIdentityHTTP|TestRateLimitRetries' ./internal/agent ./internal/forge ./internal/pilot ./internal/web
       - name: Run cross-platform tests
         if: runner.os == 'Windows'
         run: go test ./...
