@@ -31,6 +31,55 @@ def inflight_snapshot():
     return dict(STATE, schema_version=4, mode="live", history=history, tasks=[task], inflight_calls=[call])
 
 
+def retry_snapshot():
+    """One logical call, two retries. Attempt history still counts one call."""
+    at = "2026-01-01T00:00:00Z"
+    call = {"time": at, "attempt": 1, "provider": "default", "name": "Writer", "model": "offline",
+            "stage": "code", "status": "failed", "rate_limit_retries": 2}
+    task = {"id": "abc", "repo": "sample/offline", "branch": "fp/abc", "base": "main",
+            "status": "failed", "attempt": 1, "max_attempts": 3, "agent_calls": [call]}
+    attempt = {"attempt": 1, "calls": 1, "status": "failed", "started_at": at, "finished_at": at}
+    return dict(STATE, mode="live", schema_version=8, tasks=[task], history={"abc": [attempt]})
+
+
+def retry_settings(role, options, history=False):
+    team = {role: options}
+    if role == "specialists":
+        team = {role: [{"name": "Audit", "stage": "review", "enabled": False, **options}]}
+    entry = {"values": {"agents": team}}
+    return {"history": [entry]} if history else entry
+
+
+def retry_plan():
+    return {"key_digest": "1"*64, "request_digest": "2"*64, "repo": "sample/offline", "estimate_usd": 0.5,
+            "call": {"name": "规划", "stage": "goal", "status": "failed", "time": "2026-01-01T00:00:00Z",
+                     "provider": "default", "model": "offline", "attempt": 1, "rate_limit_retries": 0}}
+
+
+def invalid_retry_snapshots():
+    state = retry_snapshot()
+    for role in ("main", "reviewer", "repair", "planner", "specialists"):
+        for history in (False, True):
+            yield dict(state, settings=retry_settings(role, {"rate_limit_retries": None}, history))
+            yield dict(state, settings=retry_settings(role, {"retry_delay_seconds": 1}, history))
+    for bad in (-1, 3, 1.0, True, "1"):
+        yield dict(state, settings=retry_settings("planner", {"rate_limit_retries": bad}))
+    for bad in (-1, 61, 0.0, False, None, "2"):
+        yield dict(state, settings=retry_settings("specialists", {"rate_limit_retries": 1, "retry_delay_seconds": bad}, True))
+    yield dict(state, settings=retry_settings("repair", {"rate_limit_retries": 0, "retry_delay_seconds": 1}))
+    yield dict(state, mode="demo")
+    task, = state["tasks"]
+    call, = task["agent_calls"]
+    for change in ({"fallback": True}, {"status": "simulated"}, {"status": "interrupted"}, {"stage": "goal"},
+                   {"stage": "other"}, {"RATE_LIMIT_RETRIES": 2},
+                   *[{"rate_limit_retries": x} for x in (False, None, 1.0, -1, 3, "2")]):
+        yield dict(state, tasks=[dict(task, agent_calls=[dict(call, **change)])])
+    for bad in (None, 1):
+        receipt = retry_plan()
+        receipt["call"]["rate_limit_retries"] = bad
+        yield dict(state, goal_plans=[receipt])
+
+
 def publication_snapshot(stage="create", correction=False):
     """ASCII-only fixture in forge.Publication field order, shared with -check-state."""
     correction = correction or stage == "patch"
@@ -739,6 +788,9 @@ class Snapshots(unittest.TestCase):
         self.assertIn("pr_rechecked", ops.FIELD_SPECS["pilot.AttemptRecord"])
         self.assertIn("model_routes", ops.FIELD_SPECS["pilot.fields"])
         self.assertIn("repo_policies", ops.FIELD_SPECS["pilot.fields"])
+        for kind in ("agent.Profile", "pilot.OptionalAgent", "pilot.Specialist"):
+            self.assertTrue({"rate_limit_retries", "retry_delay_seconds"} <= ops.FIELD_SPECS[kind].keys())
+        self.assertIn("rate_limit_retries", ops.FIELD_SPECS["pilot.CallRecord"])
         for bad in ({"history": []}, {"tasks": {}}, {"pending": []}):
             with self.assertRaises(ValueError):
                 ops.snapshot(json.dumps(dict(STATE, **bad)).encode(), "demo")
@@ -747,6 +799,38 @@ class Snapshots(unittest.TestCase):
             deep = [deep]
         with self.assertRaisesRegex(ValueError, "nesting"):
             ops.snapshot(json.dumps(dict(STATE, extension=deep)).encode(), "demo")
+
+    def test_profile_and_call_retries_survive_backup_and_restoration(self):
+        state = retry_snapshot()
+        state["goal_plans"] = [retry_plan()]
+        for role in ("main", "reviewer", "repair", "planner", "specialists"):
+            for history in (False, True):
+                options = {"rate_limit_retries": 2, "retry_delay_seconds": 60}
+                state["settings"] = retry_settings(role, options, history)
+                raw = json.dumps(state).encode()
+                path = ops.backup(raw, "live")
+                restored = ops.snapshot(ops.restore_bytes(ops.verify(path, "live"), raw), "live")
+                for key in ("tasks", "history", "settings", "goal_plans"):
+                    self.assertEqual(restored[key], state[key])
+                self.assertEqual(restored["history"]["abc"][0]["calls"], 1)
+        for count, delay in ((0, 0), (1, 0), (2, 1)):
+            options = {"rate_limit_retries": count, "retry_delay_seconds": delay}
+            state["settings"] = retry_settings("main", options)
+            for stage in ("plan", "code", "review"):
+                for status in ("ok", "failed"):
+                    state["tasks"][0]["agent_calls"][0].update(stage=stage, status=status, rate_limit_retries=count)
+                    self.assertEqual(ops.snapshot(json.dumps(state).encode(), "live"), state)
+
+    def test_invalid_model_retries_fail_before_backup_or_restore(self):
+        d = object.__new__(ops.Deployment)
+        for i, state in enumerate(invalid_retry_snapshots()):
+            raw = json.dumps(state).encode()
+            d.mode = state["mode"]
+            with self.subTest(i=i), self.assertRaises(ValueError):
+                ops.backup(raw, d.mode)
+            with self.subTest(i=i), self.assertRaises(ValueError):
+                d.restore(self.external_snapshot(raw))
+        self.assertFalse(self.path.exists())
 
     def test_policy_backup_preserves_clears_and_historical_references(self):
         state = account_snapshot()
@@ -948,6 +1032,59 @@ class Compatibility(unittest.TestCase):
         self.change(spent_usd=1)
         self.d.rollback()
         self.d.start.assert_called_once()
+
+    def reject_retries(self, image, command, data=None):
+        if "-check -config" in command and data == ops.RETRY_PROBE:
+            raise ValueError("unsupported fields")
+        return self.inspect(image, command, data)
+
+    def test_retry_probe_prevents_silent_data_loss_on_same_schema_rollback(self):
+        before = dict(live_upgrade_snapshot(manual_repair=False), schema_version=8)
+        self.live_checkpoint(before)
+        self.running = self.new
+        self.probe.side_effect = self.reject_retries
+        # No settings changed. The old service would pass -check-state
+        # but drop the retry count on its next write.
+        self.d.current.return_value = json.dumps(retry_snapshot()).encode()
+        with self.assertRaisesRegex(ValueError, "retry support"):
+            self.d.rollback()
+        self.run.assert_not_called()
+        self.d.start.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.d.read_offline.return_value = self.d.current.return_value
+        self.run.side_effect = None
+        self.d.rollback()
+        self.d.start.assert_called_once()
+
+    def test_retry_restore_checks_active_and_historical_settings_before_mount(self):
+        self.d.offline = Mock(return_value=["mock"])
+        self.probe.side_effect = self.reject_retries
+        for history in (False, True):
+            options = {"rate_limit_retries": 1, "prompt_template": "retired" if history else "active"}
+            state = dict(STATE, schema_version=8, tasks=[], settings=retry_settings("specialists", options, history))
+            path = ops.backup(json.dumps(state).encode(), "demo")
+            with self.assertRaisesRegex(ValueError, "retry support"):
+                self.d.restore(path)
+            self.assertEqual(self.probe.call_args.args[2], ops.RETRY_PROBE)
+        self.run.assert_not_called()
+        self.d.offline.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.probe.reset_mock()
+        self.d.read_offline.return_value = ops.restore_bytes(state)
+        self.d.restore(path)
+        configs = [c.args[2] for c in self.probe.call_args_list if "-check -config" in c.args[1]]
+        self.assertEqual(configs, [ops.RETRY_PROBE, b'{"mode":"demo"}'])
+        self.assertEqual(json.loads(self.run.call_args.kwargs["data"])["settings"], state["settings"])
+
+    def test_workflow_delay_and_arbitrary_text_do_not_trigger_retry_probe(self):
+        values = {"workflow": {"retry_delay_seconds": 3600}, "agents": {"main": {"prompt": "rate_limit_retries"}}}
+        state = dict(STATE, settings={"values": values})
+        raw = json.dumps(state).encode()
+        self.assertEqual(ops.snapshot(raw, "demo"), state)
+        self.assertFalse(any(ops.retry_records(state)))
+        self.probe.side_effect = self.reject_retries
+        ops.validate_image(self.old, "demo", raw, state, b'{"mode":"demo"}')
+        self.assertTrue(all(c.args[2] != ops.RETRY_PROBE for c in self.probe.call_args_list))
 
     def test_policy_restore_probes_target_before_writable_mount(self):
         def old_image(image, command, data=None):

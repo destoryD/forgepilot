@@ -106,14 +106,56 @@ def check_scope(entry):
             and sorted(set(names)) == names, "Invalid repository grant")
 
 
-def policy_overrides(state):
+def settings_overrides(state):
     # Presence matters. An explicit [] clears deployment defaults and must
     # not be confused with an absent field, even in an old history entry.
     settings = state.get("settings") or {}
     for entry in (settings, *(settings.get("history") or [])):
-        values = (entry or {}).get("values") or {}
+        yield (entry or {}).get("values") or {}
+
+
+def policy_overrides(state):
+    for values in settings_overrides(state):
         if "repo_policies" in values:
             yield values
+
+
+def retry_records(state):
+    # Profiles are embedded in optional roles and specialists. The workflow's
+    # retry_delay_seconds controls task scheduling and has different bounds.
+    for values in settings_overrides(state):
+        team = values.get("agents") or {}
+        roles = (team.get(name) for name in ("main", "reviewer", "planner", "repair"))
+        for profile in (*roles, *(team.get("specialists") or [])):
+            if profile and ("rate_limit_retries" in profile or "retry_delay_seconds" in profile):
+                yield "profile", profile
+    # history[task][].calls is a total, not a list of individual requests.
+    for task in state["tasks"] or []:
+        for call in task.get("agent_calls") or []:
+            if call and "rate_limit_retries" in call:
+                yield "task", call
+    for plan in state.get("goal_plans", []):
+        if "rate_limit_retries" in plan["call"]:
+            yield "goal", plan["call"]
+
+
+def check_model_retries(state):
+    for kind, item in retry_records(state):
+        retries = item.get("rate_limit_retries", 0)
+        require(type(retries) is int and 0 <= retries <= 2, "Invalid model retry count")
+        if kind == "profile":
+            delay = item.get("retry_delay_seconds", 0)
+            require(type(delay) is int and 0 <= delay <= 60 and (retries or not delay),
+                    "Invalid model retry delay")
+        elif retries:
+            require(kind == "task" and state["mode"] == "live" and item.get("fallback", False) is False
+                    and item.get("stage") in ("plan", "code", "review") and item.get("status") in ("ok", "failed"),
+                    "Unexpected model retry count")
+
+
+# Schema 8 predates these fields. Its original controller accepts state
+# containing them but rejects this configuration with unknown profile fields.
+RETRY_PROBE = b'{"mode":"demo","agents":{"main":{"rate_limit_retries":1,"retry_delay_seconds":2}}}'
 
 
 def check_repo_policies(rows):
@@ -370,6 +412,7 @@ def snapshot(raw, mode):
             and all(isinstance(plan, dict) and isinstance(plan.get("call"), dict)
                     and plan["call"].get("status") in ("running", "ok", "failed", "interrupted")
                     for plan in plans), "Invalid goal planning receipts")
+    check_model_retries(state)
     # Lightweight checks for offline verify. The installed binary checks the
     # full attempt history, role and fallback constraints before replacement.
     calls = state.get("inflight_calls", [])
@@ -483,6 +526,13 @@ def validate_image(image, mode, raw, state, config):
     check_state = "-check-restore-review" if "restore_review" in state else "-check-state"
     probe(image, f"exec forgepilot {check_state} {mode}", raw)
     check = "umask 077; cat > /tmp/config.json; exec forgepilot -check -config /tmp/config.json"
+    if any(retry_records(state)):
+        # Check even when only old settings or task metrics use the feature.
+        # Never activate an obsolete provider, role or template for a probe.
+        try:
+            probe(image, check, RETRY_PROBE)
+        except ValueError as exc:
+            raise ValueError("Cannot verify model retry support in the target image") from exc
     probe(image, check, config)
     values = (state.get("settings") or {}).get("values") or {}
     if values:
@@ -709,7 +759,7 @@ class Deployment:
         else:
             # Live checkpoints must never silently choose an older controller.
             image = image_id(self.helper) if guarded else self.recovery_image(source)
-            if any(policy_overrides(state)):
+            if any(policy_overrides(state)) or any(retry_records(state)):
                 if not guarded:
                     image = image_id(image or self.helper)
                 validate_image(image, self.mode, source, state, self.config_bytes())

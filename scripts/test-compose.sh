@@ -107,6 +107,10 @@ draft = {
                       "test_image": "alpine:3.22", "test_command": ["sh", "check.sh"]}],
 }
 assert request("/api/config/validate", auth=True, post=draft)["message"]
+retry_profile = {"rate_limit_retries": 2, "retry_delay_seconds": 60}
+assert request("/api/config/validate", auth=True, post={**draft, "agents": {"main": retry_profile}})["message"]
+request("/api/config/validate", auth=True, post={**draft, "agents": {"main": {"rate_limit_retries": None}}}, expected=400)
+request("/api/config/validate", auth=True, post={**draft, "agents": {"planner": {"retry_delay_seconds": 1}}}, expected=409)
 request("/api/config/validate", auth=True, post={**draft, "workers": 0}, expected=409)
 if mode == "live":
     for name in ("FORGEPILOT_MODEL_KEY", "TEST_CRITIC_KEY"):
@@ -116,7 +120,10 @@ if mode == "live":
 assert request("/api/settings", auth=True)["revision"] == settings["revision"]
 
 overrides = {"workers": 3, "daily_tasks": 17,
-             "agents": {"main":{"model":"writer","temperature":0},"planner":{"enabled":True,"model":"advisor"},"reviewer":{"model":"critic"},"repair":{"enabled":False}},
+             "agents": {"main": {"model": "writer", "temperature": 0, **retry_profile},
+                        "planner": {"enabled": True, "model": "advisor", "rate_limit_retries": 1},
+                        "reviewer": {"model": "critic"}, "repair": {"enabled": False},
+                        "specialists": [{"name": "Audit", "stage": "review", "enabled": False, **retry_profile}]},
              "workflow": {"branch_group":"ci","scan_limit":3}}
 if mode == "demo" and "scan" in sys.argv:
     patch = {"revision": settings["revision"], "values": overrides}
@@ -167,6 +174,11 @@ if mode == "live":
 else:
     assert set(settings["overrides"]) == set(overrides) and len(settings["changes"]) == 1
     assert all(settings["config"][k] == v for k, v in overrides.items())
+    preview = request("/api/v1/workflows/preview", auth=True, post={
+        "repo": "demo/checkout", "revision": settings["revision"], "source": "manual", "values": {}})
+    roles = {r["model"]: (r["rate_limit_retries"], r["retry_delay_seconds"])
+             for wave in preview["first"]["waves"] for r in wave["roles"]}
+    assert roles == {"writer": (2, 60), "advisor": (1, 2), "critic": (0, 0)}
     assert state["workers"] == overrides["workers"] and state["daily_limit"] == overrides["daily_tasks"]
     if "scan" in sys.argv:
         assert not state["tasks"]
@@ -186,6 +198,7 @@ else:
     for t in tasks:
         assert [c["model"] for c in t["agent_calls"]] == ["advisor", "writer", "critic"]
         assert all(c["status"] == "simulated" and c["cost_usd"] == 0 for c in t["agent_calls"])
+        assert all("rate_limit_retries" not in c for c in t["agent_calls"])
     print(*sorted(t["id"] for t in tasks))
 PY
 }
@@ -297,6 +310,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert not any(v.encode() in source for v in private), "plaintext credentials in backup"
     snapshot = json.loads(source)
     assert snapshot["schema_version"] == 8 and user in snapshot["inbox"]
+    agents = snapshot["settings"]["values"]["agents"]
+    assert agents["main"]["rate_limit_retries"] == 2 and agents["specialists"][0]["retry_delay_seconds"] == 60
     registry = snapshot["access"]
     saved = {u["id"]: u for u in registry["users"]}
     private.extend([saved[user]["salt"], saved[user]["password_digest"], saved[pending]["invite_digest"]])
@@ -316,6 +331,7 @@ with tempfile.TemporaryDirectory() as directory:
     compose("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "120")
     restored = json.loads(compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/demo.json"))
     assert restored["paused"] and restored["schema_version"] == 8 and "restore_review" not in restored
+    assert restored["settings"]["values"]["agents"] == agents
     assert restored["access"]["audit"] == registry["audit"] and registry["audit"]
     assert not restored["access"].get("tokens") and not restored["access"].get("users")
     assert restored["inbox"] == {"root": snapshot["inbox"]["root"]}
@@ -363,6 +379,21 @@ for version in (5, 6, 7, 8):
 for index, data in enumerate(fixtures["invalid_account_snapshots"]()):
     check(data, 1, ("invalid account fixture", index))
 print("Offline checker validated account fixtures")
+
+retry_state = fixtures["retry_snapshot"]()
+for stage in ("plan", "code", "review"):
+    for status in ("ok", "failed"):
+        retry_state["tasks"][0]["agent_calls"][0].update(stage=stage, status=status)
+        check(retry_state, 0, ("task model retries", stage, status))
+retry_state["goal_plans"] = [fixtures["retry_plan"]()]
+for role in ("main", "reviewer", "repair", "planner", "specialists"):
+    for history in (False, True):
+        profile = {"rate_limit_retries": 2, "retry_delay_seconds": 0 if history else 60}
+        retry_state["settings"] = fixtures["retry_settings"](role, profile, history)
+        check(retry_state, 0, ("model retry settings", role, history))
+for index, data in enumerate(fixtures["invalid_retry_snapshots"]()):
+    check(data, 1, ("invalid model retry snapshot", index))
+print("Offline checker validated model retry policies and counts")
 
 publication = fixtures["publication_snapshot"]
 for stage in ("legacy", "ready", "ref", "create", "patch", "awaiting_approval"):
