@@ -24,7 +24,10 @@
 - [x] P1 提示词库、角色引用和版本回退。模板内容在领取时冻结。
 - [x] P0 路径收紧后同步保护长期目标、历史、任务日志与审批，保留进度和费用。
 - [x] P2 本地用户邀请、密码登录、角色管理和可撤销会话。升级与还原的不同授权策略由维护脚本测试覆盖，Linux 容器结果按提交单列。
-- [ ] P1 增加模型服务商中心，按服务商核对角色、密钥健康、目录、留存调用与延迟。
+- [x] P1 增加模型服务商中心，按服务商核对角色、密钥轮换、目录、留存调用与延迟。
+- [x] P0 在启动、配置预览和保存前拦截已加载的模型密钥。修复并发超额结算与新调用登记的先后顺序。
+- [x] P0 已取消且已发布或产生费用的任务继续去重。同步原 PR 时不自动触发返修。
+- [ ] P1 按仓库控制审批、测试和补丁上限，按仓库追加角色模板，核对提示词及工作流试算。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -49,12 +52,18 @@
 
 [1.12.0 发布检查](https://github.com/destoryD/forgepilot/commit/8246be75e0b20136a90df662f89104881f22ac7e/checks) 四项均通过。Linux Compose 实测从 1.11 升级、同格式兼容回退保留任务、拒绝不兼容提示词绑定和恢复。浏览器验证提示词库与重启读取，Linux 验证本地 TCP 模型响应中断。
 
+[1.13.0 发布检查](https://github.com/destoryD/forgepilot/commit/46898f28559edbc4cc3ad983ac712f7a6274be19/checks) 四项均通过。Linux Compose 实测用户激活、重启与撤权，还原备份后旧密码、邀请和会话失效，审计保留。1.5、1.8、1.11、1.12 旧卷均经过升级、回退保护与再次迁移。ARM64 仅验证交叉编译。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 服务商中心 | 排查密钥轮换和模型分配 | 已有 | 只读汇总、目录核对、筛选 | 协议识别与计量 | 调用在卷中，检查和轮换统计在内存 | providers、providers/check | 协议、并发、HTTP、Edge、基准 | 目录无法证明生成权限，静默截断不可判定 | P1 | 浏览不联网，跨角色隔离，部分目录不推断缺失，归档及独立规划不重复计费 | TestProviderCenterHTTP、TestInspectCatalogBounds、TestProviderCatalogChangeOfPreferredKey、scripts/test-providers.cjs |
+| 密钥与配置 | 避免误把模型密钥写入可导出字段 | 已有 | 原表单显示错误 | 载入、预览、保存、回滚校验 | 拒绝错误写入 | settings、config/validate、预览 | 启动、HTTP、历史读取 | 仅核对已载入模型密钥 | P0 | 错误、目录和导出无已识别密钥，拒绝覆盖旧状态 | TestConfigCredentialGuardValidationEndpoint、TestConfigCredentialGuardStartupAndHistoricalRotation、TestProviderCatalogCrossPoolFiltering |
+| 取消去重 | 停止返修后保留既有 PR | 已有 | 提示、重试、同步、复制防重 | 限定去重范围并核对 PR | 复用任务、PR、调用和费用 | tasks、tasks/bulk、batch、sync | 取消竞态、中断、归档、重启、Edge | 旧版已生成的重复任务须人工核对 | P0 | 已发布或已计费任务不重复建单，取消后的合并经核实才解锁目标 | TestCancelledPublishedCorrectionRetainsBranch、TestCancelledAmbiguousGenerationSurvivesRescan、TestCancelledGoalWaitsForVerifiedMerge、scripts/test-ui.cjs |
+| 并发预算 | 等待期间其他任务结算超额 | 已有 | 沿用任务失败提示 | 记账前二次检查 | 拒绝超额登记 | 任务详情 | 双任务顺序控制 | 已发出的请求仍可被上游扣款 | P0 | 取得并发名额后的超额结算阻止登记 | TestBudgetAfterSeatBeforeIntent |
 | 历史可见性 | 调整项目授权 | 已有 | 详情和搜索隐藏旧正文 | 关联目标整体复核、阻止调度 | 只保护读取，保留原件 | goals、tasks、state、logs、knowledge、attempts | 重启、查询、拒绝审批 | 自由文本识别有边界 | P0 | 收紧一个步骤后各视图不透露目标正文，不能借其他步骤批准，费用可见 | TestPrivacyGoalScopeAndApproval、TestPrivacySensitiveTextAcrossViewsAndSearch |
 | 本地账户 | 团队成员网页登录 | 已有 | 邀请、激活、改密、停用、查找 | 密码校验、限流、会话、编辑版本 | 格式 5，重启后会话失效 | users、auth、access/me | HTTP、重启、并发、Edge | 仅邀请制、上限 100 个本地账户 | P2 | 邀请限一次，降权撤销会话，编辑版本冲突拒写，恢复不复活旧权限 | TestAccountHTTP、TestAccountSchemaValidationAndV4Upgrade、TestAccountRevocationClosesEventStream、scripts/test-accounts.cjs、scripts/test-maintenance.py |
 | 提示词库 | 多角色共用指令 | 已有 | 编辑、引用、预览、导入导出 | 校验、解析与冻结 | 配置及其历史 | agents/prompts/preview、settings | HTTP、Edge、重启及回滚 | 仅字面文本，不插值 | P1 | 预览和送到模型的附加指令一致，跨仓权限不能读取模板 | TestPromptTemplatePreviewHTTP、TestPromptTemplateLiveDispatchIsolation、scripts/test-ui.cjs |

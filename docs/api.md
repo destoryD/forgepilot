@@ -31,11 +31,13 @@
 | GET /api/workflows/templates | 管理员读取内置 templates 列表与可试算的来源 sources |
 | POST /api/workflows/preview | 管理员提交 `{"revision":"当前版本","template":"tests","repo":"demo/checkout","source":"manual","values":{}}`。返回 agents、changes、warnings、first、repair、route、test、require_approval。template 留空检查当前草稿，不修改设置。见[模板和试算](workflow-templates.md) |
 | POST /api/settings | `{"revision":"当前版本","values":{"workers":3}}` 或 `{"revision":"当前版本","reset":true}` |
+| GET /api/providers | 仅管理员。本地汇总 mode、message、providers、unassigned，演示返回空数组。见[字段和检查规则](#服务商检查) |
+| POST /api/providers/check | 仅管理员。提交 `{"provider":"default"}` 或已部署的服务商 ID。只请求该服务商的目录，返回对应服务商的单项汇总 |
 | POST /api/diagnostics | `{}` 返回 checks 数组，实仓会查询分支与模型目录 |
 | POST /api/models | `{"provider":""}` 查询默认目录，也可填部署服务商 ID。返回 models 数组。演示不对外连接 |
 | POST /api/config/validate | 实仓 config.json 对象，只验证配置，不写入 |
 | POST /api/scan | `{}` 扫描全部已启用来源，或 `{"source":"issue","repo":"owner/name"}` 指定来源和仓库，两个字段均可选 |
-| POST /api/tasks | `{"repo":"demo/checkout","title":"修正收据","description":"验收条件"}` |
+| POST /api/tasks | `{"repo":"demo/checkout","title":"修正收据","description":"验收条件"}`。取消后仍有费用、PR 或待结算记录的任务继续去重，重复请求返回 409，见[取消与重试](task-controls.md) |
 | POST /api/tasks/bulk/preview | `{"items":[{"repo":"demo/checkout","title":"补充退款测试","priority":true,"labels":["QA"]}]}`，返回逐行查重、每日余量、首轮费用和 preview_id。提交前检查 ready 是否为 true |
 | POST /api/tasks/bulk | 提交同一 items、必填随机 idempotency_key 和可选 preview_id。跨仓库整批入队，最多 100 行。默认阻止重复，可显式传 skip_duplicates。最近 256 个成功批次支持幂等核对，详见[批量创建](bulk-tasks.md) |
 | POST /api/pause | `{"paused":true}` 暂停，传 false 恢复 |
@@ -47,7 +49,7 @@
 | POST /api/tasks/{id}/labels | `{"labels":["P1","结算"]}` 替换任务标签，空数组清空。详见 [任务控制](task-controls.md) |
 | POST /api/batch | `{"ids":["任务 ID"],"action":"archive"}`，支持 cancel、retry、prioritize、archive、restore、pause 和 resume，最多 200 项 |
 | POST /api/decide | `{"id":"任务 ID","approval_id":"当前审批 ID","decision":"approve"}`，退回时使用 reject 并填写 feedback |
-| POST /api/sync | `{"id":"任务 ID"}`，主动检查该 PR 最新状态，按反馈可能触发返修 |
+| POST /api/sync | `{"id":"任务 ID"}`，主动检查该 PR 最新状态，按反馈可能触发返修。已取消的返修任务只跟踪经分支与提交核实的关闭或合并，不再触发返修 |
 | GET /api/settings/versions/{id} | 管理员预览历史版本。ID 来自 settings.versions，返回当前 revision 与 changes，只有差异字段 |
 | POST /api/settings（回滚） | `{"revision":"预览时版本","rollback":"历史版本 ID"}`，不能同时提交 reset 或 values |
 | GET /api/goals | [目标和进度](goals.md)，包含仓库、剩余任务数、等待依赖、费用、步骤状态 |
@@ -69,6 +71,14 @@
 | POST /api/access/tokens | `{"name":"发布值班","role":"approver","days":7,"repositories":["org/repo"]}`。省略 repositories 授予全部仓库。返回 entry 与一次性显示的 token。支持 viewer、operator、approver，有效期 1–365 天 |
 | POST /api/access/tokens/{id}/revoke | `{}` 撤销指定委派令牌，重复撤销有效记录安全 |
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
+
+## 服务商检查
+
+每个服务商返回 id、protocol、host（主机和可选端口）、anonymous、keys、bindings、usage、checking 和可选的 last_check、check_blocked。keys 给出 total、preferred、rejected、limited、switches，编号从 1 开始，0 表示没有凭据。bindings 每项包含 name、stage（code、plan、review、goal）、model、fallback、route（0 表示默认配置）。仅在检查对当前绑定和首选密钥仍有效时提供 matched。缺省表示未确认。check_blocked 表示标识已隐藏且不能检查。
+
+usage 与未归属的 unassigned 都包含 calls、errors、estimated、planning_calls、prompt_tokens、completion_tokens、cache_read_tokens、cache_write_tokens、cost_usd、cache_read_usd、cache_write_usd、duration_samples、p50_ms 和 p95_ms。样本数为 0 时请隐藏延迟。缓存金额已包含在 cost_usd。[统计口径](provider-center-ui.md)
+
+HTTP 200 表示检查已执行。请读取 last_check 的 status（ok、failed 或 unsupported）、at、retry_at、duration_ms、model_count、limited 与 key_number。目录为空、不可用或不完整时不推断缺失。请求格式错误返回 400，未知服务商 404，演示或正在检查返回 409。检查结束后同一服务商 30 秒内返回 429 和 Retry-After。客户端不要提交 URL 或密钥。此入口独立于角色编辑器的模型选择器和系统诊断。
 
 ## 本地账户约定
 

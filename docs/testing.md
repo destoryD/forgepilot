@@ -4,6 +4,10 @@
 
 ## 可复现实验
 
+1.14 使用 `go test -count=3 -run 'Provider|Catalog|ConfigCredential|BudgetAfterSeat|Cancelled' ./...` 覆盖三种目录协议、错误响应、分页、异步轮换、跨服务商凭据隔离、权限、超额登记及取消去重。[浏览器测试](../scripts/test-providers.cjs)由主脚本调用，检查打开页面不访问网关、点击检查的实际请求数、冷却、费用、重启和移动布局。Linux Compose 使用虚拟凭据和不可解析的域名，仅读取本地汇总并检查配置错误不会回显密钥。
+
+使用 `go test -run '^$' -bench '^BenchmarkProviderOverview$' -benchtime=5x -benchmem ./internal/pilot` 统计 1,000 个任务共 100,000 条模拟调用。Windows amd64、Go 1.27.5、i5-12600KF 本次五轮平均约 5.24 毫秒，每次约 3.95 MB 分配。不含 HTTP 编码、磁盘与上游延迟。
+
 路径策略回归使用 `go test -count=3 -run 'Privacy|KnowledgeHistoryAndPagination' ./internal/pilot`，检查收窄权限后目标的关联步骤、日志、搜索计数、报表以及审批。保留原始私有数据。
 
 1.13 使用 `go test -count=3 -run TestAccount ./internal/pilot ./internal/web` 验证并发激活、撤权、登录限流、会话上限、过期、改密、编辑版本冲突、审计、重启、格式 4 原件备份及实时连接关闭。浏览器脚本 [test-accounts.cjs](../scripts/test-accounts.cjs) 由主脚本调用，在管理员和普通用户的独立浏览器环境核对桌面、手机、跨页面冲突、重新登录与撤权。只使用随机临时密码和本机演示。
