@@ -200,7 +200,9 @@ func (c *Client) request(ctx context.Context, method, path, token string, body, 
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("GitHub %s %s returned HTTP %d", method, req.URL.Path, resp.StatusCode)
 	}
-	if checked, ok := dst.(*trackedResponse); ok {
+	if checked, ok := dst.(interface {
+		checkResponse(string, *http.Response) error
+	}); ok {
 		if err := checked.checkResponse(method, resp); err != nil {
 			return err
 		}

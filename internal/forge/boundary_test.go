@@ -140,23 +140,36 @@ func TestPagedFailures(t *testing.T) {
 		var pages int
 		c := fakeGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
-			case "/commits/test/check-runs":
+			case "/repos/a/b/commits/" + baseSHA + "/check-runs":
 				pages++
 				if r.URL.Query().Get("page") != fmt.Sprint(pages) || r.URL.Query().Get("filter") != "latest" {
 					t.Fatal(r.URL)
 				}
 				if overflow || pages == 1 {
-					fmt.Fprint(w, `{"total_count":501,"check_runs":[`+strings.Repeat(`{"conclusion":"success"},`, 99)+`{"conclusion":"success"}]}`)
+					total := 101
+					if overflow {
+						total = 501
+					}
+					fmt.Fprintf(w, `{"total_count":%d,"check_runs":[`, total)
+					for i := 0; i < 100; i++ {
+						if i > 0 {
+							fmt.Fprint(w, ",")
+						}
+						id := (pages-1)*100 + i + 1
+						fmt.Fprintf(w, `{"id":%d,"head_sha":%q,"name":"check-%d","status":"completed","conclusion":"success"}`, id, baseSHA, id)
+					}
+					fmt.Fprint(w, "]}")
 				} else {
-					fmt.Fprint(w, `{"total_count":101,"check_runs":[{"name":"late failure","conclusion":"timed_out"}]}`)
+					fmt.Fprintf(w, `{"total_count":101,"check_runs":[{"id":101,"head_sha":%q,"status":"completed","name":"late failure","conclusion":"timed_out"}]}`, baseSHA)
 				}
-			case "/commits/test/status":
-				fmt.Fprint(w, `{"state":"success"}`)
+			case "/repos/a/b/commits/" + baseSHA + "/status":
+				fmt.Fprintf(w, `{"sha":%q,"repository":{"full_name":"a/b"},"state":"success","statuses":[{"context":"ci","state":"success"}]}`, baseSHA)
 			default:
 				t.Fatal(r.URL)
 			}
 		})
-		info, err := c.failures(t.Context(), "/commits/test")
+		result, err := c.failures(t.Context(), "a/b", baseSHA, 0)
+		info := result.text
 		if overflow {
 			if pages != 5 || err == nil {
 				t.Fatal(pages, err)

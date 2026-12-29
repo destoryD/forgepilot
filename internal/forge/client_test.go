@@ -182,26 +182,33 @@ func TestStatus(t *testing.T) {
 					if want == "closed" || want == "merged" {
 						state = "closed"
 					}
-					fmt.Fprintf(w, `{"number":1,"state":%q,"base":{"ref":"main","repo":{"full_name":"a/b"}},"head":{"ref":"feature","repo":{"full_name":"a/b"},"sha":%q},"merged":%v,"mergeable":%v}`, state, baseSHA, want == "merged", want != "conflict")
+					times := ""
+					if state == "closed" {
+						times = `,"closed_at":"2026-10-05T11:00:00Z"`
+					}
+					if want == "merged" {
+						times += `,"merged_at":"2026-10-05T11:00:00Z","merge_commit_sha":"` + strings.Repeat("c", 40) + `"`
+					}
+					fmt.Fprintf(w, `{"id":15,"number":1,"state":%q,"base":{"ref":"main","sha":%q,"repo":{"id":4,"full_name":"a/b"}},"head":{"ref":"feature","repo":{"id":4,"full_name":"a/b"},"sha":%q},"merged":%v,"mergeable":%v%s}`, state, strings.Repeat("b", 40), baseSHA, want == "merged", want != "conflict", times)
 				case "/repos/a/b/pulls/1/reviews":
 					if want == "changes_requested" {
-						fmt.Fprintf(w, `[{"id":22,"state":"CHANGES_REQUESTED","commit_id":%q,"body":"fix this"}]`, baseSHA)
+						fmt.Fprintf(w, `[{"id":22,"user":{"id":3},"state":"CHANGES_REQUESTED","commit_id":%q,"body":"fix this"}]`, baseSHA)
 					} else {
-						fmt.Fprintf(w, `[{"id":1,"state":"CHANGES_REQUESTED","commit_id":"stale"},{"id":2,"state":"CHANGES_REQUESTED","commit_id":%q},{"id":3,"state":"APPROVED","commit_id":%q}]`, baseSHA, baseSHA)
+						fmt.Fprintf(w, `[{"id":1,"user":{"id":2},"state":"CHANGES_REQUESTED","commit_id":%q},{"id":2,"user":{"id":3},"state":"CHANGES_REQUESTED","commit_id":%q},{"id":3,"user":{"id":3},"state":"APPROVED","commit_id":%q}]`, strings.Repeat("c", 40), baseSHA, baseSHA)
 					}
 				case "/repos/a/b/pulls/1/comments":
-					fmt.Fprintf(w, `[{"commit_id":%q,"pull_request_review_id":22,"body":"too slow"}]`, baseSHA)
+					fmt.Fprintf(w, `[{"id":1,"user":{"id":3},"path":"src/test.go","commit_id":%q,"pull_request_review_id":22,"body":"too slow"}]`, baseSHA)
 				case "/repos/a/b/commits/" + baseSHA + "/check-runs":
 					if want == "failed" {
-						fmt.Fprint(w, `{"check_runs":[{"name":"CI","conclusion":"failure","output":{"summary":"expected 9"}}]}`)
+						fmt.Fprintf(w, `{"check_runs":[{"id":3,"head_sha":%q,"status":"completed","name":"CI","conclusion":"failure","output":{"summary":"expected 9"}}]}`, baseSHA)
 					} else {
-						fmt.Fprint(w, `{}`)
+						fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
 					}
 				case "/repos/a/b/commits/" + baseSHA + "/status":
 					if want == "legacy" {
-						fmt.Fprint(w, `{"state":"failure","statuses":[{"state":"error","description":"lint"}]}`)
+						fmt.Fprintf(w, `{"sha":%q,"repository":{"full_name":"a/b"},"state":"failure","statuses":[{"state":"error","context":"ci","description":"lint"}]}`, baseSHA)
 					} else {
-						fmt.Fprint(w, `{"state":"pending"}`)
+						fmt.Fprintf(w, `{"sha":%q,"repository":{"full_name":"a/b"},"state":"pending","statuses":[]}`, baseSHA)
 					}
 				default:
 					t.Errorf("unexpected path %q", r.URL.Path)

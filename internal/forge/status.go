@@ -4,10 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/url"
-	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 type Issue struct {
@@ -52,8 +51,12 @@ func (c *Client) Issues(ctx context.Context, repo, label string) ([]Issue, error
 }
 
 type Status struct {
-	State, HeadSHA, Feedback string
-	BaseRef, HeadRef         string
+	State, HeadSHA, Feedback  string
+	BaseRef, HeadRef, BaseSHA string
+	// Multiple feedback types can require manual handling at once.
+	Conflict, ChangesRequested, Failed bool
+	// A null mergeable value means GitHub is still computing conflicts.
+	MergeabilityUnknown bool
 }
 
 // All remote text is untrusted. Limit model context and remove recognized
@@ -67,121 +70,80 @@ func excerpt(s string, limit int) string {
 	return string(r)
 }
 
-type review struct {
-	ID          int64
-	State, Body string
-	Commit      string `json:"commit_id"`
-	User        struct{ Login string }
+// Include immutable signal IDs when comparing observations. A second run
+// with the same display name or a new review with the same body is a change.
+// Bound untrusted prose independently of the IDs used to detect such races.
+type observation struct {
+	revision, text string
+	full           bool
+	repoID         int64
 }
 
-func (c *Client) reviews(ctx context.Context, root, sha string, include func(string) bool) (string, error) {
-	// GitHub returns reviews in chronological order. Keep the latest verdict
-	// per reviewer; ordinary comments must not erase requested changes.
-	byUser := map[string]review{}
-	for page := 1; page <= 5; page++ {
-		var list []review
-		if err := c.api(ctx, "GET", fmt.Sprintf("%s/reviews?per_page=100&page=%d", root, page), nil, &list); err != nil {
-			return "", err
-		}
-		for _, rv := range list {
-			if rv.Commit != sha {
-				continue
-			}
-			switch rv.State {
-			case "CHANGES_REQUESTED":
-				byUser[strings.ToLower(rv.User.Login)] = rv
-			case "APPROVED", "DISMISSED":
-				delete(byUser, strings.ToLower(rv.User.Login))
-			}
-		}
-		if len(list) < 100 {
-			break
-		}
-		if page == 5 {
-			return "", errors.New("too many reviews; manual inspection required")
-		}
+func (o *observation) add(revision, text string) {
+	o.revision += "|" + revision
+	if text == "" || o.full {
+		return
 	}
-	if len(byUser) == 0 {
-		return "", nil
+	if o.text != "" {
+		o.text += "\n"
 	}
-	ids := map[int64]bool{}
-	msg := []string{"Reviewer requested changes."}
-	for _, login := range slices.Sorted(maps.Keys(byUser)) {
-		v := byUser[login]
-		ids[v.ID] = true
-		if v.Body != "" {
-			msg = append(msg, excerpt(v.Body, 2000))
-		}
+	o.text += text
+	if len(o.text) > 4000 && utf8.RuneCountInString(o.text) > 4000 {
+		o.text = excerpt(o.text, 4000)
+		o.full = true
 	}
-	var comments []struct {
-		Body, Path string
-		Commit     string `json:"commit_id"`
-		ReviewID   int64  `json:"pull_request_review_id"`
-	}
-	if err := c.api(ctx, "GET", root+"/comments?per_page=100&sort=created&direction=desc", nil, &comments); err != nil {
-		return "", err
-	}
-	for _, line := range comments {
-		if line.Commit == sha && ids[line.ReviewID] && (include == nil || include(line.Path)) {
-			msg = append(msg, excerpt(line.Path+": "+line.Body, 1500))
-		}
-	}
-	return excerpt(strings.Join(msg, "\n"), 4000), nil
 }
 
-// BaseFailure describes failing checks only for the branch tip observed now.
-func (c *Client) BaseFailure(ctx context.Context, repo, ref string) (string, string, error) {
-	sha, err := c.resolve(ctx, repo, ref)
+type observedPR struct {
+	trackedPull
+	Mergeable *bool
+}
+
+func matchesStatusRepo(r trackedRepo, repo string) bool {
+	return validRepo(r.Name) && strings.EqualFold(r.Name, repo)
+}
+
+func statusSHA(v string) bool {
+	return objectID.MatchString(v) && v != "0000000000000000000000000000000000000000"
+}
+
+func (c *Client) readStatusPR(ctx context.Context, root, repo string, number int) (observedPR, Status, error) {
+	var p observedPR
+	links, err := c.statusGET(ctx, root, &p)
 	if err != nil {
-		return "", "", err
+		return observedPR{}, Status{}, err
 	}
-	info, err := c.failures(ctx, "/repos/"+repo+"/commits/"+sha)
-	return sha, info, err
+	if links != (statusLinks{}) || p.ID <= 0 || p.Number != number || !matchesStatusRepo(p.Base.Repo, repo) || !matchesStatusRepo(p.Head.Repo, repo) ||
+		p.Head.Repo.ID <= 0 || p.Base.Repo.ID != p.Head.Repo.ID || !validBranch(p.Head.Ref) || !validBranch(p.Base.Ref) || p.Head.Ref == p.Base.Ref ||
+		!statusSHA(p.Base.SHA) {
+		return observedPR{}, Status{}, errObservation
+	}
+	// merge_commit_sha can describe a temporary test merge while open.
+	// Only a mutually consistent detail response establishes a terminal PR.
+	result, err := p.outcome()
+	if err != nil {
+		return observedPR{}, Status{}, errObservation
+	}
+	state := result.Terminal
+	if state == "" {
+		state = "open"
+	}
+	return p, Status{State: state, HeadSHA: p.Head.SHA, BaseSHA: p.Base.SHA, BaseRef: p.Base.Ref, HeadRef: p.Head.Ref,
+		MergeabilityUnknown: state == "open" && p.Mergeable == nil}, nil
 }
 
-func (c *Client) failures(ctx context.Context, root string) (string, error) {
-	var msg []string
-	for page := 1; page <= 5; page++ {
-		var checks struct {
-			Total int `json:"total_count"`
-			Runs  []struct {
-				Name, Conclusion string
-				Output           struct{ Title, Summary string }
-			} `json:"check_runs"`
-		}
-		path := fmt.Sprintf("%s/check-runs?filter=latest&per_page=100&page=%d", root, page)
-		if err := c.api(ctx, "GET", path, nil, &checks); err != nil {
-			return "", err
-		}
-		for _, run := range checks.Runs {
-			switch run.Conclusion {
-			case "failure", "timed_out", "startup_failure":
-				msg = append(msg, excerpt(run.Name+": "+run.Output.Title+"\n"+run.Output.Summary, 2000))
-			}
-		}
-		if len(checks.Runs) < 100 || (checks.Total > 0 && checks.Total <= page*100) {
-			break
-		}
-		if page == 5 {
-			return "", errors.New("too many check runs; manual inspection required")
-		}
+type feedback struct{ review, checks observation }
+
+func (c *Client) readFeedback(ctx context.Context, root, repo string, p observedPR, include func(string) bool) (feedback, error) {
+	notes, err := c.reviews(ctx, root, p.Head.SHA, include)
+	if err != nil {
+		return feedback{}, err
 	}
-	var combined struct {
-		State    string
-		Statuses []struct{ Context, Description, State string }
+	checks, err := c.failures(ctx, repo, p.Head.SHA, p.Head.Repo.ID)
+	if err != nil {
+		return feedback{}, err
 	}
-	if err := c.api(ctx, "GET", root+"/status?per_page=100", nil, &combined); err != nil {
-		return "", err
-	}
-	if combined.State == "failure" {
-		msg = append(msg, "Commit checks failed.")
-		for _, s := range combined.Statuses {
-			if s.State == "failure" || s.State == "error" {
-				msg = append(msg, excerpt(s.Context+": "+s.Description, 1000))
-			}
-		}
-	}
-	return excerpt(strings.Join(msg, "\n"), 4000), nil
+	return feedback{notes, checks}, nil
 }
 
 // Status reports workflow signals, not merge authorization. In particular,
@@ -190,50 +152,73 @@ func (c *Client) Status(ctx context.Context, repo string, number int) (Status, e
 	return c.StatusForPaths(ctx, repo, number, nil)
 }
 
-// StatusForPaths filters inline review comments before joining them with
-// free-form feedback. A denied comment must not erase a reviewer's veto.
+// StatusForPaths preserves all active feedback types so a higher-priority
+// signal cannot bypass a manual policy on another. Verify a prospective
+// repair twice, including a final independent pull request detail read.
 func (c *Client) StatusForPaths(ctx context.Context, repo string, number int, include func(string) bool) (Status, error) {
 	if !validRepo(repo) || number <= 0 {
 		return Status{}, errors.New("invalid GitHub PR")
 	}
 	root := fmt.Sprintf("/repos/%s/pulls/%d", repo, number)
-	var p pullResult
-	if err := c.api(ctx, "GET", root, nil, &p); err != nil {
+	p, s, err := c.readStatusPR(ctx, root, repo, number)
+	if err != nil || s.State != "open" {
+		return s, err
+	}
+	first, err := c.readFeedback(ctx, root, repo, p, include)
+	conflict := p.Mergeable != nil && !*p.Mergeable
+	if err == nil && !conflict && first == (feedback{}) {
+		return s, nil
+	}
+	var latest feedback
+	if err == nil {
+		latest, err = c.readFeedback(ctx, root, repo, p, include)
+	}
+	if ctx.Err() != nil {
+		return Status{}, ctx.Err()
+	}
+	// A merge/closure may supersede even an API error on an obsolete SHA.
+	current, fresh, readErr := c.readStatusPR(ctx, root, repo, number)
+	if readErr != nil {
+		return Status{}, readErr
+	}
+	if p.ID != current.ID || p.Head.Repo.ID != current.Head.Repo.ID {
+		return Status{}, errChanged
+	}
+	if fresh.State != "open" || fresh.HeadSHA != s.HeadSHA || fresh.HeadRef != s.HeadRef || fresh.BaseRef != s.BaseRef {
+		return fresh, nil
+	}
+	if err != nil {
 		return Status{}, err
 	}
-	if p.Number != number || !strings.EqualFold(p.Base.Repo.FullName, repo) || !strings.EqualFold(p.Head.Repo.FullName, repo) ||
-		p.Base.Ref == "" || p.Head.Ref == "" || !objectID.MatchString(p.Head.SHA) || p.Merged && p.State != "closed" {
-		return Status{}, errors.New("mismatched GitHub pull request")
+	if latest != first || p.Base.SHA != current.Base.SHA || conflict != (current.Mergeable != nil && !*current.Mergeable) {
+		return Status{}, errChanged
 	}
-	s := Status{HeadSHA: p.Head.SHA, State: "open", BaseRef: p.Base.Ref, HeadRef: p.Head.Ref}
+	s = fresh
+	s.Conflict = conflict
+	s.ChangesRequested = first.review.text != ""
+	s.Failed = first.checks.text != ""
+	var msg []string
+	if s.Conflict {
+		msg = append(msg, "Rebuild the change against the latest base branch to resolve the merge conflict.")
+	}
+	limit := 4000
+	if s.ChangesRequested && s.Failed {
+		limit = 1900
+	}
+	if s.ChangesRequested {
+		msg = append(msg, excerpt(first.review.text, limit))
+	}
+	if s.Failed {
+		msg = append(msg, excerpt(first.checks.text, limit))
+	}
 	switch {
-	case p.Merged:
-		s.State = "merged"
-	case p.State == "closed":
-		s.State = "closed"
-	case p.State != "open" || !objectID.MatchString(s.HeadSHA):
-		return Status{}, errors.New("invalid PR state")
-	case p.Mergeable != nil && !*p.Mergeable:
+	case s.Conflict:
 		s.State = "conflict"
-		s.Feedback = "Rebuild the change against the latest base branch to resolve the merge conflict."
-	default:
-		notes, err := c.reviews(ctx, root, s.HeadSHA, include)
-		if err != nil {
-			return Status{}, err
-		}
-		if notes != "" {
-			s.State = "changes_requested"
-			s.Feedback = notes
-			return s, nil
-		}
-		failures, err := c.failures(ctx, "/repos/"+repo+"/commits/"+s.HeadSHA)
-		if err != nil {
-			return Status{}, err
-		}
-		if failures != "" {
-			s.State = "failed"
-			s.Feedback = failures
-		}
+	case s.ChangesRequested:
+		s.State = "changes_requested"
+	case s.Failed:
+		s.State = "failed"
 	}
+	s.Feedback = excerpt(strings.Join(msg, "\n"), 4000)
 	return s, nil
 }

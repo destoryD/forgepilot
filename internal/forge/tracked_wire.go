@@ -190,6 +190,12 @@ func (c *Client) matchesIdentity(p Publication, q PublicationProof, pr trackedPu
 // Lists omit the merged boolean. Require it in the separate detail response
 // and reject contradictory closure/merge fields before releasing a goal.
 func (pr trackedPull) outcome() (Pull, error) {
+	// Recovery can itself complete a goal. Use the same evidence as normal
+	// sync, including rejecting the all-zero Git deletion sentinel.
+	if !statusSHA(pr.Head.SHA) || pr.MergeSHA != "" && !statusSHA(pr.MergeSHA) ||
+		pr.MergedAt != nil && pr.ClosedAt != nil && pr.MergedAt.After(*pr.ClosedAt) {
+		return Pull{}, conflict("invalid pull request commit or timestamps")
+	}
 	out := Pull{Number: pr.Number, URL: pr.URL, HeadSHA: pr.Head.SHA}
 	if pr.Merged != nil {
 		switch {
