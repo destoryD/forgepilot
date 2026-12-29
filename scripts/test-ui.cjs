@@ -147,6 +147,136 @@ async function adaptiveCosts(page,url,headers,repo,snap) {
   console.log("Complexity, cost ceiling, fallback pricing, blocked queue and hot updates verified");
 }
 
+async function promptLibrary(page,url,headers,snap) {
+  const load=async()=> (await fetch(url+"/api/settings",{headers})).json();
+  const before=await load();
+  const save=async (button="#pref-save")=>{
+    const response=page.waitForResponse(r=>r.url()===url+"/api/settings" && r.request().method()==="POST");
+    await page.click(button);
+    assert.equal((await response).status(),200);
+    await page.waitForFunction(()=>!document.querySelector("#pref-editor").disabled);
+  };
+  const id="audit-proof",body="核对本次变更的边界条件，附可复现的验证步骤。\n<em>{{task}}</em>";
+  const existing=before.config.agents.main.prompt || "";
+  const merged=existing ? body+"\n\n"+existing : body;
+  await page.click('[data-nav="prompts"]');
+  await page.waitForSelector("#prompt-empty");
+  await page.click("#prompt-add");
+  await page.fill("#prompt-id",id);
+  await page.fill("#prompt-name","变更验证");
+  await page.fill("#prompt-description","用于需要保留审查证据的任务");
+  await page.fill("#prompt-body","token=synthetic-credential");
+  assert.match(await page.innerText("#prompt-error"),/凭据/);
+  await page.fill("#prompt-body","测".repeat(1334));
+  assert.match(await page.innerText("#prompt-error"),/4,000/);
+  await page.fill("#prompt-body",body);
+  await page.selectOption("#prompt-assign-role","0");
+  await page.click("#prompt-assign");
+  assert.ok(await page.isDisabled("#prompt-remove"));
+  assert.ok(await page.locator("#prompt-id").evaluate(node=>node.readOnly));
+  await page.selectOption("#prompt-assign-role","1");
+  await page.click("#prompt-assign");
+  assert.equal(await page.locator("[data-prompt-unbind]").count(),2);
+  const res=page.waitForResponse(r=>r.url().endsWith("/agents/prompts/preview"));
+  await page.click("#prompt-preview");
+  await page.waitForSelector("#prompt-preview-panel");
+  const preview=await (await res).json();
+  assert.equal(preview.revision,before.revision);
+  assert.equal(preview.roles[0].prompt_template,id);
+  assert.equal(preview.roles[0].prompt,merged);
+  assert.equal(preview.roles[0].bytes,Buffer.byteLength(merged));
+  assert.equal(preview.roles[1].prompt_template,id);
+  assert.equal(await page.textContent("#prompt-preview-text"),merged);
+  assert.equal(await page.locator("#prompt-preview-text em").count(),0);
+  assert.equal((await load()).revision,before.revision);
+  const contrast=async selector=>page.locator(selector).evaluate(node=>{
+    const styles=getComputedStyle(node);
+    const lum=rgb=>rgb.match(/[\d.]+/g).slice(0,3).reduce((sum,value,index)=>{
+      const c=Number(value)/255;
+      return sum+[.2126,.7152,.0722][index]*(c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
+    },0);
+    const fg=lum(styles.color),bg=lum(styles.backgroundColor);
+    return (Math.max(fg,bg)+.05)/(Math.min(fg,bg)+.05);
+  });
+  const checkContrast=async theme=>{
+    await page.evaluate(async()=>{
+      await new Promise(requestAnimationFrame);
+      await Promise.all(document.getAnimations().filter(a=>a instanceof CSSTransition)
+        .map(a=>a.finished.catch(()=>{})));
+    });
+    for(const selector of ["#prompt-preview-text","#prompt-export","#prompt-preview"]){
+      assert.ok(await contrast(selector)>=4.5,theme+" contrast for "+selector);
+    }
+  };
+  await checkContrast("light");
+  await snap("prompt-preview");
+  const previous=await page.getAttribute("html","data-theme");
+  await page.evaluate(()=>document.documentElement.dataset.theme="dark");
+  await checkContrast("dark");
+  await snap("dark-prompt-preview");
+  await page.evaluate(theme=>{
+    if(theme===null) delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme=theme;
+  },previous);
+  await page.click("#prompt-preview-close");
+  await page.click("#prompt-copy");
+  await page.fill("#prompt-id",id);
+  assert.match(await page.innerText("#prompt-error"),/重复/);
+  await page.fill("#prompt-id","test-cases");
+  await page.fill("#prompt-name","测试用例");
+  await page.fill("#prompt-body","优先覆盖关键分支与失败路径。");
+  await page.click('[data-prompt-select="0"]');
+  await page.locator("#pref-editor").evaluate(el=>el.scrollTop=0);
+  await snap("prompts");
+  await page.setViewportSize({width:375,height:800});
+  await page.selectOption("#prompt-picker","1");
+  assert.equal(await page.inputValue("#prompt-name"),"测试用例");
+  await page.selectOption("#prompt-picker","0");
+  await page.locator("#pref-editor").evaluate(el=>el.scrollTop=0);
+  for(const selector of ["#settings","#prompt-editor"]){
+    assert.ok(await page.locator(selector).evaluate(el=>el.scrollWidth<=el.clientWidth+1),"overflow "+selector);
+  }
+  await snap("mobile-prompts");
+  await page.setViewportSize({width:1360,height:880});
+  page.once("dialog",d=>d.accept());
+  const [download]=await Promise.all([page.waitForEvent("download"),page.click("#prompt-export")]);
+  const file=fs.readFileSync(await download.path(),"utf8");
+  const data=JSON.parse(file);
+  assert.equal(data.schema,"forgepilot.prompt_templates.v1");
+  assert.equal(data.prompt_templates.length,2);
+  assert.deepEqual(Object.keys(data).sort(),["prompt_templates","schema"]);
+  await page.click('[data-prompt-select="1"]');
+  page.once("dialog",d=>d.accept());
+  await page.click("#prompt-remove");
+  assert.equal(await page.locator("[data-prompt-select]").count(),1);
+  page.once("dialog",d=>d.accept());
+  await page.setInputFiles("#prompt-import",{name:"library.json",mimeType:"application/json",buffer:Buffer.from(file)});
+  await page.waitForFunction(()=>document.querySelectorAll("[data-prompt-select]").length===2);
+  await save();
+  const settings=await load();
+  assert.deepEqual(settings.config.prompt_templates,data.prompt_templates);
+  assert.equal(settings.config.agents.main.prompt_template,id);
+  assert.equal(settings.config.agents.reviewer.prompt_template,id);
+  assert.equal(settings.config.agents.main.prompt||"",existing);
+  assert.deepEqual(settings.config.model_routes,before.config.model_routes);
+  await page.click("#pref-tab-prompts");
+  await page.click('[data-prompt-select="0"]');
+  await page.fill("#prompt-body","仅用于验证版本回退。");
+  await save();
+  assert.notEqual((await load()).config.prompt_templates[0].body,body);
+  await page.click("#pref-tab-history");
+  await page.locator("[data-rollback]").first().click();
+  await page.waitForSelector("#pref-prompt[open]");
+  assert.ok((await page.textContent("#pref-prompt-copy")).includes(id));
+  await save("#pref-accept");
+  const restored=await load();
+  assert.deepEqual(restored.config.prompt_templates,data.prompt_templates);
+  assert.equal(restored.config.agents.main.prompt_template,id);
+  await page.click("#pref-close");
+  console.log("Prompt references, literal preview, UTF-8 limits, import and version rollback verified");
+  return data.prompt_templates;
+}
+
 async function liveCatalog(page,config,data,token,snap) {
   const requests=[];
   const plans=[];
@@ -368,6 +498,21 @@ async function liveCatalog(page,config,data,token,snap) {
       console.log("Two controller restarts preserved one estimated charge without automatic model replay");
       await page.click("#report-close");
       await adaptiveCosts(page,url,headers,repo.name,snap);
+      const templates=await promptLibrary(page,url,headers,snap);
+      await page.goto("about:blank");
+      await stop(live);
+      await startControl();
+      const persisted=await (await fetch(url+"/api/settings",{headers})).json();
+      assert.deepEqual(persisted.config.prompt_templates,templates);
+      assert.equal(persisted.config.agents.main.prompt_template,templates[0].id);
+      await page.goto(url);
+      await page.waitForSelector("#rows .task-link");
+      await page.keyboard.press("Control+k");
+      await page.fill("#nav-command","提示词库");
+      await page.keyboard.press("Enter");
+      await page.waitForSelector("#prompt-editor");
+      assert.equal(await page.inputValue("#prompt-body"),templates[0].body);
+      assert.ok(await page.isDisabled("#prompt-remove"));
       assert.equal(plans.length,1);
       assert.deepEqual(requests,[catalogPath,catalogPath]);
     }

@@ -1,0 +1,85 @@
+#pref-prompts {
+  --pl-warning:#a32f23;container-type:inline-size;
+  font-size:13px;line-height:1.55;overflow-wrap:anywhere;
+}
+[data-theme=dark] #pref-prompts {--pl-warning:#ffb5aa}
+#pref-prompts :is(.pl-tools,.pl-head,.pl-stats),#prompt-references {
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px;
+}
+#pref-prompts .pl-head {gap:14px}
+#pref-prompts .pl-head h4 {margin-right:auto}
+#prompt-preview {margin-left:auto}
+#prompt-preview-panel,#prompt-editor,#prompt-empty {
+  min-width:0;padding:15px 17px;border:1px solid var(--line);border-radius:12px;
+}
+#prompt-empty {padding:28px;background:var(--nav-canvas)}
+#prompt-empty blockquote {
+  margin:18px 0;padding:10px 15px;border-left:3px solid var(--nav-active);
+  background:var(--nav-paper);color:var(--nav-text);white-space:pre-wrap;
+}
+#prompt-preview-panel {margin-top:14px}
+#prompt-preview-meta,#pref-prompts .pl-stats,#prompt-bytes {font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+#prompt-preview-meta {margin:8px 0}
+#prompt-preview-text {
+  display:block;width:100%;margin:0 0 8px;padding:14px;max-height:35dvh;overflow:auto;
+  background:var(--nav-canvas);color:var(--nav-text);border-radius:8px;
+  white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.7 var(--mono);
+}
+#pref-prompts .pl-stats {justify-content:space-between;margin:14px 0 8px}
+#prompt-status:empty,#prompt-error:empty {display:none}
+#prompt-status,#prompt-error {
+  margin:12px 0 0;padding:10px 12px;font-size:13px;
+  background:var(--nav-hover);border-radius:8px;color:var(--nav-text);
+}
+#prompt-workspace {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.6fr);gap:14px;align-items:start}
+#prompt-list {display:grid;gap:6px;max-height:55dvh;overflow:auto;scrollbar-width:thin}
+#prompt-list button {
+  display:grid;gap:3px;min-width:0;width:100%;padding:10px 12px;text-align:left;
+  background:var(--nav-canvas);border:1px solid transparent;border-radius:9px;
+}
+#prompt-list button:hover {border-color:var(--line)}
+#prompt-list button[aria-pressed=true] {background:var(--nav-soft);color:var(--nav-active)}
+#prompt-list b {font-weight:600}
+#prompt-list small {font-size:12px;color:var(--muted)}
+#prompt-list [aria-pressed=true] small {color:inherit}
+#pref-prompts .pl-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#pref-prompts .pl-assign,.ag-prompt-link {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:10px}
+#pref-prompts label {display:grid;gap:5px;margin-top:11px;font-size:12px;font-weight:550;color:var(--nav-text)}
+#pref-prompts label.pl-mobile {display:none}
+#pref-prompts :is(input,select,textarea) {
+  min-width:0;width:100%;min-height:37px;padding:7px 10px;
+  font:inherit;font-size:13px;font-weight:400;color:var(--ink);
+  border:1px solid var(--line);background:var(--nav-paper);border-radius:7px;
+}
+#pref-prompts textarea {resize:vertical;line-height:1.65;min-height:60px}
+#pref-prompts input:read-only {color:var(--nav-text);background:var(--subtle)}
+#pref-prompts select,.ag-prompt-link select {text-overflow:ellipsis}
+#pref-prompts :is(input,select,textarea,button,pre):focus-visible {outline:2px solid var(--brand);outline-offset:2px}
+#pref-prompts #prompt-list button:focus-visible {outline-offset:-3px}
+#prompt-bytes {margin-top:4px;text-align:right}
+#pref-prompts .pl-links {padding-top:14px;margin-top:12px;border-top:1px solid var(--line)}
+#prompt-references {font-size:12px;color:var(--muted);margin-top:7px}
+#prompt-references button {
+  border:none;border-radius:7px;background:var(--nav-hover);color:var(--nav-text);padding:5px 9px;
+  max-width:100%;white-space:normal;text-align:left;
+}
+#prompt-references button:hover {color:var(--pl-warning)}
+#pref-prompts .pl-error,#pref-prompts #prompt-remove,#pref-prompts #prompt-error {color:var(--pl-warning)}
+#pref-prompts [aria-invalid=true] {border-color:var(--pl-warning)}
+.ag-prompt-link .ag-action {min-height:36px}
+@container (max-width:610px) {
+  #prompt-workspace {grid-template-columns:minmax(0,1fr);gap:10px}
+  #prompt-list {display:none}
+  #pref-prompts label.pl-mobile {display:grid;margin:0}
+  #prompt-editor,#prompt-preview-panel,#prompt-empty {padding:14px}
+}
+@container (max-width:410px) {
+  #pref-prompts .pl-tools {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  #pref-prompts .pl-tools .btn {margin:0;padding-inline:6px}
+  #pref-prompts .pl-pair {grid-template-columns:minmax(0,1fr);gap:0}
+  #pref-prompts .pl-assign {grid-template-columns:minmax(0,1fr)}
+  #pref-prompts :is(input,select,textarea) {font-size:16px}
+}
+@media (max-width:480px) {
+  .ag-prompt-link {grid-template-columns:minmax(0,1fr)}
+}

@@ -24,7 +24,7 @@
   const schema = "forgepilot.roles.v1";
   const limit = 128*1024;
   const size = s => new TextEncoder().encode(s).length;
-  const fieldNames = ["model","provider","fallback","prompt","max_tokens","context_kib","timeout_seconds","temperature","top_p",
+  const fieldNames = ["model","provider","fallback","prompt","prompt_template","max_tokens","context_kib","timeout_seconds","temperature","top_p",
     "reasoning_effort","token_field","response_format","max_concurrency","daily_usd","attempt_usd","input_per_million_usd","output_per_million_usd",
     "cache_read_per_million_usd","cache_write_per_million_usd"];
   const check = (ok,text) => {if(!ok) throw new Error(text)};
@@ -50,7 +50,7 @@
   }
 
   function cleanText(s) {
-    check(typeof s==="string" && !/[\0\r\p{Cs}]/u.test(s),"请检查文本编码、换行符和字段类型。");
+    check(typeof s==="string" && !/[\0\p{Cs}]/u.test(s),"请检查文本编码和字段类型。");
     // Free text may contain secrets pasted by hand. Refuse recognizable
     // formats as well as every credential or endpoint field in the schema.
     check(!/(?:-----BEGIN [\w ]*PRIVATE KEY-----|github_pat_|gh[opsur]_[a-z0-9_]{20,}|sk-[a-z0-9_-]{16,}|AIza[a-z0-9_-]{30,}|AKIA[A-Z0-9]{16}|fp1_[a-f0-9]{24}_|bearer\s+\S{8,}|(?:api[_ -]?key|password|secret|token)\s*[:=]\s*\S+|https?:\/\/[^\s/]+@)/i.test(s),
@@ -155,7 +155,7 @@
           <input type="file" hidden accept=".json,application/json" data-rl="import">
           <small>JSON · 128 KiB 以内</small>
         </div>
-        <p>仅包含角色、模型参数与附加指令。请勿在文本中填写敏感信息。导入及模板操作只修改当前草稿。</p>
+        <p>角色文件包含模型参数、附加指令和模板 ID。模板正文请单独导出，迁移时先导入提示词库。请勿填写敏感信息。</p>
         <p data-rl="notice" aria-live="polite" hidden></p>
       </div>`;
     root.querySelector(".ag-preview").after(box);
@@ -177,7 +177,7 @@
       control("prompt").textContent = prompt;
       control("scope").textContent = target.value==="new"
         ? (choices.includes("reviewer") ? "测试后复审补丁，只有全部审查通过才能继续。" : "编码前只读分析，建议传递给后续角色。")+"将新增并启用一个子 Agent。"
-        : "保留当前模型与参数，替换附加指令。"+(target.value==="repair"?"自动启用返修，仅收到反馈时替换主 Agent。":target.value==="planner"?"自动启用规划。":"");
+        : "保留模型、参数和模板引用，替换角色附加指令。"+(target.value==="repair"?"自动启用返修，仅收到反馈时替换主 Agent。":target.value==="planner"?"自动启用规划。":"");
     };
     for(const [id,label] of presets) preset.add(new Option(label,id));
     preset.onchange = () => {

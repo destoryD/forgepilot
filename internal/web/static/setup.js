@@ -89,6 +89,13 @@
         <p class="muted">可选。先添加服务商，再为 Agent 指定模型。请确认各服务商均有权接收仓库代码和任务内容。</p>
         <div id="setup-provider-list"></div>
       </div>
+      <details class="setup-advanced" id="setup-prompts-panel">
+        <summary>提示词库</summary>
+        <label>提示词库 JSON
+          <textarea id="setup-prompts" rows="6" maxlength="131072" spellcheck="false" placeholder="粘贴从系统设置导出的提示词库文件"></textarea>
+          <small>包含模板正文。导入引用模板的角色文件前，请先在这里配置对应 ID 并核对内容。</small>
+        </label>
+      </details>
       <details class="setup-advanced" id="setup-agents-panel">
         <summary>多 Agent 协作与模型参数</summary>
         <div class="setup-embedded" id="setup-agents"></div>
@@ -511,8 +518,18 @@ sh scripts/deploy.sh live status --secrets</pre>
 
     // Called by the shared editors while fields are still being edited.
     // Do not call getValue() from this callback or validate incomplete input here.
+    let promptCache;
     function optionsConfig() {
       const cfg = {mode: 'live'};
+      const raw=value('prompts');
+      if (raw) {
+        if (promptCache?.raw!==raw) {
+          try {promptCache={raw,templates:window.ForgePrompts.parse(raw)};}
+          catch (e) {promptCache={raw,error:e.message};}
+        }
+        if (promptCache.error) cfg.invalidPrompts=promptCache.error;
+        else cfg.prompt_templates=promptCache.templates;
+      }
       if (value('model_protocol')) cfg.model_protocol = value('model_protocol');
       for (const name of textFields) cfg[name] = value(name);
       for (const [name] of fields) cfg[name] = Number(value(name));
@@ -526,6 +543,7 @@ sh scripts/deploy.sh live status --secrets</pre>
     }
     function workflowConfig(strict=false) {
       const cfg={...optionsConfig(),agents:agentValue(),repositories:all('.setup-repo').map(row=>({name:row.querySelector('[name="name"]').value.trim()}))};
+      if (strict===true && cfg.invalidPrompts) problem(get('prompts'),cfg.invalidPrompts);
       if (value('routes')) {
         try {cfg.model_routes=window.ForgeRoutes.parse(value('routes'), cfg);}
         catch (e) {
@@ -636,8 +654,8 @@ sh scripts/deploy.sh live status --secrets</pre>
         const seen = new Set();
         for (const row of all('.setup-provider')) readProvider(row, seen);
         const keyEnvs = modelKeys();
-        validateEditor('agents', agentEditor);
         workflowConfig(true);
+        validateEditor('agents', agentEditor);
         const price = reservation();
         if (Number.isFinite(price) && Number(value('daily_usd')) < price)
           problem(get('daily_usd'), '预算不足一次尝试，请提高到至少 $' + Math.ceil(price * 1e8) / 1e8 + '。');
@@ -716,6 +734,8 @@ sh scripts/deploy.sh live status --secrets</pre>
         for (const key of [...textFields, ...fields.map(([name]) => name)]) get(key).value = draft[key] ?? '';
         get('model_protocol').value = draft.model_protocol || '';
         get('model_keys').value = (draft.model_key_envs?.default || []).join(', ');
+        get('prompts').value = draft.prompt_templates?.length
+          ? JSON.stringify({schema:window.ForgePrompts.schema,prompt_templates:draft.prompt_templates},null,2) : '';
         get('routes').value = live && draft.model_routes?.length
           ? JSON.stringify({schema:"forgepilot.model_routes.v1",model_routes:draft.model_routes},null,2) : '';
         get('model_concurrency').value = draft.model_concurrency || 0;
@@ -762,6 +782,7 @@ sh scripts/deploy.sh live status --secrets</pre>
       if (step === 1) {
         if (event.target.closest('.setup-provider')) refreshProviders();
         else agentEditor?.refresh();
+        if (event.target===get('prompts')) agentEditor?.validate();
       }
       if (step === 2) workflowEditor?.refresh?.();
       updateHints();

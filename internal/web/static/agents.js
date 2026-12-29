@@ -30,6 +30,9 @@
     stage:["执行阶段",{plan:"编码前 · 分析",review:"审查阶段 · 复审"}]
   };
   const byteLength = s => new TextEncoder().encode(s).length;
+  // A textarea displays LF for every line break. Keep saved CRLF verbatim
+  // when changing an unrelated field such as a template reference.
+  const originalPrompts = new WeakMap();
   const money = value => "$" + value.toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:8});
   const control = (card,key) => card.querySelector(`[data-key="${key}"]`);
   const find = (el,selector) => [...el.querySelectorAll(selector)];
@@ -204,6 +207,10 @@
         </div>
         ${allowModels ? `<div class="ag-catalog">${action("models","读取模型目录")}
           <select aria-label="从目录选择模型" hidden></select><output></output></div>` : ""}
+        <div class="ag-prompt-link">
+          <label>提示词模板<select data-key="prompt_template"></select></label>
+          <button type="button" class="ag-action" data-action="prompts" hidden>管理提示词库</button>
+        </div>
         <details class="ag-advanced">
           <summary>高级参数与附加指令</summary>
           <div class="ag-advanced-body">
@@ -242,8 +249,9 @@
     for (const input of find(card,"[data-key]")) {
       const key = input.dataset.key;
       if (key === "enabled") input.checked = Boolean(profile.enabled);
-      else if (key === "provider") input.add(new Option(profile.provider || "",profile.provider || ""));
+      else if (key === "provider" || key === "prompt_template") input.add(new Option(profile[key] || "",profile[key] || ""));
       else input.value = profile[key] ?? (key==="stage" ? "plan" : "");
+      if (key==="prompt" && profile.prompt?.includes("\r")) originalPrompts.set(input,profile.prompt);
     }
     for (const el of find(card,"[data-fb]")) {
       const val=profile.fallback?.[el.dataset.fb] ?? "";
@@ -258,6 +266,7 @@
     for (const el of find(card,"[data-key]")) {
       const key = el.dataset.key;
       if (key === "enabled") data.enabled = el.checked;
+      else if (key==="prompt" && originalPrompts.has(el)) data.prompt=originalPrompts.get(el);
       else if (numeric[key]) {
         const value = Number(el.value);
         // Only sampling fields distinguish explicit zero from an omitted value.
@@ -400,7 +409,6 @@
             } else if (key==="name" && names.has(normalized)) problem(el,"子 Agent 名称不可重复或使用内置角色名称。");
             if (key==="name") names.add(normalized);
           } else if (key==="provider" && raw && !ids.includes(raw)) problem(el,"请重新选择已配置的模型服务商。");
-          else if (key==="prompt" && (byteLength(raw)>6000 || raw.includes("\0"))) problem(el,"附加指令须为不超过 6,000 字节的有效文本。");
           else if (numeric[key]) {
             const [title,max,integer] = numeric[key], n = Number(raw);
             if (el.validity.badInput || !Number.isFinite(n) || n<0 || n>max || integer && !Number.isInteger(n)) {
@@ -409,6 +417,8 @@
           }
         }
         const p=readCard(card), f=p.fallback;
+        const prompt=window.ForgePrompts.resolve(p,cfg.prompt_templates);
+        if (prompt.message) problem(control(card,prompt.missing?"prompt_template":"prompt"),prompt.message);
         if(specialist(role)) window.ForgeOrchestration.validate(card,p,problem);
         for (const el of find(card,"[data-fb]")) {
           el.removeAttribute("aria-invalid");
@@ -461,6 +471,8 @@
       for (const card of cards()) {
         const role = card.dataset.role;
         providers(control(card,"provider"),cfg.model_providers);
+        window.ForgePrompts.populate(control(card,"prompt_template"),cfg.prompt_templates);
+        card.querySelector('[data-action="prompts"]').hidden=!options.openPrompts;
         providers(card.querySelector('[data-fb="provider"]'),cfg.model_providers);
         const p = readCard(card);
         capabilities(card,cfg,p);
@@ -486,7 +498,8 @@
         for (const key of ["input_per_million_usd","output_per_million_usd"]) {
           control(card,key).placeholder = cfg[key] ? "继承 · "+cfg[key] : "继承默认单价";
         }
-        card.querySelector(".ag-counter").textContent = `${byteLength(p.prompt || "")} / 6,000 字节`;
+        const combined=window.ForgePrompts.resolve(p,cfg.prompt_templates);
+        card.querySelector(".ag-counter").textContent=(p.prompt_template?"含模板合计 ":"")+combined.length+" / 6,000 字节";
         const price = cfg.mode==="demo" ? "演示 · $0.00" : resolved.priced ? "预留 "+money(resolved.cost) : "单价未配置";
         card.querySelector(".ag-summary").textContent = `${p.context_kib || resolved.context} KiB 上下文 · ${p.max_tokens || resolved.output} Token 输出 · ${p.timeout_seconds || 180} 秒 · ${price}`;
       }
@@ -524,9 +537,15 @@
       window.ForgeRoleLibrary?.mount({root,getValue,setValue,changed,config,validate});
     }
     const changed = () => { refresh(); validate(); onChange(); };
+    function setPromptTemplate(index,id) {
+      const select=control(cards()[index],"prompt_template");
+      select.value=id;
+      changed();
+    }
     root.oninput = e => {
       const card = e.target.closest(".ag-card");
       if (!card) return;
+      if (e.target.dataset.key==="prompt") originalPrompts.delete(e.target);
       if (e.target.dataset.key==="enabled" && e.target.checked) expand(card,true);
       if (e.target.dataset.key==="provider" && allowModels) {
         card.querySelector(".ag-catalog select").hidden = true;
@@ -541,6 +560,7 @@
       const actionName = button.dataset.action, card = button.closest(".ag-card");
       if (actionName==="fold") return expand(card,button.getAttribute("aria-expanded")!=="true");
       if (actionName==="models") return catalog(card);
+      if (actionName==="prompts") return options.openPrompts?.(control(card,"prompt_template").value);
       if (actionName==="add" && extras().length<6) {
         const item = cardFor("specialist",{enabled:true,stage:"plan"},allowModels);
         root.querySelector(".ag-custom").append(item);
@@ -553,7 +573,7 @@
       changed();
     };
     setValue(initial || {});
-    return {getValue, setValue, validate, refresh, focusError};
+    return {getValue, setValue, validate, refresh, focusError,setPromptTemplate};
   }
   window.ForgeAgents = {mount,reservation,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute};
 })();

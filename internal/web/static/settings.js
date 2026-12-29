@@ -13,6 +13,7 @@
   const icons = {
     jobs:"M4 5h16M4 12h16M4 19h16M8 3v4m8 3v4m-6 3v4",
     agents:"M8 10a4 4 0 1 1 8 0 4 4 0 1 1-8 0ZM4 21a8 6 0 0 1 16 0M2 5h4M4 3v4m14 2h4m-2-2v4",
+    prompts:"M4 4h16v13H9l-5 4V4Zm4 5h8m-8 4h5",
     workflow:"M4 3h6v5H4zM14 16h6v5h-6zM7 8v9q0 2 2 2h5M7 12h8q2 0 2 2v2",
     scan:"M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5M3 12h18",
     policy:"M12 2 3 6v5q0 7 9 11 9-4 9-11V6ZM8 12l3 3 5-6",
@@ -31,6 +32,7 @@
   const pages = {
     jobs:["调度与限额","控制执行器并发和每日任务量。每日限额在 UTC 00:00 重置。"],
     agents:["Agent 控制台","设置各角色使用的模型与参数。主 Agent 编写补丁，审查 Agent 独立检查结果。"],
+    prompts:["提示词库","为角色复用附加指令。正文按原文发送，不执行变量或脚本。保存设置后生效。"],
     scan:["扫描与轮询","决定系统多久发现一次任务，以及哪些信号可以进入队列。"],
     workflow:["工作流细节","调整任务执行、重试与 PR 发布的规则。"],
     policy:["发布策略","限制单次补丁的规模，控制何时写入 GitHub。"],
@@ -70,7 +72,8 @@
     ci:["CI 失败","检查基准分支最近的失败记录。"]
   };
   const sets = {scanners:["scan","扫描来源"],disabled_repos:["repos","停用仓库"],require_approval:["policy","发布前人工批准"]};
-  const names = {...specs,...sets,agents:["agents","Agent 控制台"],workflow:["workflow","工作流细节"],model_routes:["routes","模型路由"]};
+  const names = {...specs,...sets,agents:["agents","Agent 控制台"],prompt_templates:["prompts","提示词库"],
+    workflow:["workflow","工作流细节"],model_routes:["routes","模型路由"]};
   const liveOnly = ["model","review_model","input_per_million_usd","output_per_million_usd"];
   const decimal = key => key.endsWith("_usd");
   // String lists are sets. Structured lists preserve their saved order and
@@ -82,6 +85,7 @@
     ? JSON.stringify([...a].sort()) === JSON.stringify([...b].sort()) : serialized(a) === serialized(b);
   const show = (key,value) => {
     if (key==="model_routes") return value?.length ? JSON.stringify(value,null,2) : "无路由规则";
+    if (key==="prompt_templates") return value?.length ? JSON.stringify(value,null,2) : "无提示词模板";
     if (Array.isArray(value)) return value.map(x => key === "scanners" ? scans[x]?.[0] || x : x).join("、") || "无";
     if (typeof value === "boolean") return value ? "开启" : "关闭";
     if (value === undefined || value === null || value === "") return "未设置";
@@ -98,7 +102,7 @@
   const current = id => id === generation && modal.open;
   const setting = (key, cfg = snapshot.config) => {
     if (key === "agents" || key === "workflow") return cfg[key] || {};
-    if (key === "scanners" || key === "disabled_repos" || key==="model_routes") return cfg[key] || [];
+    if (["scanners","disabled_repos","model_routes","prompt_templates"].includes(key)) return cfg[key] || [];
     if (key === "model_concurrency") return cfg[key] || 0;
     if (key === "require_approval") return Boolean(cfg[key]);
     return cfg[key] ?? "";
@@ -169,6 +173,7 @@
       `<li><time datetime="${escape(time)}">${escape(when(time))}</time><p>${escape(message)}</p></li>`).join("");
     const sections = {
       agents:'<div id="pref-agents"></div>',
+      prompts:'<div id="pref-prompts"></div>',
       routes:'<div id="pref-routes"></div>',
       workflow:'<section id="pref-templates" aria-label="工作流试算"></section><div id="pref-workflow"></div>',
       jobs: block("执行策略",field("workers")+field("model_concurrency")+field("timeout_minutes")+field("max_retries")) +
@@ -215,7 +220,7 @@
   }
 
   function comparison(key, from, to) {
-    if (key === "agents" || key === "workflow" || key==="model_routes") {
+    if (["agents","workflow","model_routes","prompt_templates"].includes(key)) {
       return `<details class="pf-compare"><summary>查看参数差异</summary>
         <p>原值</p><pre>${escape(show(key,from))}</pre>
         <p>目标值</p><pre>${escape(show(key,to))}</pre></details>`;
@@ -268,7 +273,7 @@
     byId("reset").onclick = restore;
     byId("mobile").onchange = e => choose(e.target.value);
     byId("editor").oninput = e => {
-      if (!e.target.closest("#pref-agents,#pref-workflow,#pref-routes,#pref-templates")) modified();
+      if (!e.target.closest("#pref-agents,#pref-workflow,#pref-routes,#pref-templates,#pref-prompts")) modified();
     };
     byId("back").onclick = () => byId("prompt").close();
     byId("accept").onclick = () => {
@@ -316,17 +321,27 @@
     const cfg = {...snapshot.config};
     if (!isDemo()) for (const key of liveOnly) cfg[key] = read(key);
     if (editors.model_routes) cfg.model_routes = editors.model_routes.getValue();
+    if (editors.prompt_templates) cfg.prompt_templates = editors.prompt_templates.getValue();
     return cfg;
   }
 
   function apply(data, status = "") {
+    editors.prompt_templates?.dispose();
     snapshot = data;
     fields = Object.keys(names).filter(key => !isDemo() || !(liveOnly.includes(key) || key === "issue_label"));
     byId("mode").textContent = isDemo() ? "本地演示" : "正式环境";
     byId("editor").innerHTML = workspace();
     editors = {};
     editors = {
-      agents:window.ForgeAgents.mount(byId("agents"),setting("agents"),modified,{config:modelConfig,allowModels:!isDemo()}),
+      prompt_templates:window.ForgePrompts.mount(byId("prompts"),setting("prompt_templates"),modified,{
+        team:()=>editors.agents?.getValue() || snapshot.config.agents || {},
+        assign:(index,id)=>editors.agents.setPromptTemplate(index,id),
+        read:()=>({revision:snapshot.revision,values:edits,error:Object.values(errors)[0]})
+      }),
+      agents:window.ForgeAgents.mount(byId("agents"),setting("agents"),modified,{
+        config:modelConfig,allowModels:!isDemo(),
+        openPrompts:id=>{choose("prompts");editors.prompt_templates.show(id);}
+      }),
       model_routes:window.ForgeRoutes.mount(byId("routes"),setting("model_routes"),modified,{
         config:()=>({...modelConfig(), agents:editors.agents?.getValue() || snapshot.config.agents})
       }),
@@ -448,6 +463,7 @@
     }
     byId("dirty").textContent = dirty() ? `${keys.length} 项未保存` : "";
     templates?.refresh();
+    editors.prompt_templates?.refreshPreview();
     updateControls();
   }
 
@@ -656,6 +672,7 @@
   }
 
   function clear() {
+    editors.prompt_templates?.dispose();
     templates=undefined;
     generation++;
     snapshot = confirmation = null;

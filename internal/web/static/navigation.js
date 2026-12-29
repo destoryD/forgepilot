@@ -25,6 +25,7 @@
     server:"M3 4h18v6H3zM3 14h18v6H3zM6 7h2M6 17h2",
     agents:"M5 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM12 7V3m-2 0h4M8 12v2m8-2v2m-6 3h4",
     book:"M12 5Q8 2 2 4v15q6-2 10 1 4-3 10-1V4Q16 2 12 5Zm0 0v15",
+    prompts:"M4 4h16v13H9l-5 4V4Zm4 5h8m-8 4h5",
     logs:"M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm2 5 3 3-3 3m6 0h4",
     history:"M3 10a9 9 0 1 1 2 8M3 4v6h6m3-3v5l3 2"
   };
@@ -40,7 +41,8 @@
     {id:"knowledge",title:"项目知识库",icon:"book",trigger:"knowledge-open",modal:"knowledge",privilege:"operator",keywords:"搜索 代码 符号 历史"},
     {id:"logs",title:"运行日志",icon:"logs",open:window.ForgeLogs?.open,modal:"logs-dialog",privilege:"operator",keywords:"日志 执行记录 Agent 模型调用 logs"},
     {id:"reports",title:"运行报告",icon:"report",trigger:"report-open",modal:"pilot-report",keywords:"报表 费用 统计"},
-    {id:"agents",title:"Agent 控制台",icon:"agents",settings:true,keywords:"智能体 角色 提示词"},
+    {id:"agents",title:"Agent 控制台",icon:"agents",settings:true,keywords:"智能体 角色"},
+    {id:"prompts",title:"提示词库",icon:"prompts",settings:true,keywords:"提示词 模板 指令 prompt library"},
     {id:"workflow",title:"工作流",icon:"workflow",settings:true,keywords:"重试 流程"},
     {id:"repos",title:"仓库管理",icon:"repo",settings:true,keywords:"repository GitHub"},
     {id:"models",title:"模型与预算",icon:"wallet",settings:true,keywords:"费用 models"},
