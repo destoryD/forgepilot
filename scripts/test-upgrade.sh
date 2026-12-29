@@ -14,6 +14,7 @@ case "$(git -C "$baseline" rev-parse HEAD)" in
   e464a8147bd62b91c0bceb19cb46d5b5b1925823) release=1.16.0; schema=6 ;;
   cdbf40b834d0ef24ed92e22e6c258bab19094e64) release=1.17.0; schema=6 ;;
   815a7de32d5a98f2ed2211b3a444864292a123dc) release=1.18.0; schema=7 ;;
+  10b2d69d01365c69de393fa0d110b3e507f139a4) release=1.19.0; schema=8 ;;
   *) echo 'Expected a pinned ForgePilot release listed in scripts/test-upgrade.sh' >&2; exit 1 ;;
 esac
 
@@ -118,6 +119,16 @@ if schema < 5 and phase in ("migrated", "upgraded"):
     assert user["username"] == "migration" and user["status"] == "invited"
 if phase == "remigrated":
     assert api("users")["users"] == []
+if phase in ("retry-enabled", "retry-history"):
+    settings = api("settings")
+    profile = {"rate_limit_retries": 1, "retry_delay_seconds": 4}
+    if phase == "retry-enabled":
+        api("settings", {"revision": settings["revision"], "values": {"agents": {"reviewer": profile}}})
+        assert api("settings")["config"]["agents"]["reviewer"] == profile
+    else:
+        previous = settings["versions"][0]["id"]
+        api("settings", {"revision": settings["revision"], "rollback": previous})
+        assert not api("settings")["config"].get("agents")
 
 key, actor_id, task_id = json.loads(proof.read_text())
 if schema >= 5:
@@ -217,6 +228,49 @@ backup=(backups/demo-*.json)
 [[ ${#backup[@]} == 1 ]]
 deploy verify "${backup[0]}"
 exercise migrated
+if [[ $release == 1.19.0 ]]; then
+  # A schema-8 target accepts the raw JSON but silently drops retry data.
+  # Exercise an active setting and then the same setting in history only.
+  container=$(compose ps -q forgepilot)
+  for phase in retry-enabled retry-history; do
+    exercise "$phase"
+    compose exec -T forgepilot cat /var/lib/forgepilot/demo.json >"$tmp/retry.json"
+    old_check <"$tmp/retry.json"
+    isolated python3 -B -I - "$current" "$rollback" "$tmp/retry.json" "$phase" <<'PY'
+import runpy, sys
+from pathlib import Path
+ops = runpy.run_path("scripts/maintenance.py")
+current, previous, path, phase = sys.argv[1:]
+raw = Path(path).read_bytes()
+state = ops["snapshot"](raw, "demo")
+entries = list(ops["retry_records"](state))
+assert entries == [("profile", {"rate_limit_retries":1, "retry_delay_seconds":4})]
+assert ("agents" in state["settings"]["values"]) == (phase == "retry-enabled")
+args = ("demo", raw, state, b'{"mode":"demo"}')
+ops["validate_image"](current, *args)
+try:
+    ops["validate_image"](previous, *args)
+except ValueError as error:
+    assert "Cannot verify model retry support" in str(error)
+else:
+    raise AssertionError("1.19 silently accepted the new retry configuration")
+PY
+    if deploy rollback >"$tmp/rollback.log" 2>&1; then exit 1; fi
+    grep -Fq 'Online settings or their history changed' "$tmp/rollback.log"
+    [[ $(compose ps -q forgepilot) == "$container" && $(image_id) == "$current" ]]
+  done
+  exercise upgraded
+  deploy down
+  deploy restore "${backup[0]}"
+  deploy rollback
+  [[ $(image_id) == "$previous" ]]
+  check_restored_registry
+  exercise restored
+  deploy up
+  exercise remigrated
+  echo "ForgePilot $release same-schema retry and history protection passed."
+  exit 0
+fi
 compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | cmp - "${backup[0]}"
 
 # Both the deployment guard and the actual old binary must reject schema 8.

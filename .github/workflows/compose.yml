@@ -278,3 +278,11 @@ jobs:
           persist-credentials: false
       - name: Upgrade a real 1.18 volume and retain restore review during explicit downgrade
         run: bash scripts/test-upgrade.sh .baseline/1.18
+      - name: Check out 1.19.0 for same-schema rollback checks
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 10b2d69d01365c69de393fa0d110b3e507f139a4
+          path: .baseline/1.19
+          persist-credentials: false
+      - name: Verify 1.19 cannot silently discard role retries or settings history
+        run: bash scripts/test-upgrade.sh .baseline/1.19
