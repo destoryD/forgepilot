@@ -130,6 +130,7 @@
     ]
   },
   "workflow": {
+    "goal_context_files": 3,
     "pause_review_failure": true,
     "branch_group": "maintenance",
     "pr_title_prefix": "[AI]",

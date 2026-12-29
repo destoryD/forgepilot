@@ -36,7 +36,8 @@
 - [x] P1 按仓库控制审批、测试和补丁上限，按仓库追加角色模板，核对提示词及工作流试算。
 - [x] P1 为角色主调用配置 HTTP 429 重试和退避，展示实际调用行为，保持现有预算、密钥轮换和响应丢失保护。
 - [x] P1 支持复用已通过沙箱测试的补丁重新执行独立审查。重取同一基准，重新测试并运行全部审查，发布须人工批准。
-- [ ] P1 长期目标在前置任务完成后，从当前快照选取直接相关文件，在看板追溯上下文，控制预算和权限。
+- [x] P1 长期目标在前置任务完成后，从当前快照选取直接相关文件，在看板追溯上下文，控制预算和权限。
+- [ ] P0 同仓库同基准的开放 PR 和待审批补丁出现路径交集时，阻止静默发布，重新核对审批时的冲突清单。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -76,6 +77,8 @@
 1.20.0 本机通过 Go 全量、三轮专项、两轮回环 TCP、两份部署配置和 Linux 双架构交叉构建。Windows 使用 Go 1.27.5 与 LLVM-MinGW 在独立副本和主工作树执行 `go test -race -count=1 ./...`，有测试的 8 个包全部通过。62 项 Python、300 项真实离线校验和 Edge 桌面及手机交互通过。修复首次加载关闭快速查找的时序问题后复跑 Edge 全套。本机两个真实版本通过 1.19 至 1.20 的七阶段升级、重试设置与历史回退保护、还原和再次升级，Docker 操作用临时本地程序模拟。模型请求使用本机模拟服务，浏览器非零重试历史使用夹具。真实费用、远程 CI、Linux 容器、ARM64 实机未验。
 
 1.21.0 本机验证通过 Go 全量与三轮专项、Windows 全量竞态、两轮回环 TCP、两份配置、Edge 桌面与手机、67 项维护脚本测试、405 次 Go 离线校验、1.17 至 1.20 发布程序和新版的还原兼容模拟。Linux AMD64 和 ARM64 控制服务与执行器均已构建并核对 ELF。重审排队、冲突、审计与重启使用临时卷和真实 HTTP，模型与发布用模拟接口。远程推送受限，Linux Compose、Linux race、ARM64 实机和真实外部计费及发布仍待验证。
+
+1.22.0 本机已通过两份配置、Go 全量、三轮专项、Windows 全量竞态、两轮回环 TCP、73 项 Python 维护测试及 454 次 CLI 离线检查。旧版 1.21 与新版程序验证同格式设置、历史和调用回退保护。Linux AMD64、ARM64 两个程序交叉构建及 ELF 校验通过。Edge 完成真实设置、向导与双任务依赖验证，非空候选与主备计数展示使用夹具。模型与 GitHub 仍为模拟接口，远程 CI、Linux Docker 和 ARM64 实机待验。
 
 ## 功能矩阵
 
@@ -124,6 +127,7 @@
 | 单次重审 | 独立审查服务不可用 | 已有 | 设置、任务详情、历史与审计 | 单次领取、复测、全组重审与人审 | 格式 9，最多 32 份私有补丁 | tasks/{id}/review-retry | 模拟模型、HTTP、Edge、重启及竞态 | 已发布 PR 和其他阶段不能复用，Docker 待验证 | P1 | 不重复编码，拒绝重复确认，过期、复测失败、收费未知均不能自动发布 | TestReviewRetryRestartsAndRechecksAllReviewers、TestReviewRetryHTTP、TestReviewCandidateCapacityNeverRequeuesPaidWork、test-review-volume.cjs |
 | 任务中心 | 批量运维 | 部分 | 标签、复制、暂停和筛选 | 互斥、重试 | 格式 3 | tasks/batch | 浏览器及重启 | 审查以外的阶段重试和看板全量摘要 | P1 | 暂停保留退避与依赖 | TestTaskPauseRespectsDelayPriorityAndRestart、TestTaskPauseAtomicBatchAndDuplicates |
 | 定时扫描 | 周期发现 | 已有 | 计划管理 | UTC 五段 Cron | 先记分钟 | schedules | 取消及重启 | 不补跑错过时段 | P1 | 同分钟去重、手动暂停有效 | TestScheduleInterruptedClaimAndBusyScan |
+| 目标前置文件 | 子任务选取当前源码 | 已有 | 工作流、向导、详情与调用 | 合并身份校验、同分排序和请求计数 | 格式 9 可选字段 | settings、tasks/{id}、logs | 协议、恢复、权限、Edge | 当前限直接依赖，不能证明模型引用了内容 | P1 | 不传历史正文，优先项不扩大窗口，计数与实际请求一致 | TestGoalContextUsesNewSnapshotAfterDependencyMerge、TestGoalContextWireAndUsage、TestGoalContextHTTP、test-goal-context.cjs |
 | 长期目标 | 分阶段交付 | 部分 | 手工、清单和模型拆分 | 依赖图 | 目标与任务 | goals/preview、goals/plan | 并发、重启 | 随仓库变化跨轮调整 | P1 | 预览不入队，前置 PR 合并再派发 | TestPreviewOutline、TestGoalLiveRequiresMergedPR |
 | 仓库与发现 | Issue、CI、FIXME | 部分 | 多仓向导 | 七类来源 | 仓库限额 | scan | 受控 GitHub | OAuth、自动发现、依赖更新 | P1 | 不重复创建，文档任务不能改实现 | TestDiscoveryDocumentationBoundary、TestCIScanner |
 | 返修前核对 | CI 重跑、审查撤销、排队期间合并 | 已有 | 重试确认、任务详情、执行历史 | 当前反馈复查、混合条件与人工处理 | 格式 6 可选字段 | sync、retry、attempts | 模拟 GitHub、并发、重启及 Edge | 读取次数增加，实际平台额度待验 | P0 | 过时反馈不触发付费，人工意图只用一次，合并证据不全不解锁目标 | TestPublishedPRIdentityAndDependentAdmission、TestRepairChecksBeforeSpend、TestRepairWaitRevalidation、TestStatusRechecksBeforeRepair |

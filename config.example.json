@@ -38,6 +38,7 @@
     "specialists": []
   },
   "workflow": {
+    "goal_context_files": 0,
     "pause_review_failure": false,
     "scan_limit": 3,
     "repeat_failure_limit": 2,

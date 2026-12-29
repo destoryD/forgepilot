@@ -4,6 +4,8 @@
 
 ## 可复现实验
 
+1.22 使用 `go test -count=3 -run TestGoalContext ./internal/agent ./internal/pilot ./internal/web` 核对同分优先、窗口、主备计数、合并后新快照、间接依赖排除、路径撤权、配置冻结与权限。模拟传输捕获真实组装的请求。浏览器主脚本调用 [test-goal-context.cjs](../scripts/test-goal-context.cjs)，在临时后端验证向导、保存拒绝、开关与双任务依赖，用本地响应补测非空路径及调用计数。Compose CI 增加 1.21 至 1.22 同格式回退保护。
+
 1.21 可执行 `go test -count=3 -run 'TestReviewRetry|TestReviewCandidate' ./internal/pilot ./internal/web`。模型和 GitHub 使用进程内适配器。核对审查专用计价及上限、首次与返修条件、复测和完整重审、强制审批、过期报价、并发提交、并行拒绝、停止与重启、损坏快照、满容量及还原撤权。另运行 `go test -race -count=1 ./...`。
 
 浏览器主脚本包含 [重审交互](../scripts/test-review-retry.cjs) 和 [临时卷重启](../scripts/test-review-volume.cjs)。前者用模拟响应验证角色、手机、过期和断网。后者用隔离的暂停实仓夹具，实际修改设置并确认过期报价被拒，提交新报价、拒绝重放、核对审计，再重启确认单次排队和预估金额。期间不调用外部模型，不创建 PR。使用真实 Go 进程不代表已验证 Linux Docker。

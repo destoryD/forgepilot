@@ -83,6 +83,12 @@
 | POST /api/access/tokens/{id}/revoke | `{}` 撤销指定委派令牌，重复撤销有效记录安全 |
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
 
+## 长期目标上下文
+
+`GET /api/tasks/{id}` 对符合条件的实仓目标任务增加可选的 `goal_context` 对象。包含配置上限 limit、直接依赖数 dependencies、已完成数 completed、去重候选数 candidates 和最多 limit 个路径 paths。前置任务完成时子任务 ETag 可能变化。此预览只读已记录的路径，不查询远端。演示、关闭功能、无依赖、路径不可见、仓库停用或等待还原核对时省略。当前用户仍须有该仓库的读取权限。
+
+`agent_calls[]` 和日志事件的可选 `goal_context_files` 为实际打包的前置文件数，0 时省略。主备调用分别计算，仅适用于规划和编码。设置接口通过 `values.workflow.goal_context_files` 修改，传 0–8 的整数，提交时保留 workflow 中需要的其他配置。详见[长期目标](goals.md#使用前置任务文件)。
+
 ## 单次重审
 
 仅在当前身份有操作权限、任务及补丁仍在授权范围且满足条件时，`GET /api/tasks/{id}` 才附带 `review_retry`。包含来源轮次 `source_attempt`、40 位基准 `base_sha`、审查预留金额 `estimate_usd` 和排队标志 `queued`。待确认时有 `revision`，排队后省略。报价随服务重启、操作者、配置、任务或补丁变化失效。查看报价不产生模型调用，快照和详情不返回私有候选文件。
