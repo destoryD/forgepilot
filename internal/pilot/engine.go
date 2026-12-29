@@ -173,9 +173,10 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 }
 
 type result struct {
-	pr        forge.Pull
-	permanent bool
-	waiting   *forge.Publication
+	obsoleteJournal bool
+	pr              forge.Pull
+	permanent       bool
+	waiting         *forge.Publication
 }
 
 func (e *Engine) step(ctx context.Context) bool {
@@ -203,6 +204,12 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		e.reserved = 0
 	}
 	interrupted := false
+	// Clear invalidated patches only while moving out of publishing. A save
+	// between the remote reply and this lock must retain a replayable journal.
+	if res.obsoleteJournal {
+		delete(e.db.Pending, t.ID)
+		current.JournalDigest = ""
+	}
 	switch {
 	case current.Status == "cancelled":
 	case res.waiting != nil:
@@ -314,7 +321,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		if cfg.Mode == "demo" {
 			return nil
 		}
-		return e.publish(ctx, t.ID, pending, res)
+		return e.publish(ctx, pending, res)
 	}
 	demo := cfg.Mode == "demo"
 	wait := func() error {
@@ -405,7 +412,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	if demo {
 		return nil
 	}
-	return e.publish(ctx, t.ID, pub, res)
+	return e.publish(ctx, pub, res)
 }
 
 // Serialize the approval gate with settings changes and the transition to
@@ -433,18 +440,13 @@ func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string,
 	return nil
 }
 
-func (e *Engine) publish(ctx context.Context, id string, pub forge.Publication, res *result) error {
+func (e *Engine) publish(ctx context.Context, pub forge.Publication, res *result) error {
 	var err error
 	res.pr, err = e.forge.Publish(ctx, pub)
 	if errors.Is(err, forge.ErrNoProgress) || errors.Is(err, forge.ErrPublicationConflict) {
 		res.permanent = true
 	}
-	if errors.Is(err, forge.ErrBaseChanged) || errors.Is(err, forge.ErrNoProgress) {
-		e.mu.Lock()
-		delete(e.db.Pending, id)
-		e.find(id).JournalDigest = ""
-		e.mu.Unlock()
-	}
+	res.obsoleteJournal = errors.Is(err, forge.ErrBaseChanged) || errors.Is(err, forge.ErrNoProgress)
 	if err != nil {
 		return fmt.Errorf("发布失败: %w", err)
 	}
