@@ -254,6 +254,23 @@ func (e *Engine) waitModel(ctx context.Context, t Task, r role, limit time.Durat
 			e.mu.Unlock()
 			return nil, errors.New("模型调用缺少有效预留或存储不可用")
 		}
+		// A model can report more than was reserved. Check the latest
+		// settlements after every slot wait, including before a fallback.
+		// Outstanding estimates already include the requested call.
+		over := func(spent, reserved, cap float64) bool {
+			return spent >= cap || spent+max(reserved, r.callEstimate()) > cap*(1+1e-12)
+		}
+		if over(e.db.Spent, e.reserved, cfg.Budget) {
+			e.mu.Unlock()
+			return nil, errors.New("已结算与预留费用超出全局每日预算，停止本轮模型调用")
+		}
+		if repo, ok := cfg.repo(t.Repo); ok && repo.DailyUSD > 0 {
+			load := e.currentRepoLoad()[t.Repo]
+			if over(load.Spent, load.Reserved, repo.DailyUSD) {
+				e.mu.Unlock()
+				return nil, errors.New("已结算与预留费用超出仓库每日预算，停止本轮模型调用")
+			}
+		}
 		// The primary can report more than its estimate. In that case a
 		// backup request must still fit the role's daily and attempt caps.
 		if r.profile.AttemptUSD > 0 && hold.charged+r.callEstimate() > r.profile.AttemptUSD ||
