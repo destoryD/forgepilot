@@ -20,7 +20,7 @@
     queued:"排队中", running:"编码中", testing:"测试中", reviewing:"审查中", publishing:"发布中",
     awaiting_approval:"待审批", pr_open:"已提 PR", merged:"已合并", closed:"已关闭", failed:"失败", cancelled:"已取消"
   }));
-  const stages = new Map([["code","编码"],["review","审查"],["plan","规划"]]);
+  const stages = new Map([["code","编码"],["review","审查"],["plan","规划"],["goal","目标规划"]]);
   const pullKey = t => t.repo.toLowerCase()+"#"+t.pr_number;
   const sumCost = rows => rows.reduce((total,r) => total + r.cost_usd,0);
 
@@ -47,6 +47,30 @@
       if (recorded(load?.spent_usd)) ledger.set(repository(name),load.spent_usd);
     }
 
+    // Only task calls participate in a task's running total. Independent
+    // planning receipts use their settled cost, never the quote on top of it.
+    function appendCall(r,repo,task,estimated=false) {
+      const planning=task===null;
+      if (!recorded(r?.cost_usd) || !recorded(r.usage?.prompt_tokens) || !recorded(r.usage?.completion_tokens)) throw malformed;
+      const completed=day(r.time);
+      const statuses=planning ? ["ok","failed","interrupted"] : ["ok","failed","simulated"];
+      if (!Number.isFinite(completed) || completed>end || r.time.startsWith("0001-") || !statuses.includes(r.status)) return null;
+      const model=JSON.stringify([r.provider || "",r.model || ""]);
+      const agent=JSON.stringify([r.stage || "",r.name || ""]);
+      models.set(model,(r.provider || "未知服务商")+" / "+(r.model || "未知模型"));
+      agents.set(agent,(stages.get(r.stage) || "其他")+" / "+(r.name || "未知角色"));
+      const input=r.usage.prompt_tokens;
+      const read=r.usage.cache_read_tokens ?? 0, write=r.usage.cache_write_tokens ?? 0;
+      const valid=Number.isSafeInteger(read) && Number.isSafeInteger(write) && read>=0 && write>=0 && read+write<=input;
+      const cost=r.status==="simulated" ? 0 : r.cost_usd;
+      calls.push({repo,day:completed,task,estimated,model,agent,cost_usd:cost,status:r.status,
+        fallback:!!r.fallback,ms:r.status!=="interrupted" && recorded(r.duration_ms) ? r.duration_ms : null,
+        input,output:r.usage.completion_tokens,
+        read:valid ? read : 0,write:valid ? write : 0,
+        readUSD:valid && read ? amount(r.cache_read_usd) : 0, writeUSD:valid && write ? amount(r.cache_write_usd) : 0});
+      return cost;
+    }
+
     for (const t of state.tasks || []) {
       if (!t?.id || !t.repo || !t.status || !recorded(t.cost_usd) ||
           (t.agent_calls!=null && !Array.isArray(t.agent_calls))) throw malformed;
@@ -69,33 +93,26 @@
       const records = t.agent_calls || [];
       let omitted = 0, tracked = 0;
       for (const r of records) {
-        if (!recorded(r?.cost_usd) || !recorded(r.usage?.prompt_tokens) || !recorded(r.usage?.completion_tokens)) throw malformed;
-        const completed = day(r.time);
-        if (!Number.isFinite(completed) || completed > end || r.time.startsWith("0001-") ||
-            !["ok","failed","simulated"].includes(r.status)) {
-          omitted++;
-          continue;
-        }
-        const model = JSON.stringify([r.provider || "",r.model || ""]);
-        const agent = JSON.stringify([r.stage || "",r.name || ""]);
-        models.set(model,(r.provider || "未知服务商")+" / "+(r.model || "未知模型"));
-        agents.set(agent,(stages.get(r.stage) || "其他")+" / "+(r.name || "未知角色"));
-        const cost = r.status === "simulated" ? 0 : amount(r.cost_usd);
-        const input = amount(r.usage?.prompt_tokens);
-        const read = r.usage?.cache_read_tokens ?? 0, write = r.usage?.cache_write_tokens ?? 0;
-        const valid = Number.isSafeInteger(read) && Number.isSafeInteger(write) && read>=0 && write>=0 && read+write<=input;
-        tracked += cost;
-        calls.push({repo,day:completed,task:t.id,model,agent,cost_usd:cost,status:r.status,
-          fallback:!!r.fallback,ms:Number.isFinite(r.duration_ms) && r.duration_ms>=0 ? r.duration_ms : null,
-          input,output:amount(r.usage?.completion_tokens),
-          read:valid ? read : 0,write:valid ? write : 0,
-          readUSD:valid && read ? amount(r.cache_read_usd) : 0, writeUSD:valid && write ? amount(r.cache_write_usd) : 0});
+        const cost=appendCall(r,repo,t.id);
+        if (cost===null) omitted++;
+        else tracked+=cost;
       }
       const capped = records.length >= 100;
       const mismatch = Math.abs(tracked-summary.cost_usd) > 1e-10 * Math.max(1,tracked);
       if (capped || omitted || mismatch) issues.push({repo,capped,omitted,mismatch});
     }
-    return {snapshot,end,month:day(date(end).slice(0,7)+"-01"),demo,history,calls,issues,
+    const planning=!demo && Object.hasOwn(state,"planning_calls");
+    if (planning) {
+      if (!Array.isArray(state.planning_calls)) throw malformed;
+      for (const p of state.planning_calls) {
+        if (!p?.repo || p.call?.stage!=="goal" || typeof p.estimated!=="boolean") throw malformed;
+        if (p.call.status==="running") continue;
+        const repo=repository(p.repo);
+        if (appendCall(p.call,repo,null,p.estimated)===null) issues.push({repo,omitted:1});
+      }
+    }
+    return {snapshot,end,month:day(date(end).slice(0,7)+"-01"),demo,history,calls,issues,planning,
+      planningAtCap:planning && state.planning_calls.length>=64,
       repos,models,agents,latest,ledger};
   }
 
@@ -244,14 +261,22 @@
       </div>`;
   }
 
-  function summarizeCalls(rows) {
+  function summarizeCalls(rows,includePlanning=false) {
     const live = rows.filter(c=>c.status!=="simulated");
     const failed = live.filter(c=>c.status==="failed").length;
+    const finished=live.filter(c=>c.status!=="interrupted").length;
+    const plans=includePlanning ? live.filter(c=>c.task===null) : [];
+    const estimates=plans.filter(c=>c.estimated);
     const ms = live.map(c=>c.ms).filter(n=>n!=null).sort((a,b)=>a-b);
     return {
-      calls:rows.length, tasks:new Set(rows.map(c=>c.task)).size, simulated:rows.length-live.length,
-      live:live.length, failed, fallback:live.filter(c=>c.fallback).length,
-      failure_ratio:live.length ? failed/live.length : null,
+      calls:rows.length, tasks:new Set(rows.map(c=>c.task).filter(Boolean)).size, simulated:rows.length-live.length,
+      live:live.length, finished, failed, fallback:live.filter(c=>c.fallback).length,
+      failure_ratio:finished ? failed/finished : null,
+      ...(includePlanning ? {
+        planning_calls:plans.length, planning_usd:sumCost(plans),
+        planning_estimated:estimates.length, planning_estimated_usd:sumCost(estimates),
+        planning_interrupted:plans.filter(c=>c.status==="interrupted").length
+      } : {}),
       duration_samples:ms.length,
       mean_ms:ms.length ? ms.reduce((v,n)=>v+n,0)/ms.length : null,
       p95_ms:ms.length ? ms[Math.ceil(ms.length*.95)-1] : null,
@@ -265,7 +290,7 @@
   function usageBreakdown(key,title,labels,rows,tables) {
     const details = groups(rows,c=>c[key]).map(([id,items])=>{
       const m = summarizeCalls(items);
-      return [labels.get(id),m.calls,pct(m.failed,m.live),latency(m.mean_ms),
+      return [labels.get(id),m.calls,pct(m.failed,m.finished),latency(m.mean_ms),
         m.live ? count(m.input_tokens)+" / "+count(m.output_tokens) : "—",usd(m.cost_usd)];
     });
     return breakdown(tables,"by-"+key,title,[key==="model"?"服务商 / 模型":"阶段 / Agent","次数","失败率","平均耗时","输入 / 输出","费用"],
@@ -276,6 +301,8 @@
     const list = s.issues.filter(i=>!repo || i.repo===repo);
     return {
       max_calls_per_task:100,
+      includes_planning:s.planning,
+      ...(s.planning ? {max_planning_records:64,planning_at_cap:s.planningAtCap} : {}),
       tasks_at_cap:list.filter(i=>i.capped).length,
       tasks_cost_mismatch:list.filter(i=>i.mismatch).length,
       omitted_calls:list.reduce((n,i)=>n+(i.omitted||0),0),
@@ -286,14 +313,26 @@
   function notes(c,usage) {
     const alerts = [];
     if (usage) {
-      if (c.daily_mismatch) alerts.push("今日调用明细与当日调度计费不一致。");
+      if (c.daily_mismatch) alerts.push("今日可见调用费用与当日调度计费存在差额。");
+      if (c.planning_at_cap) alerts.push("目标规划已达全局 64 条记录上限，早期调用可能被截断。");
       if (c.tasks_at_cap) alerts.push(c.tasks_at_cap+" 个任务已达记录上限，早期调用可能被截断。");
       if (c.omitted_calls) alerts.push(c.omitted_calls+" 条调用因时间或状态无效未计入。");
       if (c.tasks_cost_mismatch) alerts.push(c.tasks_cost_mismatch+" 个任务的累计费用与留存记录不符，差额无法归属到模型或日期。");
     } else if (c.omitted_tasks) alerts.push(c.omitted_tasks+" 个任务的创建时间无效，已排除。");
     const info = usage ? "每个任务最多保留最近 100 条调用。费用按留存记录估算，旧记录可能不完整。" : "";
-    if (usage && (c.tasks_at_cap || c.omitted_calls || c.tasks_cost_mismatch)) alerts.unshift("当前仓库范围的历史记录存在缺口风险。");
+    if (usage && (c.tasks_at_cap || c.omitted_calls || c.tasks_cost_mismatch || c.planning_at_cap)) alerts.unshift("当前仓库范围的历史记录存在缺口风险。");
     return `<p id="report-coverage" ${alerts.length?'class="rp-warning"':""}>${alerts.join("")}${info}</p>`;
+  }
+
+  function planningNote(s,m,period) {
+    if (s.demo) return "";
+    if (!s.planning) return '<p id="report-planning" class="rp-description">当前报告不含目标规划调用，调度计费仍可能包含这部分费用。</p>';
+    return `<p id="report-planning" class="rp-description">
+      所选时段包含 <b id="report-planning-calls">${m.planning_calls}</b> 次独立目标规划，共 <b id="report-planning-cost">${usd(m.planning_usd)}</b>。
+      其中 <b id="report-planning-estimated">${m.planning_estimated}</b> 次按估算记账（${usd(m.planning_estimated_usd)}），
+      <b id="report-planning-interrupted">${m.planning_interrupted}</b> 次中断。中断不计入失败率和耗时。
+      今日与本月费用中的规划估算分别为 ${usd(period.today_planning_estimated_usd)} 和 ${usd(period.month_planning_estimated_usd)}。
+      全局最多保留最近 64 条规划，不含运行中的调用。独立规划不计入任务数或 PR 数。</p>`;
   }
 
   function usagePanel(s,rows,bins,metrics,period,tables) {
@@ -308,7 +347,7 @@
     return stats([
       ["调用记录",m.calls,"涉及 "+m.tasks+" 个任务","calls"],
       ["平均耗时",latency(m.mean_ms),"P95 "+latency(m.p95_ms),"latency"],
-      ["调用失败率",pct(m.failed,m.live),"失败 "+m.failed+" / 实仓 "+m.live,"errors"],
+      ["调用失败率",pct(m.failed,m.finished),"失败 "+m.failed+" / 已结束 "+m.finished,"errors"],
       ["输入 / 输出",text,"Token · 实仓调用","tokens"]
     ]) + stats([
       ["所选时段费用",usd(m.cost_usd),"含失败和重试","cost"],
@@ -320,7 +359,7 @@
       ["缓存费用",usd(m.cache_read_usd+m.cache_write_usd),"已含在所选时段费用中","cache-cost"],
       ["读取费用",usd(m.cache_read_usd),"按调用时生效的单价","cache-read"],
       ["写入费用",usd(m.cache_write_usd),"仅统计已报告的写入","cache-write"]
-    ]) +
+    ]) + planningNote(s,m,period) +
       `<p class="rp-description">今日和本月按快照日计算，应用仓库、模型和 Agent 筛选，独立于所选时段。缓存分项缺失时显示为零，输入仍按原价计费。${description}</p>` +
       (m.calls ? trend(bins,true) +
         usageBreakdown("model","模型用量",s.models,rows,tables) +
@@ -419,7 +458,11 @@
           month_from_utc:date(month),month_usd:sumCost(eligible.filter(c=>c.day>=month)),
           daily_ledger_usd:!agent.value && !model.value ? s.ledger.get(repo.value) ?? null : null
         };
-        const metrics = summarizeCalls(rows);
+        if (s.planning) {
+          period.today_planning_estimated_usd=sumCost(eligible.filter(c=>c.estimated && c.day===end));
+          period.month_planning_estimated_usd=sumCost(eligible.filter(c=>c.estimated && c.day>=month));
+        }
+        const metrics = summarizeCalls(rows,s.planning);
         bounds.daily_mismatch = period.daily_ledger_usd != null &&
           Math.abs(period.daily_ledger_usd-period.today_usd)>1e-10*Math.max(1,period.today_usd);
         // A custom model or agent name can be sensitive. The aggregate export

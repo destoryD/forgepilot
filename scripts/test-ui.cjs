@@ -36,11 +36,24 @@ async function stop(child) {
 // local catalog. There is no runner and no job, so no code is ever published.
 async function liveCatalog(page,config,data,token,snap) {
   const requests=[];
+  const plans=[];
   const providerKey=randomBytes(25).toString("hex");
   const standbyKey=randomBytes(25).toString("hex");
   const native=config.model_providers[0].protocol==="anthropic";
   const catalogPath=native?"/secondary/models?limit=100":"/secondary/models";
   const catalog=http.createServer((req,res)=>{
+    if(req.method==="POST" && req.url==="/primary/chat/completions" && req.headers.authorization==="Bearer fake-model"){
+      let payload="";
+      req.setEncoding("utf8").on("data",s=>payload+=s).on("end",()=>{
+        plans.push(JSON.parse(payload));
+        const steps=[{title:"核对归档与恢复",depends_on:[2],description:"先确认已归档记录不参与调度。"},
+          {title:"识别过期任务",milestone:"范围与边界",priority:true}];
+        res.setHeader("Content-Type","application/json");
+        res.end(JSON.stringify({choices:[{finish_reason:"stop",message:{content:JSON.stringify({steps})}}],
+          usage:{prompt_tokens:340,completion_tokens:82}}));
+      });
+      return;
+    }
     requests.push(req.url);
     const matches=key=>native ? req.headers['x-api-key']===key && !req.headers.authorization : req.headers.authorization==="Bearer "+key;
     if(matches(providerKey) && requests.length===1){
@@ -101,6 +114,85 @@ async function liveCatalog(page,config,data,token,snap) {
     assert.ok(!JSON.stringify(settings).includes(standbyKey));
     assert.deepEqual(requests,[catalogPath,catalogPath]);
     console.log("Live configuration round trip, provider isolation and catalog switching verified");
+    if(await page.locator("#settings").isVisible()) await page.click("#pref-close");
+    await page.click("#goals-open");
+    await page.click("#goal-new");
+    await page.fill("#goal-title","整理历史任务");
+    await page.fill("#goal-description","识别过期任务，分阶段核对归档与恢复。");
+    await page.locator("[data-goal-title]").first().fill("梳理人工验收项");
+    await page.click("#goal-plan summary");
+    const missing=page.waitForResponse(r=>r.url()===url+"/api/goals/plan/lookup");
+    await page.click("#goal-plan-lookup");
+    assert.equal((await missing).status(),404);
+    await page.waitForFunction(()=>document.querySelector("#goal-plan-status").textContent.includes("没有匹配"));
+    const quoted=page.waitForResponse(r=>r.url()===url+"/api/goals/plan/preview");
+    await page.click("#goal-plan-preview");
+    const quote=await (await quoted).json();
+    assert.equal(quote.model,"planner-v1",JSON.stringify(quote));
+    assert.ok(quote.estimate_usd>0);
+    await page.waitForSelector("#goal-plan-offer");
+    assert.equal(plans.length,0);
+    const sent=page.waitForResponse(r=>r.url()===url+"/api/goals/plan");
+    await page.click("#goal-plan-confirm");
+    const generated=await sent;
+    const receipt=await generated.json();
+    assert.equal(generated.status(),200,JSON.stringify(receipt));
+    assert.equal(receipt.replayed,false);
+    assert.ok(receipt.cost_usd>0 && !receipt.estimated);
+    await page.waitForSelector("#goal-plan-results");
+    assert.equal(await page.locator("#goal-plan-list li").count(),2);
+    await page.locator("#goal-plan-results").scrollIntoViewIfNeeded();
+    await snap("goal-plan");
+    await page.setViewportSize({width:375,height:812});
+    await page.locator("#goal-plan-results").scrollIntoViewIfNeeded();
+    assert.ok(await page.evaluate(()=>Array.from(document.querySelectorAll("dialog[open],#goal-plan-results")).every(x=>x.scrollWidth<=x.clientWidth+1)));
+    await snap("mobile-goal-plan");
+    await page.click("#goal-plan-apply");
+    assert.deepEqual(await page.locator("[data-goal-title]").evaluateAll(xs=>xs.map(x=>x.value)),["梳理人工验收项","识别过期任务","核对归档与恢复"]);
+    assert.ok(await page.locator("[data-goal-dependency]").last().isChecked());
+    await page.click("#goal-plan-history-toggle");
+    await page.waitForSelector("#goal-plan-history-list li");
+    assert.ok((await page.innerText("#goal-plan-history-list")).includes("planner-v1"));
+    const headers={Authorization:"Bearer "+token,"Content-Type":"application/json"};
+    const replay=await fetch(url+"/api/v1/goals/plan",{method:"POST",headers,body:generated.request().postData()});
+    assert.equal((await replay.json()).replayed,true);
+    const liveState=await (await fetch(url+"/api/v1/state",{headers})).json();
+    assert.equal(liveState.tasks?.length||0,0);
+    assert.ok(!liveState.goal_plans && Math.abs(liveState.spent_usd-receipt.cost_usd)<1e-10);
+    // Lose all page-scoped request keys, then find the draft with a pure read.
+    page.once("dialog",dialog=>dialog.accept());
+    await page.click("#goal-close");
+    await page.setViewportSize({width:1360,height:880});
+    await page.reload();
+    await page.click("#goals-open");
+    await page.click("#goal-new");
+    await page.fill("#goal-title","整理历史任务");
+    await page.fill("#goal-description","识别过期任务，分阶段核对归档与恢复。");
+    await page.click("#goal-plan summary");
+    const lookup=page.waitForResponse(r=>r.url()===url+"/api/goals/plan/lookup");
+    await page.click("#goal-plan-lookup");
+    assert.equal((await (await lookup).json()).replayed,true);
+    await page.waitForSelector("#goal-plan-results");
+    assert.equal(await page.locator("#goal-plan-list li").count(),2);
+    page.once("dialog",dialog=>dialog.accept());
+    await page.click("#goal-close");
+    await page.click("#report-open");
+    await page.waitForSelector('#pilot-report[data-phase="ready"]');
+    await page.click("#report-usage");
+    await page.waitForSelector("#report-planning-calls");
+    assert.equal(await page.innerText("#report-planning-calls"),"1");
+    const [download]=await Promise.all([page.waitForEvent("download"),page.click("#report-export")]);
+    const report=JSON.parse(fs.readFileSync(await download.path(),"utf8"));
+    assert.equal(report.metrics.planning_calls,1);
+    assert.equal(report.metrics.tasks,0);
+    assert.ok(Math.abs(receipt.cost_usd-report.metrics.planning_usd)<1e-10);
+    assert.ok(!JSON.stringify(report).includes("识别过期任务"));
+    await page.click("#report-close");
+    assert.equal(plans.length,1);
+    assert.equal(plans[0].model,"planner-v1");
+    assert.ok(!JSON.stringify(plans).includes("梳理人工验收项"));
+    assert.deepEqual(requests,[catalogPath,catalogPath]);
+    console.log("Goal preview, local model, dependency mapping, replay and separate billing verified");
   } finally {
     await stop(live);
     catalog.close();
@@ -680,6 +772,7 @@ async function main() {
     await snap("knowledge");
     await click("#knowledge-close");
     await click("#goals-open");
+    assert.ok(await page.locator("#goal-plan-history-toggle").isHidden());
     await click("#goal-new");
     await fill("#goal-title","结算回归检查");
     await fill("#goal-description","先确认结算边界，再补充测试");

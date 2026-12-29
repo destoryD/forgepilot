@@ -9,8 +9,16 @@
     <header class="dialog-title">
       <h2 id="goal-heading">长期目标</h2>
       <span id="goal-count"></span>
+      <button type="button" id="goal-plan-history-toggle" class="plain" aria-expanded="false" aria-controls="goal-plan-history" hidden>规划调用记录</button>
       <button type="button" class="plain square" id="goal-close" aria-label="关闭长期目标">${icon("close")}</button>
     </header>
+    <section id="goal-plan-history" aria-label="规划调用记录" hidden>
+      <div class="goal-caption">
+        <span id="goal-plan-history-note" role="status"></span>
+        <button type="button" id="goal-plan-history-refresh" class="plain">刷新记录</button>
+      </div>
+      <ol id="goal-plan-history-list"></ol>
+    </section>
     <p id="goal-error" role="alert" hidden></p>
     <div id="goal-browser">
       <div class="goal-controls">
@@ -29,6 +37,35 @@
         </div>
         <label>目标说明（可选）<textarea rows="2" maxlength="800" id="goal-description" placeholder="所有任务共享的背景、约束和验收标准"></textarea></label>
         <div class="goal-caption"><h3>拆分任务</h3><span id="goal-count-steps"></span></div>
+        <details id="goal-plan" hidden>
+          <summary>用 AI 拆分目标 <span>先估价，再确认</span></summary>
+          <div class="goal-plan-body">
+            <p>请先在 Agent 控制台启用规划角色。确认后，模型只会收到目标名称和说明，不读取仓库或下方清单。请勿填写密钥和敏感信息。</p>
+            <div id="goal-plan-tools">
+              <button type="button" class="btn" id="goal-plan-preview">查看模型与费用</button>
+              <button type="button" class="plain" id="goal-plan-lookup" aria-describedby="goal-plan-lookup-note">找回最近草稿</button>
+              <small id="goal-plan-lookup-note">刷新后请先找回草稿。仓库、目标名称和说明须与原输入一致。查找只读，不调用模型或扣费。</small>
+            </div>
+            <div id="goal-plan-offer" hidden>
+              <dl>
+                <div><dt>服务商 / 模型</dt><dd id="goal-plan-model"></dd></div>
+                <div><dt>本次估算</dt><dd id="goal-plan-price"></dd></div>
+                <div><dt>今日可入队</dt><dd id="goal-plan-slots"></dd></div>
+              </dl>
+              <p id="goal-plan-consent">确认后将调用模型生成任务草稿，不会自动排队。实际费用可能不同，超时仍可能计费，无法保证退款。系统不会自动重试。</p>
+              <button type="button" class="btn primary" id="goal-plan-confirm" aria-describedby="goal-plan-consent">确认调用模型</button>
+            </div>
+            <p id="goal-plan-status" role="status" hidden></p>
+            <div id="goal-plan-results" hidden>
+              <p>勾选要填入的任务。系统会一并选择前置任务，取消前置任务也会取消依赖它的任务。填入后可编辑，再手动创建目标。</p>
+              <ol id="goal-plan-list"></ol>
+              <div class="goal-plan-actions">
+                <span id="goal-plan-count" role="status"></span>
+                <button type="button" class="btn" id="goal-plan-apply">填入任务</button>
+              </div>
+            </div>
+          </div>
+        </details>
         <details id="goal-import">
           <summary>从 Markdown 清单拆分</summary>
           <p class="goal-help">每个列表项生成一项任务，标题作为里程碑，缩进文本作为说明。自动忽略已完成的复选框。只生成预览，不调用模型。</p>
@@ -65,6 +102,272 @@
   };
   let board, selected, timer, serial = 0, counter = 0, loading = false, saving = false, dirty = false;
   let lastRender;
+  const ai = id => byId("goal-plan"+(id?"-"+id:""));
+  const canPlan = () => state?.mode==="live" && board?.mode==="live" && window.pilotIsAdmin() && operate();
+  const planningKeys = new Map();
+  let quote, suggestion, planning;
+  const planInput = () => ({
+    repo:byId("goal-repo").value, title:byId("goal-title").value.trim(),
+    description:byId("goal-description").value.trim()
+  });
+  const planMoney = n => n>0 && n<1e-8 ? "< $0.00000001" :
+    "$"+n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:8});
+  let historyRead;
+  function closeHistory() {
+    historyRead?.abort();
+    historyRead=undefined;
+    ai("history-toggle").setAttribute("aria-expanded","false");
+    ai("history").hidden=true;
+    ai("history-list").replaceChildren();
+    ai("history-note").textContent="";
+  }
+  async function readHistory() {
+    if (!canPlan() || historyRead || !dialog.open) return;
+    const controller=new AbortController(),note=ai("history-note"),list=ai("history-list");
+    historyRead=controller;
+    ai("history-toggle").setAttribute("aria-expanded","true");
+    ai("history").hidden=false;
+    ai("history-refresh").disabled=true;
+    note.textContent="正在读取规划调用记录…";
+    list.replaceChildren();
+    try {
+      const data=await window.pilotAPI("goals/plan/history",undefined,controller.signal);
+      if (historyRead!==controller || !canPlan() || !dialog.open) return;
+      const labels={running:"进行中",ok:"成功",failed:"失败",interrupted:"已中断"};
+      const entries=data.plans.slice(0,64).map(({repo,call,estimate_usd,estimated})=>{
+        const li=document.createElement("li"),name=document.createElement("strong"),
+          cost=document.createElement("span"),meta=document.createElement("small");
+        const running=call.status==="running", amount=running ? estimate_usd : call.cost_usd;
+        name.textContent=repo+" · "+call.provider+" / "+call.model;
+        cost.textContent=(labels[call.status] || "未知状态")+" · "+(Number.isFinite(amount) ?
+          (running?"预估 ":estimated?"按估算记账 ":"")+planMoney(amount) : "待核对");
+        meta.textContent=new Date(call.time).toLocaleString("zh-CN")+
+          (running ? "" : " · "+(call.usage?.prompt_tokens??"—")+" 输入 / "+(call.usage?.completion_tokens??"—")+
+            " 输出 · "+(call.duration_ms/1000).toFixed(2)+" 秒");
+        li.append(name,cost,meta);
+        return li;
+      });
+      note.textContent=entries.length?"最近 "+entries.length+" 次规划调用，费用以服务商账单为准。":"暂无规划调用记录。";
+      list.replaceChildren(...entries);
+    } catch {
+      if (historyRead===controller) note.textContent="暂时无法读取调用记录，请刷新重试。";
+    } finally {
+      if (historyRead===controller) {historyRead=undefined;ai("history-refresh").disabled=false;}
+    }
+  }
+  ai("history-toggle").onclick=()=>ai("history").hidden ? readHistory() : closeHistory();
+  ai("history-refresh").onclick=readHistory;
+  function planStatus(text="", error=false) {
+    ai("status").textContent=text;
+    ai("status").hidden=!text;
+    ai("status").classList.toggle("problem",error);
+  }
+  function planBusy(active) {
+    ai().setAttribute("aria-busy",String(active));
+    ai("preview").disabled=ai("lookup").disabled=ai("confirm").disabled=active;
+    byId("goal-submit").disabled=saving || active;
+  }
+  function clearPlan() {
+    planning?.controller.abort();
+    planning=quote=suggestion=undefined;
+    ai("offer").hidden=ai("results").hidden=true;
+    ai("model").textContent=ai("price").textContent=ai("slots").textContent=ai("count").textContent="";
+    ai("list").replaceChildren();
+    ai("tools").hidden=false;
+    planBusy(false);
+    planStatus();
+  }
+  for (const id of ["goal-title","goal-description","goal-repo"]) {
+    byId(id).addEventListener("input",()=>{
+      const charged=planning?.paid;
+      clearPlan();
+      if (charged) planStatus("输入已更改，先前请求可能仍会计费。恢复原输入并重新确认可查询原请求。",true);
+    });
+  }
+  function validCost(data,field) {
+    return Number.isFinite(data?.[field]) && data[field]>=0 &&
+      Number.isInteger(data.remaining) && data.remaining>=0 &&
+      ["provider","model"].every(k=>typeof data[k]==="string" && data[k].trim());
+  }
+  // The editor links each step to earlier rows. Reorder forward references
+  // before rendering and reject missing, duplicate or cyclic prerequisites.
+  function planRows(items) {
+    const invalid = new Error("生成的任务或依赖关系无效，原草稿已保留。");
+    if (!Array.isArray(items) || !items.length || items.length>board.max_tasks) throw invalid;
+    const text=(s,n)=>typeof s==="string" && [...s].length<=n;
+    const names=new Set();
+    const pending=items.map((s,i)=>{
+      const deps=s?.depends_on ?? [];
+      if (!text(s?.title,140) || !s.title.trim() || names.has(s.title.trim().toLowerCase()) ||
+          !text(s.description ?? "",700) || !text(s.milestone ?? "",40) ||
+          (s.priority!=null && typeof s.priority!=="boolean") || !Array.isArray(deps) ||
+          deps.length>=items.length || new Set(deps).size!==deps.length ||
+          !deps.every(n=>Number.isInteger(n) && n>0 && n<=items.length && n!==i+1)) throw invalid;
+      names.add(s.title.trim().toLowerCase());
+      return {number:i+1,item:s,deps};
+    });
+    const rows=[], index=new Map();
+    while (pending.length) {
+      const i=pending.findIndex(row=>row.deps.every(n=>index.has(n)));
+      if (i<0) throw invalid;
+      const {number,item,deps}=pending.splice(i,1)[0];
+      index.set(number,rows.length);
+      rows.push({item,parents:deps.map(n=>index.get(n))});
+    }
+    return rows;
+  }
+  function draftSize() {
+    if (steps.children.length!==1) return steps.children.length;
+    const f=fields(steps.firstElementChild);
+    return f.title.value || f.description.value || f.milestone.value || f.priority.checked ? 1 : 0;
+  }
+  function planSelection() {
+    if (!suggestion) return;
+    const count=suggestion.rows.filter(row=>row.box.checked).length;
+    const existing=draftSize(), room=Math.max(0,suggestion.limit-existing);
+    ai("count").textContent="已选 "+count+" 项 · "+
+      (existing?"保留已有 "+existing+" 项，可追加 "+room+" 项":"最多可填入 "+room+" 项");
+    ai("apply").disabled=!count || count>room;
+    ai("apply").textContent=existing?"追加到任务列表":"填入任务列表";
+  }
+  function showSuggestions(data,signature) {
+    if (!validCost(data,"cost_usd")) throw new Error("拆分结果缺少有效的计费信息。");
+    const rows=planRows(data.steps);
+    suggestion={signature,rows,limit:Math.min(board.max_tasks,board.remaining,data.remaining)};
+    ai("list").replaceChildren(...rows.map(({item,parents},i)=>{
+      const li=document.createElement("li"), label=document.createElement("label");
+      const box=document.createElement("input"), text=document.createElement("span"), meta=document.createElement("small");
+      box.type="checkbox";
+      box.checked=true;
+      rows[i].box=box;
+      box.onchange=()=>{
+        if (box.checked) {
+          for (let k=i;k>=0;k--) if (rows[k].box.checked) {
+            for (const j of rows[k].parents) rows[j].box.checked=true;
+          }
+        } else {
+          for (const row of rows) if (row.parents.some(j=>!rows[j].box.checked)) row.box.checked=false;
+        }
+        planSelection();
+      };
+      text.textContent="#"+(i+1)+" "+item.title;
+      meta.textContent=[item.milestone,item.priority?"优先":"",
+        parents.length?"等待 "+parents.map(n=>"#"+(n+1)).join("、"):"无依赖"].filter(Boolean).join(" · ");
+      text.append(meta);
+      if (item.description) {
+        const desc=document.createElement("span");
+        desc.textContent=item.description;
+        text.append(desc);
+      }
+      label.append(box,text);
+      li.append(label);
+      return li;
+    }));
+    planStatus((data.replayed?"已取回原结果，未重复调用":"已生成 "+rows.length+" 项建议")+" · "+
+      data.provider+" / "+data.model+" · "+(data.estimated?"按估算记账 ":"记账 ")+planMoney(data.cost_usd));
+    ai("results").hidden=false;
+    ai("tools").hidden=true;
+    planSelection();
+    ai("status").scrollIntoView({block:"nearest"});
+  }
+  async function plan(action) {
+    if (saving || planning || suggestion || form.hidden || !dialog.open || !canPlan()) return;
+    const paid=action==="confirm", lookup=action==="lookup";
+    const input=planInput(),signature=JSON.stringify(input);
+    if (!input.title || !input.repo) return planStatus("请先填写目标名称并选择仓库。",true);
+    if (paid && (!quote || quote.signature!==signature)) return;
+    const request={controller:new AbortController(),paid};
+    planning=request;
+    planBusy(true);
+    const confirmed=quote;
+    quote=undefined;
+    ai("confirm").textContent="确认调用模型";
+    ai("offer").hidden=true;
+    const current=()=>planning===request && dialog.open && !form.hidden && !saving &&
+      canPlan() && JSON.stringify(planInput())===signature;
+    let received=false;
+    try {
+      if (paid) {
+        // Scope keys to this login and the user input, never to the price
+        // revision. A lost response must not turn a retry into a second bill.
+        if (!planningKeys.has(signature)) planningKeys.set(signature,crypto.randomUUID());
+        Object.assign(input,{revision:confirmed.revision,idempotency_key:planningKeys.get(signature),confirm:true});
+      }
+      planStatus(paid?"正在生成任务草稿，尚未入队…":lookup?"正在查找已保存的草稿，不调用模型…":"正在读取规划模型与报价，不调用模型…");
+      const path=paid?"goals/plan":lookup?"goals/plan/lookup":"goals/plan/preview";
+      const result=await window.pilotAPI(path,input,request.controller.signal);
+      if (!current()) return;
+      received=true;
+      if (paid || lookup) {
+        if (lookup && result?.replayed!==true) throw new Error("无法核实草稿来源，请检查服务版本。");
+        showSuggestions(result,signature);
+        if (paid) void window.refreshPilot();
+      } else {
+        if (!validCost(result,"estimate_usd") || typeof result.revision!=="string" || !result.revision) {
+          throw new Error("报价信息不完整，请重试。");
+        }
+        ai("model").textContent=result.provider+" / "+result.model;
+        ai("price").textContent=planMoney(result.estimate_usd);
+        ai("slots").textContent=result.remaining+" 项";
+        if (!globalThis.crypto?.randomUUID) throw new Error("请使用 HTTPS 或本机地址访问控制台，确保能够安全地识别重复请求。");
+        quote={signature,revision:result.revision};
+        ai("offer").hidden=false;
+        planStatus(planningKeys.has(signature)?"相同输入已请求过。再次确认会复用原请求编号。":"");
+        ai("confirm").scrollIntoView({block:"nearest"});
+      }
+    } catch(err) {
+      if (!current()) return;
+      const message=err.name==="TimeoutError"?"请求超时。":err.message;
+      if (lookup && err.status===404) {
+        planStatus("最近 64 次记录中没有匹配的成功草稿。请核对仓库、目标名称和说明，或查看规划调用记录。本次查找未调用模型。",true);
+      } else if (paid && !received && !err.status) {
+        // A completed request can exhaust the budget for a new quote. Keep
+        // its original quote available for an explicitly authorized replay.
+        quote=confirmed;
+        ai("offer").hidden=false;
+        ai("confirm").textContent="确认重试原请求";
+        planStatus(message+" 原请求可能已计费，系统不会自动重试。若服务器先前未受理，确认重试可能触发一次计费调用。",true);
+      } else {
+        planStatus(message+(paid?" 请核对规划调用记录。保留原输入重新估价并确认时，会复用原请求编号。":""),true);
+      }
+    } finally {
+      if (planning===request) {
+        planning=undefined;
+        planBusy(false);
+      }
+    }
+  }
+  ai("preview").onclick=()=>plan("preview");
+  ai("lookup").onclick=()=>plan("lookup");
+  ai("confirm").onclick=()=>plan("confirm");
+  ai("apply").onclick=()=>{
+    if (saving || !canPlan() || !suggestion || suggestion.signature!==JSON.stringify(planInput())) return;
+    planSelection();
+    if (ai("apply").disabled) return;
+    const indexes=new Map(), append=draftSize();
+    if (!append) steps.replaceChildren();
+    const added=[];
+    suggestion.rows.forEach(({box,item,parents},i)=>{
+      if (!box.checked) return;
+      const node=addStep(false),f=fields(node);
+      indexes.set(i,steps.children.length-1);
+      f.title.value=item.title;
+      f.description.value=item.description||"";
+      f.milestone.value=item.milestone||"";
+      f.priority.checked=!!item.priority;
+      added.push({node,parents});
+    });
+    dependencies();
+    for (const {node,parents} of added) {
+      const inputs=node.querySelectorAll("[data-goal-dependency]");
+      for (const parent of parents) inputs[indexes.get(parent)].checked=true;
+    }
+    clearPlan();
+    ai().open=false;
+    dirty=true;
+    explain("");
+    fields(added[0].node).title.focus();
+  };
   let preview, previewGeneration=0;
   function clearPreview(){
     previewGeneration++;
@@ -134,12 +437,20 @@
     byId("goal-status").textContent = message;
     byId("goal-status").hidden = !message;
   }
+  function leaveDraft() {
+    return !dirty && !planning?.paid || window.confirm(planning?.paid ?
+      "模型请求已发出，关闭后仍可能计费。放弃尚未保存的目标和任务？" : "放弃尚未保存的目标和任务？");
+  }
   function close() {
-    if (saving || dirty && !window.confirm("放弃尚未保存的目标和任务？")) return;
+    if (saving || !leaveDraft()) return;
     dirty = false;
     dialog.close();
   }
   function reset() {
+    clearPlan();
+    ai().hidden=true;
+    closeHistory();
+    ai("history-toggle").hidden=true;
     clearPreview();
     clearInterval(timer);
     serial++;
@@ -202,6 +513,8 @@
   }
   function render() {
     if (!board || !form.hidden) return;
+    ai("history-toggle").hidden=!canPlan();
+    if (ai("history-toggle").hidden) closeHistory();
     const {goals,storage_fault,remaining,repositories,paused} = board;
     byId("goal-count").textContent = goals.length + " 个目标";
     byId("goal-new").hidden = !operate();
@@ -274,6 +587,7 @@
     const limit = Math.min(board.remaining,board.max_tasks);
     byId("goal-count-steps").textContent = nodes.length + " / " + limit;
     byId("goal-add").disabled = nodes.length >= limit;
+    planSelection();
   }
   function addStep(update=true) {
     if (steps.children.length >= Math.min(board.remaining,board.max_tasks)) return;
@@ -294,9 +608,13 @@
   }
   function start() {
     if (!board || !operate() || saving) return;
+    closeHistory();
     serial++;
     loading = false;
     form.reset();
+    clearPlan();
+    ai().open=false;
+    ai().hidden=!canPlan();
     clearPreview();
     byId("goal-import").open=false;
     byId("goal-repo").replaceChildren(...board.repositories.map(r => new Option(r,r)));
@@ -315,6 +633,7 @@
     byId("goal-title").focus();
   }
   function back(nextID) {
+    clearPlan();
     clearPreview();
     dirty = false;
     form.hidden = true;
@@ -334,6 +653,7 @@
   form.oninput = event => {
     dirty = true;
     if (event.target.hasAttribute("data-goal-title")) dependencies();
+    else if (steps.contains(event.target)) planSelection();
   };
   steps.onclick = event => {
     const remove = event.target.closest("[data-goal-remove]");
@@ -347,7 +667,8 @@
   };
   form.onsubmit = async event => {
     event.preventDefault();
-    if (saving || !board || !operate()) return;
+    if (saving || planning || !board || !operate()) return;
+    if (suggestion && !window.confirm("AI 建议尚未填入。仅提交下方已编辑的任务？")) return;
     if(byId("goal-outline").value.trim() && !window.confirm("清单尚未填入任务列表。忽略清单，仅提交下方已编辑的任务？"))return;
     const nodes = [...steps.children];
     const payload = {
@@ -402,7 +723,7 @@
     if (node) {dirty = true; fields(node).title.focus();}
   };
   byId("goal-back").onclick = () => {
-    if (!dirty || window.confirm("放弃尚未保存的目标和任务？")) back();
+    if (!saving && leaveDraft()) back();
   };
   byId("goal-close").onclick = close;
   byId("goals-open").onclick = () => {
@@ -413,6 +734,6 @@
   };
   dialog.oncancel = event => {event.preventDefault();close();};
   dialog.onclose = reset;
-  window.addEventListener("forgepilot:logout",()=>{selected=undefined; dialog.close();reset();});
+  window.addEventListener("forgepilot:logout",()=>{planningKeys.clear();selected=undefined; dialog.close();reset();});
   window.addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue=true;}});
 })();
