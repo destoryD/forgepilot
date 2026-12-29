@@ -20,6 +20,8 @@
   <link rel="stylesheet" href="/orchestration.css">
   <script src="/orchestration.js" defer></script>
   <script src="/agents.js" defer></script>
+  <link rel="stylesheet" href="/routes.css">
+  <script src="/routes.js" defer></script>
   <script src="/workflow.js" defer></script>
   <script src="/setup.js" defer></script>
   <script src="/settings.js" defer></script>
@@ -56,6 +58,7 @@
   <main class="wrap">
     <noscript>请启用 JavaScript 以使用任务看板。</noscript>
     <div class="banner warning" role="alert" id="network" hidden></div>
+    <div class="banner" id="scope-notice" hidden>仅显示授权仓库。每日总额度、费用和执行器用量由全平台共享。</div>
     <div class="banner unhealthy" role="alert" id="runner-warning" hidden>执行环境暂不可用，新任务将继续排队。请检查服务日志与执行器连接。</div>
     <section class="heading">
       <div>

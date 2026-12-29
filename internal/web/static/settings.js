@@ -17,6 +17,7 @@
     scan:"M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5M3 12h18",
     policy:"M12 2 3 6v5q0 7 9 11 9-4 9-11V6ZM8 12l3 3 5-6",
     models:"M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5m-9 15V12",
+    routes:"M5 6h7m-2-3 3 3-3 3M5 6v12h14m-3-3 3 3-3 3M19 6v5M17 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
     repos:"M19 21V3H7a2 2 0 0 0-2 2v14m14-2H7a2 2 0 0 0 0 4h12M9 3v8l3-2 3 2V3",
     deploy:"M3 4h18v7H3zM3 14h18v6H3zM6 7.5h2M6 17h2",
     checks:"M2 12h5l3-7 4 14 3-7h5",
@@ -34,6 +35,7 @@
     workflow:["工作流细节","调整任务执行、重试与 PR 发布的规则。"],
     policy:["发布策略","限制单次补丁的规模，控制何时写入 GitHub。"],
     models:["模型与预算","设置每日费用上限，控制模型调用。"],
+    routes:["模型路由","按仓库和任务来源为主 Agent 或审查 Agent 选择模型。保存后只影响下一次领取的任务。"],
     repos:["仓库管理","启用或停用已部署的仓库。仓库和测试环境由部署配置指定。"],
     deploy:["部署信息","查看当前服务使用的部署参数。修改部署文件后需要重启服务。"],
     checks:["状态与诊断","检查运行环境及已保存的连接配置。不会创建任务或提交 PR。"],
@@ -54,7 +56,7 @@
     max_lines:["policy","变更行数上限","新增和删除的代码行数合计。","行",1,5000],
     daily_usd:["models","每日预算","任务开始时预留预计用量，按模型返回的 Token 用量计费。","美元",0,1e9],
     model:["models","默认编码模型","主 Agent 未指定模型时使用此模型 ID。","text"],
-    review_model:["models","默认审查模型","留空时使用主 Agent 实际选用的模型。","text"],
+    review_model:["models","默认审查模型","留空时沿用主 Agent 的基础模型。仅覆盖主 Agent 的路由不会改变审查模型。","text"],
     input_per_million_usd:["models","默认输入单价","每百万输入 Token 的价格。","美元",0,1e9],
     output_per_million_usd:["models","默认输出单价","每百万输出 Token 的价格。","美元",0,1e9]
   };
@@ -68,16 +70,18 @@
     ci:["CI 失败","检查基准分支最近的失败记录。"]
   };
   const sets = {scanners:["scan","扫描来源"],disabled_repos:["repos","停用仓库"],require_approval:["policy","发布前人工批准"]};
-  const names = {...specs,...sets,agents:["agents","Agent 控制台"],workflow:["workflow","工作流细节"]};
+  const names = {...specs,...sets,agents:["agents","Agent 控制台"],workflow:["workflow","工作流细节"],model_routes:["routes","模型路由"]};
   const liveOnly = ["model","review_model","input_per_million_usd","output_per_million_usd"];
   const decimal = key => key.endsWith("_usd");
-  // Top-level arrays are sets. Nested specialist arrays must preserve execution order.
+  // String lists are sets. Structured lists preserve their saved order and
+  // compare fields independently of the API's JSON property order.
   const serialized = obj => JSON.stringify(obj,(_,v) =>
     !v || typeof v !== "object" || Array.isArray(v) ? v :
     Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])));
-  const equal = (a,b) => Array.isArray(a) && Array.isArray(b)
+  const equal = (a,b) => Array.isArray(a) && Array.isArray(b) && [...a,...b].every(x=>typeof x==="string")
     ? JSON.stringify([...a].sort()) === JSON.stringify([...b].sort()) : serialized(a) === serialized(b);
   const show = (key,value) => {
+    if (key==="model_routes") return value?.length ? JSON.stringify(value,null,2) : "无路由规则";
     if (Array.isArray(value)) return value.map(x => key === "scanners" ? scans[x]?.[0] || x : x).join("、") || "无";
     if (typeof value === "boolean") return value ? "开启" : "关闭";
     if (value === undefined || value === null || value === "") return "未设置";
@@ -94,7 +98,7 @@
   const current = id => id === generation && modal.open;
   const setting = (key, cfg = snapshot.config) => {
     if (key === "agents" || key === "workflow") return cfg[key] || {};
-    if (key === "scanners" || key === "disabled_repos") return cfg[key] || [];
+    if (key === "scanners" || key === "disabled_repos" || key==="model_routes") return cfg[key] || [];
     if (key === "model_concurrency") return cfg[key] || 0;
     if (key === "require_approval") return Boolean(cfg[key]);
     return cfg[key] ?? "";
@@ -146,6 +150,7 @@
     }).join("");
     const repos = (cfg.repositories || []).map(repo => {
       const details = [["允许路径",(repo.paths || []).join("、")],
+        ["排除路径",(repo.exclude_paths || []).join("、") || "无"],
         ["仓库并发",repo.workers || "继承全局设置"],["每日预算",repo.daily_usd ? "$"+repo.daily_usd : "共享全局预算"]];
       if (!isDemo()) details.push(["测试镜像",repo.test_image],["测试命令",JSON.stringify(repo.test_command)]);
       return `<section class="pf-repo">${toggle("disabled_repos", repo.name,repo.name,
@@ -164,6 +169,7 @@
       `<li><time datetime="${escape(time)}">${escape(when(time))}</time><p>${escape(message)}</p></li>`).join("");
     const sections = {
       agents:'<div id="pref-agents"></div>',
+      routes:'<div id="pref-routes"></div>',
       workflow:'<div id="pref-workflow"></div>',
       jobs: block("执行策略",field("workers")+field("model_concurrency")+field("timeout_minutes")+field("max_retries")) +
         block("每日限额",field("daily_tasks")+field("daily_prs")),
@@ -209,7 +215,7 @@
   }
 
   function comparison(key, from, to) {
-    if (key === "agents" || key === "workflow") {
+    if (key === "agents" || key === "workflow" || key==="model_routes") {
       return `<details class="pf-compare"><summary>查看参数差异</summary>
         <p>原值</p><pre>${escape(show(key,from))}</pre>
         <p>目标值</p><pre>${escape(show(key,to))}</pre></details>`;
@@ -262,7 +268,7 @@
     byId("reset").onclick = restore;
     byId("mobile").onchange = e => choose(e.target.value);
     byId("editor").oninput = e => {
-      if (!e.target.closest("#pref-agents,#pref-workflow")) modified();
+      if (!e.target.closest("#pref-agents,#pref-workflow,#pref-routes")) modified();
     };
     byId("back").onclick = () => byId("prompt").close();
     byId("accept").onclick = () => {
@@ -308,6 +314,7 @@
   function modelConfig() {
     const cfg = {...snapshot.config};
     if (!isDemo()) for (const key of liveOnly) cfg[key] = read(key);
+    if (editors.model_routes) cfg.model_routes = editors.model_routes.getValue();
     return cfg;
   }
 
@@ -316,8 +323,12 @@
     fields = Object.keys(names).filter(key => !isDemo() || !(liveOnly.includes(key) || key === "issue_label"));
     byId("mode").textContent = isDemo() ? "本地演示" : "正式环境";
     byId("editor").innerHTML = workspace();
+    editors = {};
     editors = {
       agents:window.ForgeAgents.mount(byId("agents"),setting("agents"),modified,{config:modelConfig,allowModels:!isDemo()}),
+      model_routes:window.ForgeRoutes.mount(byId("routes"),setting("model_routes"),modified,{
+        config:()=>({...modelConfig(), agents:editors.agents?.getValue() || snapshot.config.agents})
+      }),
       workflow:window.ForgeWorkflow.mount(byId("workflow"),setting("workflow"),modified)
     };
     // Editors may materialize defaults that were omitted in the deployment.
@@ -394,9 +405,9 @@
     if (!isDemo()) {
       const reserve = window.ForgeAgents.reservation({...snapshot.config,...values});
       const estimate = reserve.toLocaleString("zh-CN",{maximumFractionDigits:8});
-      const bad = errors.input_per_million_usd || errors.output_per_million_usd || errors.agents;
-      byId("reservation").textContent = bad ? "请核对角色配置和单价，以计算每次执行需要预留的预算。" :
-        `按当前单价，每次执行前预计预留 $${estimate}。每日预算需覆盖至少一次执行。`;
+      const bad = errors.input_per_million_usd || errors.output_per_million_usd || errors.agents || errors.model_routes;
+      byId("reservation").textContent = bad ? "请核对角色配置、路由和单价，以计算每次执行需要预留的预算。" :
+        `按仓库、来源和首轮或返修的实际路线计算，单次最高预留 $${estimate}。每日预算需覆盖该金额。`;
       if (!bad && !errors.daily_usd && values.daily_usd < reserve) errors.daily_usd = "预算不足以启动一次执行。";
     }
     for (const key of fields) {

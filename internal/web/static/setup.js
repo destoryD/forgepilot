@@ -93,6 +93,13 @@
         <summary>多 Agent 协作与模型参数</summary>
         <div class="setup-embedded" id="setup-agents"></div>
       </details>
+      <details class="setup-advanced" id="setup-routes-panel">
+        <summary>模型路由规则</summary>
+        <label>路由 JSON
+          <textarea id="setup-routes" rows="6" maxlength="98304" spellcheck="false" placeholder="粘贴从系统设置导出的模型路由文件"></textarea>
+          <small>留空使用各角色的默认模型。迁移到其他仓库前，请核对仓库名、服务商、单价和代码授权范围。部署后可在系统设置中逐条编辑。</small>
+        </label>
+      </details>
     </section>
 
     <section class="setup-step" hidden>
@@ -185,6 +192,9 @@ sh scripts/deploy.sh live status --secrets</pre>
       <label>允许修改的路径<textarea name="paths" rows="2" required placeholder="internal/&#10;pkg/checkout.go"></textarea>
         <small>每行一个相对路径，目录以 / 结尾。请避开根目录、隐藏文件和依赖清单。</small>
       </label>
+      <label>排除路径（可选）<textarea name="exclude_paths" rows="2" placeholder="internal/private/&#10;fixtures/local.json"></textarea>
+        <small>每行一个文件或目录，最多 128 项。目录以 / 结尾，区分大小写，不支持通配符。排除项优先，模型、扫描和测试沙箱都无法使用这些文件，可能影响构建。</small>
+      </label>
       <div class="setup-grid">
         <label>Linux 测试镜像<input name="test_image" required></label>
         <label>测试命令<input name="test_command" required></label>
@@ -202,6 +212,7 @@ sh scripts/deploy.sh live status --secrets</pre>
     set('repo_workers',repo.workers || '');
     set('repo_budget',repo.daily_usd || '');
     set('paths', (repo.paths || []).join('\n'));
+    set('exclude_paths', (repo.exclude_paths || []).join('\n'));
     set('test_image', repo.test_image || 'golang:1.24-bookworm');
     set('test_command', repo.test_command ? JSON.stringify(repo.test_command) : 'go test ./...');
     return row;
@@ -321,6 +332,19 @@ sh scripts/deploy.sh live status --secrets</pre>
     if (image.length > 512 || !/^[a-zA-Z0-9][a-zA-Z0-9./_:-]*(@sha256:[a-f0-9]{64})?$/.test(image))
       problem(input('test_image'), '请填写镜像名称，可带标签或 sha256 摘要。');
     const result={name, base, paths: [...new Set(paths)], test_image: image, test_command: command(input('test_command'))};
+    const excluded=input('exclude_paths').value.split('\n').filter(p=>p.length);
+    const size=s=>new TextEncoder().encode(s).length;
+    if (excluded.length>128 || new Set(excluded).size!==excluded.length)
+      problem(input('exclude_paths'), '最多可排除 128 个不同的路径，请移除重复项。');
+    for (const path of excluded) {
+      const trimmed=path.replace(/\/$/,'');
+      if (size(trimmed)>512 || /[\\:*?\[\]{}"<>|\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(trimmed) ||
+          trimmed.split('/').some(p=>!p || p.trim()!==p || p.endsWith('.') || size(p)>255))
+        problem(input('exclude_paths'), '排除项须为有效相对路径，不能使用通配符或上级目录。');
+    }
+    if (paths.every(p=>excluded.some(x=>x===p || x.endsWith('/') && p.startsWith(x))))
+      problem(input('exclude_paths'), '请至少保留一项允许路径。');
+    if (excluded.length) result.exclude_paths=excluded;
     for (const [field,key] of [['repo_workers','workers'],['repo_budget','daily_usd']]) {
       const el=input(field);
       if(!el.validity.valid) problem(el,'请检查仓库并发数和预算。');
@@ -500,8 +524,16 @@ sh scripts/deploy.sh live status --secrets</pre>
     function agentValue() {
       return agentEditor ? agentEditor.getValue() : initialAgents;
     }
-    function workflowConfig() {
-      return {...optionsConfig(), agents: agentValue()};
+    function workflowConfig(strict=false) {
+      const cfg={...optionsConfig(),agents:agentValue(),repositories:all('.setup-repo').map(row=>({name:row.querySelector('[name="name"]').value.trim()}))};
+      if (value('routes')) {
+        try {cfg.model_routes=window.ForgeRoutes.parse(value('routes'), cfg);}
+        catch (e) {
+          if (strict===true) problem(get('routes'), e.message);
+          cfg.invalidRoutes=true;
+        }
+      }
+      return cfg;
     }
     function loadDeployment(draft) {
       // Container overrides are unsuitable defaults for a standalone server.
@@ -534,7 +566,9 @@ sh scripts/deploy.sh live status --secrets</pre>
       updateHints();
     }
     function reservation() {
-      if (window.ForgeAgents) return window.ForgeAgents.reservation(workflowConfig());
+      const cfg=workflowConfig();
+      if (cfg.invalidRoutes) return null;
+      if (window.ForgeAgents) return window.ForgeAgents.reservation(cfg);
       if (initialAgents) return null;
       return (120000 * Number(value('input_per_million_usd')) + 9728 * Number(value('output_per_million_usd'))) / 1e6;
     }
@@ -603,6 +637,7 @@ sh scripts/deploy.sh live status --secrets</pre>
         for (const row of all('.setup-provider')) readProvider(row, seen);
         const keyEnvs = modelKeys();
         validateEditor('agents', agentEditor);
+        workflowConfig(true);
         const price = reservation();
         if (Number.isFinite(price) && Number(value('daily_usd')) < price)
           problem(get('daily_usd'), '预算不足一次尝试，请提高到至少 $' + Math.ceil(price * 1e8) / 1e8 + '。');
@@ -619,7 +654,7 @@ sh scripts/deploy.sh live status --secrets</pre>
       const repositories = validate(0);
       const keyEnvs = validate(1);
       const deployment = validate(2);
-      const cfg = {...workflowConfig(), ...deployment, repositories};
+      const cfg = {...workflowConfig(true), ...deployment, repositories};
       if (!cfg.model_providers.length) delete cfg.model_providers;
       if (Object.keys(keyEnvs).length) cfg.model_key_envs = keyEnvs;
       cfg.workflow = workflowEditor ? workflowEditor.getValue() : initialWorkflow;
@@ -681,6 +716,8 @@ sh scripts/deploy.sh live status --secrets</pre>
         for (const key of [...textFields, ...fields.map(([name]) => name)]) get(key).value = draft[key] ?? '';
         get('model_protocol').value = draft.model_protocol || '';
         get('model_keys').value = (draft.model_key_envs?.default || []).join(', ');
+        get('routes').value = live && draft.model_routes?.length
+          ? JSON.stringify({schema:"forgepilot.model_routes.v1",model_routes:draft.model_routes},null,2) : '';
         get('model_concurrency').value = draft.model_concurrency || 0;
         loadDeployment(draft);
         for (const box of all('[name="scanner"]')) box.checked = (draft.scanners || []).includes(box.value);

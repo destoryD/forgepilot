@@ -3,7 +3,7 @@
   const byId = id => document.getElementById(id);
   const roles = {admin:"管理员", operator:"操作员", approver:"审批员", viewer:"只读"};
   const help = {
-    viewer:"仅查看任务、补丁、目标和运行指标。所有仓库的内容均可见。",
+    viewer:"可查看授权仓库的任务、补丁和目标。不能提交或审批。",
     operator:"可管理任务与目标、调度、扫描和同步，读取知识库。不能审批或更改设置。",
     approver:"可查看任务和目标，批准或退回补丁。不能创建任务或更改设置。"
   };
@@ -40,6 +40,13 @@
             <option value="viewer">只读</option><option value="operator">操作员</option><option value="approver">审批员</option>
           </select></label>
           <label>有效天数<input type="number" id="access-days" min="1" max="365" required value="30"></label>
+          <label class="access-scope">仓库范围<select id="access-scope">
+            <option value="selected">指定仓库</option><option value="all">全部仓库，含将来新增</option>
+          </select></label>
+          <fieldset id="access-grants">
+            <legend>选择仓库</legend>
+            <div id="access-repos"></div>
+          </fieldset>
           <button class="btn primary" type="submit" id="access-mint">创建令牌</button>
           <p class="muted" id="access-hint"></p>
         </form>
@@ -105,6 +112,7 @@
     clearKey();
     cancel();
     form.reset();
+    byId("access-repos").replaceChildren();
     form.hidden = byId("access-unmanaged").hidden = byId("access-pages").hidden = true;
     byId("access-list").replaceChildren();
     byId("access-audit").replaceChildren();
@@ -131,6 +139,7 @@
     const expired = Date.parse(item.expires_at) <= Date.now();
     const main = element("div","");
     main.append(element("strong",item.name),element("code",item.id));
+    main.append(element("small",item.scope==="selected" ? (item.repositories || []).join("、") : "全部仓库，含将来新增"));
     const info = element("div","");
     info.append(element("span",roles[item.role]),element("small",item.revoked_at ? "已撤销 · "+format(item.revoked_at) : (expired ? "已过期 · " : "到期 · ")+format(item.expires_at)));
     row.append(main,info);
@@ -159,12 +168,34 @@
     row.append(actor,action,element("small",format(event.at)));
     return row;
   }
+  function drawScope() {
+    const selected = byId("access-scope").value === "selected";
+    byId("access-grants").hidden = !selected;
+    byId("access-hint").textContent = help[byId("access-role").value] + (selected
+      ? " 指定仓库的令牌不能暂停全局调度或读取全局监控指标。共享额度和执行器总量仍可见。"
+      : " 授权所有现有和未来的仓库。");
+  }
+  function drawRepos() {
+    const list=byId("access-repos");
+    const checked=new Set([...list.querySelectorAll("input:checked")].map(el=>el.value));
+    list.replaceChildren();
+    for (const repo of data.repositories || []) {
+      const box=element("input","");
+      box.type="checkbox";
+      box.value=repo;
+      box.checked=checked.has(repo);
+      const label=element("label","");
+      label.append(box,document.createTextNode(repo));
+      list.append(label);
+    }
+    if (!list.childElementCount) list.append(element("span","暂无启用的仓库，请先配置仓库。","muted"));
+  }
   function draw() {
     byId("access-tokens-tab").setAttribute("aria-pressed",String(!history));
     byId("access-audit-tab").setAttribute("aria-pressed",String(history));
     byId("access-tokens").hidden = history;
     byId("access-history").hidden = !history;
-    byId("access-hint").textContent = help[byId("access-role").value];
+    drawScope();
     if(!data) return;
     form.hidden = !data.managed;
     byId("access-unmanaged").hidden = data.managed;
@@ -191,6 +222,7 @@
       const received = await window.pilotAPI("/api/access");
       if(request!==epoch) return;
       data = received;
+      drawRepos();
       message(change?"已更新访问权限":"");
       draw();
     } catch(err) {
@@ -210,7 +242,7 @@
     page = 1;
     draw();
   }
-  byId("access-role").onchange = () => {byId("access-hint").textContent = help[byId("access-role").value]};
+  byId("access-role").onchange = byId("access-scope").onchange = drawScope;
   byId("access-tokens-tab").onclick = () => switchView(false);
   byId("access-audit-tab").onclick = () => switchView(true);
   byId("access-prev").onclick = () => {cancel(); page--; draw()};
@@ -242,6 +274,14 @@
     if(!data?.managed || token.value || busy) return;
     const input = {name:byId("access-name").value.trim(),role:byId("access-role").value,days:byId("access-days").valueAsNumber};
     if(!input.name) {message("请填写访问令牌的名称。",true); return}
+    if (byId("access-scope").value === "selected") {
+      input.repositories=[...byId("access-repos").querySelectorAll("input:checked")].map(el=>el.value);
+      if(!input.repositories.length || input.repositories.length>256) {
+        message("请选择 1–256 个仓库。", true);
+        byId("access-repos").querySelector("input")?.focus();
+        return;
+      }
+    }
     cancel();
     refresh(async () => {
       const request = epoch;

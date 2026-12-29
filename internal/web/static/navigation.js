@@ -42,6 +42,7 @@
     {id:"workflow",title:"工作流",icon:"workflow",settings:true,keywords:"重试 流程"},
     {id:"repos",title:"仓库管理",icon:"repo",settings:true,keywords:"repository GitHub"},
     {id:"models",title:"模型与预算",icon:"wallet",settings:true,keywords:"费用 models"},
+    {id:"routes",title:"模型路由",icon:"workflow",settings:true,launcher:true,keywords:"模型 来源 覆盖 服务商"},
     {id:"deploy",title:"部署与服务商",icon:"server",settings:true,keywords:"部署信息 向导 providers API"},
     {id:"schedules",title:"定时扫描",icon:"history",trigger:"schedules-open",modal:"schedules-dialog",privilege:"admin",keywords:"定时任务 周期 调度 计划"},
     {id:"access",title:"权限与审计",icon:"user",trigger:"access-open",modal:"access",privilege:"admin",keywords:"用户 令牌 RBAC"},

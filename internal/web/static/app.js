@@ -95,6 +95,8 @@ function lock() {
   requestID++;
   sessionID++;
   accessRole=accessName="";
+  scopedAccess=false;
+  $("scope-notice").hidden=true;
   window.dispatchEvent(new Event("forgepilot:logout"));
   batching = false;
   batchIDs.clear();
@@ -166,7 +168,7 @@ function scanOptions() {
     .map(k => [k,state.mode === "live" ? sources.get(k) : demo[k]]);
 }
 
-let accessRole = "", accessName = "";
+let accessRole = "", accessName = "", scopedAccess=false;
 window.pilotCanOperate = () => accessRole==="admin" || accessRole==="operator";
 window.pilotIsAdmin = () => accessRole==="admin";
 
@@ -176,6 +178,8 @@ function updateButtons() {
   const noRepos = !state?.repositories.length;
   const operate=window.pilotCanOperate();
   for (const id of ["new","scan","pause","toggle-batch"]) $(id).hidden = !operate;
+  $("pause").hidden ||= scopedAccess;
+  $("scope-notice").hidden = !scopedAccess;
   $("settings-open").hidden = $("access-open").hidden = $("schedules-open").hidden = !window.pilotIsAdmin();
   $("settings-open").disabled = !state || mutating;
   $("report-open").disabled = !state;
@@ -243,6 +247,7 @@ async function refresh(login = false) {
       if(requestID!==id) return;
       accessRole=who.role;
       accessName=who.name;
+      scopedAccess=who.scope==="selected";
     }
     if (requestID !== id) return;
     if(data!==state){
@@ -561,6 +566,8 @@ function showDetail() {
   const task = state.tasks.find(t => t.id === selected);
   if (!task) return $("detail").close();
   const repoLimits=state.repo_limits?.[task.repo];
+  const estimate=state.task_estimates?.[task.id];
+  const attemptUSD=estimate?.attempt_usd ?? state.attempt_usd;
   const pendingParents=(task.depends_on||[]).map(id=>state.tasks.find(t=>t.id===id)).filter(t=>t && t.status!=="merged" && !(state.mode==="demo" && t.status==="pr_open"));
   const waiting = task.status === "queued" ? state.storage_fault ? "任务记录写入失败" :
     task.paused ? "此任务已单独暂停。恢复排队后才会参与调度。" :
@@ -569,12 +576,12 @@ function showDetail() {
     state.paused ? "调度已暂停" :
     pendingParents.length ? "等待前置任务完成 · "+pendingParents.map(t=>t.title).join("、") :
     repoLimits && repoLimits.running>=repoLimits.workers ? "仓库执行器已占满" :
-    repoLimits && !task.journal_digest && repoLimits.spent_usd+repoLimits.reserved_usd+state.attempt_usd>repoLimits.daily_usd ? "仓库可用预算不足" :
+    repoLimits && !task.journal_digest && repoLimits.spent_usd+repoLimits.reserved_usd+attemptUSD>repoLimits.daily_usd ? "仓库可用预算不足" :
     new Date(task.next_run) > new Date() ? "下次尝试 " + timestamp(task.next_run) :
     !task.pr_number && !task.reserved_pr && state.today_prs >= state.pr_limit ? "今日新 PR 名额已用完，等待 UTC 零点重置" :
-    !task.journal_digest && state.spent_usd + state.reserved_usd + state.attempt_usd > state.budget_usd ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
+    !task.journal_digest && state.spent_usd + state.reserved_usd + attemptUSD > state.budget_usd ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
     "等待执行器或相关文件空闲" : "";
-  const key = JSON.stringify([task,waiting,state.actions[task.id],state.repositories]);
+  const key = JSON.stringify([task,waiting,state.actions[task.id],state.repositories,estimate]);
   if (key === lastDetail) return;
   lastDetail = key;
   const t = task;
@@ -603,6 +610,8 @@ function showDetail() {
       <dt>合并请求</dt><dd>${pull(t,true)}</dd>
     </dl>
     ${section("排队原因",waiting)}
+    ${estimate ? section("模型路由与预留",task.journal_digest ? "按已有发布记录重试，不调用模型" :
+      (estimate.route ? "规则 #"+estimate.route : "角色默认模型")+" · 预计预留 $"+attemptUSD.toFixed(6)) : ""}
     ${window.pilotCanOperate() ? `<div class="task-tools">
       <button class="btn" id="attempts-open" type="button" aria-haspopup="dialog">执行历史</button>
       <button class="btn" id="task-copy" type="button" aria-haspopup="dialog">复制为新任务</button>
@@ -661,7 +670,7 @@ function ask(title, action, text, confirm, scan = false) {
   $("confirm-copy").textContent = text;
   $("confirm-action").textContent = action;
   $("scan-choices").hidden = !scan;
-  $("scan-repos").hidden = !scan || state.mode === "demo";
+  $("scan-repos").hidden = !scan || state.mode === "demo" && !scopedAccess;
   $("reject-reason").hidden = true;
   $("confirm-action").disabled = false;
   $("feedback").value = "";
@@ -728,7 +737,7 @@ function renderSystem() {
   const limited = state && (available <= 0 || available < state.attempt_usd);
   $("sys-budget").textContent = state ? money(state.budget_usd) : "—";
   $("sys-cost").textContent = state ? money(state.spent_usd) + " / " + money(reserved) : "—";
-  $("sys-available").textContent = state ? money(available) + (limited ? " · 不足以启动新任务" : "") : "—";
+  $("sys-available").textContent = state ? money(available) + (limited ? " · 可能不足以启动高费用任务" : "") : "—";
   $("sys-available").className = limited ? "bad" : "";
   const repos = $("sys-repos");
   const key = JSON.stringify([state?.repositories,state?.repo_limits]);
@@ -764,8 +773,8 @@ $("pause").onclick = () => post("pause",{paused:!state.paused},state.paused ? "�
 $("scan").onclick = () => {
   const demo = state.mode === "demo";
   options("scan-source",scanOptions(),demo?"全部样例":"所有已启用来源");
-  options("scan-repo",state.repositories.map(r=>[r,r]),"所有已启用仓库");
-  $("scan-repo").value=state.repositories.includes($("repo-filter").value)?$("repo-filter").value:"";
+  options("scan-repo",state.repositories.map(r=>[r,r]),scopedAccess?"":"所有已启用仓库");
+  $("scan-repo").value=state.repositories.includes($("repo-filter").value)?$("repo-filter").value:(scopedAccess?state.repositories[0]:"");
   ask("扫描仓库", "开始扫描", demo
     ? "扫描本地样例，发现的任务会自动排队。已存在的任务将跳过。"
     : "扫描选定范围。新任务会自动排队，可能产生模型费用并创建 GitHub 草稿 PR。",

@@ -58,16 +58,58 @@
       inherited:role === "main" ? config.model : baseline, priced:inputPrice > 0 && outputPrice > 0};
   }
 
-  function reservation(cfg) {
-    const a = cfg.agents || {};
-    const amount = (role,p) => resolve(cfg,role,p).cost;
-    let total = Math.max(amount("main",a.main),a.repair?.enabled ? amount("repair",a.repair) : 0);
-    if (a.planner?.enabled) total += amount("planner",a.planner);
-    const enabled = (a.specialists || []).filter(p=>p.enabled);
-    for (const p of enabled) if (p.stage==="plan") total += amount("specialist",p);
-    total += amount("reviewer",a.reviewer);
-    for (const p of enabled) if (p.stage==="review") total += amount("specialist",p);
-    return total;
+  const routeSources = {manual:"手动创建",goal:"长期目标",issue:"GitHub Issue",ci:"CI 失败",todo:"代码待办",
+    fixme:"修复标记",missing_doc:"缺失文档",duplicate:"重复代码",missing_test:"缺失测试"};
+  function match(cfg,repo,source) {
+    let rank = 0, index = 0;
+    for (const [i,rule] of (cfg.model_routes || []).entries()) {
+      if (rule.repo && rule.repo!==repo || rule.source && rule.source!==source) continue;
+      const score = (rule.repo ? 2 : 0) + (rule.source ? 1 : 0);
+      if (score>rank) {rank=score;index=i+1;}
+    }
+    return index;
+  }
+  function projected(cfg,index) {
+    const team = cfg.agents || {}, rule = cfg.model_routes?.[index-1] || {};
+    // Overlay only the winning rule on the selected roles. Leave cfg intact
+    // so implicit review/repair models still inherit the original writer.
+    const target = role => {
+      const p = {...team[role]};
+      const override = role!=="repair" && rule[role];
+      if (override) {
+        p.model = override.model;
+        if (Object.hasOwn(override,"provider")) p.provider=override.provider;
+        for (const key of ["input_per_million_usd","output_per_million_usd","cache_read_per_million_usd","cache_write_per_million_usd"]) {
+          if (override[key]>0) p[key]=override[key];
+        }
+      }
+      return {...resolve(cfg,role,p),provider:p.provider || "",profile:p};
+    };
+    const main=target("main"), reviewer=target("reviewer");
+    const repairer=team.repair?.enabled ? target("repair") : main;
+    function attempt(when) {
+      if (cfg.mode==="demo") return 0;
+      let total = (when==="repair" ? repairer : main).cost;
+      if (team.planner?.enabled) total += resolve(cfg,"planner",team.planner).cost;
+      const enabled = (team.specialists || []).filter(p=>p.enabled && (!p.when || p.when===when));
+      for (const p of enabled) if (p.stage==="plan") total += resolve(cfg,"specialist",p).cost;
+      total += reviewer.cost;
+      for (const p of enabled) if (p.stage==="review") total += resolve(cfg,"specialist",p).cost;
+      return total;
+    }
+    const first=attempt("first"), repair=attempt("repair");
+    return {index,main,reviewer,repairer,first,repair,reserve:Math.max(first,repair)};
+  }
+  function reservation(cfg,repo,source) {
+    if (cfg.mode==="demo") return 0;
+    if (!cfg.model_routes?.length) return projected(cfg,0).reserve;
+    const targets = repo===undefined ? (cfg.repositories || []).map(r=>r.name) : [repo];
+    const kinds = source===undefined ? ["",...Object.keys(routeSources)] : [source];
+    const indices = new Set();
+    for (const target of targets.length ? targets : [""]) {
+      for (const kind of kinds) indices.add(match(cfg,target,kind));
+    }
+    return Math.max(...[...indices].map(index=>projected(cfg,index).reserve));
   }
 
   function selector(key) {
@@ -390,13 +432,16 @@
           control(card,key).placeholder = cfg[key] ? "继承 · "+cfg[key] : "继承默认单价";
         }
         card.querySelector(".ag-counter").textContent = `${byteLength(p.prompt || "")} / 6,000 字节`;
-        card.querySelector(".ag-summary").textContent = `${p.context_kib || resolved.context} KiB 上下文 · ${p.max_tokens || resolved.output} Token 输出 · ${p.timeout_seconds || 180} 秒 · ${resolved.priced ? "预留 "+money(resolved.cost) : "单价未配置"}`;
+        const price = cfg.mode==="demo" ? "演示 · $0.00" : resolved.priced ? "预留 "+money(resolved.cost) : "单价未配置";
+        card.querySelector(".ag-summary").textContent = `${p.context_kib || resolved.context} KiB 上下文 · ${p.max_tokens || resolved.output} Token 输出 · ${p.timeout_seconds || 180} 秒 · ${price}`;
       }
       const a = cfg.agents;
       const steps = [...(a.planner.enabled ? ["规划"] : []),...route.plan,a.repair.enabled ? "编码或返修" : "编码","审查",...route.review];
       root.querySelector(".ag-route").textContent = steps.join(" → ");
       window.ForgeOrchestration.refresh(root,a);
-      root.querySelector(".ag-total").textContent = priced ? money(reservation(cfg))+" / 次" : "单价未配置";
+      const scope = cfg.repositories ? "最高预留 " : "默认角色预留 ";
+      root.querySelector(".ag-total").textContent = cfg.mode==="demo" ? "$0.00 · 演示" :
+        priced ? scope+money(reservation(cfg))+" / 次" : "单价未配置";
       root.querySelector('[data-action="add"]').disabled = custom.length>=6;
       root.querySelector(".ag-count").textContent = custom.length + " / 6";
     }
@@ -406,7 +451,8 @@
         <div class="ag-preview"><div><b>执行路线</b><span class="ag-total"></span></div>
           <div class="ag-route"></div>
           <p>${config().mode==="demo" ? "本地演示使用内置样例模拟此路线，实际费用为零。模型配置在实仓部署后生效。" :
-            "显示单次执行的预计预留额，编码和返修取较高值。角色模型留空时继承默认设置。"}</p>
+            !config().repositories ? "这里显示默认角色的预留额。导入模型路由后，请以实仓向导的预算预估为准。" :
+            "显示所有仓库和来源中最高的单次预留额。下方为默认角色，匹配结果请见模型路由。"}</p>
         </div>
         <div class="ag-fixed"></div>
         <div class="ag-extra-head"><b>自定义子 Agent</b><span class="ag-count"></span>
@@ -454,5 +500,5 @@
     setValue(initial || {});
     return {getValue, setValue, validate, refresh, focusError};
   }
-  window.ForgeAgents = {mount,reservation};
+  window.ForgeAgents = {mount,reservation,routeSources,match,projected};
 })();
