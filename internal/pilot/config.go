@@ -33,6 +33,7 @@ type Config struct {
 	Listen           string           `json:"listen"`
 	Data             string           `json:"data_dir"`
 	Repos            []Repo           `json:"repositories"`
+	RepoPolicies     RepoPolicies     `json:"repo_policies,omitempty"`
 	Label            string           `json:"issue_label"`
 	Workers          int              `json:"workers"`
 	Daily            int              `json:"daily_tasks"`
@@ -143,6 +144,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.Workflow.validate(); err != nil {
+		return err
+	}
+	if err := c.validateRepoPolicies(); err != nil {
 		return err
 	}
 	for _, r := range c.Repos {

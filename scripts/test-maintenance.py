@@ -14,6 +14,9 @@ spec.loader.exec_module(ops)
 STATE = {"schema_version": 1, "mode": "demo", "paused": True,
          "tasks": [{"id": "abc", "status": "queued", "title": "待审批"}]}
 RAW = json.dumps(STATE).encode()
+REPO_POLICY = {"repo": "demo/checkout", "require_approval": True, "manual_ci": False,
+               "manual_review": True, "manual_conflict": False, "max_files": 50, "max_lines": 5000,
+               "test_timeout_seconds": 900, "code_prompt_template": "style_1", "review_prompt_template": "check-2"}
 
 
 def inflight_snapshot():
@@ -176,6 +179,8 @@ class Snapshots(unittest.TestCase):
             {"pending": {"abc": {"Changes": {}, "changes": {}}}},
             {"settings": {"values": {"agents": {"main": {"fallback": {"Provider": "other"}}}}}},
             {"settings": {"history": [{"values": {"model_routes": [{"Source": "ci"}]}}]}},
+            {"settings": {"values": {"Repo_Policies": []}}},
+            {"settings": {"history": [{"values": {"repo_policies": [{"Manual_CI": True}]}}]}},
             {"bulk_receipts": [{"result": {"items": [{"Task_id": "other"}]}}]},
             {"schedules": [{"Enabled": True}]}, {"goals": [{"steps": [{"Depends_on": [1]}]}]},
         ]:
@@ -354,6 +359,7 @@ class Snapshots(unittest.TestCase):
     def test_manifest_and_unknown_nesting(self):
         self.assertIn("inflight_calls", ops.FIELD_SPECS["pilot.State"])
         self.assertIn("model_routes", ops.FIELD_SPECS["pilot.fields"])
+        self.assertIn("repo_policies", ops.FIELD_SPECS["pilot.fields"])
         for bad in ({"history": []}, {"tasks": {}}, {"pending": []}):
             with self.assertRaises(ValueError):
                 ops.snapshot(json.dumps(dict(STATE, **bad)).encode(), "demo")
@@ -362,6 +368,43 @@ class Snapshots(unittest.TestCase):
             deep = [deep]
         with self.assertRaisesRegex(ValueError, "nesting"):
             ops.snapshot(json.dumps(dict(STATE, extension=deep)).encode(), "demo")
+
+    def test_policy_backup_preserves_clears_and_historical_references(self):
+        state = account_snapshot()
+        state["settings"] = {"values": {"repo_policies": []},
+                             "history": [{"values": {"repo_policies": [REPO_POLICY]}}]}
+        raw = json.dumps(state).encode()
+        path = ops.backup(raw, "demo")
+        self.assertEqual(raw, path.read_bytes())
+        restored = json.loads(ops.restore_bytes(ops.verify(path, "demo")))
+        self.assertEqual(restored["settings"], state["settings"])
+        self.assertEqual(restored["access"], {"tokens": [], "audit": state["access"]["audit"]})
+        rows = [dict(REPO_POLICY, repo="example/repo-" + str(i), max_files=0, max_lines=0,
+                     test_timeout_seconds=0, code_prompt_template="", review_prompt_template="") for i in range(256)]
+        ops.check_repo_policies(rows)
+        with self.assertRaises(ValueError):
+            ops.check_repo_policies([*rows, REPO_POLICY])
+
+    def test_malformed_policies_fail_offline_before_backup_or_restore(self):
+        invalid = [None, {}, [None], [{}], [REPO_POLICY, REPO_POLICY], [dict(REPO_POLICY, unknown=True)]]
+        invalid.extend([dict(REPO_POLICY, **bad)] for bad in (
+            {"repo": "not-a-repository"}, {"repo": "demo/.."}, {"max_files": True}, {"max_files": 51},
+            {"max_lines": 5001}, {"max_lines": -1}, {"test_timeout_seconds": 901}, {"test_timeout_seconds": 1.5},
+            {"require_approval": 1}, {"manual_ci": None}, {"manual_review": "true"}, {"manual_conflict": 0},
+            {"code_prompt_template": None}, {"review_prompt_template": "not valid!"}))
+        d = object.__new__(ops.Deployment)
+        d.mode, d.offline = "demo", Mock()
+        for rows in invalid:
+            values = {"repo_policies": rows}
+            for settings in ({"values": values}, {"history": [{"values": values}]}):
+                raw = json.dumps(dict(STATE, schema_version=5, settings=settings)).encode()
+                with self.subTest(settings=settings):
+                    with self.assertRaises(ValueError):
+                        ops.backup(raw, "demo")
+                    with self.assertRaises(ValueError):
+                        d.restore(self.external_snapshot(raw))
+        d.offline.assert_not_called()
+        self.assertFalse(self.path.exists())
 
     def test_restore_cannot_revive_pre_revocation_tokens(self):
         access = {"tokens": [{"id": "old", "digest": "sensitive"}], "audit": [{"action": "token.create"}]}
@@ -507,6 +550,62 @@ class Compatibility(unittest.TestCase):
         self.d.start.assert_called_once()
         for path in self.path.glob("demo-*.json"):
             self.assertEqual(ops.verify(path, "demo")["access"], self.original["access"])
+
+    def test_schema_five_rollback_blocks_new_policy_and_explicit_clear_before_stop(self):
+        self.original["schema_version"] = 5
+        self.raw = json.dumps(self.original).encode()
+        self.d.current.return_value = self.d.read_offline.return_value = self.raw
+        release = self.upgrade()
+        self.assertEqual(release["schema"], 5)
+        for rows in ([], [REPO_POLICY]):
+            values = {"repo_policies": rows}
+            for settings in ({"base": "original", "values": values},
+                             {"base": "original", "values": {}, "history": [{"values": values}]}):
+                self.change(settings=settings)
+                with self.assertRaisesRegex(ValueError, "Online settings"):
+                    self.d.rollback()
+        self.run.assert_not_called()
+        self.d.start.assert_not_called()
+        self.change(spent_usd=1)
+        self.d.rollback()
+        self.d.start.assert_called_once()
+
+    def test_policy_restore_probes_target_before_writable_mount(self):
+        def old_image(image, command, data=None):
+            if "-check -config" in command and "repo_policies" in json.loads(data):
+                raise ValueError("unsupported field")
+            return self.inspect(image, command, data)
+        self.d.offline = Mock(return_value=["mock"])
+        self.probe.side_effect = old_image
+        for rows in ([], [{"repo": "demo/checkout", "require_approval": True}]):
+            values = {"repo_policies": rows}
+            for settings in ({"values": values}, {"history": [{"values": values}]}):
+                state = dict(STATE, schema_version=5, settings=settings)
+                backup = ops.backup(json.dumps(state).encode(), "demo")
+                with self.assertRaisesRegex(ValueError, "unsupported field"):
+                    self.d.restore(backup)
+        self.run.assert_not_called()
+        self.d.offline.assert_not_called()
+
+    def test_target_policy_check_preserves_empty_override_and_never_activates_history(self):
+        config = {"mode": "demo", "repo_policies": [{"repo": "demo/checkout", "require_approval": True}]}
+        state = dict(STATE, schema_version=5, settings={"values": {"repo_policies": []}})
+        ops.validate_image(self.new, "demo", json.dumps(state).encode(), state, json.dumps(config).encode())
+        self.assertEqual(json.loads(self.probe.call_args.args[2]), {"mode": "demo", "repo_policies": []})
+        history = {"values": {"repo_policies": [dict(REPO_POLICY, repo="removed/repository")]}}
+        state["settings"] = {"values": {"workers": 2}, "history": [history]}
+        raw = json.dumps(state).encode()
+        self.probe.reset_mock()
+        self.d.offline = Mock(return_value=["mock"])
+        self.d.read_offline.return_value = ops.restore_bytes(state)
+        self.d.restore(ops.backup(raw, "demo"))
+        self.d.offline.assert_called_once_with(writable=True, image=self.new)
+        self.d.read_offline.assert_called_once_with(self.new)
+        self.assertTrue(all(c.args[0] == self.new for c in self.probe.call_args_list))
+        checks = [json.loads(c.args[2]) for c in self.probe.call_args_list if "-check -config" in c.args[1]]
+        self.assertEqual(checks, [{"mode": "demo"}, {"mode": "demo", "workers": 2},
+                                  {"mode": "demo", "repo_policies": []}])
+        self.assertEqual(json.loads(self.run.call_args.kwargs["data"])["settings"], state["settings"])
 
     def test_changed_settings_history_or_unknown_fields_stop_before_downtime(self):
         self.upgrade()

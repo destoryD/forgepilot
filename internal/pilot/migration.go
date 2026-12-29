@@ -31,6 +31,9 @@ func CheckState(mode string, input io.Reader) error {
 // model run. It must never be attached to a different task or orphaned.
 func (e *Engine) validateState() error {
 	s := &e.db
+	if err := s.Settings.validateStoredPolicies(); err != nil {
+		return err
+	}
 	if err := e.validateSchedules(); err != nil {
 		return err
 	}

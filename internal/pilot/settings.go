@@ -26,6 +26,7 @@ var editable = map[string]string{
 	"require_approval": "发布审批", "disabled_repos": "仓库开关",
 	"agents": "Agent 角色与模型", "workflow": "工作流细节", "model_routes": "模型路由",
 	"prompt_templates": "提示词模板",
+	"repo_policies":    "仓库策略",
 }
 var liveEditable = map[string]string{
 	"model": "编码模型", "review_model": "审查模型", "input_per_million_usd": "输入单价", "output_per_million_usd": "输出单价",
@@ -130,6 +131,9 @@ func applyOverlay(base Config, patch fields, validate func(Config) error) (Confi
 	if _, ok := patch["model_routes"]; ok {
 		out.ModelRoutes = nil
 	}
+	if _, ok := patch["repo_policies"]; ok {
+		out.RepoPolicies = nil
+	}
 	if _, ok := patch["workflow"]; ok {
 		out.Workflow = nil
 	}
@@ -216,6 +220,9 @@ func configFields(c Config) fields {
 	}
 	if len(c.PromptTemplates) == 0 {
 		f["prompt_templates"] = json.RawMessage("[]")
+	}
+	if len(c.RepoPolicies) == 0 {
+		f["repo_policies"] = json.RawMessage("[]")
 	}
 	return f
 }

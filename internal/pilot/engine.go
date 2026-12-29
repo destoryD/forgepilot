@@ -158,7 +158,14 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		if !e.canDispatchRepo(t, amount) || amount > 0 && e.db.Spent+e.reserved+amount > e.cfg.Budget {
 			continue
 		}
-		cfg := e.cfg.withModelRoute(choice.Route)
+		cfg, err := e.cfg.withModelRoute(choice.Route).withRepoPolicy(e.cfg.effectivePolicy(t.Repo))
+		if err != nil {
+			t.fail("仓库策略无法解析，请检查角色指令和模板")
+			if e.save() != nil {
+				return nil, Task{}, false
+			}
+			continue
+		}
 		if amount > 0 && !e.reserveRoles(t, cfg) {
 			continue
 		}
@@ -364,7 +371,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 			res.permanent = true
 			return err
 		}
-		diff, err := checkPatch(cfg, r, pending.Original, pending.Changes)
+		diff, changed, err := measurePatch(cfg, r, pending.Original, pending.Changes, t.Diff)
 		if err != nil {
 			res.permanent = true
 			return err
@@ -373,7 +380,13 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 			res.permanent = true
 			return errors.New("待发布补丁与审查记录不匹配，已停止发布")
 		}
-		if err := e.stage(ctx, t.ID, "publishing", "恢复已验证的草稿发布", nil, ""); err != nil {
+		e.mu.Lock()
+		err = e.verifyPublicationLimits(t.Repo, len(pending.Changes), changed, res)
+		if err == nil {
+			err = e.stageLocked(ctx, t.ID, "publishing", "恢复已验证的草稿发布", nil, "")
+		}
+		e.mu.Unlock()
+		if err != nil {
 			return err
 		}
 		if cfg.Mode == "demo" {
@@ -421,7 +434,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	if err := checkDiscoveryPatch(t, snap.Files, p.Changes); err != nil {
 		return err
 	}
-	diff, err := checkPatch(cfg, r, snap.Files, p.Changes)
+	diff, changed, err := measurePatch(cfg, r, snap.Files, p.Changes, "")
 	if err != nil {
 		return err
 	}
@@ -442,10 +455,13 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	} else {
 		check, stop := context.WithTimeout(ctx, time.Duration(cfg.Workflow.effective().TestTimeout)*time.Second)
 		out, err := e.test(check, r.Image, r.Command, all)
-		finished := check.Err() == nil
+		timeoutErr := check.Err()
 		stop()
+		if err == nil && timeoutErr != nil {
+			err = timeoutErr
+		}
 		if err != nil {
-			if finished && errors.Is(err, agent.ErrTestFailed) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			if timeoutErr == nil && errors.Is(err, agent.ErrTestFailed) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
 				res.repetition = repeatedPatch(t, r, snap.SHA, p.Changes, "test", nil)
 			}
 			return fmt.Errorf("测试失败: %w\n%s", err, clip(out, 1800))
@@ -475,7 +491,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 			pub.Original[path] = original
 		}
 	}
-	if err = e.preparePublication(ctx, t, verdict, pub, res); err != nil || res.waiting != nil {
+	if err = e.preparePublication(ctx, t, verdict, pub, changed, res); err != nil || res.waiting != nil {
 		return err
 	}
 	if err = wait(); err != nil {
@@ -489,14 +505,17 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 
 // Serialize the approval gate with settings changes and the transition to
 // publishing. A live write is journaled before it can reach GitHub.
-func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string, pub forge.Publication, res *result) error {
+func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string, pub forge.Publication, changed int, res *result) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.reviewedAttempt(t.ID, verdict)
 	// The successful verdict can be persisted before the final approval
 	// transition. A restart in that window must not revive an old refusal.
 	e.find(t.ID).Repetition = repeatState{}
-	if t.dispatch.Approval || e.cfg.Approval {
+	if err := e.verifyPublicationLimits(t.Repo, len(pub.Changes), changed, res); err != nil {
+		return err
+	}
+	if t.dispatch.Approval || e.cfg.effectivePolicy(t.Repo).Approval {
 		if err := e.stageLocked(ctx, t.ID, "reviewing", verdict, nil, ""); err != nil {
 			return err
 		}
@@ -606,7 +625,7 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 					cur.PathInfo.Published = slices.Clone(cur.Files)
 				}
 				msg := s.State + ": " + s.Feedback
-				if e.cfg.Workflow.manual(s.State) {
+				if e.cfg.effectivePolicy(t.Repo).manual(s.State) {
 					cur.fail("工作流设置要求人工处理 · " + msg)
 				} else if cur.Attempt >= cur.Max {
 					cur.fail(msg)

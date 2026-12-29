@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"forgepilot/internal/jsoncheck"
+	"forgepilot/internal/pilot"
 )
 
 // Per-handler buckets use direct peers, login name digests or authenticated
@@ -76,6 +77,12 @@ func validObject(raw []byte) bool { return jsoncheck.Request(raw) }
 
 func requestObject(w http.ResponseWriter, r *http.Request, dest any) bool {
 	limit := int64(128)
+	// Full admin drafts may include profiles, prompt templates and policies
+	// for 256 repositories. Other endpoints retain their original limits.
+	switch dest.(type) {
+	case *pilot.Config, *pilot.SettingsPatch, *pilot.PromptPreviewRequest, *pilot.WorkflowPreviewRequest:
+		limit = 512
+	}
 	if publicAccountRequest(r) {
 		limit = 4
 	}

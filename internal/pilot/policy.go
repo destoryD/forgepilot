@@ -57,7 +57,8 @@ func lines(s string) []string {
 	if s == "" {
 		return nil
 	}
-	return strings.SplitAfter(strings.TrimSuffix(s, "\n")+"\n", "\n")
+	rows := strings.SplitAfter(strings.TrimSuffix(s, "\n")+"\n", "\n")
+	return rows[:len(rows)-1] // discard the separator's empty tail, preserving actual blank lines
 }
 
 // changes uses an LCS over the changed middle only. Very large replacements
@@ -112,28 +113,50 @@ func changes(a, b string) (int, string) {
 	return len(x) + len(y) - 2*d[0], buf.String()
 }
 func checkPatch(c Config, r Repo, base, patch map[string]string) (string, error) {
-	if len(patch) == 0 || len(patch) > c.Files {
-		return "", errors.New("补丁为空或文件数量超限")
+	diff, _, err := measurePatch(c, r, base, patch, "")
+	return diff, err
+}
+
+// Return the line count with the exact diff. Publication can recheck a hot
+// policy change without re-running the diff algorithm under the scheduler lock.
+func measurePatch(c Config, r Repo, base, patch map[string]string, reviewed string) (string, int, error) {
+	limits := c.effectivePolicy(r.Name)
+	if len(patch) == 0 || len(patch) > limits.Files {
+		return "", 0, errors.New("补丁为空或文件数量超限")
 	}
-	var buf strings.Builder
+	var buf, legacy strings.Builder
 	total := 0
 	for _, p := range names(patch) {
 		s := patch[p]
 		if !allowed(r, p) {
-			return "", errors.New("补丁包含不在当前授权范围内的文件")
+			return "", 0, errors.New("补丁包含不在当前授权范围内的文件")
 		}
 		if len(s) > 1<<20 || strings.TrimSpace(s) == "" || strings.ContainsRune(s, 0) || !utf8.ValidString(s) || base[p] == s {
-			return "", fmt.Errorf("文件超出授权范围、内容无效或无改动: %s", clip(p, 160))
+			return "", 0, fmt.Errorf("文件超出授权范围、内容无效或无改动: %s", clip(p, 160))
 		}
 		n, diff := changes(base[p], s)
 		total += n
-		if total > c.Lines {
-			return "", fmt.Errorf("改动超出 %d 行限制", c.Lines)
+		if total > limits.Lines {
+			return "", 0, fmt.Errorf("改动超出 %d 行限制", limits.Lines)
 		}
 		fmt.Fprintf(&buf, "--- a/%s\n+++ b/%s\n%s", p, p, diff)
+		if reviewed != "" {
+			// Through 1.14, additions to empty files included one synthetic
+			// trailing line. Accept only the exact original rendered bytes,
+			// never a normalized or partly modified approval. The underlying
+			// publication digest and current file/line limits remain mandatory.
+			if base[p] == "" {
+				_, body, _ := strings.Cut(diff, "\n")
+				diff = fmt.Sprintf("@@ -1,0 +1,%d @@\n%s+", n+1, body)
+			}
+			fmt.Fprintf(&legacy, "--- a/%s\n+++ b/%s\n%s", p, p, diff)
+		}
 	}
 	if buf.Len() > 256<<10 {
-		return "", errors.New("补丁内容过长，无法完整审阅，请缩小改动范围")
+		return "", 0, errors.New("补丁内容过长，无法完整审阅，请缩小改动范围")
 	}
-	return buf.String(), nil
+	if reviewed != "" && legacy.Len() <= 256<<10 && legacy.String() == reviewed {
+		return reviewed, total, nil
+	}
+	return buf.String(), total, nil
 }

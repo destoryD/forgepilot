@@ -80,22 +80,25 @@ func (c Config) effectivePrompt(p agent.Profile) (string, error) {
 }
 
 type PromptPreviewRequest struct {
+	Repo     string `json:"repo,omitempty"`
 	Revision string `json:"revision"`
 	Values   fields `json:"values"`
 }
 
 type PromptPreview struct {
+	Repo     string       `json:"repo,omitempty"`
 	Revision string       `json:"revision"`
 	Roles    []PromptRole `json:"roles"`
 }
 
 type PromptRole struct {
-	Name     string                 `json:"name"`
-	Stage    string                 `json:"stage"`
-	Enabled  bool                   `json:"enabled"`
-	Template agent.PromptTemplateID `json:"prompt_template"`
-	Prompt   string                 `json:"prompt"`
-	Bytes    int                    `json:"bytes"`
+	RepoTemplate agent.PromptTemplateID `json:"repo_prompt_template,omitempty"`
+	Name         string                 `json:"name"`
+	Stage        string                 `json:"stage"`
+	Enabled      bool                   `json:"enabled"`
+	Template     agent.PromptTemplateID `json:"prompt_template"`
+	Prompt       string                 `json:"prompt"`
+	Bytes        int                    `json:"bytes"`
 }
 
 // Include disabled roles: they still own their references and must remain
@@ -150,9 +153,28 @@ func (e *Engine) PreviewPrompts(req PromptPreviewRequest) (PromptPreview, error)
 	if err != nil {
 		return PromptPreview{}, err
 	}
+	var policy RepoPolicy
+	if req.Repo != "" {
+		if _, ok := draft.repo(req.Repo); !ok {
+			return PromptPreview{}, errors.New("请选择已部署的仓库")
+		}
+		policy = draft.effectivePolicy(req.Repo)
+		draft, err = draft.withRepoPolicy(policy)
+		if err != nil {
+			return PromptPreview{}, err
+		}
+	}
 	roles, err := draft.promptRoles()
 	if err != nil {
 		return PromptPreview{}, err
 	}
-	return PromptPreview{Revision: revision, Roles: roles}, nil
+	for i := range roles {
+		switch roles[i].Name {
+		case "主 Agent", "返修":
+			roles[i].RepoTemplate = policy.CodeTemplate
+		case "审查":
+			roles[i].RepoTemplate = policy.ReviewTemplate
+		}
+	}
+	return PromptPreview{Revision: revision, Repo: req.Repo, Roles: roles}, nil
 }

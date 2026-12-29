@@ -39,7 +39,7 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 		if err := checkDiscoveryPatch(*t, pub.Original, pub.Changes); err != nil {
 			return err
 		}
-		diff, err := checkPatch(e.cfg, repo, pub.Original, pub.Changes)
+		diff, _, err := measurePatch(e.cfg, repo, pub.Original, pub.Changes, t.Diff)
 		if err != nil || diff != t.Diff || t.JournalDigest != digest(pub) {
 			return errors.New("补丁或限制已变更，请退回重做")
 		}

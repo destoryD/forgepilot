@@ -91,15 +91,50 @@ def check_fields(value, kind, depth=0, strict=False):
         check_fields(item, child, depth+1, strict)
 
 
+def valid_repo(name):
+    return (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+", name)
+            and name.split("/")[1] not in (".", ".."))
+
+
 def check_scope(entry):
     if entry.get("scope") == "all":
         require("repositories" not in entry, "Ambiguous global grant")
         return
     names = entry.get("repositories")
     require(entry.get("scope") == "selected" and isinstance(names, list) and 0 < len(names) <= 256
-            and all(isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+", n)
-                    and n.split("/")[1] not in (".", "..") for n in names)
+            and all(valid_repo(n) for n in names)
             and sorted(set(names)) == names, "Invalid repository grant")
+
+
+def policy_overrides(state):
+    # Presence matters. An explicit [] clears deployment defaults and must
+    # not be confused with an absent field, even in an old history entry.
+    settings = state.get("settings") or {}
+    for entry in (settings, *(settings.get("history") or [])):
+        values = (entry or {}).get("values") or {}
+        if "repo_policies" in values:
+            yield values
+
+
+def check_repo_policies(rows):
+    # Backups are portable. Only the actual target controller can validate
+    # deployment membership, inheritance and effective template references.
+    require(isinstance(rows, list) and len(rows) <= 256, "Invalid repository policy list")
+    check_fields(rows, "[]pilot.RepoPolicy", strict=True)
+    seen = set()
+    for row in rows:
+        require(isinstance(row, dict) and valid_repo(row.get("repo")) and row["repo"].lower() not in seen,
+                "Invalid or duplicate repository policy")
+        seen.add(row["repo"].lower())
+        for key in ("require_approval", "manual_ci", "manual_review", "manual_conflict"):
+            require(type(row.get(key, False)) is bool, "Invalid repository policy flag")
+        for key, maximum in (("max_files", 50), ("max_lines", 5000), ("test_timeout_seconds", 900)):
+            value = row.get(key, 0)
+            require(type(value) is int and 0 <= value <= maximum, "Invalid repository policy limit")
+        for key in ("code_prompt_template", "review_prompt_template"):
+            value = row.get(key, "")
+            require(isinstance(value, str) and (not value or re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", value)),
+                    "Invalid repository policy template ID")
 
 
 def account_time(raw):
@@ -163,6 +198,8 @@ def snapshot(raw, mode):
     require(isinstance(state, dict) and state.get("mode") == mode,
             "Invalid snapshot or mode mismatch")
     check_fields(state, "pilot.State")
+    for values in policy_overrides(state):
+        check_repo_policies(values["repo_policies"])
     version = state.get("schema_version", 0)
     require(type(version) is int and 0 <= version <= CURRENT_SCHEMA, "Unsupported snapshot schema")
     registry = state.get("access", {})
@@ -312,13 +349,17 @@ def validate_image(image, mode, raw, state, config):
     probe(image, "exec forgepilot -check-state " + mode, raw)
     check = "umask 077; cat > /tmp/config.json; exec forgepilot -check -config /tmp/config.json"
     probe(image, check, config)
-    values = (state.get("settings") or {}).get("values")
+    values = (state.get("settings") or {}).get("values") or {}
     if values:
         check_fields(values, "pilot.fields", strict=True)
         require(all(v is not None for v in values.values()), "Invalid online settings")
         effective = {**base, **values}
         require(effective.get("mode", "demo") == mode, "Invalid online settings")
         probe(image, check, json.dumps(effective, allow_nan=False).encode())
+    if "repo_policies" not in base and "repo_policies" not in values and any(policy_overrides(state)):
+        # Older schema-5 binaries accept unknown settings in -check-state.
+        # Verify support without activating stale repository or template IDs.
+        probe(image, check, b'{"mode":"demo","repo_policies":[]}')
 
 
 def restore_bytes(state):
@@ -476,7 +517,11 @@ class Deployment:
     def restore(self, path):
         source, state = verified_snapshot(path, self.mode)
         image = self.recovery_image(source)
-        if "users" in state.get("access", {}):
+        if any(policy_overrides(state)):
+            # Use the same immutable image for preflight, restore and readback.
+            image = image_id(image or self.helper)
+            validate_image(image, self.mode, source, state, self.config_bytes())
+        elif "users" in state.get("access", {}):
             # Validate the original account records and their relationships
             # before removing them. RESTORE checks the sanitized bytes again.
             probe(image or self.helper, "exec forgepilot -check-state " + self.mode, source)

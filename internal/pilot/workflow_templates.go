@@ -140,15 +140,16 @@ type WorkflowPreviewRequest struct {
 }
 
 type WorkflowPreview struct {
-	Revision string    `json:"revision"`
-	Template string    `json:"template"`
-	Repo     string    `json:"repo"`
-	Source   string    `json:"source"`
-	Mode     string    `json:"mode"`
-	Route    int       `json:"route"`
-	Agents   AgentTeam `json:"agents"`
-	Changes  []string  `json:"changes"`
-	Warnings []string  `json:"warnings"`
+	Policy   RepoPolicy `json:"policy"`
+	Revision string     `json:"revision"`
+	Template string     `json:"template"`
+	Repo     string     `json:"repo"`
+	Source   string     `json:"source"`
+	Mode     string     `json:"mode"`
+	Route    int        `json:"route"`
+	Agents   AgentTeam  `json:"agents"`
+	Changes  []string   `json:"changes"`
+	Warnings []string   `json:"warnings"`
 	Test     struct {
 		Kind    string `json:"kind"`
 		Timeout int    `json:"timeout_seconds"`
@@ -258,16 +259,22 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 	if err != nil {
 		return out, err
 	}
+	global := cfg.team()
+	policy := cfg.effectivePolicy(req.Repo)
+	cfg, err = cfg.withRepoPolicy(policy)
+	if err != nil {
+		return out, err
+	}
 	prices := cfg.routeEstimates()
 	first := prices.selectRoute(req.Repo, req.Source, req.Complexity, false)
 	repair := prices.selectRoute(req.Repo, req.Source, req.Complexity, true)
 	out = WorkflowPreview{
 		Revision: revision, Template: req.Template, Repo: req.Repo, Source: req.Source,
-		Mode: cfg.Mode, Route: first.Route, Agents: cfg.team(), Changes: changes, Warnings: []string{}, Approval: cfg.Approval,
+		Mode: cfg.Mode, Route: first.Route, Agents: global, Policy: policy, Changes: changes, Warnings: []string{}, Approval: cfg.Approval,
 	}
 	warn := func(line string) { out.Warnings = append(out.Warnings, line) }
 	if len(changes) > 0 {
-		warn("保存后角色调整适用于所有仓库和来源。当前选择仅用于试算模型路由。")
+		warn("保存后角色调整适用于所有仓库和来源。当前选择用于试算模型路由和仓库策略。")
 	}
 	if slices.Contains(cfg.Disabled, req.Repo) {
 		warn("所选仓库已停用，当前不会调度。")
@@ -275,7 +282,7 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 	if req.Source != "manual" && req.Source != "goal" && !slices.Contains(cfg.Scanners, req.Source) {
 		warn("此来源的扫描器未启用，试算不会打开扫描器。")
 	}
-	if current.Approval && !cfg.Approval {
+	if current.effectivePolicy(req.Repo).Approval && !cfg.Approval {
 		warn("当前草稿已关闭原配置的发布审批，请在保存前核对。")
 	}
 	if cfg.Mode == "demo" {

@@ -31,6 +31,7 @@ func (c Config) validateRepoLimits() error {
 }
 
 type repoLoad struct {
+	Approval bool    `json:"require_approval"`
 	Running  int     `json:"running"`
 	Reserved float64 `json:"reserved_usd"`
 	Workers  int     `json:"workers"`
@@ -44,6 +45,7 @@ func (e *Engine) currentRepoLoad() map[string]repoLoad {
 	out := make(map[string]repoLoad, len(e.cfg.Repos))
 	for _, r := range e.cfg.Repos {
 		item := repoLoad{Workers: e.cfg.Workers, Budget: e.cfg.Budget, Spent: e.db.RepoSpend[strings.ToLower(r.Name)]}
+		item.Approval = e.cfg.Approval
 		if r.Workers > 0 {
 			item.Workers = min(item.Workers, r.Workers)
 		}
@@ -51,6 +53,12 @@ func (e *Engine) currentRepoLoad() map[string]repoLoad {
 			item.Budget = min(item.Budget, r.DailyUSD)
 		}
 		out[r.Name] = item
+	}
+	for _, p := range e.cfg.RepoPolicies {
+		if v, ok := out[p.Repo]; ok && p.Approval {
+			v.Approval = true
+			out[p.Repo] = v
+		}
 	}
 	if e.planCancel != nil {
 		p := e.db.Plans[0]

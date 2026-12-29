@@ -232,6 +232,18 @@
     "sha": "",
     "truncated": ""
   },
+  "pilot.RepoPolicy": {
+    "code_prompt_template": "",
+    "manual_ci": "",
+    "manual_conflict": "",
+    "manual_review": "",
+    "max_files": "",
+    "max_lines": "",
+    "repo": "",
+    "require_approval": "",
+    "review_prompt_template": "",
+    "test_timeout_seconds": ""
+  },
   "pilot.Schedule": {
     "base": "",
     "created_at": "",
@@ -420,6 +432,7 @@
     "output_per_million_usd": "",
     "poll_minutes": "",
     "prompt_templates": "[]pilot.PromptTemplate",
+    "repo_policies": "[]pilot.RepoPolicy",
     "require_approval": "",
     "review_model": "",
     "scan_minutes": "",

@@ -13,6 +13,16 @@
       "test_command": ["go", "test", "./..."]
     }
   ],
+  "repo_policies": [
+    {
+      "repo": "YOUR-ORG/YOUR-REPO",
+      "max_files": 3,
+      "max_lines": 160,
+      "test_timeout_seconds": 600,
+      "manual_conflict": true,
+      "review_prompt_template": "maintenance"
+    }
+  ],
   "scanners": ["issue"],
   "issue_label": "forgepilot",
   "scan_minutes": 0,
