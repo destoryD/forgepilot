@@ -81,6 +81,8 @@ sh scripts/deploy.sh live verify "$snapshot"
 
 ### 回退镜像
 
+1.7 仍使用格式 3。1.6 不识别批量创建的幂等回执，会在状态写入后丢弃该字段。若需回退到 1.6，请先停止批量提交，留存备份、批次编号和任务列表。恢复后先比对已入队任务和远端 PR，再决定是否重新提交。跨越回执保留窗口时也按此处理。
+
 ```sh
 # 在控制台暂停并等待活动任务结束
 sh scripts/deploy.sh live rollback --secrets

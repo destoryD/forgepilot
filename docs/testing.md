@@ -61,7 +61,9 @@ node scripts/test-ui.cjs
 
 ## 验收门槛
 
-1.5 使用 `go test -count=1 -run 'Outline|Cache|TaskPause|TaskLabels|TaskControl|UpgradeV1' ./...`。Compose 演练检查标签和单项暂停，用单独构造的格式 1 样例验证重新启动后格式为 2，任务保留且卷内有来源备份。维护脚本测试验证格式不匹配时拒绝降级。
+1.5 使用 `go test -count=1 -run 'Outline|Cache|TaskPause|TaskLabels|TaskControl|UpgradeV1' ./...`。Compose 演练检查标签和单项暂停，用单独构造的格式 1 样例验证重新启动后已迁移到当前格式，任务保留且卷内有来源备份。维护脚本测试验证格式不匹配时拒绝降级。
+
+1.7 使用 `go test -count=1 -run 'BulkTasks|WorkflowTemplate|WorkflowPreview' ./...`。浏览器回归导入 CSV、选择跳过重复，在本地服务已接收请求后主动断开响应，核对重试内容与回执、任务数量、原单项草稿。工作流覆盖审批开关、首轮与返修条件和重复应用。Compose 先预览而不入队，随后检查实际重建、镜像回退后的回执和任务总数。这里的同格式镜像回退使用同一份代码和不同镜像标签。
 
 补充回归使用 `go test -count=1 -run 'Audit|Webhook|Inbox|Attempt|ModelPool|EventStream|ViewSince' ./...`。检查并发保存与发布结果的顺序、确认超支后的阻断、PR 改投基准、签名和投递去重、站内偏好隔离、执行历史、密钥切换、事件撤权和重启版本失效。浏览器另用独立 API 请求暂停和恢复，检查页面的实时通知和 304 响应。Webhook 始终使用合成请求。
 

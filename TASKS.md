@@ -13,7 +13,8 @@
 - [x] P1 接入多密钥、签名事件队列、调用分析、执行历史、实时状态和站内通知。外部通知通道未发送。
 - [x] P1 复制、单项与批量暂停、标签、结构化清单拆分，缓存计价与角色参数按协议联动。
 - [x] P1 按仓库和来源选择模型，签发仓库范围令牌，控制排除路径，按实际路线和调用计费。
-- [ ] P1 多仓库批量创建与重试去重、工作流模板、成本与复杂度路由、非结构化需求自动规划。
+- [x] P1 多仓库批量创建、逐行预览与重试去重，工作流模板、阶段与费用试算。
+- [ ] P1 无进展识别、成本与复杂度路由、非结构化需求自动规划。
 - [ ] P2 扩展项目级身份、存储、分页、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -24,12 +25,16 @@
 
 [1.5 控制台与迁移测试](https://github.com/destoryD/forgepilot/commit/06a3445b905d65f8e1535729ddfcbba65d78c405/checks) 已通过四项检查。Compose 验证了排队中的单项暂停与标签经镜像升级、回滚、备份还原后仍保留，格式 1 测试样例也成功迁移到 2。
 
+[1.6.0 发布检查](https://github.com/destoryD/forgepilot/commit/7c5993798b7dbf307d0f37d4815dc78931cc275f/checks) 四项均通过。隔离的 Linux 容器使用真实 1.5.0 服务创建任务和令牌，升级后逐字节比对旧卷备份，校验角色、暂停、标签及跨格式回退保护。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 批量创建 | 多仓库并行维护 | 已有 | 表格与清单导入 | 原子准入、幂等重放 | 256 批回执 | tasks/bulk | 模拟、并发、浏览器 | 恢复较早备份后需人工核对 | P1 | 断网重试返回相同 ID 和计数 | TestBulkTasksPreviewCommitOrderAndRestart、scripts/test-ui.cjs |
+| 工作流试算 | 选择模板、对比返修 | 已有 | 阶段图和草稿 | 9 个内置模板 | 已有角色版本 | workflows/preview | 模拟、权限、浏览器 | 作用域为全局 | P1 | 预览不写入，模板不能削弱审批与测试 | TestWorkflowTemplateApprovalAndRollback、TestWorkflowTemplatesHTTP |
 | 状态恢复 | 容器重建 | 已有 | 故障提示 | 单写锁与校验 | 旧格式分版备份 | state | 重启 | 整库快照写入 | P0 | 拒绝未知版本并保留原数据 | TestStateUpgradeAndRecovery、TestMigrationPreservesLegacyGlobalToken |
 | 模型路由 | 按来源选主模型和审查模型 | 部分 | 匹配预览和导入导出 | 领取时冻结 | 在线覆盖与历史 | settings/state | 协议、并发、浏览器 | 缺少成本和复杂度自动选型 | P1 | 费用与模型对应，不影响已派发任务 | TestModelRouteFrozenDispatchAndProviderFailover、TestModelRouteSharedConcurrency |
 | 仓库路径 | 限制代码上下文 | 已有 | 向导及只读详情 | 过滤、重放复核 | 部署与路径指纹 | config/validate | 跨重启 | GitHub 整仓下载，自由文本可能有间接引用 | P0 | 排除内容不进入模型文件及测试目录 | TestPathPolicySnapshotSandboxAndModels、TestPathPolicyDeploymentNarrowing |

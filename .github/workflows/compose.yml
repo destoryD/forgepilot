@@ -93,13 +93,32 @@ jobs:
               "http://127.0.0.1:$FORGEPILOT_PORT/api/v1/metrics")" = 403
           }
           check_state 1
+          bulk='{"items":[{"repo":"demo/checkout","title":"Survive offline batch"},{"repo":"demo/checkout","title":"Preserve this task"}],"skip_duplicates":true,"idempotency_key":"compose-retry-1-7-0"}'
+          api v1/tasks/bulk/preview -d "$bulk" | python3 -c '
+          import json,sys
+          data=json.load(sys.stdin)
+          assert data["ready"] and data["creatable"] == 1 and data["skipped"] == 1'
+          check_state 1
+          batch_id="$(api v1/tasks/bulk -d "$bulk" | python3 -c '
+          import json,sys
+          data=json.load(sys.stdin)
+          assert data["created"] == 1 and not data["replayed"]
+          print(data["batch_id"])')"
+          replay_batch() {
+            api v1/tasks/bulk -d "$bulk" | python3 -c '
+          import json,sys
+          data=json.load(sys.stdin)
+          assert data["replayed"] and data["batch_id"] == sys.argv[1]' "$batch_id"
+          }
           sh scripts/deploy.sh demo upgrade
           test "$previous" != "$(running_image)"
-          check_state 1
+          replay_batch
+          check_state 2
           api tasks -d '{"repo":"demo/checkout","title":"Made after upgrade","description":"smoke"}'
           sh scripts/deploy.sh demo rollback
           test "$previous" = "$(running_image)"
-          check_state 2
+          replay_batch
+          check_state 3
           sh scripts/deploy.sh demo down
           sh scripts/deploy.sh demo restore "$backup"
           sh scripts/deploy.sh demo up
