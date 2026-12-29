@@ -85,25 +85,34 @@ func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
 			}
 		}
 		seen := map[string]bool{}
-		for _, r := range roles {
-			id := r.profile.Provider
-			if seen[id] {
-				continue
+		nameOf := func(id string) string {
+			if id == "" {
+				return "模型服务"
 			}
-			seen[id] = true
-			name := "模型服务"
-			if id != "" {
-				name += " · " + id
-			}
-			ids, err := e.ModelCatalog(ctx, id)
+			return "模型服务 · " + id
+		}
+		reportKeys := func(id string, active bool) {
 			keyID := id
 			if keyID == "" {
 				keyID = "default"
 			}
 			if pool := e.providerPools[keyID]; pool != nil {
 				status, message := modelKeyReport(pool.Health())
-				add(name+" · 密钥", status, message)
+				if !active {
+					message = "当前角色未使用，本次未请求目录。" + message
+				}
+				add(nameOf(id)+" · 密钥", status, message)
 			}
+		}
+		for _, r := range roles {
+			id := r.profile.Provider
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			name := nameOf(id)
+			ids, err := e.ModelCatalog(ctx, id)
+			reportKeys(id, true)
 			if err != nil {
 				add(name, "error", err.Error())
 				continue
@@ -122,6 +131,14 @@ func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
 				add(name, "warn", "服务未提供目录或未找到 "+strings.Join(missing, "、"))
 			} else {
 				add(name, "ok", "目录已确认 "+strings.Join(names, "、"))
+			}
+		}
+		if !seen[""] {
+			reportKeys("", false)
+		}
+		for _, p := range cfg.Providers {
+			if !seen[p.ID] {
+				reportKeys(p.ID, false)
 			}
 		}
 	} else {

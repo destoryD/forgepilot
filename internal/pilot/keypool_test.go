@@ -135,18 +135,27 @@ func TestModelPoolDiagnosticAndDeploymentBoundary(t *testing.T) {
 	if _, err := e.ModelCatalog(t.Context(), ""); err == nil || n != 0 {
 		t.Fatal("misconfigured pool failed open")
 	}
-	e.SetProviderPools(map[string]*agent.KeyPool{"default": mustModelPool(t, primary, standby)})
+	e.cfg.Providers = []Provider{{ID: "idle", Endpoint: "https://idle.invalid/v1"}}
+	e.cfg.ModelKeyEnvs["idle"] = []string{"FORGEPILOT_PROVIDER_IDLE_KEY_2"}
+	e.SetProviderKeys(map[string]string{"idle": "private-idle"})
+	e.SetProviderPools(map[string]*agent.KeyPool{
+		"default": mustModelPool(t, primary, standby),
+		"idle":    mustModelPool(t, "private-idle", "private-idle-secondary"),
+	})
 	checks, err := e.Diagnose(t.Context())
 	if err != nil || n != 2 {
 		t.Fatal("unexpected diagnostic request count", n, err)
 	}
-	found := false
+	found, idle := false, false
 	for _, c := range checks {
 		if c.Name == "模型服务 · 密钥" && c.Status == "warn" && strings.Contains(c.Message, "首选 #2") && strings.Contains(c.Message, "鉴权拒绝 1 次") {
 			found = true
 		}
+		if c.Name == "模型服务 · idle · 密钥" && strings.Contains(c.Message, "本次未请求目录") {
+			idle = true
+		}
 	}
-	if !found {
+	if !found || !idle {
 		t.Fatal("missing actionable ordinal-only diagnostic")
 	}
 	ids, err := e.ModelCatalog(t.Context(), "")
