@@ -91,6 +91,21 @@ func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
 		add("GitHub 与模型", "warn", "演示模式只使用内置样例，不会发出外部请求")
 		return result, nil
 	}
+	localChecks := len(result)
+	cooling := func(err error) bool {
+		until := githubRetryAt(err)
+		if !until.After(now()) {
+			return false
+		}
+		// Report one shared deadline, never the failed URL, account, adapter
+		// error or a partial list of repositories from an interrupted pass.
+		result = result[:localChecks]
+		add("GitHub API", "warn", "触发限流，冷却至 "+until.UTC().Format("2006-01-02 15:04:05.999999999 UTC")+"。已停止本次连接检查。")
+		return true
+	}
+	if cooling(e.githubLimit()) {
+		return result, nil
+	}
 	if _, ok := e.models.(*agent.Client); ok {
 		path := cfg.route(false)
 		roles := append([]role{path.writer}, path.before...)
@@ -198,6 +213,9 @@ func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
 		if slices.Contains(cfg.Disabled, r.Name) {
 			continue
 		}
+		if cooling(e.githubLimit()) {
+			break
+		}
 		if !ok || ctx.Err() != nil {
 			add(r.Name, "warn", "未完成分支可读性检查")
 			continue
@@ -205,6 +223,9 @@ func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
 		sub, stop := context.WithTimeout(ctx, 6*time.Second)
 		err := gh.CheckBranch(sub, r.Name, r.Base)
 		stop()
+		if cooling(err) || cooling(e.githubLimit()) {
+			break
+		}
 		if err != nil {
 			add(r.Name, "error", "无法读取基准分支，请检查 GitHub 权限、网络和分支名称")
 		} else {

@@ -14,6 +14,7 @@ type MetricSnapshot struct {
 	TaskEstimatedUSD                                                float64
 	InputTokens, OutputTokens, DurationSeconds                      float64
 	CacheReadTokens, CacheWriteTokens                               float64
+	GitHubCooldownSeconds                                           float64
 }
 
 // Metrics reads a consistent view under the scheduler mutex. Unlike View it
@@ -33,6 +34,11 @@ func (e *Engine) Metrics() MetricSnapshot {
 			"awaiting_approval": 0, "publishing": 0, "pr_open": 0,
 			"failed": 0, "cancelled": 0, "closed": 0, "merged": 0,
 		},
+	}
+	if e.db.Mode == "live" {
+		if until := githubRetryAt(e.githubLimit()); until.After(at) {
+			m.GitHubCooldownSeconds = until.Sub(at).Seconds()
+		}
 	}
 	if e.db.Day == at.Format("2006-01-02") {
 		m.DailyTasks, m.DailyPRs, m.Spent = e.db.Today, e.db.PRs, e.db.Spent

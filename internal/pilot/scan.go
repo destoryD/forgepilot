@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"forgepilot/internal/forge"
 )
 
 func discover(ctx context.Context, r Repo, files map[string]string, kinds []string) []candidate {
@@ -149,6 +151,17 @@ func (e *Engine) ScanRepository(ctx context.Context, only, repo string) (int, er
 	}
 	n := 0
 	var problems []error
+	// A rate response ends this pass across all repositories. Keep any
+	// already discovered items, but never retain the adapter's raw error text.
+	limited := false
+	record := func(err error) {
+		if until := githubRetryAt(err); !until.IsZero() {
+			limited = true
+			problems = append(problems, &forge.RateLimitError{RetryAt: until})
+		} else if err != nil {
+			problems = append(problems, err)
+		}
+	}
 scan:
 	for _, r := range cfg.Repos {
 		if ctx.Err() != nil {
@@ -159,30 +172,34 @@ scan:
 			continue
 		}
 		var batch []candidate
+		if cfg.Mode == "live" {
+			if err := e.githubLimit(); err != nil {
+				record(err)
+				break
+			}
+		}
 		if cfg.Mode == "live" && slices.Contains(kinds, "issue") {
 			issues, err := e.forge.Issues(ctx, r.Name, cfg.Label)
-			if err != nil {
-				problems = append(problems, err)
-			}
+			record(err)
 			for _, i := range issues {
 				batch = append(batch, candidate{r.Name, "issue", fmt.Sprint(i.Number), clip(fmt.Sprintf("#%d %s", i.Number, i.Title), 220), i.Body, nil})
 			}
 		}
-		if cfg.Mode == "live" && slices.Contains(kinds, "ci") {
+		if !limited && cfg.Mode == "live" && slices.Contains(kinds, "ci") {
 			sha, info, err := e.forge.BaseFailure(ctx, r.Name, r.Base)
 			if err != nil {
-				problems = append(problems, err)
+				record(err)
 			} else if info != "" {
 				batch = append(batch, candidate{r.Name, "ci", sha, fmt.Sprintf("修复 %s 上的失败检查 · %.10s", r.Base, sha), "检查基准分支失败的原因。若问题已经修复或只与外部环境有关，不要修改代码。保持测试严格度。\n" + info, nil})
 			}
 		}
-		if ctx.Err() == nil && slices.ContainsFunc(kinds, fileScanner) {
+		if !limited && ctx.Err() == nil && slices.ContainsFunc(kinds, fileScanner) {
 			files := samples()
 			if cfg.Mode == "live" {
 				s, err := e.repositorySnapshot(ctx, r)
 				files = s.Files
 				if err != nil {
-					problems = append(problems, err)
+					record(err)
 					files = nil
 				}
 			}
@@ -212,6 +229,9 @@ scan:
 			if err != nil {
 				break
 			}
+		}
+		if limited {
+			break
 		}
 	}
 	err := errors.Join(problems...)

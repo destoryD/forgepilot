@@ -275,6 +275,9 @@ func (e *Engine) checkCallBudgetLocked(t Task, r role) error {
 	if e.exceedsRouteCap(t) {
 		return errRouteCap
 	}
+	if err := e.githubLimit(); err != nil {
+		return err
+	}
 	// A model can report more than was reserved. Check the latest
 	// settlements after every slot wait, including before a fallback.
 	// Outstanding estimates already include the requested call.

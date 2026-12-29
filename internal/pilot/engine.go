@@ -123,11 +123,31 @@ func (e *Engine) busy(t *Task, files []string) bool {
 	return false
 }
 
+// Optional, non-blocking client state. Do not turn a cooldown into API probes.
+func (e *Engine) githubLimit() error {
+	if gh, ok := e.forge.(interface{ RateLimit() error }); ok {
+		return gh.RateLimit()
+	}
+	return nil
+}
+
+// Preserve only the deadline, never an adapter's diagnostic text.
+func githubRetryAt(err error) time.Time {
+	var limit *forge.RateLimitError
+	if errors.As(err, &limit) && !limit.RetryAt.IsZero() {
+		return limit.RetryAt
+	}
+	if errors.Is(err, forge.ErrRateLimited) {
+		return now().Add(time.Minute)
+	}
+	return time.Time{}
+}
+
 func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.day()
-	if e.fault != nil || e.runnerDown || e.db.Paused || ctx.Err() != nil || e.runningCount() >= e.cfg.Workers {
+	if e.fault != nil || e.runnerDown || e.db.Paused || ctx.Err() != nil || e.runningCount() >= e.cfg.Workers || e.githubLimit() != nil {
 		return nil, Task{}, false
 	}
 	e.repoLoad = e.currentRepoLoad()
@@ -258,7 +278,13 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		delete(e.db.Proofs, t.ID)
 		current.JournalDigest = ""
 	}
-	if err != nil && !res.permanent && current.Status != "cancelled" && ctx.Err() == nil {
+	retryAt := githubRetryAt(err)
+	attempt := e.openAttempt(t.ID)
+	// Only roll back an unpaid preflight. Once a model has been called or a
+	// publication checkpoint exists, the normal attempt and replay rules apply.
+	deferred := !retryAt.IsZero() && !res.permanent && current.Status == "running" &&
+		attempt != nil && !attempt.Replay && attempt.Calls == 0 && current.Cost == t.Cost
+	if err != nil && !deferred && !res.permanent && current.Status != "cancelled" && ctx.Err() == nil {
 		if stop := current.observeFailure(res.repetition, t.dispatch.Workflow.repeatLimit(), err); stop != nil {
 			err, res.permanent = stop, true
 		}
@@ -296,6 +322,11 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	case errors.Is(err, errRouteCap) || errors.Is(err, errRepairPolicy):
 		// A concurrent shutdown must not turn a policy stop into a retry.
 		current.fail(err.Error())
+	case deferred:
+		current.Attempt--
+		current.ManualRepair = t.ManualRepair
+		current.Next = retryAt
+		current.move("queued", "GitHub API 限流，已延后预检，未调用模型")
 	case ctx.Err() != nil && current.Status != "publishing":
 		interrupted = true
 		// A paid model request consumes its attempt even if graceful shutdown
@@ -312,6 +343,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		current.fail(err.Error())
 	default:
 		e.retry(current, err.Error())
+		if retryAt.After(current.Next) {
+			current.Next = retryAt
+		}
 	}
 	e.finishAttempt(current, err, interrupted)
 	e.save()
@@ -592,6 +626,9 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if retryAt := githubRetryAt(e.githubLimit()); !retryAt.IsZero() {
+			return &forge.RateLimitError{RetryAt: retryAt}
+		}
 		sub, stop := context.WithTimeout(ctx, timeout)
 		r, _ := cfg.repo(t.Repo)
 		s, err := e.statusForPaths(sub, r, t.Number)
@@ -600,8 +637,11 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 		}
 		stop()
 		if err != nil {
-			problem = errors.New("无法读取 PR 的最新状态，请核对网络、限流及 Checks 和 Commit statuses 读取权限。私仓建议使用 GitHub App")
 			observability.Record(observability.SyncFailed)
+			if retryAt := githubRetryAt(err); !retryAt.IsZero() {
+				return &forge.RateLimitError{RetryAt: retryAt}
+			}
+			problem = errors.New("无法读取 PR 的最新状态，请核对网络、限流及 Checks 和 Commit statuses 读取权限。私仓建议使用 GitHub App")
 			continue
 		}
 		e.mu.Lock()

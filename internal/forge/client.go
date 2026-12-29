@@ -32,6 +32,7 @@ type Client struct {
 	mu                                                sync.Mutex
 	cached                                            string
 	expires                                           time.Time
+	limits                                            rateWindow
 }
 
 var (
@@ -144,6 +145,12 @@ func (c *Client) api(ctx context.Context, method, path string, body, dst any) er
 const maxArchive = 50 << 20
 
 func (c *Client) request(ctx context.Context, method, path, token string, body, dst any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := c.RateLimit(); err != nil {
+		return err
+	}
 	root := strings.TrimRight(c.BaseURL, "/")
 	if root == "" {
 		root = "https://api.github.com"
@@ -191,6 +198,9 @@ func (c *Client) request(ctx context.Context, method, path, token string, body, 
 		return fmt.Errorf("GitHub %s transport failed", method)
 	}
 	defer resp.Body.Close()
+	if err := c.observeLimit(resp, time.Now()); err != nil {
+		return err
+	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		return unauthorized
 	}

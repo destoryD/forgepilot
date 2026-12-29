@@ -51,6 +51,9 @@ func (e *Engine) confirmWaitedRepair(ctx context.Context, t Task) error {
 	sub, stop := context.WithTimeout(ctx, time.Duration(t.dispatch.Workflow.effective().PollTimeout)*time.Second)
 	defer stop()
 	fresh, err := e.statusForPaths(sub, r, t.Number)
+	if retryAt := githubRetryAt(err); !retryAt.IsZero() {
+		return &forge.RateLimitError{RetryAt: retryAt}
+	}
 	if err != nil || sub.Err() != nil || fresh != t.repairCheck.status {
 		return errors.New("等待模型期间 PR 状态或反馈已变动或无法确认，本次调用已停止")
 	}
@@ -64,6 +67,9 @@ func (e *Engine) recheckRepair(ctx context.Context, t *Task, r Repo, baseSHA str
 	sub, cancel := context.WithTimeout(ctx, time.Duration(t.dispatch.Workflow.effective().PollTimeout)*time.Second)
 	defer cancel()
 	s, err := e.statusForPaths(sub, r, t.Number)
+	if retryAt := githubRetryAt(err); !retryAt.IsZero() {
+		return &forge.RateLimitError{RetryAt: retryAt}
+	}
 	if err != nil || sub.Err() != nil {
 		return errors.New("返修前无法确认最新 PR 状态，未调用模型。请核对网络、限流及 Checks 和 Commit statuses 读取权限，私仓建议使用 GitHub App")
 	}

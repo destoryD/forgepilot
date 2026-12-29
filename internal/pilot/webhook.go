@@ -202,6 +202,8 @@ func (e *Engine) claimWebhook(ctx context.Context) (WebhookDelivery, bool) {
 		d.Next = time.Time{}
 		if !e.webhookAvailable(*d) {
 			d.Status = "unavailable"
+		} else if until := githubRetryAt(e.githubLimit()); !until.IsZero() {
+			d.Next = until
 		} else {
 			d.Status = "running"
 			d.Attempts++
@@ -233,9 +235,14 @@ func (e *Engine) webhookStep(ctx context.Context) {
 		if cur.ID != d.ID || cur.Status != "running" {
 			continue
 		}
+		until := githubRetryAt(err)
 		switch {
 		case err == nil:
 			cur.Status = "ok"
+		case !until.IsZero():
+			cur.Attempts--
+			cur.Status = "pending"
+			cur.Next = until
 		case ctx.Err() != nil:
 			cur.Attempts--
 			cur.Status = "pending"

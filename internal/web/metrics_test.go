@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"forgepilot/internal/agent"
+	"forgepilot/internal/forge"
 	"forgepilot/internal/pilot"
 )
 
@@ -80,6 +81,9 @@ func TestMetricsAuthAndLiveChanges(t *testing.T) {
 	scrape(t, handler, "", 401)
 	scrape(t, handler, "wrong", 401)
 	before := scrape(t, handler, "private-token", 200)
+	if n, ok := before["forgepilot_github_cooldown_seconds"]; !ok || n != 0 {
+		t.Fatal("demo cooldown must be zero")
+	}
 	if before["forgepilot_ready"] != 1 || before["forgepilot_paused"] != 0 ||
 		before["forgepilot_agent_call_failure_ratio"] != 0 || before["forgepilot_task_failure_ratio"] != 0 {
 		t.Fatal("invalid initial readiness or ratios")
@@ -96,6 +100,35 @@ func TestMetricsAuthAndLiveChanges(t *testing.T) {
 		after["forgepilot_paused"] != 1 || after["forgepilot_tasks{state=\"queued\"}"] != 1 ||
 		after["forgepilot_daily_tasks"] != 1 || len(before) != len(after) {
 		t.Fatal("stale scrape or cardinality change")
+	}
+}
+
+type metricForge struct {
+	pilot.Forge
+	until time.Time
+}
+
+func (f *metricForge) RateLimit() error { return &forge.RateLimitError{RetryAt: f.until} }
+
+func TestMetricsGitHubCooldown(t *testing.T) {
+	cfg := pilot.Defaults()
+	cfg.Data, cfg.Mode, cfg.Model, cfg.Endpoint = t.TempDir(), "live", "private-model", "https://private-host.invalid"
+	cfg.InputPrice, cfg.OutputPrice = 1, 1
+	cfg.Repos = []pilot.Repo{{Name: "private-account/repo", Base: "main", Paths: []string{"src/"}, Image: "demo", Command: []string{"check"}}}
+	gh := &metricForge{until: time.Now().Add(time.Minute)}
+	e, err := pilot.Open(cfg, gh, &agent.Client{}, func(context.Context, string, []string, map[string]string) (string, error) { return "", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	handler := Handler(e, "private-token")
+	const gauge = "forgepilot_github_cooldown_seconds"
+	if n := scrape(t, handler, "private-token", 200)[gauge]; n <= 0 || n > 60 {
+		t.Fatal("invalid remaining seconds", n)
+	}
+	gh.until = time.Now().Add(-time.Second)
+	if n, ok := scrape(t, handler, "private-token", 200)[gauge]; !ok || n != 0 {
+		t.Fatal("expired cooldown must be zero")
 	}
 }
 

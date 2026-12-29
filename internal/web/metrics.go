@@ -39,6 +39,7 @@ func metrics(e *pilot.Engine) http.HandlerFunc {
 		flag("storage_fault", "A state write failed.", m.StorageFault)
 		flag("runner_configured", "Independent runner probe is configured.", m.RunnerConfigured)
 		flag("runner_unavailable", "Configured runner has no current successful probe.", m.RunnerDown)
+		gauge("github_cooldown_seconds", "Seconds remaining in the shared GitHub API cooldown.", m.GitHubCooldownSeconds)
 		gauge("workers", "Configured concurrent task limit.", m.Workers)
 		gauge("workers_active", "Slots claimed by tasks and goal planning.", m.Active)
 		gauge("goal_plans_interrupted", "Retained goal planning calls interrupted by restart.", m.PlanningInterrupted)
