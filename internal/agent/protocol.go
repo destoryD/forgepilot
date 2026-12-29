@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -18,7 +17,6 @@ type protocolAdapter interface {
 	generate(Profile, promptSpec, string) (string, any)
 	answer([]byte) (string, Usage, error)
 	catalogQuery(cursor string) url.Values
-	catalogPage([]byte) (ids []string, next string, ok bool)
 }
 
 type openAI struct{}
@@ -130,18 +128,6 @@ func (openAI) answer(b []byte) (string, Usage, error) {
 
 func (openAI) catalogQuery(string) url.Values { return nil }
 
-func (openAI) catalogPage(b []byte) ([]string, string, bool) {
-	var items struct{ Data []struct{ ID string } }
-	if json.Unmarshal(b, &items) != nil {
-		return nil, "", false
-	}
-	var ids []string
-	for _, item := range items.Data {
-		ids = append(ids, item.ID)
-	}
-	return ids, "", true
-}
-
 func (anthropic) authorize(h http.Header, key string) {
 	h.Set("Anthropic-Version", "2023-06-01")
 	if key != "" {
@@ -204,25 +190,6 @@ func (anthropic) catalogQuery(cursor string) url.Values {
 		query.Set("after_id", cursor)
 	}
 	return query
-}
-
-func (anthropic) catalogPage(b []byte) ([]string, string, bool) {
-	var items struct {
-		Data []struct{ ID string }
-		More bool   `json:"has_more"`
-		Last string `json:"last_id"`
-	}
-	if json.Unmarshal(b, &items) != nil || (items.More && items.Last == "") {
-		return nil, "", false
-	}
-	var ids []string
-	for _, item := range items.Data {
-		ids = append(ids, item.ID)
-	}
-	if items.More {
-		return ids, items.Last, true
-	}
-	return ids, "", true
 }
 
 func (gemini) authorize(h http.Header, key string) {
@@ -301,25 +268,4 @@ func (gemini) catalogQuery(cursor string) url.Values {
 		query.Set("pageToken", cursor)
 	}
 	return query
-}
-
-func (gemini) catalogPage(b []byte) ([]string, string, bool) {
-	var items struct {
-		Models []struct {
-			Name                       string
-			SupportedGenerationMethods []string
-		}
-		NextPageToken string
-	}
-	if json.Unmarshal(b, &items) != nil {
-		return nil, "", false
-	}
-	var ids []string
-	for _, item := range items.Models {
-		id := ModelID("gemini", item.Name)
-		if geminiID.MatchString(id) && (item.SupportedGenerationMethods == nil || slices.Contains(item.SupportedGenerationMethods, "generateContent")) {
-			ids = append(ids, id)
-		}
-	}
-	return ids, items.NextPageToken, true
 }

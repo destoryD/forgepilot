@@ -86,6 +86,10 @@ func transportError(ctx context.Context, err error) error {
 	return errTransport
 }
 
+// ContainsCredential checks labels for the active key or a rotation key
+// without exposing any of the credential values to the caller.
+func (c *Client) ContainsCredential(s string) bool { return c.containsKey(s) }
+
 func (c *Client) containsKey(s string) bool {
 	if c.KeyPool != nil {
 		for _, key := range c.KeyPool.keys {

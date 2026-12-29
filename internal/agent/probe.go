@@ -5,8 +5,34 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
+
+const catalogIDLimit = 4096
+
+// Sentinels keep unsuccessful and empty responses out of KeyPool's success
+// path. Only explicit 401/403/429 responses can trigger another credential.
+var (
+	errUnsupportedCatalog = errors.New("model catalog unavailable")
+	errEmptyCatalog       = errors.New("empty model catalog")
+	errCatalogIDLimit     = errors.New("model catalog too large")
+	errCatalogPageLimit   = errors.New("model catalog page limit exceeded")
+)
+
+// CatalogResult contains model IDs, never raw provider diagnostics or cursors.
+// Supported means that the server returned a recognizable model list, even
+// if empty. When Limited, only positive matches are meaningful. KeyNumber
+// identifies the credential used for this result, independent of concurrent
+// changes to the preferred key. Zero means anonymous or no request.
+type CatalogResult struct {
+	IDs       []string
+	Supported bool
+	Limited   bool
+	KeyNumber int
+}
 
 // ProbeModels is an optional catalog lookup. It never sends a chat prompt,
 // follows redirects or includes provider response bodies in diagnostics.
@@ -16,59 +42,121 @@ func (c *Client) ProbeModels(ctx context.Context) (bool, error) {
 		(c.ReviewModel == "" || slices.Contains(ids, ModelID(c.Protocol, c.ReviewModel))), err
 }
 
-// Catalog bounds the complete lookup, including opaque pagination cursors.
-// A missing or malformed catalog can still be used with manual model IDs.
+// Catalog retains its legacy contract: missing, malformed and oversized
+// responses return nil, nil. Page/count limit errors discard partial IDs.
 func (c *Client) Catalog(ctx context.Context) ([]string, error) {
-	wire, err := adapter(c.Protocol)
+	result, err := c.inspectCatalog(ctx)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	var result []string
-	err = c.withKey(ctx, func(key string) error {
-		var requestErr error
-		// A provider cursor can be scoped to one credential. A changed
-		// key restarts the entire lookup with an empty cursor.
-		result, requestErr = c.catalogWithKey(ctx, wire, key)
-		return requestErr
-	})
+	return result.IDs, nil
+}
+
+// InspectCatalog performs GETs only. All credentials and pages share the
+// same eight-second deadline. A valid prefix at a page or row limit remains
+// useful; a malformed page, invalid cursor or failed request invalidates it.
+func (c *Client) InspectCatalog(ctx context.Context) (CatalogResult, error) {
+	result, err := c.inspectCatalog(ctx)
+	if err == errCatalogPageLimit || err == errCatalogIDLimit {
+		return result, nil
+	}
 	return result, err
 }
 
-func (c *Client) catalogWithKey(ctx context.Context, wire protocolAdapter, key string) ([]string, error) {
-	ids := []string{}
+func (c *Client) inspectCatalog(ctx context.Context) (CatalogResult, error) {
+	var result CatalogResult
+	if c == nil {
+		return result, errors.New("model client unavailable")
+	}
+	wire, err := adapter(c.Protocol)
+	if err != nil {
+		return result, err
+	}
+	if _, err = endpoint(c.BaseURL); err != nil {
+		return result, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	err = c.withKey(ctx, func(key string) error {
+		// A provider cursor can be scoped to one credential. A changed
+		// key restarts the entire lookup, including the completeness flag.
+		result = CatalogResult{IDs: []string{}}
+		if c.KeyPool != nil {
+			result.KeyNumber = slices.Index(c.KeyPool.keys, key) + 1
+		} else if key != "" {
+			result.KeyNumber = 1
+		}
+		return c.catalogWithKey(ctx, wire, key, &result)
+	})
+	switch err {
+	case nil, errEmptyCatalog:
+		err = nil
+	case errCatalogIDLimit, errCatalogPageLimit:
+		result.Limited = true
+	case errUnsupportedCatalog:
+		return CatalogResult{KeyNumber: result.KeyNumber}, nil
+	default:
+		return CatalogResult{KeyNumber: result.KeyNumber}, err
+	}
+	result.Supported = true
+	slices.Sort(result.IDs)
+	result.IDs = slices.Compact(result.IDs)
+	return result, err
+}
+
+func (c *Client) catalogWithKey(ctx context.Context, wire protocolAdapter, key string, result *CatalogResult) error {
 	cursor := ""
 	visited := map[string]bool{}
-	for page := 0; page < 8; page++ {
+	for range 8 {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		b, err := c.send(ctx, wire, "models", wire.catalogQuery(cursor), nil, 2<<20, key)
 		if errors.Is(err, statusError(http.StatusNotFound)) || errors.Is(err, statusError(http.StatusMethodNotAllowed)) || errors.Is(err, errTooLarge) {
-			return nil, nil
+			return errUnsupportedCatalog
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
-		items, next, ok := wire.catalogPage(b)
+		page, ok := decodeCatalogPage(c.Protocol, b)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if !ok {
-			return nil, nil
+			return errUnsupportedCatalog
 		}
-		for _, id := range items {
-			if id != "" && validName(id) && !c.containsKey(id) {
-				ids = append(ids, id)
-				if len(ids) > 4096 {
-					return nil, errors.New("model catalog too large")
-				}
+		result.Limited = result.Limited || page.limited
+		for _, id := range page.ids {
+			if id == "" || !validName(id) || c.containsKey(id) || SensitivePrompt(id) {
+				result.Limited = true
+				continue
 			}
+			if len(result.IDs) == catalogIDLimit {
+				return errCatalogIDLimit
+			}
+			result.IDs = append(result.IDs, id)
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if page.overflow {
+			return errCatalogIDLimit
+		}
+		next := page.next
 		if next == "" {
-			slices.Sort(ids)
-			return slices.Compact(ids), nil
+			if len(result.IDs) == 0 {
+				return errEmptyCatalog
+			}
+			return nil
 		}
-		if len(next) > 4096 || visited[next] || c.containsKey(next) {
-			return nil, errors.New("invalid model catalog cursor")
+		if len(next) > 4096 || visited[next] || c.containsKey(next) || SensitivePrompt(next) ||
+			strings.Contains(next, "://") || strings.IndexFunc(next, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || r == utf8.RuneError
+		}) >= 0 {
+			return errors.New("invalid model catalog cursor")
 		}
 		visited[next] = true
 		cursor = next
 	}
-	return nil, errors.New("model catalog page limit exceeded")
+	return errCatalogPageLimit
 }
