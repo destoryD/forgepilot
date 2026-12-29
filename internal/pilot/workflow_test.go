@@ -58,6 +58,11 @@ func (f *workflowForge) Status(ctx context.Context, repo string, number int) (fo
 }
 
 func TestWorkflowScanPublishAndSync(t *testing.T) {
+	t.Run("independent", func(t *testing.T) { testWorkflowScanPublishAndSync(t, false) })
+	t.Run("overlap", func(t *testing.T) { testWorkflowScanPublishAndSync(t, true) })
+}
+
+func testWorkflowScanPublishAndSync(t *testing.T, overlap bool) {
 	e, f := liveHarness(t)
 	ctx := t.Context()
 	gh := &workflowForge{Forge: f}
@@ -91,7 +96,25 @@ func TestWorkflowScanPublishAndSync(t *testing.T) {
 		t.Fatal("branch selection should be fixed at enqueue")
 	}
 	start = time.Now()
-	if !e.step(ctx) || !e.step(ctx) || len(f.publications) != 2 {
+	if !e.step(ctx) || len(f.publications) != 1 {
+		t.Fatal("expected first pull request")
+	}
+	if overlap {
+		if !e.step(ctx) || len(f.publications) != 1 {
+			t.Fatal("second pull request must wait for overlap approval")
+		}
+		approveTestOverlap(t, e, second)
+	} else {
+		e.models = alternateWriter{f, "src/z", "new"}
+		e.test = func(ctx context.Context, image string, argv []string, files map[string]string) (string, error) {
+			check, _ = ctx.Deadline()
+			if files["src/y"] != "old" || files["src/z"] != "new" || image != "demo" || argv[0] != "check" {
+				t.Fatal("independent test input")
+			}
+			return "", nil
+		}
+	}
+	if !e.step(ctx) || len(f.publications) != 2 {
 		t.Fatal("expected two published pull requests")
 	}
 	assertDeadline(start, check, 51*time.Second)
@@ -105,7 +128,12 @@ func TestWorkflowScanPublishAndSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertDeadline(start, gh.poll, 19*time.Second)
-	assertDeadline(start, second.Next, 13*time.Second)
+	if overlap {
+		// Approved publication has a separate dispatch, so backoff doubles.
+		assertDeadline(start, second.Next, 26*time.Second)
+	} else {
+		assertDeadline(start, second.Next, 13*time.Second)
+	}
 	if first.Status != "pr_open" || second.Status != "queued" || !strings.Contains(second.Feedback, "check y") {
 		t.Fatalf("sync affected wrong task: %s, %s", first.Status, second.Status)
 	}

@@ -50,8 +50,12 @@ func (f *limitedForge) PublishTracked(ctx context.Context, p forge.Publication, 
 func TestRateLimitStopsSyncBatch(t *testing.T) {
 	e, f := liveHarness(t)
 	ctx := t.Context()
-	if !e.step(ctx) || e.Create("demo/checkout", "another issue", "") != nil || !e.step(ctx) {
+	if !e.step(ctx) || e.Create("demo/checkout", "another issue", "") != nil || !e.step(ctx) || len(f.publications) != 1 {
 		t.Fatal("setup")
+	}
+	approveTestOverlap(t, e, e.db.Tasks[0])
+	if !e.step(ctx) || len(f.publications) != 2 {
+		t.Fatal("two published tasks required")
 	}
 	until := now().Add(time.Minute)
 	gh := &limitedForge{recorder: f, onStatus: fmt.Errorf("private header: %w", &forge.RateLimitError{RetryAt: until})}

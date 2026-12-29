@@ -11,6 +11,10 @@ import (
 // An approval is tied to a single immutable verification result. Decisions
 // never accept patches from the browser, and never publish on the HTTP thread.
 func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
+	return e.DecideWithOverlap(AdminEntry(), id, approvalID, decision, feedback, OverlapConfirmation{})
+}
+
+func (e *Engine) DecideWithOverlap(actor AccessEntry, id, approvalID, decision, feedback string, confirmation OverlapConfirmation) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.db.needsReview() {
@@ -23,6 +27,10 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 	pub, exists := e.db.Pending[id]
 	if t == nil || t.Status != "awaiting_approval" || approvalID == "" || approvalID != t.ApprovalID || !exists || e.active[id] != nil {
 		return errors.New("审批已处理或补丁已更新，请刷新后审阅")
+	}
+	actor, valid := e.currentActorLocked(actor)
+	if !valid || actor.Role != "admin" && actor.Role != "approver" || !actor.AllowsRepo(t.Repo) {
+		return errors.New("审批权限已变化，请重新登录")
 	}
 	// Rejecting an unsent proposal is safe even when a legacy PR has
 	// disappeared or can no longer prove its identity.
@@ -54,11 +62,22 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 		if err != nil || diff != t.Diff || t.JournalDigest != digest(pub) {
 			return errors.New("补丁或限制已变更，请退回重做")
 		}
+		overlap := e.publicationOverlapLocked(actor, t, pub)
+		if err := overlap.confirm(confirmation); err != nil {
+			return err
+		}
 		t.Next = time.Time{}
 		t.Max++ // publication has its own dispatch, no additional model pass
-		t.move("queued", "人工已批准，等待发布已审阅的补丁")
+		message := "人工已批准，等待发布已审阅的补丁"
+		if overlap != nil {
+			message = "人工已核对文件重叠并批准，等待发布已审阅的补丁"
+		}
+		t.move("queued", message)
 		e.readyPublication(t)
 	case "reject":
+		if confirmation.Confirmed || confirmation.Revision != "" {
+			return errOverlapChanged
+		}
 		if feedback == "" {
 			return errors.New("退回时请填写修改意见")
 		}
@@ -71,7 +90,13 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 	}
 	t.ApprovalID = ""
 	record := e.markAttemptDecision(id, decision)
-	if err := e.save(); err != nil {
+	var err error
+	if confirmation.Confirmed {
+		err = e.saveAccess(e.accessCopy(), actor, "publication.overlap", digest(id)[:24])
+	} else {
+		err = e.save()
+	}
+	if err != nil {
 		if record != nil {
 			record.Decision = ""
 		}

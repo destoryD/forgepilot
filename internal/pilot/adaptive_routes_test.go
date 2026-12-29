@@ -185,7 +185,11 @@ func TestModelRouteAdaptiveBlockedHotUpdateAndRollback(t *testing.T) {
 		t.Fatal("lost route cap on rollback or restart", got)
 	}
 	applyPolicy(t, x, `{"model_routes":[{"source":"issue","complexity":"simple","max_attempt_usd":0.2,"main":{"model":"too-costly","input_per_million_usd":8}}]}`)
-	if !x.step(t.Context()) || x.find(job.ID).Calls[0].Model != "test" || x.find(job.ID).Status != "pr_open" {
+	if !x.step(t.Context()) || x.find(job.ID).Calls[0].Model != "test" || len(f.publications) != 1 {
+		t.Fatal("unblocked route failed to produce the reviewable second patch")
+	}
+	approveTestOverlap(t, x, x.find(job.ID))
+	if !x.step(t.Context()) || x.find(job.ID).Calls[0].Model != "test" || x.find(job.ID).Status != "pr_open" || len(f.publications) != 2 {
 		t.Fatal("unblocked task did not run the default team")
 	}
 }

@@ -131,6 +131,11 @@ func measurePatch(c Config, r Repo, base, patch map[string]string, reviewed stri
 		if !allowed(r, p) {
 			return "", 0, errors.New("补丁包含不在当前授权范围内的文件")
 		}
+		for other := range patch {
+			if treeConflict(p, other) {
+				return "", 0, errors.New("补丁将同一路径同时用作文件与目录")
+			}
+		}
 		if len(s) > 1<<20 || strings.TrimSpace(s) == "" || strings.ContainsRune(s, 0) || !utf8.ValidString(s) || base[p] == s {
 			return "", 0, fmt.Errorf("文件超出授权范围、内容无效或无改动: %s", clip(p, 160))
 		}

@@ -111,11 +111,11 @@ func (e *Engine) busy(t *Task, files []string) bool {
 	}
 	for id := range e.active {
 		p := e.find(id)
-		if p.ID == t.ID || p.Repo != t.Repo {
+		if p.ID == t.ID || !strings.EqualFold(p.Repo, t.Repo) {
 			continue
 		}
 		for _, path := range files {
-			if slices.Contains(p.Files, path) {
+			if slices.ContainsFunc(p.Files, func(name string) bool { return path == name || treeConflict(path, name) }) {
 				return true
 			}
 		}
@@ -359,7 +359,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		} else {
 			current.move("pr_open", fmt.Sprintf("已发布草稿 PR #%d · 等待审查", current.Number))
 		}
-	case errors.Is(err, errRouteCap) || errors.Is(err, errRepairPolicy):
+	case errors.Is(err, errRouteCap) || errors.Is(err, errRepairPolicy) || errors.Is(err, errBusyPatch):
 		// A concurrent shutdown must not turn a policy stop into a retry.
 		current.fail(err.Error())
 	case deferred:
@@ -410,6 +410,9 @@ func (e *Engine) stageLocked(ctx context.Context, id, status, msg string, p *age
 	if p != nil {
 		files := names(p.Changes)
 		if e.busy(t, files) {
+			if e.db.Mode == "live" {
+				return errBusyPatch
+			}
 			return errors.New("另一个任务正在修改相同文件")
 		}
 		t.Summary = p.Summary
@@ -629,7 +632,8 @@ func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string,
 	if err := e.verifyPublicationLimits(t.Repo, len(pub.Changes), changed, res); err != nil {
 		return err
 	}
-	if t.reviewDraft != nil || t.dispatch.Approval || e.cfg.effectivePolicy(t.Repo).Approval {
+	if t.reviewDraft != nil || t.dispatch.Approval || e.cfg.effectivePolicy(t.Repo).Approval ||
+		e.publicationOverlapLocked(AccessEntry{}, e.find(t.ID), pub) != nil {
 		if err := e.stageLocked(ctx, t.ID, "reviewing", verdict, nil, ""); err != nil {
 			return err
 		}

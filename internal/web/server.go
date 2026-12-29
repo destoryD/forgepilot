@@ -108,6 +108,8 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 	type approvalInput struct {
 		ID, Decision, Feedback string
 		ApprovalID             string `json:"approval_id"`
+		OverlapRevision        string `json:"overlap_revision"`
+		OverlapConfirmed       bool   `json:"overlap_confirmed"`
 	}
 	type syncInput struct{ ID string }
 	type createInput struct{ Repo, Title, Description string }
@@ -172,8 +174,9 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 	})
 	bind("decide", func() (any, func(*http.Request) (string, error)) {
 		var p approvalInput
-		return &p, func(*http.Request) (string, error) {
-			return "审批结果已记录", e.Decide(p.ID, p.ApprovalID, p.Decision, p.Feedback)
+		return &p, func(r *http.Request) (string, error) {
+			input := pilot.OverlapConfirmation{Revision: p.OverlapRevision, Confirmed: p.OverlapConfirmed}
+			return "审批结果已记录", e.DecideWithOverlap(identity(r), p.ID, p.ApprovalID, p.Decision, p.Feedback, input)
 		}
 	})
 	bind("sync", func() (any, func(*http.Request) (string, error)) {
