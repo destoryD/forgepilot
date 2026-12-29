@@ -27,6 +27,7 @@ scrape_configs:
 | 名称，省略公共前缀 | 解释 |
 |---|---|
 | `ready`、`paused`、`demo`、`storage_fault` | 就绪、人工或故障暂停、演示模式、状态写入异常。1 表示成立。暂停与就绪互相独立 |
+| `github_cooldown_seconds` | 当前 GitHub 客户端距离恢复请求的秒数。进程重启会清空共享等待时间，已保存的任务和事件仍按各自的时间等待。持续大于零时检查[限流处理](github.md#请求限流) |
 | `runner_configured`、`runner_unavailable` | 是否配置独立运行探针，以及探针尚未就绪或检测到不可用 |
 | `workers`、`workers_active` | 调度并发上限和已领取的任务数 |
 | `tasks{state="queued"}` 等 | 每种当前状态的任务数，包含归档任务 |

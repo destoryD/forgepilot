@@ -30,10 +30,11 @@
 - [x] P0 修复新增文件行数，保留旧审批差异并检查现在的上限。
 - [x] P0 校验已发布 PR 的合并状态、CI 身份与审查时效，阻止退避期内已合并的 PR 继续自动付费，重查同时出现的人工处理信号。
 - [x] P0 实仓还原要求管理员核对远端写入、费用与队列，隔离旧事件，刷新审批，单独暂停已尝试的任务。
-- [ ] P0 在 Linux 容器运行格式 7 升级、实仓还原和显式旧版回退演练；确认部署脚本与旧版镜像配合。
-- [ ] P0 持久保存 GitHub 仓库和 PR 数字身份，阻止同名替换，处理限流后的派发与事件重试。
+- [ ] P0 在 Linux 容器运行格式 7 和 8 升级、实仓还原和显式旧版回退演练，确认部署脚本与旧版镜像配合。
+- [x] P0 持久保存 GitHub 仓库和 PR 数字身份，阻止同名替换，处理限流后的派发与事件重试。实仓行为仍待独立验收。
 - [x] P0 记录 GitHub 发布阶段、验证身份和精确提交。中断恢复覆盖已关闭、合并和第三方同分支 PR。
 - [x] P1 按仓库控制审批、测试和补丁上限，按仓库追加角色模板，核对提示词及工作流试算。
+- [ ] P1 为角色主调用配置 HTTP 429 重试和退避，展示实际调用行为，保持现有预算、密钥轮换和响应丢失保护。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -67,6 +68,8 @@
 [1.16.0 发布检查](https://github.com/destoryD/forgepilot/commit/e464a8147bd62b91c0bceb19cb46d5b5b1925823/checks) 五项均通过。两个独立 Linux Compose 作业覆盖 1.5、1.8、1.11、1.12、1.14、1.15 到格式 6 的升级和旧程序拒读。Windows 和 Ubuntu 的回环 TCP 测试模拟 GitHub 丢失响应。
 
 1.17.0 本地提交 `cdbf40b` 通过 Go 全量、三轮返修专项、两种部署配置、维护脚本及 Edge，打包解压后再次通过 Go 全量。1.18.0 本地通过 Go 全量、三轮恢复专项、53 项 Python 测试和 Edge 临时卷联调。1.16、1.17 真实旧程序拒绝格式 7 还原文件。控制面和执行器已交叉构建并核对 Linux AMD64、ARM64 ELF 文件。两个版本的远程 CI、格式 7 实际 Docker 升级恢复和真机 ARM64 运行仍未验证。
+
+1.19.0 本机验证通过 Go 全量、三轮专项、两轮回环 TCP、两份部署配置、Edge 桌面与手机布局、57 项维护脚本测试、237 项离线 CLI 校验和 63 项 PR 关联对照。1.16 至 1.18 的旧版校验程序与新程序完成还原文件兼容性检查。Linux AMD64、ARM64 的控制面和执行器通过交叉构建及 ELF 核对。自 1.17 起推送受限，未运行远程 CI。本机缺少 Docker 和竞态检测所需的 C 工具链，容器演练和竞态结果保持未验证。
 
 ## 功能矩阵
 
@@ -102,6 +105,8 @@
 | 预算 | 控制支出 | 部分 | 在线限额 | 四级准入 | 即时结算 | state/settings | 跨日和取消 | 上游未报用量可能有偏差 | P0 | 中断后保留已计费用 | TestCallSurvivesInterruptedAttempt、TestAllowancePaidShutdownConsumesAttempt |
 | 服务商 | 按角色选模型 | 部分 | 向导和目录 | 三协议、主备 | 部署文件 | models | 回环测试 | 能力发现、真实权限 | P0 | 协议正确、拒绝串钥 | TestNativePlanProposeAndReview、TestFailoverAndNativeReview |
 | 沙箱 | 执行不可信测试 | 已有 | 向导 | 私有套接字 | 部署资源限制 | 内部 | Linux 容器 | 需要隔离主机 | P0 | 断网并限制命令，失败阻止发布 | TestRunnerDocker、TestLinuxSandbox |
+| PR 身份 | 旧仓库迁移、同名替换 | 已有 | 任务预览、二次确认 | ID 匹配、审批失效、终态复核 | 格式 8 私有映射与审计 | tasks/{id}/identity、preview | 回环 TCP、并发、重启、Edge | 旧任务需可信外部记录，真实 GitHub 未验 | P0 | 替换后拒绝同步与返修，竞态只保存一次，未确认不写分支 | TestPullIdentityHTTP、TestPullIdentityCompetingConfirmations、TestPullIdentityDurableGuard、test-pr-identity.cjs |
+| GitHub 等待 | 共享 API 额度不足 | 已有 | 诊断时间 | 客户端共享、调度延后 | 事件及任务下次执行时间 | metrics、diagnostics | 并发、模拟协议、重启 | 进程共享窗口重启清空 | P0 | 未付费预检与投递保留次数，已付费记录不可丢失 | TestRateLimitSharedAcrossWorkersNoReplay、TestRateLimitDefersWebhookWithoutSpendingRetry、TestRateLimitUnpaidPreflight、TestRateLimitAfterPaymentKeepsPublicationJournal |
 | 发布恢复 | 网络中断或服务重启 | 已有 | 详情提示、重试说明、历史结果 | 分步保存、只读确认、身份和提交校验 | 格式 6 私有进度 | tasks/{id}、retry | 本机 TCP 断线、重启、Edge | 未发送和结果未知均需保守处置，实仓待验 | P0 | 不重复写 PR，拒绝他人 PR，不重复扣费 | TestLostResponseGitHubPublication、TestTrackedTerminalAfterInterruption、TestPublicationProofUpgrade、test-publication-volume.cjs |
 | 发布 | 维护一个 PR | 部分 | 详情 | App/PAT 与重放 | 完整发布日志 | sync | 丢响应 | 签名提交分支和实仓未验 | P0 | 保留人工编辑，复用原 PR | TestPublicationRecovery、TestManagedBodyKeepsHumanEdits |
 | 审批 | 核对差异 | 已有 | 退回和批准 | 独立权限 | 待发布内容 | decide | 模拟与浏览器 | 实仓待验 | P0 | 旧审批失效，批准不重调模型 | TestApprovalReplayAndPRRevision |
@@ -113,7 +118,7 @@
 | 定时扫描 | 周期发现 | 已有 | 计划管理 | UTC 五段 Cron | 先记分钟 | schedules | 取消及重启 | 不补跑错过时段 | P1 | 同分钟去重、手动暂停有效 | TestScheduleInterruptedClaimAndBusyScan |
 | 长期目标 | 分阶段交付 | 部分 | 手工、清单和模型拆分 | 依赖图 | 目标与任务 | goals/preview、goals/plan | 并发、重启 | 随仓库变化跨轮调整 | P1 | 预览不入队，前置 PR 合并再派发 | TestPreviewOutline、TestGoalLiveRequiresMergedPR |
 | 仓库与发现 | Issue、CI、FIXME | 部分 | 多仓向导 | 七类来源 | 仓库限额 | scan | 受控 GitHub | OAuth、自动发现、依赖更新 | P1 | 不重复创建，文档任务不能改实现 | TestDiscoveryDocumentationBoundary、TestCIScanner |
-| 返修前核对 | CI 重跑、审查撤销、排队期间合并 | 已有 | 重试确认、任务详情、执行历史 | 当前反馈复查、混合条件与人工处理 | 格式 6 可选字段 | sync、retry、attempts | 模拟 GitHub、并发、重启及 Edge | 读取次数增加，跨轮数字 ID 持久化和限流冷却待补 | P0 | 过时反馈不触发付费，人工意图只用一次，合并证据不全不解锁目标 | TestPublishedPRIdentityAndDependentAdmission、TestRepairChecksBeforeSpend、TestRepairWaitRevalidation、TestStatusRechecksBeforeRepair |
+| 返修前核对 | CI 重跑、审查撤销、排队期间合并 | 已有 | 重试确认、任务详情、执行历史 | 当前反馈复查、混合条件与人工处理 | 格式 6 可选字段 | sync、retry、attempts | 模拟 GitHub、并发、重启及 Edge | 读取次数增加，实际平台额度待验 | P0 | 过时反馈不触发付费，人工意图只用一次，合并证据不全不解锁目标 | TestPublishedPRIdentityAndDependentAdmission、TestRepairChecksBeforeSpend、TestRepairWaitRevalidation、TestStatusRechecksBeforeRepair |
 | PR 跟踪 | 反馈返修 | 部分 | 手动同步 | 轮询与对账 | 分支、SHA、PR | sync | 仿真 | 关闭、自动合并和汇总 | P1 | 人工改动时停止写入 | TestPublicationReconciliation |
 | 看板与详情 | 跟踪执行 | 部分 | 调用分析、日志、Diff | 按需查询 | 8 轮及 100 次调用 | state/attempts | 浏览器、重启 | 长期费用汇总、历史截断 | P1 | 真实任务刷新、历史权限与移动端操作 | scripts/test-ui.cjs、TestAttemptLifecycleAndReadScope |
 | 凭据轮换 | 服务商限流 | 已有 | 导出变量名 | 拒绝后换钥 | 部署秘密 | models/diagnostics | 协议模拟 | 切换统计不跨重启 | P1 | 不把密钥值带入导出和日志 | TestModelPoolsAccountingAndFallback |

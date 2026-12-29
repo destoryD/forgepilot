@@ -4,6 +4,8 @@
 
 ## HTTP API
 
+任务详情 `GET /api/tasks/{id}` 可返回 `pr_identity`。值 `legacy` 表示仍须人工核对原目标，`verified` 表示已有数字 ID 记录。字段省略时不能推断身份已核实。两个身份接口都读取当前 PR，确认只更新本地数据，合并状态可能影响任务依赖。确认版本随重启、配置或目标变更失效。详见[核对旧 PR](github.md#核对旧-pr)。
+
 表中所有 /api/ 路径都可替换为 /api/v1/。两种地址共用鉴权、审计、限流与状态，响应携带 X-API-Version 头，当前值为 1。JSON 错误示例为 `{"error":"请求格式有误","code":"bad_request","request_id":"…"}`，其中 request_id 与服务端生成的 X-Request-ID 一致。JSON 须为单个 UTF-8 对象，嵌套不超过 32 层，不接受同一对象中重复或仅大小写不同的字段。413 表示请求过大。
 
 启用令牌时，同一直接连接地址一分钟内认证失败达到 20 次会暂时被拒绝。已授权身份每分钟最多 120 次 POST，业务校验失败也计数。限流返回 429 和 Retry-After 秒数。窗口从首个计数开始，重启清空。服务不采信转发地址，多人共用反向代理时共用认证失败限额，建议代理侧也按客户端限流。
@@ -12,6 +14,8 @@
 
 | 请求 | 请求体或结果 |
 |---|---|
+| POST /api/tasks/{id}/identity/preview | 仅部署管理员。传 `{}`，只读核对旧 PR，返回 repo、pr_number、branch、base、head、state、repo_id、pr_id、revision。两个数字 ID 均为十进制字符串。state 为 open、closed 或 merged |
+| POST /api/tasks/{id}/identity | 仅部署管理员。传 `{"revision":"预览返回的64位摘要","confirmed":true}`。再次读取 GitHub，校验通过后保存并审计。返回 message。未核对、记录变化或已绑定返回 409，委派身份返回 403 |
 | GET /api/logs | 管理员和操作员。按 repo、task、agent、kind、q 过滤，使用 limit 和 cursor 翻页。返回 events、total、limit、next_cursor，支持 ETag，游标失效返回 409。[完整参数](execution-logs.md) |
 | GET /api/state | 模式、已启用仓库、并发、UTC 配额、任务、日志、补丁、各任务可用操作和最近扫描 |
 | POST /api/goals/plan/preview | 仅管理员。传 repo、title、description。只读返回 revision、provider、model、estimate_usd 和 remaining。详见[规划调用](goal-planning-ui.md) |

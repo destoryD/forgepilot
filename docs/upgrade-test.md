@@ -1,4 +1,4 @@
-# 在 Linux 上演练 1.5 到 1.6 升级
+# 在 Linux 上演练从 1.5 升级到当前版本
 
 在独立的 Linux 测试机或 CI 上使用本地 Docker Engine、Compose v2、Bash、Git、Python 3、`flock`、`tar` 和 `cmp`。构建可能拉取基础镜像和 Alpine 软件包。演练使用 demo 模式，无需 GitHub 或模型凭据。
 
@@ -13,7 +13,7 @@ bash scripts/test-upgrade.sh .baseline/1.5
 演练通过须同时满足以下条件。
 
 1. 真实的 1.5.0 服务创建旧版操作员令牌。用该令牌新建任务，单独暂停并打上两个标签。全局调度也已暂停。
-2. 使用新版 `sh scripts/deploy.sh demo upgrade` 接管同一卷。状态从 schema 2 升到 3，旧令牌仍能登录，身份和角色不变，原有全仓库权限明确记录为 `scope=all`。原任务 ID、暂停状态、标签顺序和零次执行均保留。
+2. 使用新版 `sh scripts/deploy.sh demo upgrade` 接管同一卷。状态从格式 2 升到 8，旧令牌仍能登录，身份和角色不变，原有全仓库权限明确记录为 `scope=all`。原任务 ID、暂停状态、标签顺序和零次执行均保留。
 3. 主机上的升级备份通过 `demo verify`，与卷内 `demo.json.v2.bak` 逐字节相同。
 4. `demo rollback` 因数据版本不匹配而拒绝，升级后的容器仍可访问。旧版二进制在断网、未挂载数据卷的容器内可校验原备份，并明确拒绝新版状态。
 
