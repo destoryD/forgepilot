@@ -14,7 +14,7 @@
 - **运行报告**按仓库和时间查看任务趋势、PR 状态、失败分布与费用。可按筛选导出不含源码和日志的 JSON 摘要。
 - 默认 `demo` 完全离线。启动 `live` 需要明确选择目标仓库、允许修改的路径、模型和测试环境。
 
-### 1.3 使用指南
+### 1.4 使用指南
 
 | 目标 | 操作指南 |
 |---|---|
@@ -22,6 +22,7 @@
 | 批量发现问题 | [扫描来源和文档边界](docs/discovery.md) · [按仓库设置 UTC Cron](docs/schedules.md) · [仓库并发和预算](docs/limits.md) |
 | 定制模型调用 | [服务商协议与备用模型](docs/providers.md) · [角色库](docs/role-library.md) · [并行、条件和独立复审](docs/orchestration.md) · [模型与角色限额](docs/allowance.md) |
 | 开放给团队 | [只读、操作和审批权限](docs/access.md) · [API v1](docs/api.md) · [Prometheus 指标](docs/monitoring.md) |
+| 跟踪进度 | [GitHub Webhook](docs/webhooks.md) · [每轮执行与补丁历史](docs/attempts.md) · [运行报告](docs/reports.md) · [站内通知](docs/inbox.md) |
 | 运维和升级 | [单机部署与恢复](docs/deployment.md) · [配置](docs/configuration.md) · [存储迁移](docs/database.md) · [架构](docs/architecture.md) |
 | 验证适用范围 | [测试与已知限制](docs/testing.md) · [功能矩阵](TASKS.md) · [路线图](ROADMAP.md) · [变更记录](CHANGELOG.md) |
 

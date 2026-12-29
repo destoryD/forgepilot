@@ -38,4 +38,6 @@
 
 ## 凭据与服务器
 
+实仓如需事件驱动扫描，设置独立的 FORGEPILOT_WEBHOOK_SECRET 或 FORGEPILOT_WEBHOOK_SECRET_FILE。32–256 字节，禁止空白和控制字符，密钥须与其他用途分开。默认不启用，部署前请阅读 [Webhook](webhooks.md)。
+
 环境变量见 [.env.example](../.env.example) 与 [Docker 指南](docker.md)。FORGEPILOT_TOKEN、FORGEPILOT_MODEL_KEY、FORGEPILOT_GITHUB_TOKEN 支持对应 _FILE。App 使用 FORGEPILOT_APP_ID、FORGEPILOT_INSTALLATION_ID 与 FORGEPILOT_PRIVATE_KEY_FILE。额外服务商使用 FORGEPILOT_PROVIDER_大写ID_KEY 或其 _FILE。禁止把密钥写入 URL、指令、命令、输入文本或角色导出文件。

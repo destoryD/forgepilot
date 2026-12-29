@@ -9,12 +9,16 @@
 - [x] P1 接入原生协议、模型故障转移、角色模板、条件并行与限额。实仓访问仍以模拟传输测试为证。
 - [x] P1 接入目标依赖、项目索引、委派令牌和按仓 Cron。深浅主题、快捷查找及移动交互有浏览器测试。
 - [ ] P0 真实模型计费与第三方权限需要授权的测试账户、仓库和费用上限。没有发起真实生成或写入测试 PR。
-- [ ] P1 补充模型多密钥、事件投递、调用分析、节点与任务历史、在线通知和工作流模板。
+- [x] P0 修复发布结果与日志并发写入、结算超额后继续请求、改投基准后释放依赖的问题。四项 TestAudit 回归通过。
+- [x] P1 接入多密钥、签名事件队列、调用分析、执行历史、实时状态和站内通知。外部通知通道未发送。
+- [ ] P1 完善工作流模板、任务复制、独立暂停、标签、模型路由和长期目标的自动拆解。
 - [ ] P2 扩展项目级身份、存储、分页、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
 
 [1.3 调度与控制台构建](https://github.com/destoryD/forgepilot/commit/d7daa40c52c7c8c3692f8d3822b66cfa979b33fe/checks) 在 GitHub 上的 Windows Go 1.24、Ubuntu race 与 Docker 沙箱、Chrome dashboard、Compose smoke 全部通过。结果仅适用于该提交。操作细节和 20 个验收路径见 [测试指南](docs/testing.md)。
+
+[1.4 发布与额度回归](https://github.com/destoryD/forgepilot/commit/3b7b0398d24d12c58e43ef48bbcd7e35e2ca469d/checks) 的四项工作流检查均通过。后续站内订阅和权限恢复另行回归。
 
 ## 功能矩阵
 
@@ -37,12 +41,15 @@
 | 长期目标 | 分阶段交付 | 部分 | 手工拆解与进度 | 依赖图 | 目标与任务 | goals | 并发、重启 | 自动拆解与跨轮计划调整 | P1 | 前置 PR 合并再派发 | TestGoalLiveRequiresMergedPR |
 | 仓库与发现 | Issue、CI、FIXME | 部分 | 多仓向导 | 七类来源 | 仓库限额 | scan | 受控 GitHub | OAuth、自动发现、依赖更新 | P1 | 不重复创建，文档任务不能改实现 | TestDiscoveryDocumentationBoundary、TestCIScanner |
 | PR 跟踪 | 反馈返修 | 部分 | 手动同步 | 轮询与对账 | 分支、SHA、PR | sync | 仿真 | 关闭、自动合并和汇总 | P1 | 人工改动时停止写入 | TestPublicationReconciliation |
-| 看板与详情 | 跟踪执行 | 部分 | 报告、日志、Diff | 任务状态 | 有界日志 | state | 浏览器 | 逐轮快照、模型筛选、趋势 | P1 | 真实任务刷新、移动端操作 | scripts/test-ui.cjs |
+| 看板与详情 | 跟踪执行 | 部分 | 调用分析、日志、Diff | 按需查询 | 8 轮及 100 次调用 | state/attempts | 浏览器、重启 | 长期费用汇总、历史截断 | P1 | 真实任务刷新、历史权限与移动端操作 | scripts/test-ui.cjs、TestAttemptLifecycleAndReadScope |
+| 凭据轮换 | 服务商限流 | 已有 | 导出变量名 | 拒绝后换钥 | 部署秘密 | models/diagnostics | 协议模拟 | 切换统计不跨重启 | P1 | 不把密钥值带入导出和日志 | TestModelPoolsAccountingAndFallback |
+| GitHub Webhook | 触发仓库复查 | 已有 | 部署侧配置 | 签名、有界重试 | 最多 256 条 | hooks/github | 模拟 | 无实仓投递验证 | P1 | 重复信号不重排，拒绝伪造 | internal/web/webhook_test.go |
+| 实时刷新 | 多人同步 | 已有 | SSE 与轮询 | 失效提醒 | 版本仅进程内 | events | 浏览器及流测试 | 变更仍取全量快照 | P2 | 撤权断开，未变化返回 304 | TestEventStreamAndConditionalSnapshots |
 | 知识库 | 检索代码与经验 | 部分 | 文件、符号、历史 | 范围约束 | 按仓快照 | knowledge | 过滤、分页 | 反馈学习与上下文压缩 | P1 | 路径收紧后旧索引不可访问 | TestKnowledgeIndexPersistenceScopeAndPrivacy |
 | 身份与权限 | 团队协作 | 部分 | 令牌和审计 | 三种委派角色 | 摘要、授权事件 | access | 撤销、越权 | 账号、组织、仓库隔离、MFA | P2 | 读者不可审批或查看凭证 | TestAccessAuthorization |
 | 请求防护 | 旧客户端升级 | 部分 | 提示错误 | 版本、限流 | 进程窗口 | v1 | 严格解码 | 代理共享地址限额 | P2 | 新旧路径权限一致 | TestAPIVersionGuard |
 | 存储与 Worker | 多节点 | 部分 | 就绪 | 进程内 | JSON | readyz | 离线 | SQL 索引、分页、租约及心跳 | P2 | 失联停止派发 | TestReadinessBlocksDispatch |
 | 监控 | 排障 | 部分 | 任务日志 | Prometheus | 日计数 | metrics | 授权、恢复 | 持久告警、主机资源 | P2 | 指标无密钥，反映实际状态 | TestMetricsAuthAndLiveChanges |
-| 通知 | 处理事件 | 缺 | 仅横幅 | 无通知中心 | 无 | 无 | 无 | 站内订阅、多渠道，未发外部消息 | P2 | 仅授权目标接收 | 待验 |
+| 通知 | 处理事件 | 部分 | 消息与个人订阅 | 身份隔离 | 偏好与已读 | inbox | 模拟与浏览器 | 缺少外部渠道，未发真实消息 | P2 | 只能写本人偏好，撤销时清理 | internal/web/inbox_test.go |
 | 前端通用 | 跨设备访问 | 部分 | 导航、快捷键、主题 | 静态资源 | 本地偏好 | — | Edge 与 Chrome | 多语言及全站无障碍 | P3 | 桌面和移动可操作 | scripts/test-ui.cjs |
-| 规模质量 | 百仓长期运行 | 缺 | — | 未测 | 未测 | 未测 | 无长稳基线 | 吞吐与容灾 | P3 | 发布可复现压力基准和恢复时间 | 待验 |
+| 规模质量 | 百仓长期运行 | 部分 | — | 快照基线 | 未测 | 条件请求 | 1000 任务 | 长稳吞吐与容灾 | P3 | 发布可复现压力基准和恢复时间 | BenchmarkDashboard |

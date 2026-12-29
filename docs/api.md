@@ -13,6 +13,10 @@
 | 请求 | 请求体或结果 |
 |---|---|
 | GET /api/state | 模式、已启用仓库、并发、UTC 配额、任务、日志、补丁、各任务可用操作和最近扫描 |
+| GET /api/events | 受保护的 SSE 变更提醒。仅包含快照标识，使用下方的刷新规则 |
+| GET /api/attempts?id=任务ID | 管理员和操作员按需查阅[执行历史](attempts.md)，返回 attempts 倒序数组 |
+| GET /api/inbox | 当前登录身份的订阅和已读偏好，返回 muted 与 read 数组。事件引用由 state.inbox_events 提供 |
+| POST /api/inbox | `{"action":"read","ids":["事件ID"]}` 或 unread，`{"action":"mute","kind":"pr_open"}` 或 unmute，`{"action":"reset"}` 恢复默认。仅操作本人偏好 |
 | GET /api/settings | 有效设置、部署默认值、revision、覆盖字段、变更历史和运行状态 |
 | POST /api/settings | `{"revision":"当前版本","values":{"workers":3}}` 或 `{"revision":"当前版本","reset":true}` |
 | POST /api/diagnostics | `{}` 返回 checks 数组，实仓会查询分支与模型目录 |
@@ -41,6 +45,10 @@
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
 
 ## 客户端约定
+
+GET /api/state 返回 ETag。再次读取时通过 If-None-Match 提交上次标识，版本未变化返回 304 无响应体。每次重启都会更新标识。GET /api/events 为 text/event-stream，使用带 Authorization 请求头的 fetch 读取，不在 URL 中传令牌。连接开始和状态变更时发送 state 事件，data 为包含双引号的 ETag。收到新标识时重新请求状态。委派身份被撤销或过期时发送 expired 并断开，清除本地会话。服务最多接受 64 个事件流，每 12 秒心跳，单连接最长 90 秒。客户端应支持重连和条件轮询，事件可能合并，无逐条重放保证。
+
+可选的 [GitHub 事件入口](webhooks.md) 使用 `POST /hooks/github` 和独立签名，不使用控制台 Bearer，不提供 v1 别名。默认关闭。
 
 - GET /api/state 的 tasks 是快照。空集合可为 null。actions 按任务 ID 给出状态允许的动作，还需应用登录角色约束。repo_limits 按配置仓库名给出并发、预留和费用。role_spend_usd 按角色槽位计费。详情包含源代码，仅授权人员可见。
 - GET /api/settings 的 defaults 为部署值，config 为当前生效值，overrides 为在线覆盖字段，versions 为最多 20 个变更前版本，changes 为最多 100 条变更说明。写入应使用最新 revision。agents 和 workflow 更新提交完整子对象，未提交的顶层字段不变。服务地址、仓库、沙箱和凭据只能在部署侧调整。
