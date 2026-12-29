@@ -10,6 +10,9 @@ COPY internal ./internal
 RUN --mount=type=cache,target=/root/.cache/go-build \
     GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/ ./cmd/...
 
+FROM scratch AS binaries
+COPY --from=build /out/ /
+
 FROM docker:29-cli AS dockercli
 
 FROM alpine:3.23 AS base
@@ -30,6 +33,9 @@ ENTRYPOINT ["forgepilot-runner"]
 
 # Default image has no Docker client and requires no access to the daemon.
 FROM base AS server
+USER root
+RUN apk add --no-cache flock
+USER 10001:10001
 COPY --from=build /out/forgepilot /usr/local/bin/forgepilot
 EXPOSE 8080
 HEALTHCHECK --start-period=10s --interval=15s --timeout=6s --retries=3 \

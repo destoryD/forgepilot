@@ -8,6 +8,9 @@ services:
     read_only: true
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
+    cpus: "${FORGEPILOT_API_CPUS:-1}"
+    mem_limit: "${FORGEPILOT_API_MEMORY:-1g}"
+    pids_limit: ${FORGEPILOT_API_PIDS:-256}
     stop_grace_period: 45s
     environment:
       FORGEPILOT_TOKEN: "${FORGEPILOT_TOKEN:-}"

@@ -1,0 +1,99 @@
+"""Exercises backup and upgrade failure boundaries without a Docker daemon."""
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+spec = importlib.util.spec_from_file_location("maintenance", Path(__file__).with_name("maintenance.py"))
+ops = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ops)
+
+STATE = {"schema_version": 1, "mode": "demo", "paused": True,
+         "tasks": [{"id": "abc", "status": "queued", "title": "待审批"}]}
+RAW = json.dumps(STATE).encode()
+
+
+class Snapshots(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "backups"
+        target = patch.object(ops, "BACKUPS", self.path)
+        target.start()
+        self.addCleanup(target.stop)
+
+    def test_roundtrip_and_integrity(self):
+        path = ops.backup(RAW, "demo")
+        self.assertEqual(path.read_bytes(), RAW)
+        self.assertEqual(ops.verify(path, "demo"), STATE)
+        self.assertNotEqual(ops.backup(RAW, "demo"), path)
+        if os.name == "posix":
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.path.stat().st_mode & 0o777, 0o700)
+        with self.assertRaisesRegex(ValueError, "mode"):
+            ops.verify(path, "live")
+        path.write_bytes(RAW + b"\n")
+        with self.assertRaisesRegex(ValueError, "Checksum"):
+            ops.verify(path, "demo")
+
+    def test_reject_invalid_backups(self):
+        for raw in [b"{", b"{}", b'{"mode":"live","mode":"demo","tasks":null,"paused":true}',
+                    *[json.dumps(dict(STATE, **fields)).encode() for fields in [
+                        {"schema_version": 2}, {"schema_version": True}, {"paused": 0},
+                        {"tasks": [None]}, {"tasks": STATE["tasks"] * 2},
+                        {"Paused": False}, {"pending": {"orphan": {}}}, {"spent_usd": float("nan")}]]]:
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                ops.backup(raw, "demo")
+        self.assertFalse(self.path.exists())
+        self.assertIsNone(ops.snapshot(b'{"mode":"demo","tasks":null,"paused":false}', "demo")["tasks"])
+
+    def test_restore_requires_valid_data_and_pauses_before_install(self):
+        path = ops.backup(json.dumps(dict(STATE, paused=False)).encode(), "demo")
+        deployment = object.__new__(ops.Deployment)
+        deployment.mode = "demo"
+        deployment.offline = Mock(return_value=["mock"])
+        deployment.read_offline = Mock(return_value=RAW)
+        with patch.object(ops, "run") as run:
+            # Validate the actual bytes handed to the locked container.
+            run.side_effect = lambda *args, data: setattr(deployment.read_offline, "return_value", data)
+            deployment.restore(path)
+            self.assertEqual(json.loads(run.call_args.kwargs["data"]), STATE)
+            self.assertIn(ops.digest(run.call_args.kwargs["data"]), run.call_args.args)
+            path.write_bytes(b"invalid")
+            with self.assertRaisesRegex(ValueError, "Checksum"):
+                deployment.restore(path)
+            self.assertEqual(run.call_count, 1)
+
+    def test_unsafe_rollback(self):
+        deployment = object.__new__(ops.Deployment)
+        deployment.mode = "demo"
+        release = {"schema": 1, "backup": "before.json"}
+        deployment.check_rollback(RAW, release)
+        for change in [{"schema_version": 0}, {"paused": False},
+                       {"tasks": [{"id": "x", "status": "publishing"}]}]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                deployment.check_rollback(json.dumps(dict(STATE, **change)).encode(), release)
+        for bad_id in ["", "changes:latest", "sha256:invalid"]:
+            with self.assertRaises(ValueError):
+                ops.rollback_tag(bad_id)
+
+    def test_failed_build_never_stops_running_service(self):
+        deployment = object.__new__(ops.Deployment)
+        deployment.mode = "demo"
+        deployment.compose = ["docker", "compose"]
+        deployment.current = Mock(return_value=RAW)
+        deployment.containers = Mock(return_value={"forgepilot": "container"})
+        deployment.start = Mock()
+        with patch.object(ops, "output", return_value=b"sha256:" + b"1"*64), \
+                patch.object(ops, "run", side_effect=[None, RuntimeError("build")]) as run:
+            with self.assertRaisesRegex(RuntimeError, "build"):
+                deployment.upgrade()
+            self.assertEqual(run.call_args.args[-1], "build")
+        deployment.start.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

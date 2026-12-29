@@ -24,18 +24,27 @@ unset FORGEPILOT_TOKEN_FILE FORGEPILOT_PRIVATE_KEY_FILE FORGEPILOT_APP_ID \
   FORGEPILOT_INSTALLATION_ID FORGEPILOT_MODEL_KEY_FILE FORGEPILOT_GITHUB_TOKEN_FILE
 export FORGEPILOT_TOKEN="disposable-dashboard-$project"
 export FORGEPILOT_PORT=18081
+export FORGEPILOT_API_CPUS=0.75 FORGEPILOT_API_MEMORY=768m FORGEPILOT_API_PIDS=160
+export FORGEPILOT_RUNNER_CPUS=0.5 FORGEPILOT_RUNNER_MEMORY=384m FORGEPILOT_RUNNER_PIDS=128
 
 # Check the runtime rather than relying on the declared image defaults.
 check_service() {
   local cid
   cid="$("${dc[@]}" ps -q "$1")"
   [[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$cid")" == true ]]
+  if [[ "$1" == forgepilot ]]; then
+    [[ "$(docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.PidsLimit}}' "$cid")" == "750000000 805306368 160" ]]
+  else
+    [[ "$(docker inspect -f '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.PidsLimit}}' "$cid")" == "500000000 402653184 128" ]]
+  fi
+  [[ "$(docker inspect -f '{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config "max-size"}} {{index .HostConfig.LogConfig.Config "max-file"}}' "$cid")" == "json-file 10m 3" ]]
   "${dc[@]}" exec -T "$1" sh -ec 'test "$(id -u)" -ne 0'
 }
 check_dashboard() {
   check_service forgepilot
   "${dc[@]}" exec -T forgepilot sh -ec '
     test ! -e /var/run/docker.sock
+    command -v flock >/dev/null
     if command -v docker; then exit 1; fi
   '
   python3 -I - "$@" <<'PY'

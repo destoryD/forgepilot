@@ -16,9 +16,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check backup integrity and image rollback guards
+        run: python3 -I -B scripts/test-maintenance.py -v
       - name: Verify Compose deployment, persistence and isolated runner
         run: bash scripts/test-compose.sh
-      - name: Check first install, private dashboard token and backup
+      - name: Check first install, backup, upgrade, image rollback and data restore
         shell: bash
         run: |
           set -euo pipefail
@@ -31,6 +33,25 @@ jobs:
           grep -Eq '^FORGEPILOT_TOKEN=[0-9a-f]{64}$' .env
           curl -fsS http://127.0.0.1:18082/readyz
           sh scripts/deploy.sh demo status
+          # Use a distinct image ID for the previous release. Only the test
+          # label differs. No dashboard credentials are copied into the image.
+          image="${COMPOSE_PROJECT_NAME}-forgepilot"
+          printf 'FROM %s\nLABEL forgepilot.test.previous=true\n' "$image" | docker build -t "$image:previous" -
+          printf 'services:\n  forgepilot:\n    image: %s:previous\n' "$image" |
+            docker compose -f compose.yaml -f - up -d --no-build --pull never --wait --wait-timeout 120
+          running_image() {
+            docker inspect -f '{{.Image}}' "$(docker compose ps -q forgepilot)"
+          }
+          previous="$(running_image)"
+          test "$previous" = "$(docker image inspect -f '{{.Id}}' "$image:previous")"
+          if sh scripts/deploy.sh demo upgrade; then echo 'Unsafe unpaused upgrade' >&2; exit 1; fi
+          token="$(sed -n 's/^FORGEPILOT_TOKEN=//p' .env)"
+          api() {
+            curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+              "http://127.0.0.1:$FORGEPILOT_PORT/api/$1" "${@:2}"
+          }
+          api pause -d '{"paused":true}'
+          api tasks -d '{"repo":"demo/checkout","title":"Preserve this task","description":"smoke"}'
           sh scripts/deploy.sh demo backup
           python3 - <<'PY'
           import json
@@ -39,4 +60,37 @@ jobs:
           assert backup.stat().st_mode & 0o777 == 0o600
           assert json.loads(backup.read_text())["mode"] == "demo"
           PY
+          backup=(backups/demo-*.json)
+          sh scripts/deploy.sh demo verify "$backup"
+          if sh scripts/deploy.sh live verify "$backup"; then echo 'Cross-mode verification succeeded' >&2; exit 1; fi
+          if sh scripts/deploy.sh demo restore "$backup"; then echo 'Online overwrite succeeded' >&2; exit 1; fi
+          check_state() {
+            api state | python3 -c '
+          import sys, json
+          state = json.load(sys.stdin)
+          assert state["paused"] and not state["storage_fault"]
+          assert len(state["tasks"]) == int(sys.argv[1])
+          assert any(t["title"] == "Preserve this task" for t in state["tasks"])' "$1"
+          }
+          check_state 1
+          sh scripts/deploy.sh demo upgrade
+          test "$previous" != "$(running_image)"
+          check_state 1
+          api tasks -d '{"repo":"demo/checkout","title":"Made after upgrade","description":"smoke"}'
+          sh scripts/deploy.sh demo rollback
+          test "$previous" = "$(running_image)"
+          check_state 2
           sh scripts/deploy.sh demo down
+          sh scripts/deploy.sh demo restore "$backup"
+          sh scripts/deploy.sh demo up
+          check_state 1
+          docker compose exec -T forgepilot sh -ec 'test -s /var/lib/forgepilot/demo.json.before-restore-*'
+          sh scripts/deploy.sh demo down
+      - name: Check Linux ARM64 cross-built server and runner binaries
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/arm64"
+          docker build --target binaries --platform linux/arm64 --output "type=local,dest=$output" .
+          for program in forgepilot forgepilot-runner; do
+            readelf -h "$output/$program" | grep -E 'Machine:[[:space:]]+AArch64'
+          done

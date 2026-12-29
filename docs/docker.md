@@ -7,12 +7,14 @@
 | 演示 `demo` | forgepilot | 无 | 无 GitHub 和模型调用 |
 | 实仓 `live` | forgepilot + runner | 只有 runner | 按配置调用 GitHub 和模型，可能产生费用 |
 
-使用 Docker Engine 的 Linux 容器、BuildKit 和支持 [`up --wait`](https://docs.docker.com/reference/cli/docker/compose/up/) 的 Compose 插件。构建需能拉取基础镜像。示例使用普通 Linux Docker Engine 及本地 Unix 套接字。不要使用远程 Docker 上下文，挂载路径与套接字组号必须对应部署主机。宿主机无需安装 Go。
+使用 Docker Engine 的 Linux 容器、BuildKit 和支持 [`up --wait`](https://docs.docker.com/reference/cli/docker/compose/up/) 的 Compose 插件。部署脚本使用 util-linux 的 `flock` 避免重复启动。备份、校验、恢复、升级和回滚另需主机 Python 3.8 以上标准库。构建需能拉取基础镜像。示例使用普通 Linux Docker Engine 及本地 Unix 套接字。不要使用远程 Docker 上下文，挂载路径与套接字组号必须对应部署主机。宿主机无需安装 Go。
 
 ```sh
 docker version
 docker compose version
 docker compose up --help | grep -- --wait
+flock --version
+python3 --version
 git clone https://github.com/destoryD/forgepilot.git
 cd forgepilot
 ```
@@ -127,27 +129,19 @@ sh scripts/deploy.sh live logs --secrets
 
 ## 4. 更新、备份、回滚
 
-以下以文件凭证模式为例。环境变量模式省略 `--secrets`。演示改用 `demo`。切换模式前先用**原模式**执行 down，确保不会留下旧执行器。
+详见[生产部署与恢复手册](deployment.md)。下面以文件凭证为例。环境变量模式省略 `--secrets`。演示改用 `demo`。切换模式前先用**原模式**执行 down，确保不会留下旧执行器。
 
 ```sh
 # 在看板暂停调度，等待执行中的任务完成
 sh scripts/deploy.sh live backup --secrets
-sh scripts/deploy.sh live down --secrets
 git pull --ff-only
-sh scripts/deploy.sh live up --secrets
+sh scripts/deploy.sh live upgrade --secrets
+sh scripts/deploy.sh live status --secrets
 ```
 
 数据保存在 [Docker 命名卷](https://docs.docker.com/engine/storage/volumes/) `data` 中，演示和实仓分别写入 `demo.json`、`live.json`。部署目录改名时保持 `COMPOSE_PROJECT_NAME` 不变。普通 down 保留卷，**不要使用 down -v**。备份命令导出指定模式的状态快照至 `backups/`，包括在线设置、审批记录、源码片段、失败日志和待恢复的发布请求。请妥善加密保存，单独保存配置和密钥。若部署策略变化且有在线覆盖，启动时会清除覆盖并暂停，按 [设置指南](console.md) 核对后再恢复。
 
-回滚时先停服务，选回已知可用版本重新构建。恢复旧任务快照前请先备份当前状态和核对 GitHub 上已经发生的写入。以下示例在服务停止后从可信备份恢复 `live.json`，会替换当前实仓任务记录。使用与原部署相同的 Compose 项目名。
-
-```sh
-backup=backups/替换为实际文件名.json
-test -s "$backup" && docker compose run --rm -T --no-deps --entrypoint sh forgepilot \
-  -ec 'umask 077 && cd /var/lib/forgepilot && cat > .restore && test -s .restore && mv .restore live.json' < "$backup"
-```
-
-之后按原模式启动，核对任务和分支再恢复调度。单机快照使用独占文件锁，不要给服务增加副本。
+升级成功后核对任务和分支再恢复调度。镜像回滚使用 `rollback`，数据恢复使用 `restore`，两者互相独立。单机快照使用独占文件锁，不要给服务增加副本。
 
 ## 5. 隔离边界与 CI
 

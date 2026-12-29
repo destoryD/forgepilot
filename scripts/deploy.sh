@@ -5,18 +5,39 @@ cd "$(dirname "$0")/.."
 umask 077
 
 usage() {
-  printf '%s\n' 'Usage: sh scripts/deploy.sh demo|live [up|status|logs|down|backup] [--secrets]' >&2
+  printf '%s\n' 'Usage: sh scripts/deploy.sh demo|live [up|status|logs|down|backup|upgrade|rollback] [--secrets]' \
+    '       sh scripts/deploy.sh demo|live verify|restore FILE [--secrets]' >&2
   exit 2
 }
 
 mode=${1:-}
 action=${2:-up}
-secrets=${3:-}
+file=
 case "$mode" in demo|live) ;; *) usage ;; esac
-case "$action" in up|status|logs|down|backup) ;; *) usage ;; esac
+case "$action" in
+  up|status|logs|down|backup|upgrade|rollback) ;;
+  restore|verify)
+    file=${3:-}
+    [ -n "$file" ] && [ "$file" != --secrets ] || usage
+    shift ;;
+  *) usage ;;
+esac
+secrets=${3:-}
 case "$secrets" in ""|--secrets) ;; *) usage ;; esac
 [ "$#" -le 3 ] || usage
 
+# Verification is offline. Never execute code or Compose settings from backups.
+if [ "$action" = verify ]; then
+  exec python3 -I scripts/maintenance.py "$mode" verify "$file"
+fi
+case "$action" in
+  logs|status) ;;
+  *)
+    # Lock the deployment directory itself, including first-run .env creation.
+    exec 9< .
+    flock -n 9 || { echo 'Another deployment is in progress or flock is unavailable.' >&2; exit 1; }
+    ;;
+esac
 docker compose version >/dev/null
 if [ "$action" = up ] && [ "$mode" = demo ] && [ -z "$secrets" ] &&
    [ ! -e .env ] && [ -z "${FORGEPILOT_TOKEN:-}" ] && [ -z "${FORGEPILOT_TOKEN_FILE:-}" ]; then
@@ -37,7 +58,10 @@ fi
 compose() {
   if [ "$secrets" = --secrets ]; then set -- -f compose.secrets.yaml "$@"; fi
   if [ "$mode" = live ]; then set -- -f compose.live.yaml "$@"; fi
-  docker compose -f compose.yaml "$@"
+  case "$action" in
+    backup|upgrade|restore|rollback) python3 -I scripts/maintenance.py "$mode" "$action" "$file" -f compose.yaml "$@" ;;
+    *) docker compose -f compose.yaml "$@" ;;
+  esac
 }
 
 case "$action" in
@@ -49,15 +73,5 @@ case "$action" in
   status) compose ps ;;
   logs) compose logs --tail=120 ;;
   down) compose down ;;
-  backup)
-    mkdir -p backups
-    file=$(mktemp "backups/$mode-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
-    if compose exec -T forgepilot cat "/var/lib/forgepilot/$mode.json" > "$file" && [ -s "$file" ]; then
-      mv "$file" "$file.json"
-      printf 'Saved %s.json\n' "$file"
-    else
-      echo 'Backup failed, check that the selected mode is running.' >&2
-      exit 1
-    fi
-    ;;
+  backup|upgrade|restore|rollback) compose ;;
 esac

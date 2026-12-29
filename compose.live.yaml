@@ -43,6 +43,9 @@ services:
     network_mode: none
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
+    cpus: "${FORGEPILOT_RUNNER_CPUS:-1}"
+    mem_limit: "${FORGEPILOT_RUNNER_MEMORY:-512m}"
+    pids_limit: ${FORGEPILOT_RUNNER_PIDS:-256}
     stop_grace_period: 40s
     group_add:
       - "${FORGEPILOT_DOCKER_GID:?Set FORGEPILOT_DOCKER_GID to the Docker socket group ID}"
