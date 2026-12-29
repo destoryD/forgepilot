@@ -12,8 +12,9 @@ import (
 )
 
 // A pre-v3 server cannot enforce repository grants. A pre-v4 server
-// cannot safely recover an interrupted paid task invocation.
-const stateSchema = 4
+// cannot safely recover an interrupted paid task invocation. Pre-v5 servers
+// would silently drop accounts when rewriting the access registry.
+const stateSchema = 5
 
 // CheckState shares startup validation with the offline volume restore path.
 func CheckState(mode string, input io.Reader) error {
@@ -102,6 +103,9 @@ func (e *Engine) validateState() error {
 	}
 	if err := s.validateRepoSpend(); err != nil {
 		return err
+	}
+	if s.Schema < 5 && s.Access != nil && s.Access.Users != nil {
+		return errors.New("unexpected user accounts in legacy state")
 	}
 	if s.Schema < 3 && s.Access != nil {
 		for i, t := range s.Access.Tokens {

@@ -8,11 +8,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 BACKUPS = Path("backups")
 DATA = "/var/lib/forgepilot"
-CURRENT_SCHEMA = 4
+CURRENT_SCHEMA = 5
 CONFIG = "/etc/forgepilot/config.json"
 PROOFS = ("controller_sha256", "config_sha256", "backup_sha256")
 ACTIVE = {"running", "testing", "reviewing", "publishing"}
@@ -90,6 +91,73 @@ def check_fields(value, kind, depth=0, strict=False):
         check_fields(item, child, depth+1, strict)
 
 
+def check_scope(entry):
+    if entry.get("scope") == "all":
+        require("repositories" not in entry, "Ambiguous global grant")
+        return
+    names = entry.get("repositories")
+    require(entry.get("scope") == "selected" and isinstance(names, list) and 0 < len(names) <= 256
+            and all(isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+", n)
+                    and n.split("/")[1] not in (".", "..") for n in names)
+            and sorted(set(names)) == names, "Invalid repository grant")
+
+
+def account_time(raw):
+    # Preserve nanoseconds when comparing the 24-hour invitation deadline.
+    match = isinstance(raw, str) and re.fullmatch(
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?(Z|[+-][0-9]{2}:[0-9]{2})", raw)
+    require(match, "Invalid account timestamp")
+    try:
+        value = datetime.fromisoformat(match[1] + match[3].replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("Invalid account timestamp") from exc
+    return value, (match[2] or "").ljust(9, "0")
+
+
+def check_accounts(registry, version):
+    if "users" not in registry:
+        return
+    users = registry["users"]
+    require(version >= 5 and isinstance(users, list) and len(users) <= 100, "Invalid account registry")
+    ids = {t["id"] for t in registry.get("tokens") or [] if isinstance(t.get("id"), str)}
+    names = set()
+    for user in users:
+        require(isinstance(user, dict), "Invalid account record")
+        uid, username, name = user.get("id"), user.get("username"), user.get("name")
+        require(isinstance(uid, str) and re.fullmatch("[0-9a-f]{24}", uid) and uid not in ids
+                and isinstance(username, str) and re.fullmatch("[a-z][a-z0-9._-]{2,39}", username)
+                and username not in ("root", "admin") and username not in names
+                and isinstance(name, str) and name == name.strip() and name.isprintable()
+                and "fp1_" not in name and 1 <= len(name) <= 48
+                and user.get("role") in ("viewer", "operator", "approver")
+                and type(user.get("revision")) is int and 0 < user["revision"] < 2**64,
+                "Invalid account record")
+        ids.add(uid)
+        names.add(username)
+        check_scope(user)
+        created, updated = account_time(user.get("created_at")), account_time(user.get("updated_at"))
+        require(created <= updated and created != account_time("0001-01-01T00:00:00Z"), "Invalid account dates")
+        status = user.get("status")
+        require(status in ("active", "invited", "disabled"), "Invalid account status")
+        if status == "active":
+            require(user.get("password_scheme") == "pbkdf2-sha256-v1"
+                    and isinstance(user.get("password_digest"), str)
+                    and re.fullmatch("[0-9a-f]{64}", user["password_digest"])
+                    and isinstance(user.get("salt"), str) and re.fullmatch("[0-9a-f]{32}", user["salt"]),
+                    "Invalid account credentials")
+        else:
+            require(all(user.get(k, "") == "" for k in ("password_scheme", "password_digest", "salt")),
+                    "Unexpected account credentials")
+        if status == "invited":
+            expires = account_time(user.get("invite_expires_at"))
+            require(isinstance(user.get("invite_digest"), str) and re.fullmatch("[0-9a-f]{64}", user["invite_digest"])
+                    and expires[0] - updated[0] == timedelta(days=1) and expires[1] == updated[1],
+                    "Invalid account invitation")
+        else:
+            require(user.get("invite_digest", "") == "" and user.get("invite_expires_at") is None,
+                    "Unexpected account invitation")
+
+
 def snapshot(raw, mode):
     state = read_json(raw)
     require(isinstance(state, dict) and state.get("mode") == mode,
@@ -106,13 +174,9 @@ def snapshot(raw, mode):
         if version < 3:
             require("scope" not in entry and "repositories" not in entry,
                     "Legacy snapshots cannot contain repository grants")
-        elif entry.get("scope") == "all":
-            require("repositories" not in entry, "Ambiguous global grant")
         else:
-            names = entry.get("repositories")
-            require(entry.get("scope") == "selected" and isinstance(names, list)
-                    and 0 < len(names) <= 256 and all(isinstance(n, str) and n for n in names)
-                    and sorted(set(names)) == names, "Invalid repository grant")
+            check_scope(entry)
+    check_accounts(registry, version)
     require(type(state.get("paused")) is bool and "tasks" in state,
             "Missing scheduling state")
     tasks = state["tasks"]
@@ -263,6 +327,7 @@ def restore_bytes(state):
     state = dict(state, paused=True)
     if "access" in state:
         state["access"] = dict(state["access"], tokens=[])
+        state["access"].pop("users", None)
     inbox = state.pop("inbox", None)
     if inbox is not None and "root" in inbox:
         state["inbox"] = {"root": inbox["root"]}
@@ -411,9 +476,13 @@ class Deployment:
     def restore(self, path):
         source, state = verified_snapshot(path, self.mode)
         image = self.recovery_image(source)
+        if "users" in state.get("access", {}):
+            # Validate the original account records and their relationships
+            # before removing them. RESTORE checks the sanitized bytes again.
+            probe(image or self.helper, "exec forgepilot -check-state " + self.mode, source)
         raw = restore_bytes(state)
         if state.get("access") is not None:
-            print("Delegated tokens cleared. Reissue credentials after verifying restored state.")
+            print("Delegated tokens, accounts and invitations cleared. Reissue access after verification.")
         previous = f"{self.mode}.json.before-restore-{secrets.token_hex(6)}"
         run(*self.offline(writable=True, image=image), RESTORE, "restore", self.mode, digest(raw), previous,
             str(state.get("schema_version", 0)), str(CURRENT_SCHEMA), data=raw)

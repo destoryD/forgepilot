@@ -68,7 +68,8 @@
   },
   "pilot.AccessState": {
     "audit": "[]pilot.AccessEvent",
-    "tokens": "[]pilot.storedToken"
+    "tokens": "[]pilot.storedToken",
+    "users": "[]pilot.storedAccount"
   },
   "pilot.AgentTeam": {
     "main": "agent.Profile",
@@ -454,6 +455,23 @@
     "saved": "",
     "values": "pilot.fields",
     "version": ""
+  },
+  "pilot.storedAccount": {
+    "created_at": "",
+    "id": "",
+    "invite_digest": "",
+    "invite_expires_at": "",
+    "name": "",
+    "password_digest": "",
+    "password_scheme": "",
+    "repositories": "[]",
+    "revision": "",
+    "role": "",
+    "salt": "",
+    "scope": "",
+    "status": "",
+    "updated_at": "",
+    "username": ""
   },
   "pilot.storedToken": {
     "created_at": "",

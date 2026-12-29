@@ -125,6 +125,11 @@ func validInboxPreference(p InboxPreference) bool {
 func (s *State) validateInbox() error {
 	owners := map[string]bool{"root": true}
 	if s.Access != nil {
+		for _, user := range s.Access.Users {
+			if user.Status == "active" {
+				owners[user.ID] = true
+			}
+		}
 		for _, entry := range s.Access.Tokens {
 			if entry.Revoked == nil {
 				owners[entry.ID] = true
@@ -148,6 +153,11 @@ func (e *Engine) pruneInboxLocked() {
 	allowed := map[string]bool{"root": true}
 	if e.db.Access != nil {
 		at := now()
+		for _, user := range e.db.Access.Users {
+			if user.Status == "active" {
+				allowed[user.ID] = true
+			}
+		}
 		for _, entry := range e.db.Access.Tokens {
 			if entry.Revoked == nil && at.Before(entry.Expires) {
 				allowed[entry.ID] = true
@@ -165,17 +175,8 @@ func (e *Engine) pruneInboxLocked() {
 }
 
 func (e *Engine) inboxActorLocked(actor AccessEntry) bool {
-	if actor.ID == "root" {
-		return actor.Role == "admin"
-	}
-	if e.db.Access != nil && e.fault == nil {
-		for _, entry := range e.db.Access.Tokens {
-			if actor.ID == entry.ID && actor.Role == entry.Role && entry.Revoked == nil && now().Before(entry.Expires) {
-				return true
-			}
-		}
-	}
-	return false
+	_, ok := e.currentActorLocked(actor)
+	return ok && (actor.ID == "root" || e.fault == nil)
 }
 
 func cloneInbox(p InboxPreference) InboxPreference {

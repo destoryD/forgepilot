@@ -28,6 +28,46 @@ def inflight_snapshot():
     return dict(STATE, schema_version=4, mode="live", history=history, tasks=[task], inflight_calls=[call])
 
 
+def account_snapshot():
+    """Only dummy digests. The same fixture is validated by the image in CI."""
+    at = "2026-05-10T12:00:00.123456789Z"
+    account = {"name": "Observer", "role": "viewer", "scope": "all", "revision": 1,
+               "created_at": at, "updated_at": at}
+    active = dict(account, id="a"*24, username="tester", status="active", scope="selected",
+                  repositories=["demo/checkout"], password_scheme="pbkdf2-sha256-v1",
+                  password_digest="1"*64, salt="2"*32)
+    invited = dict(account, id="b"*24, username="next", status="invited", invite_digest="3"*64,
+                   invite_expires_at="2026-05-11T12:00:00.123456789Z")
+    disabled = dict(account, id="c"*24, username="former", status="disabled")
+    token = {"id": "d"*24, "scope": "all", "name": "Test", "role": "viewer", "digest": "4"*64,
+             "created_at": at, "expires_at": "2026-05-11T12:00:00Z"}
+    audit = [{"at": at, "actor_id": "root", "role": "admin", "name": "Admin",
+              "action": "account.invite", "target_id": invited["id"]}]
+    inbox = {"root": {"muted": ["paused"]}, active["id"]: {"muted": ["budget"]},
+             token["id"]: {"muted": ["failed"]}}
+    return dict(STATE, schema_version=5, tasks=[], inbox=inbox,
+                access={"users": [active, invited, disabled], "tokens": [token], "audit": audit})
+
+
+def invalid_account_snapshots():
+    state = account_snapshot()
+    access = state["access"]
+    active, invited, disabled = access["users"]
+    for version in range(5):
+        for users in (None, [], [disabled]):
+            yield dict(state, schema_version=version, access={"users": users}, inbox={})
+    for users in (None, {}, [None], [active, active], [dict(disabled, username="tester"), active],
+                  [dict(disabled, id=access["tokens"][0]["id"])], [dict(disabled, username="root")],
+                  [dict(disabled, role="admin")], [dict(disabled, invite_digest="3"*64)],
+                  [dict(disabled, revision=True)], [dict(disabled, updated_at="2025-01-01T00:00:00Z")],
+                  [dict(invited, invite_expires_at="2026-05-11T12:00:00.123456780Z")],
+                  [dict(invited, password_digest="1"*64)], [dict(invited, invite_digest="")],
+                  [dict(active, repositories=[])], [dict(active, repositories=["demo/.."])],
+                  [dict(active, password_digest="a")], [dict(active, password_scheme="unknown")],
+                  [dict(active, salt="")], [dict(active, invite_digest="a"*64)]):
+        yield dict(state, access=dict(access, users=users), inbox={})
+
+
 class Snapshots(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -61,7 +101,7 @@ class Snapshots(unittest.TestCase):
     def test_reject_invalid_backups(self):
         for raw in [b"{", b"{}", b'{"mode":"live","mode":"demo","tasks":null,"paused":true}',
                     *[json.dumps(dict(STATE, **fields)).encode() for fields in [
-                        {"schema_version": 5}, {"schema_version": True}, {"paused": 0},
+                        {"schema_version": 6}, {"schema_version": True}, {"paused": 0},
                         {"Schema_Version": 4}, {"Inflight_Calls": []}, {"schema_version": -1},
                         {"tasks": [dict(STATE["tasks"][0], Status="running")]},
                         {"schema_version": 2, "tasks": [{"id":"x","status":"running","paused":True}]},
@@ -123,6 +163,9 @@ class Snapshots(unittest.TestCase):
                 ops.snapshot(json.dumps(bad).encode(), "live")
         for fields in [
             {"access": {"ToKens": []}},
+            {"access": {"Uſers": []}},
+            {"access": {"users": [{"Password_Digest": "x"}]}},
+            {"access": {"users": [{"Invite_digest": "x"}]}},
             {"access": {"tokens": [{"scope": "all", "Scope": "selected"}]}},
             {"access": {"tokens": [{"scope": "all", "Repoſitories": ["test/other"]}]}},
             {"access": {"tokens": [{"scope": "all", "Digest": "x"}]}},
@@ -218,7 +261,7 @@ class Snapshots(unittest.TestCase):
     def test_all_schemas_roundtrip_and_block_cross_schema_rollback(self):
         deployment = object.__new__(ops.Deployment)
         deployment.mode = "demo"
-        for version in range(5):
+        for version in range(ops.CURRENT_SCHEMA + 1):
             state = dict(STATE, schema_version=version)
             raw = json.dumps(state).encode()
             with self.subTest(version=version):
@@ -226,7 +269,45 @@ class Snapshots(unittest.TestCase):
                 self.assertEqual(ops.verify(path, "demo"), state)
                 deployment.check_rollback(raw, {"schema": version, "backup": str(path)})
                 with self.assertRaisesRegex(ValueError, "Schema mismatch"):
-                    deployment.check_rollback(raw, {"schema": (version - 1) % 5, "backup": str(path)})
+                    deployment.check_rollback(raw, {"schema": (version - 1) % (ops.CURRENT_SCHEMA + 1),
+                                                    "backup": str(path)})
+
+    def test_invalid_accounts_are_rejected_before_sanitization(self):
+        d = object.__new__(ops.Deployment)
+        d.mode = "demo"
+        d.offline = Mock()
+        for index, state in enumerate(invalid_account_snapshots()):
+            raw = json.dumps(state).encode()
+            with self.subTest(index=index):
+                with self.assertRaises(ValueError):
+                    ops.backup(raw, "demo")
+                with self.assertRaises(ValueError):
+                    d.restore(self.external_snapshot(raw))
+        d.offline.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_restored_backup_checks_the_source_and_removes_all_delegated_identities(self):
+        state = account_snapshot()
+        raw = json.dumps(state).encode()
+        path = ops.backup(raw, "demo")
+        d = object.__new__(ops.Deployment)
+        d.mode, d.helper = "demo", "project-forgepilot"
+        d.release = self.path / "rollback.json"
+        d.offline = Mock(return_value=["mock"])
+        d.read_offline = Mock(return_value=ops.restore_bytes(state))
+        with patch.object(ops, "probe", side_effect=ValueError("invalid source")) as probe, \
+                patch.object(ops, "run") as run:
+            with self.assertRaisesRegex(ValueError, "invalid source"):
+                d.restore(path)
+            probe.assert_called_once_with(d.helper, "exec forgepilot -check-state demo", raw)
+            run.assert_not_called()
+            probe.side_effect = None
+            d.restore(path)
+            restored = json.loads(run.call_args.kwargs["data"])
+            self.assertEqual(restored["access"], {"tokens": [], "audit": state["access"]["audit"]})
+            self.assertEqual(restored["inbox"], {"root": state["inbox"]["root"]})
+            self.assertEqual(ops.verify(path, "demo"), state)
+            self.assertEqual(run.call_args.args[-2:], ("5", "5"))
 
     def test_restore_preserves_inflight_calls_without_allowing_an_upgrade(self):
         state = inflight_snapshot()
@@ -249,7 +330,7 @@ class Snapshots(unittest.TestCase):
             run.side_effect = lambda *args, data: setattr(deployment.read_offline, "return_value", data)
             deployment.restore(path)
             self.assertEqual(json.loads(run.call_args.kwargs["data"]), state)
-            self.assertEqual(run.call_args.args[-2:], ("4", "4"))
+            self.assertEqual(run.call_args.args[-2:], ("4", "5"))
 
     def test_inflight_calls_cannot_be_hidden_in_a_legacy_or_mismatched_snapshot(self):
         state = inflight_snapshot()
@@ -262,8 +343,8 @@ class Snapshots(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 ops.snapshot(json.dumps(bad).encode(), bad["mode"])
 
-    def test_wait_for_planning_calls_on_both_live_schemas(self):
-        for version in (3, 4):
+    def test_wait_for_planning_calls_on_all_supported_live_schemas(self):
+        for version in (3, 4, 5):
             state = dict(STATE, schema_version=version, mode="live", goal_plans=[{"call": {"status": "running"}}])
             with self.assertRaisesRegex(ValueError, "model calls"):
                 ops.idle(ops.snapshot(json.dumps(state).encode(), "live"))
@@ -413,6 +494,19 @@ class Compatibility(unittest.TestCase):
         self.assertIn(ops.rollback_tag(self.old).encode(), self.d.start.call_args.args[1])
         self.assertEqual(sum("-check-state" in c.args[1] for c in self.probe.call_args_list), 2)
         self.assertEqual(len(list(self.path.glob("demo-*.json"))), 2)
+
+    def test_ordinary_upgrade_and_image_rollback_preserve_accounts_and_invitations(self):
+        self.original = account_snapshot()
+        self.raw = json.dumps(self.original).encode()
+        self.d.current.return_value = self.d.read_offline.return_value = self.raw
+        release = self.upgrade()
+        self.assertEqual(release["schema"], 5)
+        self.assertEqual(Path(release["backup"]).read_bytes(), self.raw)
+        self.change(spent_usd=0.01)
+        self.d.rollback()
+        self.d.start.assert_called_once()
+        for path in self.path.glob("demo-*.json"):
+            self.assertEqual(ops.verify(path, "demo")["access"], self.original["access"])
 
     def test_changed_settings_history_or_unknown_fields_stop_before_downtime(self):
         self.upgrade()

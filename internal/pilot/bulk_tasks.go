@@ -165,25 +165,16 @@ func (e *Engine) planBulkTasks(items []BulkTaskItem, labelErrors []error, skip b
 // Re-check a delegated credential under the same lock as the eventual write.
 // Scope is checked for the entire batch before looking up receipts or tasks.
 func (e *Engine) bulkActor(a AccessEntry, items []BulkTaskItem) (AccessEntry, bool) {
-	if a.ID == "root" && a.Role == "admin" && !a.Restricted() {
-		return AdminEntry(), true
-	}
-	if a.Role != "operator" || e.db.Access == nil {
+	current, ok := e.currentActorLocked(a)
+	if !ok || current.Role != "operator" && current.Role != "admin" {
 		return AccessEntry{}, false
 	}
-	for _, token := range e.db.Access.Tokens {
-		if token.ID != a.ID || token.Role != a.Role || token.Revoked != nil || !now().Before(token.Expires) {
-			continue
+	for _, item := range items {
+		if !a.AllowsRepo(item.Repo) || !current.AllowsRepo(item.Repo) {
+			return AccessEntry{}, false
 		}
-		for _, item := range items {
-			_, deployed := e.cfg.repo(item.Repo)
-			if !a.AllowsRepo(item.Repo) || !token.AllowsRepo(item.Repo) || token.Restricted() && !deployed {
-				return AccessEntry{}, false
-			}
-		}
-		return token.AccessEntry, true
 	}
-	return AccessEntry{}, false
+	return current, true
 }
 
 // BulkTasks previews or atomically admits independent manual tasks. A preview

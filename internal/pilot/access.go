@@ -22,6 +22,8 @@ const (
 )
 
 type AccessEntry struct {
+	Username     string `json:"-"` // sessions only, projected explicitly by /access/me
+	sessionID    string
 	Scope        string     `json:"scope"`
 	Repositories []string   `json:"repositories,omitempty"`
 	ID           string     `json:"id"`
@@ -46,10 +48,11 @@ type AccessEvent struct {
 	Target string    `json:"target_id,omitempty"`
 }
 
-// The registry is private. Only Entry values are ever returned by the API.
+// The registry is private. Return only the corresponding public projections.
 type AccessState struct {
-	Tokens []storedToken `json:"tokens"`
-	Audit  []AccessEvent `json:"audit"`
+	Users  accountRegistry `json:"users,omitempty"`
+	Tokens []storedToken   `json:"tokens"`
+	Audit  []AccessEvent   `json:"audit"`
 }
 
 var (
@@ -87,6 +90,9 @@ func (a *AccessState) validate() error {
 		}
 		seen[t.ID] = true
 	}
+	if err := a.validateAccounts(seen); err != nil {
+		return err
+	}
 	for _, event := range a.Audit {
 		if event.At.IsZero() || !validAccessName(event.Name) || !auditAction.MatchString(event.Action) ||
 			event.Target != "" && !accessID.MatchString(event.Target) ||
@@ -112,6 +118,15 @@ func (e *Engine) AccessList() ([]AccessEntry, []AccessEvent) {
 }
 
 func (e *Engine) AuthenticateToken(raw string) (AccessEntry, bool) {
+	if id, ok := accountKeyID(raw, "_s_"); ok {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.fault != nil {
+			return AccessEntry{}, false
+		}
+		sum := sha256.Sum256([]byte(raw))
+		return e.sessionActorLocked(id, &sum)
+	}
 	if len(raw) != len(tokenPrefix)+24+1+43 || !strings.HasPrefix(raw, tokenPrefix) {
 		return AccessEntry{}, false
 	}
@@ -129,14 +144,7 @@ func (e *Engine) AuthenticateToken(raw string) (AccessEntry, bool) {
 			}
 			digest, err := hex.DecodeString(record.Digest)
 			if err == nil && subtle.ConstantTimeCompare(digest, hash[:]) == 1 {
-				entry := record.clone()
-				// Removing a repository from deployment must also hide old history.
-				// An empty intersection remains restricted.
-				entry.Repositories = slices.DeleteFunc(entry.Repositories, func(name string) bool {
-					_, ok := e.cfg.repo(name)
-					return !ok
-				})
-				return entry, true
+				return e.deployedEntry(record.AccessEntry), true
 			}
 		}
 	}
@@ -147,7 +155,11 @@ func (e *Engine) accessCopy() *AccessState {
 	if e.db.Access == nil {
 		return &AccessState{}
 	}
-	return &AccessState{Tokens: slices.Clone(e.db.Access.Tokens), Audit: slices.Clone(e.db.Access.Audit)}
+	a := *e.db.Access
+	a.Tokens = slices.Clone(a.Tokens)
+	a.Audit = slices.Clone(a.Audit)
+	a.Users = slices.Clone(a.Users)
+	return &a
 }
 
 // One serialized state replacement for mint/revoke and the matching event.
@@ -244,18 +256,12 @@ func AdminEntry() AccessEntry {
 func (e *Engine) AuditAccess(actor AccessEntry, action string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	a := e.accessCopy()
-	if actor.Role != "admin" {
-		enabled := false
-		for _, t := range a.Tokens {
-			if t.ID == actor.ID && t.Role == actor.Role && t.Revoked == nil && now().Before(t.Expires) {
-				enabled = true
-				break
-			}
-		}
-		if !enabled {
-			return errors.New("令牌已失效")
-		}
+	if e.fault != nil {
+		return accessWriteError
 	}
-	return e.saveAccess(a, actor, action, "")
+	current, ok := e.currentActorLocked(actor)
+	if !ok {
+		return ErrAccountCredentials
+	}
+	return e.saveAccess(e.accessCopy(), current, action, "")
 }
