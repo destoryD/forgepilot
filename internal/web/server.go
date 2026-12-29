@@ -39,6 +39,7 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 	limits := newRequestLimits()
 	goalRoutes(mux, e)
 	workflowTemplateRoutes(mux, e)
+	promptTemplateRoutes(mux, e)
 	bulkTaskRoutes(mux, e)
 	knowledgeRoutes(mux, e)
 	scheduleRoutes(mux, e)

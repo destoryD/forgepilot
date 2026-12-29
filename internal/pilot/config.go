@@ -28,37 +28,38 @@ type Repo struct {
 	Command      []string `json:"test_command"`
 }
 type Config struct {
-	ModelConcurrency int            `json:"model_concurrency,omitempty"`
-	Mode             string         `json:"mode"`
-	Listen           string         `json:"listen"`
-	Data             string         `json:"data_dir"`
-	Repos            []Repo         `json:"repositories"`
-	Label            string         `json:"issue_label"`
-	Workers          int            `json:"workers"`
-	Daily            int            `json:"daily_tasks"`
-	PRs              int            `json:"daily_prs"`
-	Retries          int            `json:"max_retries"`
-	Timeout          int            `json:"timeout_minutes"`
-	ScanEvery        int            `json:"scan_minutes"`
-	PollEvery        int            `json:"poll_minutes"`
-	Scanners         []string       `json:"scanners"`
-	Files            int            `json:"max_files"`
-	Lines            int            `json:"max_lines"`
-	Endpoint         string         `json:"model_endpoint"`
-	Protocol         string         `json:"model_protocol,omitempty"`
-	Model            string         `json:"model"`
-	Reviewer         string         `json:"review_model"`
-	Budget           float64        `json:"daily_usd"`
-	InputPrice       float64        `json:"input_per_million_usd"`
-	OutputPrice      float64        `json:"output_per_million_usd"`
-	Approval         bool           `json:"require_approval"`
-	Disabled         []string       `json:"disabled_repos"`
-	Team             *AgentTeam     `json:"agents,omitempty"`
-	Providers        []Provider     `json:"model_providers,omitempty"`
-	ModelRoutes      []ModelRoute   `json:"model_routes,omitempty"`
-	activeRoute      *ModelRoute    // worker-local, never serialized
-	Workflow         *Workflow      `json:"workflow,omitempty"`
-	Sandbox          *agent.Sandbox `json:"sandbox,omitempty"`
+	ModelConcurrency int              `json:"model_concurrency,omitempty"`
+	Mode             string           `json:"mode"`
+	Listen           string           `json:"listen"`
+	Data             string           `json:"data_dir"`
+	Repos            []Repo           `json:"repositories"`
+	Label            string           `json:"issue_label"`
+	Workers          int              `json:"workers"`
+	Daily            int              `json:"daily_tasks"`
+	PRs              int              `json:"daily_prs"`
+	Retries          int              `json:"max_retries"`
+	Timeout          int              `json:"timeout_minutes"`
+	ScanEvery        int              `json:"scan_minutes"`
+	PollEvery        int              `json:"poll_minutes"`
+	Scanners         []string         `json:"scanners"`
+	Files            int              `json:"max_files"`
+	Lines            int              `json:"max_lines"`
+	Endpoint         string           `json:"model_endpoint"`
+	Protocol         string           `json:"model_protocol,omitempty"`
+	Model            string           `json:"model"`
+	Reviewer         string           `json:"review_model"`
+	Budget           float64          `json:"daily_usd"`
+	InputPrice       float64          `json:"input_per_million_usd"`
+	OutputPrice      float64          `json:"output_per_million_usd"`
+	Approval         bool             `json:"require_approval"`
+	Disabled         []string         `json:"disabled_repos"`
+	Team             *AgentTeam       `json:"agents,omitempty"`
+	PromptTemplates  []PromptTemplate `json:"prompt_templates,omitempty"`
+	Providers        []Provider       `json:"model_providers,omitempty"`
+	ModelRoutes      []ModelRoute     `json:"model_routes,omitempty"`
+	activeRoute      *ModelRoute      // worker-local, never serialized
+	Workflow         *Workflow        `json:"workflow,omitempty"`
+	Sandbox          *agent.Sandbox   `json:"sandbox,omitempty"`
 
 	// Optional deployment-only references, never the credential values.
 	ModelKeyEnvs map[string][]string `json:"model_key_envs,omitempty"`

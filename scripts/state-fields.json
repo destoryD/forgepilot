@@ -20,6 +20,7 @@
     "model": "",
     "output_per_million_usd": "",
     "prompt": "",
+    "prompt_template": "",
     "provider": "",
     "reasoning_effort": "",
     "response_format": "",
@@ -202,6 +203,7 @@
     "model": "",
     "output_per_million_usd": "",
     "prompt": "",
+    "prompt_template": "",
     "provider": "",
     "reasoning_effort": "",
     "response_format": "",
@@ -215,6 +217,12 @@
     "estimate_usd": "",
     "estimated": "",
     "repo": ""
+  },
+  "pilot.PromptTemplate": {
+    "body": "",
+    "description": "",
+    "id": "",
+    "name": ""
   },
   "pilot.RepoIndex": {
     "files": "[]pilot.IndexFile",
@@ -254,6 +262,7 @@
     "output_per_million_usd": "",
     "parallel": "",
     "prompt": "",
+    "prompt_template": "",
     "provider": "",
     "reasoning_effort": "",
     "response_format": "",
@@ -409,6 +418,7 @@
     "model_routes": "[]pilot.ModelRoute",
     "output_per_million_usd": "",
     "poll_minutes": "",
+    "prompt_templates": "[]pilot.PromptTemplate",
     "require_approval": "",
     "review_model": "",
     "scan_minutes": "",

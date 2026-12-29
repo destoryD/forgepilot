@@ -88,6 +88,12 @@ func (c Config) validateAgents() error {
 	if len(team.Specialists) > 6 {
 		return errors.New("最多添加 6 个自定义子 Agent")
 	}
+	if err := c.validatePromptTemplates(); err != nil {
+		return err
+	}
+	if _, err := c.promptRoles(); err != nil {
+		return err
+	}
 	check := func(name string, p agent.Profile) error {
 		if !providers[p.Provider] {
 			return fmt.Errorf("%s 使用的模型服务商未部署", name)
@@ -278,6 +284,13 @@ func (c Config) reservation() float64 {
 }
 
 func (e *Engine) clientFor(cfg Config, p agent.Profile) (Models, error) {
+	// Compose operator guidance using the immutable dispatch snapshot.
+	// Protocol adapters keep their fixed system instructions separate.
+	prompt, err := cfg.effectivePrompt(p)
+	if err != nil {
+		return nil, err
+	}
+	p.Prompt, p.PromptTemplate = prompt, ""
 	base, ok := e.models.(*agent.Client)
 	if !ok {
 		if p.Provider != "" {

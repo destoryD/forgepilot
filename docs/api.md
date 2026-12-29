@@ -26,6 +26,7 @@
 | GET /api/attempts?id=任务ID | 管理员和操作员按需查阅[执行历史](attempts.md)，返回 attempts 倒序数组 |
 | GET /api/inbox | 当前登录身份的订阅和已读偏好，返回 muted 与 read 数组。事件引用由 state.inbox_events 提供 |
 | POST /api/inbox | `{"action":"read","ids":["事件ID"]}` 或 unread，`{"action":"mute","kind":"pr_open"}` 或 unmute，`{"action":"reset"}` 恢复默认。仅操作本人偏好 |
+| POST /api/agents/prompts/preview | 仅管理员。提交 revision 与 values 草稿，返回 roles 中各角色的 name、stage、enabled、prompt_template、prompt 和 bytes。无模型调用和写入。[模板与限制](prompt-templates.md) |
 | GET /api/settings | 有效设置、部署默认值、revision、覆盖字段、变更历史和运行状态 |
 | GET /api/workflows/templates | 管理员读取内置 templates 列表与可试算的来源 sources |
 | POST /api/workflows/preview | 管理员提交 `{"revision":"当前版本","template":"tests","repo":"demo/checkout","source":"manual","values":{}}`。返回 agents、changes、warnings、first、repair、route、test、require_approval。template 留空检查当前草稿，不修改设置。见[模板和试算](workflow-templates.md) |

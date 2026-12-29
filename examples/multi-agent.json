@@ -43,8 +43,16 @@
   "daily_usd": 10,
   "input_per_million_usd": 2,
   "output_per_million_usd": 8,
+  "prompt_templates": [
+    {
+      "id": "maintenance",
+      "name": "维护变更",
+      "body": "遵守仓库现有风格，限制改动范围，说明验收依据。"
+    }
+  ],
   "agents": {
     "main": {
+      "prompt_template": "maintenance",
       "model": "YOUR-MAIN-MODEL",
       "max_concurrency": 1,
       "cache_read_per_million_usd": 0.5,

@@ -29,6 +29,7 @@
   "model": "YOUR-CODING-MODEL",
   "review_model": "YOUR-REVIEW-MODEL",
   "model_routes": [],
+  "prompt_templates": [],
   "agents": {
     "main": {"max_tokens": 8192, "context_kib": 48, "timeout_seconds": 180},
     "reviewer": {"max_tokens": 1536, "context_kib": 64},

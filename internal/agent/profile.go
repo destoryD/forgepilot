@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -21,29 +22,49 @@ type Fallback struct {
 }
 
 var fallbackProviderID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+var promptTemplateID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,39}$`)
+
+// PromptTemplateID is an operator-defined reference, never an expression.
+// Reject JSON null instead of silently detaching a role from its template.
+type PromptTemplateID string
+
+func (id *PromptTemplateID) UnmarshalJSON(raw []byte) error {
+	var s *string
+	if json.Unmarshal(raw, &s) != nil || s == nil {
+		return errors.New("prompt template ID must be a string")
+	}
+	*id = PromptTemplateID(*s)
+	return nil
+}
+
+func (id PromptTemplateID) Valid() bool { return promptTemplateID.MatchString(string(id)) }
+
+// SensitivePrompt applies the same conservative screen as the goal planner.
+func SensitivePrompt(s string) bool { return goalSensitive.MatchString(s) }
 
 // Profile is a per-role override. Routing and billing belong to the caller;
 // Client uses only the generation, timeout, context and prompt settings.
 type Profile struct {
-	Model           string    `json:"model,omitempty"`
-	Provider        string    `json:"provider,omitempty"`
-	Fallback        *Fallback `json:"fallback,omitempty"`
-	Prompt          string    `json:"prompt,omitempty"`
-	MaxTokens       int       `json:"max_tokens,omitempty"`
-	ContextKiB      int       `json:"context_kib,omitempty"`
-	Timeout         int       `json:"timeout_seconds,omitempty"`
-	Temperature     *float64  `json:"temperature,omitempty"`
-	TopP            *float64  `json:"top_p,omitempty"`
-	Reasoning       string    `json:"reasoning_effort,omitempty"`
-	TokenField      string    `json:"token_field,omitempty"`
-	ResponseFormat  string    `json:"response_format,omitempty"`
-	Concurrency     int       `json:"max_concurrency,omitempty"`
-	DailyUSD        float64   `json:"daily_usd,omitempty"`
-	AttemptUSD      float64   `json:"attempt_usd,omitempty"`
-	InputPrice      float64   `json:"input_per_million_usd,omitempty"`
-	OutputPrice     float64   `json:"output_per_million_usd,omitempty"`
-	CacheReadPrice  float64   `json:"cache_read_per_million_usd,omitempty"`
-	CacheWritePrice float64   `json:"cache_write_per_million_usd,omitempty"`
+	Model           string           `json:"model,omitempty"`
+	Provider        string           `json:"provider,omitempty"`
+	Fallback        *Fallback        `json:"fallback,omitempty"`
+	Prompt          string           `json:"prompt,omitempty"`
+	PromptTemplate  PromptTemplateID `json:"prompt_template,omitempty"`
+	MaxTokens       int              `json:"max_tokens,omitempty"`
+	ContextKiB      int              `json:"context_kib,omitempty"`
+	Timeout         int              `json:"timeout_seconds,omitempty"`
+	Temperature     *float64         `json:"temperature,omitempty"`
+	TopP            *float64         `json:"top_p,omitempty"`
+	Reasoning       string           `json:"reasoning_effort,omitempty"`
+	TokenField      string           `json:"token_field,omitempty"`
+	ResponseFormat  string           `json:"response_format,omitempty"`
+	Concurrency     int              `json:"max_concurrency,omitempty"`
+	DailyUSD        float64          `json:"daily_usd,omitempty"`
+	AttemptUSD      float64          `json:"attempt_usd,omitempty"`
+	InputPrice      float64          `json:"input_per_million_usd,omitempty"`
+	OutputPrice     float64          `json:"output_per_million_usd,omitempty"`
+	CacheReadPrice  float64          `json:"cache_read_per_million_usd,omitempty"`
+	CacheWritePrice float64          `json:"cache_write_per_million_usd,omitempty"`
 }
 
 func validName(s string) bool {
@@ -56,6 +77,9 @@ func (p Profile) Validate() error {
 	}
 	if !text(p.Prompt) || len(p.Prompt) > 6000 {
 		return errors.New("prompt must be UTF-8 text up to 6000 bytes")
+	}
+	if p.PromptTemplate != "" && !p.PromptTemplate.Valid() {
+		return errors.New("invalid prompt template ID")
 	}
 	if p.MaxTokens < 0 || p.MaxTokens > 65536 {
 		return errors.New("max_tokens must be between 0 and 65536")
@@ -121,6 +145,9 @@ type promptSpec struct {
 }
 
 func (p Profile) prepare(system string, contextBytes, tokens int) (promptSpec, error) {
+	if p.PromptTemplate != "" {
+		return promptSpec{}, errors.New("unresolved prompt template")
+	}
 	if err := p.Validate(); err != nil {
 		return promptSpec{}, err
 	}

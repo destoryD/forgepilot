@@ -71,7 +71,7 @@ func (e *Engine) offerLocked(input PlanInput) (planOffer, error) {
 	}
 	r := e.cfg.route(false).before[0]
 	p := &r.profile
-	p.Fallback, p.Prompt, p.ContextKiB = nil, "", agent.GoalContextKiB
+	p.Fallback, p.Prompt, p.PromptTemplate, p.ContextKiB = nil, "", "", agent.GoalContextKiB
 	p.MaxTokens = tighterCap(p.MaxTokens, agent.GoalMaxTokens)
 	p.Timeout = tighterCap(p.Timeout, agent.GoalTimeoutSeconds)
 	client, err := e.clientFor(e.cfg, *p)

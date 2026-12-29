@@ -97,7 +97,7 @@ func (c *Client) Decompose(ctx context.Context, req GoalBrief) (GoalDraft, error
 		return draft, errors.New("model credential set is unavailable")
 	}
 	p := c.Options
-	p.Model, p.Prompt, p.Fallback = c.Model, "", nil
+	p.Model, p.Prompt, p.PromptTemplate, p.Fallback = c.Model, "", "", nil
 	if p.Model == "" {
 		return draft, errors.New("valid model name is required")
 	}
