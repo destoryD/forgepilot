@@ -2,6 +2,7 @@ package pilot
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -55,7 +56,7 @@ func (e *Engine) claimSchedule(ctx context.Context, id string, minute time.Time)
 	if err != nil || !p.matches(minute) {
 		return Schedule{}, nil, false
 	}
-	previous := *s
+	previous := slices.Clone(e.db.Schedules)
 	s.LastMinute, s.LastStatus, s.LastError, s.LastAdded = minute, "running", "", 0
 	if !e.scheduleAvailable(*s) {
 		s.LastStatus, s.LastError = "unavailable", "仓库、基准分支或扫描来源不可用"
@@ -68,17 +69,21 @@ func (e *Engine) claimSchedule(ctx context.Context, id string, minute time.Time)
 		}
 	}
 	var child context.Context
+	var limit int
 	if s.LastStatus == "running" {
+		limit = e.claimMatchingSchedules(*s, minute)
 		child, s.cancel = context.WithCancel(ctx)
 	}
 	if err := e.save(); err != nil {
 		if s.cancel != nil {
 			s.cancel()
 		}
-		*s = previous
+		e.db.Schedules = previous
 		return Schedule{}, nil, false
 	}
-	return *s, child, child != nil
+	plan := *s
+	plan.runLimit = limit
+	return plan, child, child != nil
 }
 
 func (e *Engine) executeSchedule(ctx context.Context, id string, minute time.Time) {
@@ -87,7 +92,7 @@ func (e *Engine) executeSchedule(ctx context.Context, id string, minute time.Tim
 		return
 	}
 	defer plan.cancel()
-	added, err := e.ScanRepository(child, plan.Source, plan.Repo)
+	added, err := e.scanRepository(child, plan.Source, plan.Repo, plan.runLimit)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	i := e.scheduleIndex(id)

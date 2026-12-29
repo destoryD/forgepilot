@@ -15,35 +15,41 @@ const maxSchedules = 32
 // A plan binds a scanner to the deployed branch. Replacing the repository
 // configuration cannot redirect an existing plan to a different branch.
 type Schedule struct {
-	ID         string    `json:"id"`
-	Repo       string    `json:"repo"`
-	Base       string    `json:"base"`
-	Source     string    `json:"source"`
-	Cron       string    `json:"cron"`
-	Enabled    bool      `json:"enabled"`
-	Created    time.Time `json:"created_at"`
-	Updated    time.Time `json:"updated_at"`
-	LastMinute time.Time `json:"last_minute,omitzero"`
-	LastStatus string    `json:"last_status,omitempty"`
-	LastError  string    `json:"last_error,omitempty"`
-	LastAdded  int       `json:"last_added"`
-	cancel     context.CancelFunc
+	ID          string        `json:"id"`
+	Repo        string        `json:"repo"`
+	Base        string        `json:"base"`
+	Source      string        `json:"source"`
+	Cron        string        `json:"cron"`
+	Enabled     bool          `json:"enabled"`
+	Created     time.Time     `json:"created_at"`
+	Updated     time.Time     `json:"updated_at"`
+	LastMinute  time.Time     `json:"last_minute,omitzero"`
+	LastStatus  string        `json:"last_status,omitempty"`
+	LastError   string        `json:"last_error,omitempty"`
+	LastAdded   int           `json:"last_added"`
+	MaxNewTasks scheduleLimit `json:"max_new_tasks,omitzero"`
+	cancel      context.CancelFunc
+	runLimit    int // only populated on the worker's private copy
 }
 
 type ScheduleCommand struct {
-	Action      string `json:"action"`
-	ID          string `json:"id"`
-	Repo        string `json:"repo"`
-	Source      string `json:"source"`
-	Cron        string `json:"cron"`
-	Enabled     *bool  `json:"enabled"`
-	ConfirmLive bool   `json:"confirm_live"`
+	Action      string        `json:"action"`
+	ID          string        `json:"id"`
+	Repo        string        `json:"repo"`
+	Source      string        `json:"source"`
+	Cron        string        `json:"cron"`
+	Enabled     *bool         `json:"enabled"`
+	ConfirmLive bool          `json:"confirm_live"`
+	MaxNewTasks scheduleLimit `json:"max_new_tasks,omitzero"`
+	Revision    string        `json:"revision,omitempty"`
 }
 
 type ScheduleView struct {
 	Schedule
-	Available bool      `json:"available"`
-	Next      time.Time `json:"next_run,omitzero"`
+	Available      bool      `json:"available"`
+	EffectiveLimit int       `json:"effective_limit"`
+	Revision       string    `json:"revision"`
+	Next           time.Time `json:"next_run,omitzero"`
 }
 
 type ScheduleBoard struct {
@@ -51,6 +57,7 @@ type ScheduleBoard struct {
 	Paused       bool           `json:"paused"`
 	StorageFault bool           `json:"storage_fault"`
 	Max          int            `json:"max_schedules"`
+	ScanLimit    int            `json:"scan_limit"`
 	Repositories []string       `json:"repositories"`
 	Scanners     []string       `json:"scanners"`
 	Schedules    []ScheduleView `json:"schedules"`
@@ -79,9 +86,13 @@ func (e *Engine) ScheduleBoard() ScheduleBoard {
 			b.Scanners = append(b.Scanners, s)
 		}
 	}
+	b.ScanLimit = int(e.cfg.Workflow.effective().ScanLimit)
+	settings := e.revision()
 	for _, s := range e.db.Schedules {
 		s.cancel = nil
 		v := ScheduleView{Schedule: s, Available: e.scheduleAvailable(s)}
+		v.EffectiveLimit = stricterScanLimit(b.ScanLimit, s.MaxNewTasks.value)
+		v.Revision = e.scheduleRevision(s, settings)
 		if v.Available && s.Enabled && !b.Paused && !b.StorageFault {
 			p, _ := parseCron(s.Cron)
 			start := now()
@@ -123,6 +134,9 @@ func (e *Engine) validateSchedules() error {
 	keys := map[scheduleKey]bool{}
 	for i := range e.db.Schedules {
 		s := &e.db.Schedules[i]
+		if !s.MaxNewTasks.valid() || e.db.Schema < 10 && s.MaxNewTasks.set {
+			return errScheduleLimit
+		}
 		key, err := s.key()
 		if err != nil || keys[key] || ids[s.ID] || len(s.ID) != 16 || strings.Trim(s.ID, "0123456789abcdef") != "" ||
 			!forge.ValidTarget(s.Repo, s.Base) || !scheduleSource(e.db.Mode, s.Source) || s.Created.IsZero() || s.Updated.Before(s.Created) || key.pattern.next(s.Created).IsZero() {
@@ -155,7 +169,13 @@ func (e *Engine) UpdateSchedule(req ScheduleCommand) (string, error) {
 	if e.fault != nil {
 		return "", errors.New("请先修复数据存储")
 	}
-	if e.cfg.Mode == "live" && (req.Action == "create" || req.Action == "enable") && !req.ConfirmLive {
+	if !req.MaxNewTasks.valid() {
+		return "", errScheduleLimit
+	}
+	if req.Revision != "" && req.Action != "limit" || req.MaxNewTasks.set && req.Action != "create" && req.Action != "limit" {
+		return "", errors.New("请单独修改定时扫描的新增任务上限")
+	}
+	if e.cfg.Mode == "live" && (req.Action == "create" || req.Action == "enable" || req.Action == "limit") && !req.ConfirmLive {
 		return "", errors.New("请确认正式环境定时扫描可能产生模型费用和草稿 PR")
 	}
 	previous := e.db.Schedules
@@ -170,6 +190,7 @@ func (e *Engine) UpdateSchedule(req ScheduleCommand) (string, error) {
 		at := now()
 		repo, ok := e.cfg.repo(req.Repo)
 		s := Schedule{Repo: req.Repo, Base: repo.Base, Source: req.Source, Cron: req.Cron, Enabled: *req.Enabled, Created: at, Updated: at}
+		s.MaxNewTasks = req.MaxNewTasks
 		if !ok || !e.scheduleAvailable(s) {
 			return "", errors.New("请选择已启用的仓库和扫描来源")
 		}
@@ -184,6 +205,9 @@ func (e *Engine) UpdateSchedule(req ScheduleCommand) (string, error) {
 		for _, old := range plans {
 			existing, _ := old.key()
 			if existing == key {
+				if old.MaxNewTasks.value != s.MaxNewTasks.value {
+					return "", errors.New("已有相同计划，请在现有计划中修改新增任务上限")
+				}
 				if old.Enabled == s.Enabled {
 					return old.ID, nil
 				}
@@ -199,6 +223,23 @@ func (e *Engine) UpdateSchedule(req ScheduleCommand) (string, error) {
 		}
 		id = s.ID
 		plans = append(plans, s)
+	case "limit":
+		i := e.scheduleIndex(id)
+		if i < 0 || req.Repo != "" || req.Source != "" || req.Cron != "" || req.Enabled != nil || !req.MaxNewTasks.set {
+			return "", errors.New("修改上限须指定现有计划、版本与新增任务上限")
+		}
+		s := &plans[i]
+		if s.cancel != nil || s.LastStatus == "running" || req.Revision != e.scheduleRevision(*s, e.revision()) {
+			return "", errors.New("计划正在运行或计划和设置已变化，请刷新后重新核对")
+		}
+		if s.MaxNewTasks.value == req.MaxNewTasks.value {
+			return id, nil
+		}
+		at := now()
+		if !at.After(s.Updated) {
+			return "", errors.New("服务器时间未前进，请校准后重试")
+		}
+		s.Updated, s.MaxNewTasks = at, req.MaxNewTasks
 	case "enable", "disable", "remove":
 		if id == "" || req.Repo != "" || req.Source != "" || req.Cron != "" || req.Enabled != nil {
 			return "", errors.New("操作已有计划时只需指定编号和操作")

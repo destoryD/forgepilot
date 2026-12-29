@@ -35,8 +35,9 @@ func (s *State) validateWorkflowFields() error {
 			return nil
 		}
 		var w struct {
-			Pause json.RawMessage `json:"pause_review_failure"`
-			Files json.RawMessage `json:"goal_context_files"`
+			Scan  workflowScanLimit `json:"scan_limit"`
+			Pause json.RawMessage   `json:"pause_review_failure"`
+			Files json.RawMessage   `json:"goal_context_files"`
 		}
 		if json.Unmarshal(raw, &w) != nil {
 			return errors.New("invalid stored workflow")

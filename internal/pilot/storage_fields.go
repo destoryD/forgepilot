@@ -48,7 +48,7 @@ func describe(spec jsoncheck.Records, typ reflect.Type) string {
 	for typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 	}
-	if typ == reflect.TypeFor[time.Time]() || typ == reflect.TypeFor[json.RawMessage]() {
+	if typ == reflect.TypeFor[time.Time]() || typ == reflect.TypeFor[json.RawMessage]() || typ == reflect.TypeFor[scheduleLimit]() {
 		return ""
 	}
 	name := typ.String()

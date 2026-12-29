@@ -13,7 +13,7 @@ from pathlib import Path
 
 BACKUPS = Path("backups")
 DATA = "/var/lib/forgepilot"
-CURRENT_SCHEMA = 9
+CURRENT_SCHEMA = 10
 CONFIG = "/etc/forgepilot/config.json"
 PROOFS = ("controller_sha256", "config_sha256", "backup_sha256")
 ACTIVE = {"running", "testing", "reviewing", "publishing"}
@@ -427,6 +427,28 @@ def source_schema(state):
     return state.get("restore_source_schema", state.get("schema_version", 0))
 
 
+def check_scan_limit(workflow):
+    # Older config decoders accepted null as an unlimited scan. Apply the
+    # same rule to deployment files, active settings and inactive history.
+    if isinstance(workflow, dict) and "scan_limit" in workflow:
+        limit = workflow["scan_limit"]
+        require(type(limit) is int and 0 <= limit <= 10000, "Invalid workflow scan limit")
+
+
+def check_schedule_limits(state, version):
+    # A schema-9 controller would ignore a cap and might enqueue paid work.
+    # Reject even a backdated zero. The count from an earlier run can be
+    # higher than a subsequently lowered cap and must not be rewritten.
+    schedules = state.get("schedules") or []
+    require(len(schedules) <= 32, "Too many schedules")
+    for plan in schedules:
+        require(isinstance(plan, dict), "Invalid schedule")
+        if "max_new_tasks" in plan:
+            limit = plan["max_new_tasks"]
+            require(version >= 10 and type(limit) is int and 0 <= limit <= 10000,
+                    "Invalid schedule task limit")
+
+
 def check_restore_review(state):
     # The envelope blocks pre-review controllers before the first startup.
     # After startup the controller only retains the review, not the envelope.
@@ -472,8 +494,10 @@ def snapshot(raw, mode):
     # Enforce all versioned constraints on the original payload, not the
     # envelope. Retain the wire version for rollback and compatibility checks.
     version = source_schema(state)
+    check_schedule_limits(state, version)
     for values in settings_overrides(state):
         workflow = values.get("workflow") or {}
+        check_scan_limit(workflow)
         if "pause_review_failure" in workflow:
             require(version >= 9 and type(workflow["pause_review_failure"]) is bool, "Invalid review failure policy")
     registry = state.get("access", {})
@@ -555,8 +579,9 @@ def snapshot(raw, mode):
 def idle(state):
     require(state["paused"] and not any(t["status"] in ACTIVE for t in state["tasks"] or [])
             and not state.get("inflight_calls")
+            and not any(plan.get("last_status") == "running" for plan in state.get("schedules") or [])
             and not any(plan["call"]["status"] == "running" for plan in state.get("goal_plans", [])),
-            "Pause scheduling in the dashboard and wait for active tasks and model calls to finish")
+            "Pause scheduling in the dashboard and wait for active tasks, scheduled scans and model calls to finish")
 
 
 def write_private(path, raw):
@@ -640,6 +665,7 @@ def validate_image(image, mode, raw, state, config):
     # deployment and the effective settings separately with this exact image.
     base = read_json(config)
     require(isinstance(base, dict) and base.get("mode", "demo") == mode, "Configuration mode mismatch")
+    check_scan_limit(base.get("workflow"))
     check_state = "-check-restore-review" if "restore_review" in state else "-check-state"
     probe(image, f"exec forgepilot {check_state} {mode}", raw)
     check = "umask 077; cat > /tmp/config.json; exec forgepilot -check -config /tmp/config.json"
@@ -852,7 +878,7 @@ class Deployment:
                 and not any(t.get("manual_repair") for t in state["tasks"] or [])
                 and all(isinstance(h, dict) and h.get("status") not in ("pending", "running")
                         for h in state.get("webhooks") or []),
-                "Legacy restore requires a pre-9 live checkpoint without pending publications, "
+                f"Legacy restore requires a pre-{CURRENT_SCHEMA} live checkpoint without pending publications, "
                 "manual repairs, active webhooks or restore review")
         idle(state)
         release = self.read_release()
@@ -885,9 +911,10 @@ class Deployment:
                 if not guarded:
                     image = image_id(image or self.helper)
                 validate_image(image, self.mode, source, state, self.config_bytes())
-            elif guarded or "users" in state.get("access", {}):
-                # Validate original approval IDs, journals and accounts before
-                # rotating IDs or removing credentials.
+            elif (guarded or "users" in state.get("access", {})
+                  or any("max_new_tasks" in row for row in state.get("schedules") or [])):
+                # Validate schedule limits and the original approval IDs,
+                # journals and accounts before replacement or sanitization.
                 probe(image or self.helper, "exec forgepilot -check-state " + self.mode, source)
         raw = restore_bytes(state, source, legacy=legacy)
         checker = "-check-restore-review" if guarded else "-check-state"
@@ -1004,7 +1031,7 @@ class Deployment:
 
         def preflight(raw):
             state = self.check_rollback(raw, release)
-            # A v7 or v8 downgrade creates a fresh review. Check the original
+            # A downgrade to v7 or later creates a fresh review. Check the original
             # digest and settings instead of regenerating its nonce and time.
             guarded = self.mode == "live" and release["schema"] >= 7
             if guarded and release["schema"] < CURRENT_SCHEMA and "restore_source_schema" in state:

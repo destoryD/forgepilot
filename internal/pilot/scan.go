@@ -124,6 +124,9 @@ func (e *Engine) Scan(ctx context.Context, only string) (int, error) {
 	return e.ScanRepository(ctx, only, "")
 }
 func (e *Engine) ScanRepository(ctx context.Context, only, repo string) (int, error) {
+	return e.scanRepository(ctx, only, repo, 0)
+}
+func (e *Engine) scanRepository(ctx context.Context, only, repo string, planLimit int) (int, error) {
 	if !e.scanning.TryLock() {
 		return 0, errors.New("扫描正在进行")
 	}
@@ -135,6 +138,7 @@ func (e *Engine) ScanRepository(ctx context.Context, only, repo string) (int, er
 		return 0, ErrRestoreRequired
 	}
 	limits := cfg.Workflow.effective()
+	limit := stricterScanLimit(int(limits.ScanLimit), planLimit)
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(limits.ScanTimeout)*time.Second)
 	defer cancel()
 	if repo != "" {
@@ -218,7 +222,7 @@ scan:
 			switch err {
 			case nil:
 				n++
-				if limits.ScanLimit > 0 && n >= limits.ScanLimit {
+				if limit > 0 && n >= limit {
 					break scan
 				}
 			case duplicate:

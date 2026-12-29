@@ -20,7 +20,8 @@ import (
 // live restore. Preserve a marker attached to an older snapshot on upgrade.
 // Pre-v8 servers discard persistent remote identities after publication.
 // Older versions could dispatch an authorized review retry as ordinary coding.
-const stateSchema = 9
+// Pre-v10 servers would drop per-schedule caps and admit extra paid tasks.
+const stateSchema = 10
 
 // CheckState shares startup validation with the offline volume restore path.
 func CheckState(mode string, input io.Reader) error {
