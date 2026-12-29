@@ -27,6 +27,7 @@
 | model_routes | 最多 32 条。按仓库或来源选择主模型和审查模型。显式单价不得低于对应角色有效单价。见[路由字段及示例](model-routes.md) | 在线 |
 | repositories[].exclude_paths | 最多 128 个相对路径，排除项优先。目录以 / 结尾，测试沙箱同样排除。见[目录和文件规则](path-policy.md) | 部署 |
 | workflow | 超时、分支、扫描及人工介入策略见下文 | 在线 |
+| workflow.repeat_failure_limit | [连续失败保护](repeated-failures.md)。省略取 2，0 关闭，接受 2–9 的整数。与总重试次数同时生效 | 在线 |
 | sandbox | CPU、内存、临时目录、进程及执行槽位见下文 | 部署 |
 
 ## 角色与工作流

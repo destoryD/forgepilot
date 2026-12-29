@@ -14,8 +14,9 @@
 - [x] P1 复制、单项与批量暂停、标签、结构化清单拆分，缓存计价与角色参数按协议联动。
 - [x] P1 按仓库和来源选择模型，签发仓库范围令牌，控制排除路径，按实际路线和调用计费。
 - [x] P1 多仓库批量创建、逐行预览与重试去重，工作流模板、阶段与费用试算。
-- [ ] P1 无进展识别、成本与复杂度路由、非结构化需求自动规划。
-- [ ] P2 扩展项目级身份、存储、分页、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
+- [x] P1 连续相同失败保护，按需读取任务与报表，服务端查询分页。
+- [ ] P1 非结构化需求自动规划、成本与复杂度路由，按任务和请求检索诊断。
+- [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
 
@@ -27,12 +28,16 @@
 
 [1.6.0 发布检查](https://github.com/destoryD/forgepilot/commit/7c5993798b7dbf307d0f37d4815dc78931cc275f/checks) 四项均通过。隔离的 Linux 容器使用真实 1.5.0 服务创建任务和令牌，升级后逐字节比对旧卷备份，校验角色、暂停、标签及跨格式回退保护。
 
+[1.7.0 发布检查](https://github.com/destoryD/forgepilot/commit/7aa948d4bb0fde1b1f81c6d7a68e0b14e1c5a740/checks) 四项均通过。Linux 容器在升级和同格式镜像回滚后可用同一请求取回原批次编号。另一组测试从 1.5 真实旧卷迁移。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 连续失败保护 | 避免重复返修 | 已有 | 设置与向导 | 基准、补丁和失败阶段校验 | 任务摘要值及次数 | settings | 模型、执行器模拟与重启 | 不判断测试报错语义 | P0 | 相同失败停止，审批重放仍不调模型 | TestRepeatedReviewRestartAndManualRecovery、TestRepeatedFailuresStageSwitchApprovalAndReplay |
+| 查询与详情 | 大量历史任务 | 部分 | 摘要、详情和报告分开读 | 游标和条件请求 | 进程版本 | tasks、state | 并发、权限、浏览器 | 看板仍取全部摘要 | P1 | 不可跨授权查阅，失效游标拒绝，旧补丁不可审批 | TestTaskQueryKeysetPagination、TestTaskViewsContentAndScope、scripts/test-ui.cjs |
 | 批量创建 | 多仓库并行维护 | 已有 | 表格与清单导入 | 原子准入、幂等重放 | 256 批回执 | tasks/bulk | 模拟、并发、浏览器 | 恢复较早备份后需人工核对 | P1 | 断网重试返回相同 ID 和计数 | TestBulkTasksPreviewCommitOrderAndRestart、scripts/test-ui.cjs |
 | 工作流试算 | 选择模板、对比返修 | 已有 | 阶段图和草稿 | 9 个内置模板 | 已有角色版本 | workflows/preview | 模拟、权限、浏览器 | 作用域为全局 | P1 | 预览不写入，模板不能削弱审批与测试 | TestWorkflowTemplateApprovalAndRollback、TestWorkflowTemplatesHTTP |
 | 状态恢复 | 容器重建 | 已有 | 故障提示 | 单写锁与校验 | 旧格式分版备份 | state | 重启 | 整库快照写入 | P0 | 拒绝未知版本并保留原数据 | TestStateUpgradeAndRecovery、TestMigrationPreservesLegacyGlobalToken |
@@ -57,12 +62,12 @@
 | 看板与详情 | 跟踪执行 | 部分 | 调用分析、日志、Diff | 按需查询 | 8 轮及 100 次调用 | state/attempts | 浏览器、重启 | 长期费用汇总、历史截断 | P1 | 真实任务刷新、历史权限与移动端操作 | scripts/test-ui.cjs、TestAttemptLifecycleAndReadScope |
 | 凭据轮换 | 服务商限流 | 已有 | 导出变量名 | 拒绝后换钥 | 部署秘密 | models/diagnostics | 协议模拟 | 切换统计不跨重启 | P1 | 不把密钥值带入导出和日志 | TestModelPoolsAccountingAndFallback |
 | GitHub Webhook | 触发仓库复查 | 已有 | 部署侧配置 | 签名、有界重试 | 最多 256 条 | hooks/github | 模拟 | 无实仓投递验证 | P1 | 重复信号不重排，拒绝伪造 | internal/web/webhook_test.go |
-| 实时刷新 | 多人同步 | 已有 | SSE 与轮询 | 失效提醒 | 版本仅进程内 | events | 浏览器及流测试 | 变更仍取全量快照 | P2 | 撤权断开，未变化返回 304 | TestEventStreamAndConditionalSnapshots |
+| 实时刷新 | 多人同步 | 已有 | SSE 与轮询 | 失效提醒 | 版本仅进程内 | events | 浏览器及流测试 | 变更时看板取全部摘要 | P2 | 撤权断开，未变化返回 304 | TestEventStreamAndConditionalSnapshots |
 | 知识库 | 检索代码与经验 | 部分 | 文件、符号、历史 | 范围约束 | 按仓快照 | knowledge | 过滤、分页 | 反馈学习与上下文压缩 | P1 | 路径收紧后旧索引不可访问 | TestKnowledgeIndexPersistenceScopeAndPrivacy |
 | 身份与权限 | 团队协作 | 部分 | 令牌和审计 | 三种委派角色 | 摘要、授权事件 | access | 撤销、越权 | 账号、组织、项目隔离、MFA | P2 | 读者不可审批或查看凭证 | TestAccessAuthorization |
 | 请求防护 | 旧客户端升级 | 部分 | 提示错误 | 版本、限流 | 进程窗口 | v1 | 严格解码 | 代理共享地址限额 | P2 | 新旧路径权限一致 | TestAPIVersionGuard |
-| 存储与 Worker | 多节点 | 部分 | 就绪 | 进程内 | JSON | readyz | 离线 | SQL 索引、分页、租约及心跳 | P2 | 失联停止派发 | TestReadinessBlocksDispatch |
+| 存储与 Worker | 多节点 | 部分 | 就绪 | 进程内 | JSON | readyz | 离线 | SQL 索引、租约及心跳 | P2 | 失联停止派发 | TestReadinessBlocksDispatch |
 | 监控 | 排障 | 部分 | 任务日志 | Prometheus | 日计数 | metrics | 授权、恢复 | 持久告警、主机资源 | P2 | 指标无密钥，反映实际状态 | TestMetricsAuthAndLiveChanges |
 | 通知 | 处理事件 | 部分 | 消息与个人订阅 | 身份隔离 | 偏好与已读 | inbox | 模拟与浏览器 | 缺少外部渠道，未发真实消息 | P2 | 只能写本人偏好，撤销时清理 | internal/web/inbox_test.go |
 | 前端通用 | 跨设备访问 | 部分 | 导航、快捷键、主题 | 静态资源 | 本地偏好 | — | Edge 与 Chrome | 多语言及全站无障碍 | P3 | 桌面和移动可操作 | scripts/test-ui.cjs |
-| 规模质量 | 百仓长期运行 | 部分 | — | 快照基线 | 未测 | 条件请求 | 1000 任务 | 长稳吞吐与容灾 | P3 | 发布可复现压力基准和恢复时间 | BenchmarkDashboard |
+| 规模质量 | 百仓长期运行 | 部分 | — | 摘要和分页基线 | 未测 | 条件请求 | 1000 任务 | 长稳吞吐与容灾 | P3 | 发布可复现压力基准和恢复时间 | BenchmarkDashboard |

@@ -13,6 +13,10 @@
 | 请求 | 请求体或结果 |
 |---|---|
 | GET /api/state | 模式、已启用仓库、并发、UTC 配额、任务、日志、补丁、各任务可用操作和最近扫描 |
+| GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |
+| GET /api/state?view=report | [报表数据](reports.md)，按授权仓库返回任务统计与调用记录 |
+| GET /api/tasks | [分页查询](task-queries.md)，支持 repo、source、status、q、label、archived、paused、sort、limit 和 cursor。快照变化返回 409 |
+| GET /api/tasks/{id} | 读取单项任务的公开详情，保留当前仓库与路径过滤。无权访问的仓库和不存在的任务均返回 404 |
 | GET /api/events | 受保护的 SSE 变更提醒。仅包含快照标识，使用下方的刷新规则 |
 | GET /api/attempts?id=任务ID | 管理员和操作员按需查阅[执行历史](attempts.md)，返回 attempts 倒序数组 |
 | GET /api/inbox | 当前登录身份的订阅和已读偏好，返回 muted 与 read 数组。事件引用由 state.inbox_events 提供 |
@@ -58,7 +62,7 @@
 
 tasks[].paused 表示单项暂停，缺省为 false。顶层 paused 仍表示整个调度器暂停。tasks[].labels 为本地分类数组。agent_calls 中的 usage.cache_read_tokens、usage.cache_write_tokens 是 prompt_tokens 的子集，cache_read_usd 和 cache_write_usd 均已计入 cost_usd。零值或旧记录可能省略这些字段。
 
-GET /api/state 返回 ETag。再次读取时通过 If-None-Match 提交上次标识，版本未变化返回 304 无响应体。每次重启都会更新标识。GET /api/events 为 text/event-stream，使用带 Authorization 请求头的 fetch 读取，不在 URL 中传令牌。连接开始和状态变更时发送 state 事件，data 为包含双引号的 ETag。收到新标识时重新请求状态。委派身份被撤销或过期时发送 expired 并断开，清除本地会话。服务最多接受 64 个事件流，每 12 秒心跳，单连接最长 90 秒。客户端应支持重连和条件轮询，事件可能合并，无逐条重放保证。
+GET /api/state 返回 ETag。再次读取时通过 If-None-Match 提交上次标识，版本未变化返回 304 无响应体。每次重启都会更新标识。GET /api/events 为 text/event-stream，使用带 Authorization 请求头的 fetch 读取，不在 URL 中传令牌。连接开始和状态变更时发送 state 事件，data 与 X-State-Tag 一致，等于完整状态的 ETag。收到新标识时重新请求所需视图。各视图应独立保存 ETag，304 响应也应更新 X-State-Tag。委派身份被撤销或过期时发送 expired 并断开，清除本地会话。服务最多接受 64 个事件流，每 12 秒心跳，单连接最长 90 秒。客户端应支持重连和条件轮询，事件可能合并，无逐条重放保证。
 
 可选的 [GitHub 事件入口](webhooks.md) 使用 `POST /hooks/github` 和独立签名，不使用控制台 Bearer，不提供 v1 别名。默认关闭。
 

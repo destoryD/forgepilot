@@ -80,6 +80,20 @@ jobs:
           job = next(t for t in state["tasks"] if t["title"] == "Preserve this task")
           assert job["paused"] and job["labels"] == ["upgrade","QA"] and job["attempt"] == 0
           assert any(t["title"] == "Preserve this task" for t in state["tasks"])' "$1"
+            api 'v1/state?view=summary' | python3 -c '
+          import json,sys
+          view=json.load(sys.stdin)
+          assert view["view"]=="summary" and len(view["tasks"])==int(sys.argv[1])
+          for row in view["tasks"]:
+              assert not set(row).intersection({"description","logs","agent_calls","approval_id","diff"})' "$1"
+            api 'v1/tasks?limit=1&label=upgrade&paused=true' | python3 -c '
+          import json,sys
+          page=json.load(sys.stdin)
+          assert page["total"]==1 and page["tasks"][0]["id"]==sys.argv[1]' "$id"
+            api "v1/tasks/$id" | python3 -c '
+          import json,sys
+          row=json.load(sys.stdin)
+          assert row["description"]=="smoke" and row["paused"]'
             if [ "${2:-}" = restored ]; then
               test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $delegated" \
                 "http://127.0.0.1:$FORGEPILOT_PORT/api/v1/access/me")" = 401
