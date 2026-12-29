@@ -176,10 +176,11 @@ func (anthropic) answer(b []byte) (string, Usage, error) {
 			Read    cacheCount `json:"cache_read_input_tokens"`
 		}
 	}
-	if json.Unmarshal(b, &wire) != nil {
-		return "", Usage{}, errIncomplete
-	}
+	decodeErr := json.Unmarshal(b, &wire)
 	u := messageTokens(wire.Usage.Input, wire.Usage.Output, wire.Usage.Read, wire.Usage.Created)
+	if decodeErr != nil {
+		return "", u, errIncomplete
+	}
 	var out strings.Builder
 	for _, block := range wire.Content {
 		switch block.Type {
@@ -268,16 +269,14 @@ func (gemini) answer(b []byte) (string, Usage, error) {
 			CachedContentTokenCount                                    cacheCount
 		}
 	}
-	if json.Unmarshal(b, &wire) != nil {
-		return "", Usage{}, errIncomplete
-	}
+	decodeErr := json.Unmarshal(b, &wire)
 	m := wire.UsageMetadata
 	u := Usage{Input: m.PromptTokenCount, Output: tokenSum(m.CandidatesTokenCount, m.ThoughtsTokenCount)}
 	if !m.CachedContentTokenCount.invalid {
 		u.CacheRead = m.CachedContentTokenCount.value
 		u = u.Normalized()
 	}
-	if len(wire.Candidates) != 1 {
+	if decodeErr != nil || len(wire.Candidates) != 1 {
 		return "", u, errIncomplete
 	}
 	candidate := wire.Candidates[0]
