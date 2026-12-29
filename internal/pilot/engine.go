@@ -180,6 +180,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 }
 
 type result struct {
+	repetition      repeatState
 	obsoleteJournal bool
 	pr              forge.Pull
 	permanent       bool
@@ -216,6 +217,11 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	if res.obsoleteJournal {
 		delete(e.db.Pending, t.ID)
 		current.JournalDigest = ""
+	}
+	if err != nil && !res.permanent && current.Status != "cancelled" && ctx.Err() == nil {
+		if stop := current.observeFailure(res.repetition, t.dispatch.Workflow.repeatLimit(), err); stop != nil {
+			err, res.permanent = stop, true
+		}
 	}
 	switch {
 	case current.Status == "cancelled":
@@ -263,7 +269,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 func (e *Engine) retry(t *Task, msg string) {
 	t.Feedback = clip(msg, 3000)
 	t.Next = now().Add(e.cfg.Workflow.delay(t.Attempt))
-	t.move("queued", "安排重试 · "+msg)
+	t.move("queued", "安排重试 · "+t.Repetition.progress()+msg)
 }
 func (e *Engine) stage(ctx context.Context, id, status, msg string, p *agent.Proposal, diff string) error {
 	e.mu.Lock()
@@ -404,8 +410,12 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	} else {
 		check, stop := context.WithTimeout(ctx, time.Duration(cfg.Workflow.effective().TestTimeout)*time.Second)
 		out, err := e.test(check, r.Image, r.Command, all)
+		finished := check.Err() == nil
 		stop()
 		if err != nil {
+			if finished && errors.Is(err, agent.ErrTestFailed) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+				res.repetition = repeatedPatch(t, r, snap.SHA, p.Changes, "test", nil)
+			}
 			return fmt.Errorf("测试失败: %w\n%s", err, clip(out, 1800))
 		}
 	}
@@ -417,6 +427,9 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	}
 	verdict, err := e.inspect(ctx, t, path, req, p)
 	if err != nil {
+		if rejects := rejectingRoles(err); ctx.Err() == nil && len(rejects) > 0 {
+			res.repetition = repeatedPatch(t, r, snap.SHA, p.Changes, "review", rejects)
+		}
 		return err
 	}
 	body := fmt.Sprintf("## Summary\n%s\n\n## Verification\n- Isolated test command passed\n- Independent model review passed\n\nTask %s · %s · attempt %d\n\nPlease review before merging.", p.Summary, t.ID, t.Source, t.Attempt)
@@ -448,6 +461,9 @@ func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string,
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.reviewedAttempt(t.ID, verdict)
+	// The successful verdict can be persisted before the final approval
+	// transition. A restart in that window must not revive an old refusal.
+	e.find(t.ID).Repetition = repeatState{}
 	if t.dispatch.Approval || e.cfg.Approval {
 		if err := e.stageLocked(ctx, t.ID, "reviewing", verdict, nil, ""); err != nil {
 			return err

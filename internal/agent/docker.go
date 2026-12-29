@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -18,6 +19,17 @@ import (
 )
 
 const maxTestLog = 16 << 10
+
+// ErrTestFailed distinguishes a command failure from an unavailable runner,
+// sandbox setup error, timeout, or signal. Only the former can demonstrate
+// that another model attempt failed in the same way.
+var ErrTestFailed = errors.New("Docker test failed")
+
+func testCommandExit(code int) bool {
+	// 124 commonly denotes a deadline. Docker uses 125–127 for invocation
+	// failures, and higher codes can represent signals or runtime failures.
+	return code > 0 && code < 124
+}
 
 // Sandbox holds deployment limits only. A nil receiver or a zero field keeps
 // the original default. Slots controls the runner, not individual containers.
@@ -105,7 +117,7 @@ func (s *Sandbox) dockerArgs(name, image string, command []string) ([]string, er
 		args = append(args, "--env", key+"=", "--env", strings.ToLower(key)+"=")
 	}
 	// No shell evaluation of repository data or of the operator's argv.
-	args = append(args, "--entrypoint=/bin/sh", image, "-ec", `cd /workspace && tar -xf - && exec "$@"`, "forgepilot")
+	args = append(args, "--entrypoint=/bin/sh", image, "-ec", `cd /workspace && tar -xf - || exit 125; exec "$@"`, "forgepilot")
 	return append(args, command...), nil
 }
 
@@ -200,6 +212,10 @@ func (s *Sandbox) Test(ctx context.Context, image string, command []string, file
 		return log, ctx.Err()
 	}
 	if err != nil {
+		var exit *exec.ExitError
+		if ctx.Err() == nil && errors.As(err, &exit) && testCommandExit(exit.ExitCode()) {
+			return log, fmt.Errorf("%w: %w", ErrTestFailed, err)
+		}
 		return log, fmt.Errorf("Docker test failed: %w", err)
 	}
 	return log, nil

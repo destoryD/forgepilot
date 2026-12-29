@@ -164,7 +164,7 @@ func (e *Engine) runReviewers(ctx context.Context, t Task, roles []role, req age
 					return rev.Usage, fmt.Errorf("审查失败: %w", err)
 				}
 				if !rev.Approved {
-					return rev.Usage, errors.New("审查要求修改: " + rev.Feedback)
+					return rev.Usage, &reviewRefusal{role: r.name, feedback: rev.Feedback}
 				}
 				verdict = r.name + "通过 · " + clip(rev.Feedback, 350)
 				return rev.Usage, nil

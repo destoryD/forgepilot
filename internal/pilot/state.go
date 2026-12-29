@@ -25,6 +25,7 @@ type Event struct {
 	Message string    `json:"message"`
 }
 type Task struct {
+	Repetition    repeatState  `json:"repeat_failure,omitzero"`
 	PathInfo      taskPathInfo `json:"path_info,omitzero"`
 	Paused        bool         `json:"paused,omitempty"`
 	Labels        []string     `json:"labels,omitempty"`
@@ -333,6 +334,12 @@ func (e *Engine) viewLocked(actor AccessEntry) ([]byte, error) {
 func (t *Task) move(s, msg string) {
 	t.Updated = now()
 	t.Status = s
+	switch s {
+	case "queued", "running", "testing", "reviewing":
+	default:
+		// Approval, publication and terminal states all end a retry chain.
+		t.Repetition = repeatState{}
+	}
 	if s != "queued" {
 		t.Prioritized = false
 	}

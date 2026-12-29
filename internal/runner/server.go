@@ -174,7 +174,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out, err := s.test(ctx, repo.Image, repo.Command, j.Files)
-		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+		if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			http.Error(w, "test cancelled or timed out", http.StatusGatewayTimeout)
 			return
 		}
@@ -183,7 +183,7 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			log.Print("sandbox test failed")
 			w.WriteHeader(http.StatusUnprocessableEntity)
 		}
-		_ = json.NewEncoder(w).Encode(verdict{Passed: err == nil, Output: feedback(out)})
+		_ = json.NewEncoder(w).Encode(verdict{Passed: err == nil, Output: feedback(out), CommandFailed: errors.Is(err, agent.ErrTestFailed)})
 		return
 	}
 	http.Error(w, "unlisted image or command", http.StatusForbidden)

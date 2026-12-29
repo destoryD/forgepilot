@@ -48,6 +48,9 @@ func (e *Engine) validateState() error {
 			return errors.New("invalid or duplicate task record")
 		}
 		seen[t.ID] = true
+		if !t.Repetition.valid(t) {
+			return errors.New("invalid repeated failure state")
+		}
 		if !t.PathInfo.valid() {
 			return errors.New("invalid task path provenance")
 		}

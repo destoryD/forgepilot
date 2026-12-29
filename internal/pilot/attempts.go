@@ -174,7 +174,10 @@ func (e *Engine) finishAttempt(t *Task, err error, interrupted bool) {
 		}
 		// No arbitrary error text, test output, remote diagnostics or prompts.
 		a.Failure = "执行失败"
-		if errors.Is(err, context.DeadlineExceeded) {
+		var repeated *repeatedFailure
+		if errors.As(err, &repeated) {
+			a.Failure = repeated.reason
+		} else if errors.Is(err, context.DeadlineExceeded) {
 			a.Failure = "执行超时"
 		} else if err != nil {
 			a.Failure = failureGroup(&Task{Status: "failed", Error: err.Error()})

@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"forgepilot/internal/agent"
 )
 
 const (
@@ -27,8 +29,9 @@ type job struct {
 }
 
 type verdict struct {
-	Passed bool   `json:"passed"`
-	Output string `json:"output"`
+	CommandFailed bool   `json:"command_failed,omitempty"`
+	Passed        bool   `json:"passed"`
+	Output        string `json:"output"`
 }
 
 type Client struct{ http *http.Client }
@@ -106,10 +109,15 @@ func (c *Client) Test(ctx context.Context, image string, command []string, files
 	}
 	var v verdict
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxReply+1))
-	if err != nil || len(raw) > maxReply || json.Unmarshal(raw, &v) != nil || v.Passed != (res.StatusCode == http.StatusOK) {
+	if err != nil || len(raw) > maxReply || json.Unmarshal(raw, &v) != nil || v.Passed != (res.StatusCode == http.StatusOK) || v.Passed && v.CommandFailed {
 		return "", errors.New("invalid runner response")
 	}
 	if !v.Passed {
+		// Old sidecars return 422 for both test and infrastructure errors.
+		// Require an explicit command outcome before counting a failure.
+		if v.CommandFailed {
+			return v.Output, agent.ErrTestFailed
+		}
 		return v.Output, errors.New("Docker test failed")
 	}
 	return v.Output, nil

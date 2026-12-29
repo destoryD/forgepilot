@@ -69,20 +69,28 @@ func taskPathsAllowed(r Repo, t *Task) bool {
 	return true
 }
 
+const hiddenTaskTitle = "旧任务 · 路径范围已变更"
+
+// Every public projection and search predicate must see the same redaction.
+func (e *Engine) hideTaskContent(t *Task) bool {
+	r, ok := e.cfg.repo(t.Repo)
+	return !ok || !taskPathsAllowed(r, t)
+}
+
 // Work only on the authenticated task selection. Never erase private
 // recovery data or change task identity while preparing the HTTP projection.
 func (e *Engine) visibleTaskPaths(tasks []*Task) []*Task {
 	out := slices.Clone(tasks)
 	for i, t := range tasks {
-		r, ok := e.cfg.repo(t.Repo)
-		hidden := !ok || !taskPathsAllowed(r, t)
-		if !hidden && t.PathInfo.Scope == "" && len(t.PathInfo.Origin) == 0 && len(t.PathInfo.Published) == 0 {
+		hidden := e.hideTaskContent(t)
+		if !hidden && t.PathInfo.Scope == "" && len(t.PathInfo.Origin) == 0 && len(t.PathInfo.Published) == 0 && t.Repetition == (repeatState{}) {
 			continue
 		}
 		item := *t
 		item.PathInfo = taskPathInfo{}
+		item.Repetition = repeatState{}
 		if hidden {
-			item.Title = "旧任务 · 路径范围已变更"
+			item.Title = hiddenTaskTitle
 			item.Description, item.Feedback, item.Diff, item.Summary = "", "", "", ""
 			item.Files, item.Logs, item.Labels = nil, nil, nil
 			item.Error = errTaskPathScope.Error()

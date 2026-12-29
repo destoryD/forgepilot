@@ -38,6 +38,7 @@
   },
   "workflow": {
     "scan_limit": 3,
+    "repeat_failure_limit": 2,
     "retry_delay_seconds": 5,
     "retry_cap_seconds": 320,
     "test_timeout_seconds": 900
