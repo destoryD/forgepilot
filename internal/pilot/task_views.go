@@ -1,0 +1,204 @@
+package pilot
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"strings"
+	"time"
+)
+
+// The authorization-specific state generation matches the event stream. Each
+// representation has its own cache validator, including conditional replies.
+type TaskView struct {
+	StateTag string
+	ETag     string
+	Body     []byte
+}
+
+var ErrNoTask = errors.New("找不到任务")
+
+type dashboardView struct {
+	State
+	RepoLimits    map[string]repoLoad     `json:"repo_limits"`
+	Workers       int                     `json:"workers"`
+	Running       int                     `json:"running"`
+	Daily         int                     `json:"daily_limit"`
+	Limit         int                     `json:"pr_limit"`
+	Budget        float64                 `json:"budget_usd"`
+	Repos         []string                `json:"repositories"`
+	StorageFault  bool                    `json:"storage_fault"`
+	Reserved      float64                 `json:"reserved_usd"`
+	AttemptUSD    float64                 `json:"attempt_usd"`
+	Scanners      []string                `json:"scanners"`
+	Approval      bool                    `json:"require_approval"`
+	Actions       map[string][]string     `json:"actions"`
+	InboxEvents   []InboxEvent            `json:"inbox_events"`
+	TaskEstimates map[string]taskEstimate `json:"task_estimates"`
+}
+
+// Keep report and list projections explicit. New fields in Task are private
+// until reviewed. Neither abbreviated view constructs a full task per row.
+type taskStats struct {
+	ID       string    `json:"id"`
+	Repo     string    `json:"repo"`
+	Source   string    `json:"source"`
+	Status   string    `json:"status"`
+	Archived bool      `json:"archived"`
+	Attempt  int       `json:"attempt"`
+	Created  time.Time `json:"created_at"`
+	Updated  time.Time `json:"updated_at"`
+	Cost     float64   `json:"cost_usd"`
+	Number   int       `json:"pr_number"`
+}
+
+func (t *Task) stats() taskStats {
+	return taskStats{t.ID, t.Repo, t.Source, t.Status, t.Archived, t.Attempt, t.Created, t.Updated, t.Cost, t.Number}
+}
+
+type taskSummary struct {
+	taskStats
+	Title       string    `json:"title"`
+	Paused      bool      `json:"paused,omitempty"`
+	Labels      []string  `json:"labels,omitempty"`
+	Prioritized bool      `json:"prioritized"`
+	Max         int       `json:"max_attempts"`
+	Next        time.Time `json:"next_run"`
+	PR          string    `json:"pr_url"`
+	GoalID      string    `json:"goal_id,omitempty"`
+	DependsOn   []string  `json:"depends_on,omitempty"`
+	IssueNumber int       `json:"issue_number,omitempty"`
+}
+
+func (e *Engine) publicTitleLabels(t *Task) (string, []string) {
+	if e.hideTaskContent(t) {
+		return hiddenTaskTitle, nil
+	}
+	return t.Title, t.Labels
+}
+
+func (e *Engine) summarizeTask(t *Task) taskSummary {
+	title, labels := e.publicTitleLabels(t)
+	return taskSummary{t.stats(), title, t.Paused, labels, t.Prioritized, t.Max, t.Next, t.PR, t.GoalID, t.DependsOn, t.IssueNumber}
+}
+
+type summaryView struct {
+	dashboardView
+	View  string        `json:"view"`
+	Tasks []taskSummary `json:"tasks"`
+}
+
+func (e *Engine) summaryLocked(actor AccessEntry) summaryView {
+	view := e.dashboardLocked(actor)
+	rows := make([]taskSummary, len(view.Tasks))
+	for i, t := range view.Tasks {
+		rows[i] = e.summarizeTask(t)
+	}
+	view.Tasks = nil
+	view.RoleSpend = maps.Clone(view.RoleSpend)
+	return summaryView{view, "summary", rows}
+}
+
+type reportTask struct {
+	taskStats
+	Calls []CallRecord `json:"agent_calls,omitempty"`
+}
+
+type reportLedger struct {
+	Spent float64 `json:"spent_usd"`
+}
+
+type reportView struct {
+	View       string                  `json:"view"`
+	Mode       string                  `json:"mode"`
+	Day        string                  `json:"day"`
+	Spent      float64                 `json:"spent_usd"`
+	Repos      []string                `json:"repositories"`
+	RepoLimits map[string]reportLedger `json:"repo_limits"`
+	Tasks      []reportTask            `json:"tasks"`
+}
+
+func (e *Engine) reportLocked(actor AccessEntry) reportView {
+	out := reportView{View: "report", Mode: e.db.Mode, Day: e.db.Day, Repos: []string{}, RepoLimits: map[string]reportLedger{}, Tasks: []reportTask{}}
+	for _, r := range e.cfg.Repos {
+		if !actor.AllowsRepo(r.Name) {
+			continue
+		}
+		if !e.disabled(r.Name) {
+			out.Repos = append(out.Repos, r.Name)
+		}
+		spent := e.db.RepoSpend[strings.ToLower(r.Name)]
+		out.RepoLimits[r.Name] = reportLedger{spent}
+		out.Spent += spent
+	}
+	if !actor.Restricted() {
+		out.Spent = e.db.Spent
+		out.Tasks = make([]reportTask, 0, len(e.db.Tasks))
+	}
+	for _, t := range e.db.Tasks {
+		if actor.AllowsRepo(t.Repo) {
+			out.Tasks = append(out.Tasks, reportTask{t.stats(), t.Calls})
+		}
+	}
+	return out
+}
+
+// Capture a snapshot under the same mutex as the SSE generation. Labels,
+// scanner choices, dependencies and file lists are replaced wholesale. Log and
+// call entries are append-only. The captured slice lengths remain immutable,
+// so JSON encoding does not hold up scheduling or copy historical call arrays.
+func (e *Engine) StateView(actor AccessEntry, view, prior string) (TaskView, error) {
+	if view == "" || view == "full" {
+		tag, body, err := e.ViewFor(actor, prior)
+		return TaskView{tag, tag, body}, err
+	}
+	if view != "summary" && view != "report" {
+		return TaskView{}, ErrInvalidTaskQuery
+	}
+	e.mu.Lock()
+	e.day()
+	tag := actor.ViewTag(e.revisionPulse.tag)
+	out := TaskView{StateTag: tag, ETag: `"` + view + "." + strings.Trim(tag, `"`) + `"`}
+	var value any
+	if prior != out.ETag {
+		if view == "summary" {
+			value = e.summaryLocked(actor)
+		} else {
+			value = e.reportLocked(actor)
+		}
+	}
+	e.mu.Unlock()
+	if value == nil {
+		return out, nil
+	}
+	var err error
+	out.Body, err = json.Marshal(value)
+	return out, err
+}
+
+// An unrelated task can advance the state generation while this detail stays
+// unchanged. Hash only the authorized public task. Timestamps alone miss edits
+// such as label changes and completions of parallel model calls.
+func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, error) {
+	e.mu.Lock()
+	e.day()
+	t := e.find(id)
+	if t == nil || !actor.AllowsRepo(t.Repo) {
+		e.mu.Unlock()
+		return TaskView{}, ErrNoTask
+	}
+	task := *e.visibleTaskPaths([]*Task{t})[0]
+	out := TaskView{StateTag: actor.ViewTag(e.revisionPulse.tag)}
+	e.mu.Unlock()
+	body, err := json.Marshal(task)
+	if err != nil {
+		return TaskView{}, err
+	}
+	out.ETag = actor.ViewTag(fmt.Sprintf(`"task.%x"`, sha256.Sum256(body)))
+	if prior != out.ETag {
+		out.Body = body
+	}
+	return out, nil
+}

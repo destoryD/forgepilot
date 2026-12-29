@@ -257,6 +257,12 @@ func (e *Engine) View() ([]byte, error) {
 }
 
 func (e *Engine) viewLocked(actor AccessEntry) ([]byte, error) {
+	view := e.dashboardLocked(actor)
+	view.Tasks = e.visibleTaskPaths(view.Tasks)
+	return json.Marshal(view)
+}
+
+func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 	repos := []string{}
 	visible := make([]Repo, 0, len(e.cfg.Repos))
 	for _, r := range e.cfg.Repos {
@@ -305,31 +311,24 @@ func (e *Engine) viewLocked(actor AccessEntry) ([]byte, error) {
 			_, replay := e.db.Pending[t.ID]
 			estimates[t.ID] = prices.forTask(t, replay)
 		}
-		for _, name := range []string{"prioritize", "pause", "resume", "cancel", "retry", "archive", "restore"} {
+		candidates := []string{"prioritize", "pause", "resume", "cancel", "retry", "archive", "restore"}
+		if t.Archived {
+			// Historical rows need only the restore check.
+			candidates = []string{"restore"}
+		}
+		for _, name := range candidates {
 			if e.checkAction(t, name) == nil {
 				actions[t.ID] = append(actions[t.ID], name)
 			}
 		}
 	}
-	public.Tasks = e.visibleTaskPaths(public.Tasks)
-	return json.Marshal(struct {
-		State
-		RepoLimits    map[string]repoLoad     `json:"repo_limits"`
-		Workers       int                     `json:"workers"`
-		Running       int                     `json:"running"`
-		Daily         int                     `json:"daily_limit"`
-		Limit         int                     `json:"pr_limit"`
-		Budget        float64                 `json:"budget_usd"`
-		Repos         []string                `json:"repositories"`
-		StorageFault  bool                    `json:"storage_fault"`
-		Reserved      float64                 `json:"reserved_usd"`
-		AttemptUSD    float64                 `json:"attempt_usd"`
-		Scanners      []string                `json:"scanners"`
-		Approval      bool                    `json:"require_approval"`
-		Actions       map[string][]string     `json:"actions"`
-		InboxEvents   []InboxEvent            `json:"inbox_events"`
-		TaskEstimates map[string]taskEstimate `json:"task_estimates"`
-	}{public, loads, e.cfg.Workers, len(e.active), e.cfg.Daily, e.cfg.PRs, e.cfg.Budget, repos, e.fault != nil, e.reserved, prices.maximum(visible), e.cfg.Scanners, e.cfg.Approval, actions, e.visibleInboxLocked(actor), estimates})
+	return dashboardView{
+		State: public, RepoLimits: loads, Workers: e.cfg.Workers, Running: len(e.active),
+		Daily: e.cfg.Daily, Limit: e.cfg.PRs, Budget: e.cfg.Budget, Repos: repos,
+		StorageFault: e.fault != nil, Reserved: e.reserved, AttemptUSD: prices.maximum(visible),
+		Scanners: e.cfg.Scanners, Approval: e.cfg.Approval, Actions: actions,
+		InboxEvents: e.visibleInboxLocked(actor), TaskEstimates: estimates,
+	}
 }
 func (t *Task) move(s, msg string) {
 	t.Updated = now()

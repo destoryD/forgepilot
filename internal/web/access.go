@@ -42,7 +42,7 @@ func scopedPath(path, action string) bool {
 		"/api/scan", "/api/sync", "/api/tasks", "/api/tasks/bulk", "/api/tasks/bulk/preview", "/api/decide", "/api/batch":
 		return true
 	}
-	return strings.HasPrefix(action, "tasks.")
+	return taskDetailPath(path) || strings.HasPrefix(action, "tasks.")
 }
 
 // Exact paths and verbs intentionally default to administrator-only. Future
@@ -52,6 +52,9 @@ func accessPolicy(r *http.Request) (scope, action string) {
 		return "read", ""
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if r.URL.Path == "/api/tasks" || taskDetailPath(r.URL.Path) {
+			return "read", ""
+		}
 		switch r.URL.Path {
 		case "/api/access/me", "/api/state", "/api/events", "/api/goals", "/api/metrics":
 			return "read", ""

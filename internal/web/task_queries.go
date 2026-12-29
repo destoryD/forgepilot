@@ -1,0 +1,100 @@
+package web
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"forgepilot/internal/pilot"
+)
+
+// Limit the read grant to task IDs, leaving future named subroutes protected.
+func taskDetailPath(path string) bool {
+	id, ok := strings.CutPrefix(path, "/api/tasks/")
+	return ok && len(id) == 16 && strings.Trim(id, "0123456789abcdef") == ""
+}
+
+func queryParams(r *http.Request, keys ...string) (url.Values, bool) {
+	if len(r.URL.RawQuery) > 4096 {
+		return nil, false
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, false
+	}
+	for k, v := range q {
+		if !slices.Contains(keys, k) || len(v) != 1 || v[0] == "" || !utf8.ValidString(v[0]) {
+			return nil, false
+		}
+	}
+	return q, true
+}
+
+func writeTaskView(w http.ResponseWriter, v pilot.TaskView, err error) {
+	switch {
+	case errors.Is(err, pilot.ErrInvalidTaskQuery):
+		reply(w, 400, "error", err.Error())
+	case errors.Is(err, pilot.ErrNoTask):
+		reply(w, 404, "error", err.Error())
+	case errors.Is(err, pilot.ErrStaleTaskCursor):
+		reply(w, 409, "error", err.Error())
+	case err != nil:
+		reply(w, 500, "error", "状态不可用")
+	default:
+		w.Header().Set("ETag", v.ETag)
+		w.Header().Set("X-State-Tag", v.StateTag)
+		if v.Body == nil {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Write(v.Body)
+	}
+}
+
+func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
+	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
+		q, ok := queryParams(r, "view")
+		if !ok {
+			reply(w, 400, "error", pilot.ErrInvalidTaskQuery.Error())
+			return
+		}
+		v, err := e.StateView(identity(r), q.Get("view"), r.Header.Get("If-None-Match"))
+		writeTaskView(w, v, err)
+	})
+	mux.HandleFunc("GET /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if !taskDetailPath(r.URL.Path) {
+			reply(w, 404, "error", pilot.ErrNoTask.Error())
+			return
+		}
+		if _, ok := queryParams(r); !ok {
+			reply(w, 400, "error", pilot.ErrInvalidTaskQuery.Error())
+			return
+		}
+		v, err := e.TaskDetail(identity(r), r.PathValue("id"), r.Header.Get("If-None-Match"))
+		writeTaskView(w, v, err)
+	})
+	mux.HandleFunc("GET /api/tasks", func(w http.ResponseWriter, r *http.Request) {
+		q, ok := queryParams(r, "repo", "source", "status", "label", "q", "archived", "paused", "sort", "limit", "cursor")
+		var limit int
+		if ok && q.Has("limit") {
+			n, err := strconv.Atoi(q.Get("limit"))
+			ok = err == nil && n > 0 && strconv.Itoa(n) == q.Get("limit")
+			limit = n
+		}
+		if !ok {
+			reply(w, 400, "error", pilot.ErrInvalidTaskQuery.Error())
+			return
+		}
+		query := pilot.TaskQuery{
+			Repo: q.Get("repo"), Source: q.Get("source"), Status: q.Get("status"), Label: q.Get("label"), Q: q.Get("q"),
+			Archived: q.Get("archived"), Paused: q.Get("paused"), Sort: q.Get("sort"), Limit: limit, Cursor: q.Get("cursor"),
+		}
+		v, err := e.QueryTasks(identity(r), query, r.Header.Get("If-None-Match"))
+		writeTaskView(w, v, err)
+	})
+}

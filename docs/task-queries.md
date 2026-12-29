@@ -1,0 +1,59 @@
+# 任务查询与按需加载
+
+看板用摘要同步任务列表，打开任务详情时单独取回代码差异和日志，打开报表时读取调用记录。需要独立检索任务历史的客户端可直接分页，不必拉取整个看板。
+
+所有请求均支持 `/api/` 和 `/api/v1/` 前缀，使用与[现有 API](api.md)相同的身份验证。管理员、操作员、审批人和观察员都能读取其授权范围内的任务。写入和[执行历史](attempts.md)继续使用各自的权限。
+
+| GET 请求 | 返回内容 |
+| --- | --- |
+| `/api/state` 或 `/api/state?view=full` | 兼容原有完整响应，包括所有可见任务的公开详情 |
+| `/api/state?view=summary` | `view` 为 `summary`。保留看板顶层字段，包括仓库、调度、配额、`actions`、`task_estimates` 和 `inbox_events`。`tasks` 只含摘要，含归档任务 |
+| `/api/tasks` | 服务端筛选、排序的摘要页。返回 `tasks`、`total`、`limit`、`next_cursor` |
+| `/api/tasks/{id}` | 单个任务对象，与完整响应中同一项一致。使用服务生成的 16 位小写十六进制 ID。任务不存在或仓库未授权时统一返回 404 |
+| `/api/state?view=report` | `view` 为 `report`。只含模式、UTC 日期、今日支出、可用仓库、仓库支出和报表所需任务及调用记录。限定仓库身份的今日支出是授权仓库账本之和 |
+
+摘要每条包含 `id`、`title`、`repo`、`source`、`status`、`archived`、`prioritized`、`attempt`、`max_attempts`、`created_at`、`updated_at`、`next_run`、`pr_number`、`pr_url`、`cost_usd`。可选字段有 `paused`、`labels`、`goal_id`、`depends_on` 和 `issue_number`。审批、复制任务和查看补丁都须先读取最新详情。
+
+报表中每个任务包含 `id`、`repo`、`source`、`status`、`archived`、`attempt`、`created_at`、`updated_at`、`cost_usd`、`pr_number` 及可选 `agent_calls`。它保留已有的调用记录上限，可能无法完整反推历史账单。调用包含角色、服务商和模型名称，仅在需要核对时读取。标题、描述、标签、链接、日志和补丁都不进入报表响应。
+
+## 分页检索
+
+例如，查询指定仓库中按最近更新排序、尚未归档且已单独暂停的排队任务。
+
+```http
+GET /api/v1/tasks?repo=demo%2Fcheckout&status=queued&paused=true&archived=false&sort=updated_at&limit=25
+```
+
+不同参数间取交集。未使用的参数直接省略。每个参数只允许一次，使用 URL 编码。未知参数、重复键、空值、无效值或原始查询串超过 4,096 字节均返回 400。
+
+| 参数 | 规则 |
+| --- | --- |
+| `repo` | 完整仓库名，精确区分大小写。授权范围外的仓库不会产生匹配项 |
+| `source` | `manual`、`goal`、`issue`、`ci`、`todo`、`fixme`、`missing_doc`、`duplicate` 或 `missing_test` |
+| `status` | `queued`、`running`、`testing`、`reviewing`、`publishing`、`awaiting_approval`、`pr_open`、`merged`、`closed`、`failed` 或 `cancelled` |
+| `label` | 单个[本地标签](task-controls.md)，完整匹配，忽略大小写 |
+| `q` | 最多 160 字符，忽略大小写的子串匹配，搜索可见标题、ID、仓库、原始来源、标签和 PR 编号。搜索 `#42` 时使用 `%2342`。不搜索描述、文件、补丁或调用记录 |
+| `archived`、`paused` | 各自可为 `all`（默认）、`true`、`false`。`paused` 指单项暂停，`paused=false` 也包括已结束任务 |
+| `sort` | `created_at`（默认）或 `updated_at`。时间倒序，相同时间按 ID 倒序。调度优先级不改变查询排序 |
+| `limit` | 1 至 100 的十进制整数，默认 25 |
+| `cursor` | 上次返回的 `next_cursor`，原样带入后续请求。第一页省略 |
+
+`total` 统计授权和筛选后的全部匹配项。空结果含 `tasks: []`。`next_cursor` 为空字符串表示已到末页。服务器只保留当前页及一个用于判断下一页的候选项，计算总数仍需扫描历史。其内存开销不会随任务的补丁或日志大小增加。
+
+游标绑定身份、筛选条件、排序、页大小和当前状态版本。状态变化、服务重启、改动筛选条件或切换账号后，原游标可能返回 409。客户端应丢弃之前拼接的页面，从第一页重新读取，避免错页或重复。持续繁忙时可先查看单页，或缩小筛选范围。服务端不保存长时间冻结的历史快照。
+
+## 缓存和权限
+
+- 每个成功响应包含 `ETag` 和 `X-State-Tag`。按当前账号和完整请求路径在内存中保留结果，重查时把原 `ETag` 原样放进 `If-None-Match`。304 没有正文，仍携带这两个响应头。反向代理应透传这些头并遵守 `Cache-Control: no-store`。
+- `X-State-Tag` 与同一身份的 `/api/events` 状态通知一致，用来判断摘要和详情是否属于同一代状态。不同视图使用不同的 `ETag`。任务详情内容未变时，其他任务的变更可使详情返回 304 和新的 `X-State-Tag`。单凭 `updated_at` 不能可靠发现标签或调用记录变化。
+- 切换账号、退出或令牌失效时清除内存缓存。详情的状态代号与摘要不一致时先重新同步。导致审批的操作必须携带实际审阅详情中的 `approval_id`。
+- 服务端先过滤仓库权限。检索标题和标签时仅匹配按[当前路径策略](path-policy.md)脱敏后的可见文本，查看旧任务详情也遵守相同规则。路径来源记录、重试签名、待发布私有记录和令牌注册表不会进入任务查询结果。
+
+## 本地验证
+
+```sh
+go test ./internal/pilot ./internal/web -run '^TestTask(View|Query)' -count=1
+go test ./internal/pilot -run '^$' -bench '^BenchmarkTaskViews$' -benchmem
+```
+
+基准使用 1,000 条归档任务，每条含约 7 KiB 补丁、1 KiB 说明、日志和 8 条调用。`response-B` 表示单次返回的 JSON 字节数，不含传输开销。可比较完整响应、摘要、摘要 304、报表、25 项分页和单条详情。
