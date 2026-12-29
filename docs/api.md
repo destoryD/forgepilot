@@ -51,8 +51,8 @@
 | POST /api/pause | `{"paused":true}` 暂停，传 false 恢复。需要还原核对时禁止恢复 |
 | GET /api/restore-review | 仅部署管理员。[读取还原记录](#实仓还原核对)和当前确认编号 |
 | POST /api/restore-review | 仅部署管理员。提交当前编号与三项核对结果，成功后仍需单独恢复调度 |
-| GET /api/schedules | 管理员列出 [UTC 定时计划](schedules.md)、启用的仓库和扫描器、最近结果和下次运行时间 |
-| POST /api/schedules | `{"action":"create","repo":"demo/checkout","source":"duplicate","cron":"0 9 * * 1-5","enabled":true}`，或 `{"action":"disable","id":"计划 ID"}`。支持 enable、disable、remove。实仓创建及启用另传 confirm_live 为 true。返回 id |
+| GET /api/schedules | 管理员列出 [UTC 定时计划](schedules.md)、启用的仓库和扫描器、最近结果、下次运行时间、全局 `scan_limit`、各计划的 `max_new_tasks`、`effective_limit` 和 `revision` |
+| POST /api/schedules | `{"action":"create","repo":"demo/checkout","source":"duplicate","cron":"0 9 * * 1-5","enabled":true,"max_new_tasks":1}`，或 `{"action":"disable","id":"计划 ID"}`。支持 enable、disable、remove。修改[单次上限](schedules.md#管理-api)传 `action=limit`、id、revision 和 0–10000 的整数 max_new_tasks。实仓创建、启用及调整上限另传 confirm_live 为 true。返回 id |
 | POST /api/tasks/{id}/review-retry | 管理员或有仓库权限的操作员提交 `{"revision":"任务详情返回的64位摘要","confirmed":true}`。单次排队与审计同时保存，详见[重审约定](#单次重审) |
 | POST /api/tasks/{id}/cancel | `{}` |
 | POST /api/tasks/{id}/retry | `{}`，失败或取消后重试。无发布日志的已关联 PR 可提交一次手动返修。旧版锁定的发布拒绝重试，其他阶段参见[发布恢复](github.md#发布和故障恢复)。也支持 prioritize、archive 和 restore |

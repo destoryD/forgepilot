@@ -30,7 +30,7 @@
 - [x] P0 修复新增文件行数，保留旧审批差异并检查现在的上限。
 - [x] P0 校验已发布 PR 的合并状态、CI 身份与审查时效，阻止退避期内已合并的 PR 继续自动付费，重查同时出现的人工处理信号。
 - [x] P0 实仓还原要求管理员核对远端写入、费用与队列，隔离旧事件，刷新审批，单独暂停已尝试的任务。
-- [ ] P0 在 Linux 容器运行格式 7、8、9 升级、实仓还原和显式旧版回退演练，确认部署脚本与旧版镜像配合。
+- [ ] P0 在 Linux 容器运行格式 7、8、9、10 升级、实仓还原和显式旧版回退演练，确认部署脚本与旧版镜像配合。
 - [x] P0 持久保存 GitHub 仓库和 PR 数字身份，阻止同名替换，处理限流后的派发与事件重试。实仓行为仍待独立验收。
 - [x] P0 记录 GitHub 发布阶段、验证身份和精确提交。中断恢复覆盖已关闭、合并和第三方同分支 PR。
 - [x] P1 按仓库控制审批、测试和补丁上限，按仓库追加角色模板，核对提示词及工作流试算。
@@ -39,7 +39,9 @@
 - [x] P1 长期目标在前置任务完成后，从当前快照选取直接相关文件，在看板追溯上下文，控制预算和权限。
 - [x] P0 同仓库同基准的开放 PR 和待审批补丁出现路径交集时，阻止静默发布，重新核对审批时的冲突清单。
 - [x] P0 实仓生成后发现其他活动任务占用目标路径时停止自动收费重试。原 PR 确认终态后解除尚未尝试写分支的返修记录。
-- [ ] P1 按定时计划限制单次新增数。实测 1.22 会忽略格式 9 中的新字段，须迁移格式并验证旧版拒读、设置上限、重启、备份和回退。
+- [x] P1 限制定时计划新增数，合并同一分钟的候选，格式 10 阻止旧版忽略限额。实际容器升级仍待验证。
+- [ ] P0 支持对失败返修的原 PR 单独核对终态，避免必须主动重试或继续卡住相关任务。
+- [ ] P1 汇总已结束、返修中与状态待核对的 PR，提供按仓库及状态的检索。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -85,6 +87,8 @@
 补充验证已用 1.21 和 1.22 发布程序在本机完成七阶段升级和回退演练。容器指令由模拟环境替代。
 
 1.23.0 两份配置、Go 全量与三轮专项、Windows 全量竞态、两轮 TCP、73 项维护单测和 Edge 回归通过。已用隔离的暂停实仓临时卷验证多人审批、旧确认失效、单笔审计和重启。GitHub 和模型采用模拟接口。本机 1,000 个 PR、各 50 文件的无交集查询两组各 5 次平均约 3–4 毫秒。Linux 两架构 ELF 构建和 Bash 语法通过，远程 CI、Linux 容器、ARM64 实机与真实外部调用仍待验。
+
+1.24.0 通过 Go 全量、三轮专项、Windows 全量竞态、两轮回环 TCP、84 项 Python 测试、545 个 Go CLI 离线场景、299 组 Go 与 Python 对照及 4 组备份恢复。Edge 桌面及手机完成真实临时服务限额编辑与冲突验收。1.21、1.22、1.23 三套旧程序各跑五阶段演示升级及回退，容器和卷操作模拟。Linux AMD64 和 ARM64 两程序交叉构建与 Bash 语法检查通过。远程推送受限，Linux Docker、ARM64 运行及真实外部调用待验。
 
 ## 功能矩阵
 
@@ -134,7 +138,7 @@
 | 工作流 | 独立质量复核 | 部分 | 依赖和路线预览 | 并行、条件、重试 | 配置和调用记录 | settings | 并发 | 子工作流、任意节点恢复及映射 | P1 | 否决阻断、并发可取消 | TestOrchestrationParallelCallsAndVeto |
 | 单次重审 | 独立审查服务不可用 | 已有 | 设置、任务详情、历史与审计 | 单次领取、复测、全组重审与人审 | 格式 9，最多 32 份私有补丁 | tasks/{id}/review-retry | 模拟模型、HTTP、Edge、重启及竞态 | 已发布 PR 和其他阶段不能复用，Docker 待验证 | P1 | 不重复编码，拒绝重复确认，过期、复测失败、收费未知均不能自动发布 | TestReviewRetryRestartsAndRechecksAllReviewers、TestReviewRetryHTTP、TestReviewCandidateCapacityNeverRequeuesPaidWork、test-review-volume.cjs |
 | 任务中心 | 批量运维 | 部分 | 标签、复制、暂停和筛选 | 互斥、重试 | 格式 3 | tasks/batch | 浏览器及重启 | 审查以外的阶段重试和看板全量摘要 | P1 | 暂停保留退避与依赖 | TestTaskPauseRespectsDelayPriorityAndRestart、TestTaskPauseAtomicBatchAndDuplicates |
-| 定时扫描 | 周期发现 | 已有 | 计划管理 | UTC 五段 Cron | 先记分钟 | schedules | 取消及重启 | 不补跑错过时段 | P1 | 同分钟去重、手动暂停有效 | TestScheduleInterruptedClaimAndBusyScan |
+| 定时扫描 | 每轮限制新任务数 | 已有 | 创建、编辑、继承预览、冲突恢复 | UTC 五段 Cron、扫描后去重计数 | 格式 10 整组分钟和单项上限 | schedules | 并发、取消、重启、Edge、回退 | 不补跑错过时段，限额不控制其他来源 | P1 | 同分钟只扫一次且按最严值，重启、删除与修改不能重复领取 | TestScheduleLimitAtAdmission、TestScheduleLimitCoalescedAndDurable、TestScheduleLimitHTTP、test-schedule-limits.cjs |
 | 目标前置文件 | 子任务选取当前源码 | 已有 | 工作流、向导、详情与调用 | 合并身份校验、同分排序和请求计数 | 格式 9 可选字段 | settings、tasks/{id}、logs | 协议、恢复、权限、Edge | 当前限直接依赖，不能证明模型引用了内容 | P1 | 不传历史正文，优先项不扩大窗口，计数与实际请求一致 | TestGoalContextUsesNewSnapshotAfterDependencyMerge、TestGoalContextWireAndUsage、TestGoalContextHTTP、test-goal-context.cjs |
 | 长期目标 | 分阶段交付 | 部分 | 手工、清单和模型拆分 | 依赖图 | 目标与任务 | goals/preview、goals/plan | 并发、重启 | 随仓库变化跨轮调整 | P1 | 预览不入队，前置 PR 合并再派发 | TestPreviewOutline、TestGoalLiveRequiresMergedPR |
 | 仓库与发现 | Issue、CI、FIXME | 部分 | 多仓向导 | 七类来源 | 仓库限额 | scan | 受控 GitHub | OAuth、自动发现、依赖更新 | P1 | 不重复创建，文档任务不能改实现 | TestDiscoveryDocumentationBoundary、TestCIScanner |

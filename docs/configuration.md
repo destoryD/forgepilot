@@ -56,7 +56,7 @@
 
 角色和 fallback 可分别配置 cache_read_per_million_usd 和 cache_write_per_million_usd，以每百万缓存 Token 美元计。各自为 0 或省略时按该路线普通输入单价，Gemini 仅支持读取。预留时取该路线三种输入单价的最高值。见 [缓存计费](providers.md)。
 
-[定时扫描](schedules.md) 由管理员单独维护，独立于 scan_minutes。两个机制都遵守启用的扫描器、仓库范围、任务去重、暂停与额度限制。默认无 Cron 计划。
+[定时扫描](schedules.md) 由管理员单独维护，独立于 scan_minutes。两个机制都遵守启用的扫描器、仓库范围、任务去重、暂停与额度限制。默认无 Cron 计划。`workflow.scan_limit` 是所有扫描的单次全局新增数上限。每条计划可在「定时扫描」调整 `max_new_tasks`，单独保存在卷内，不能写入部署 JSON。两者均为 0 至 10000 的整数，拒绝 null。0 或省略表示该层不限制，多个正值取最小。到期时生效，单计划开关和限额独立于全局设置版本回滚。详见[生效示例](schedules.md#单次新增上限)。
 
 - agents.main 与 reviewer 分别为编码和独立审查。planner、repair 另带 enabled，默认关闭。specialists 最多 6 个，name 唯一且不超过 64 字节，stage 为 plan 或 review，enabled 控制启用。when 为 first、repair 或空。parallel 控制并行，depends_on 指向同阶段之前的角色名称。见 [编排规则](orchestration.md)。
 - 每个角色可覆盖 provider、model、prompt、temperature、top_p、reasoning_effort、token_field、response_format、max_tokens、context_kib、timeout_seconds 和输入输出单价。prompt 为附加指令，最多 6000 字节。温度 0–2、Top P 0–1，显式 0 有效。max_tokens 0–65536，context_kib 为 0 或 8–256，timeout_seconds 0–1800，0 继承默认。推理强度可空或 minimal、low、medium、high、xhigh。协议限制和 Token 字段见 [服务商](providers.md) 与 [Agent 参数](agents.md)。
