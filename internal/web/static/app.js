@@ -58,6 +58,8 @@ const timestamp = value => date.format(new Date(value)) + " " + time(value);
 const escapeMap = {"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"};
 const esc = s => String(s ?? "").replace(/[&<>"']/g, x => escapeMap[x]);
 const money = n => "$" + (n ?? 0).toFixed(2);
+const preciseMoney = n => n>0 && n<1e-9 ? "< $0.000000001" :
+  (n??0).toLocaleString("en-US",{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:9});
 const source = t => sources.get(t.source) || t.source || "其他";
 
 let state, token = "";
@@ -580,7 +582,9 @@ function agentHistory(task) {
     const usage=item.usage||{};
     const cache=usage.cache_read_tokens||usage.cache_write_tokens ?
       `（含缓存读取 ${usage.cache_read_tokens||0}、写入 ${usage.cache_write_tokens||0}，合计 $${((item.cache_read_usd||0)+(item.cache_write_usd||0)).toFixed(6)}）`:"";
-    const cost=demo?"离线演示":`${usage.prompt_tokens||0} 输入${cache} · ${usage.completion_tokens||0} 输出 · $${item.cost_usd.toFixed(6)} · ${(item.duration_ms/1000).toFixed(2)} 秒`;
+    const cost=demo?"离线演示":item.estimated && !usage.prompt_tokens && !usage.completion_tokens ?
+      `用量未知 · 按预留额估算 $${item.cost_usd.toFixed(6)}，请核对账单` :
+      `${item.estimated?"含估算 · ":""}${usage.prompt_tokens||0} 输入${cache} · ${usage.completion_tokens||0} 输出 · $${item.cost_usd.toFixed(6)} · ${(item.duration_ms/1000).toFixed(2)} 秒`;
     return `<li><div><b>${esc(item.name)}${item.fallback?" · 备用":""}</b><span>第 ${item.attempt} 次 · ${stage[item.stage]||"执行"}</span>
       <strong class="${item.status==="failed"?"call-failed":""}">${status[item.status]||"—"}</strong></div>
       <code>${esc(item.provider)} / ${esc(item.model)}</code>
@@ -717,7 +721,7 @@ function paintDetail(task) {
       <dt>任务分支</dt><dd class="code">${esc(t.branch || "—")}</dd>
       <dt>来源</dt><dd>${esc(source(t))}</dd>
       <dt>尝试次数</dt><dd>${esc(t.attempt)} / ${esc(t.max_attempts)}</dd>
-      <dt>累计费用</dt><dd>${money(t.cost_usd)}</dd>
+      <dt>累计费用</dt><dd>${esc(preciseMoney(t.cost_usd))}${t.agent_calls?.some(c=>c.estimated)?" · 含估算":""}</dd>
       <dt>创建时间</dt><dd>${timestamp(t.created_at)}</dd>
       <dt>更新时间</dt><dd>${timestamp(t.updated_at)}</dd>
       <dt>合并请求</dt><dd>${pull(t,true)}</dd>
@@ -727,6 +731,7 @@ function paintDetail(task) {
       (estimate.route ? "规则 #"+estimate.route : "角色默认模型")+" · 预计预留 $"+attemptUSD.toFixed(6)) : ""}
     ${window.pilotCanOperate() ? `<div class="task-tools">
       <button class="btn" id="attempts-open" type="button" aria-haspopup="dialog">执行历史</button>
+      <button class="btn" id="task-open-logs" type="button" aria-haspopup="dialog">运行日志</button>
       <button class="btn" id="task-copy" type="button" aria-haspopup="dialog">复制为新任务</button>
       ${t.archived ? '<small class="muted">恢复归档后可编辑标签</small>' : '<button class="btn" id="task-labels-edit" type="button" aria-haspopup="dialog">编辑标签</button>'}
     </div>` : ""}
@@ -740,6 +745,11 @@ function paintDetail(task) {
     <section><h4>执行记录</h4><ol class="steps">${logs.join("")}</ol></section>
   `;
   if (window.pilotCanOperate()) window.ForgeAttempts?.bind(t.id);
+  if ($("task-open-logs")) $("task-open-logs").onclick=()=>{
+    if (!detailReady()) return;
+    $("detail").close();
+    window.ForgeLogs.open(t.id);
+  };
   window.ForgeTasks.bind(t);
   container.scrollTop = scroll;
   const footer = $("detail-actions");

@@ -38,7 +38,7 @@ func allowTarget(w http.ResponseWriter, r *http.Request, e *pilot.Engine, allowe
 func scopedPath(path, action string) bool {
 	switch path {
 	case "/api/access/me", "/api/events", "/api/state", "/api/inbox",
-		"/api/goals", "/api/goals/preview", "/api/attempts", "/api/knowledge",
+		"/api/goals", "/api/goals/preview", "/api/attempts", "/api/knowledge", "/api/logs",
 		"/api/scan", "/api/sync", "/api/tasks", "/api/tasks/bulk", "/api/tasks/bulk/preview", "/api/decide", "/api/batch":
 		return true
 	}
@@ -58,7 +58,7 @@ func accessPolicy(r *http.Request) (scope, action string) {
 		switch r.URL.Path {
 		case "/api/access/me", "/api/state", "/api/events", "/api/goals", "/api/metrics":
 			return "read", ""
-		case "/api/knowledge", "/api/attempts":
+		case "/api/knowledge", "/api/attempts", "/api/logs":
 			return "operator", ""
 		}
 	}

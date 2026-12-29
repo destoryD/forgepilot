@@ -25,6 +25,7 @@
     server:"M3 4h18v6H3zM3 14h18v6H3zM6 7h2M6 17h2",
     agents:"M5 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM12 7V3m-2 0h4M8 12v2m8-2v2m-6 3h4",
     book:"M12 5Q8 2 2 4v15q6-2 10 1 4-3 10-1V4Q16 2 12 5Zm0 0v15",
+    logs:"M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm2 5 3 3-3 3m6 0h4",
     history:"M3 10a9 9 0 1 1 2 8M3 4v6h6m3-3v5l3 2"
   };
   const glyph = key => Object.hasOwn(shapes,key) ?
@@ -37,6 +38,7 @@
     {id:"prs",title:"已提 PR",icon:"pr",tab:"已提 PR",count:"pr_open",keywords:"pull request 草稿"},
     {id:"failed",title:"失败任务",icon:"failure",tab:"失败",count:"failed",keywords:"错误"},
     {id:"knowledge",title:"项目知识库",icon:"book",trigger:"knowledge-open",modal:"knowledge",privilege:"operator",keywords:"搜索 代码 符号 历史"},
+    {id:"logs",title:"运行日志",icon:"logs",open:window.ForgeLogs?.open,modal:"logs-dialog",privilege:"operator",keywords:"日志 执行记录 Agent 模型调用 logs"},
     {id:"reports",title:"运行报告",icon:"report",trigger:"report-open",modal:"pilot-report",keywords:"报表 费用 统计"},
     {id:"agents",title:"Agent 控制台",icon:"agents",settings:true,keywords:"智能体 角色 提示词"},
     {id:"workflow",title:"工作流",icon:"workflow",settings:true,keywords:"重试 流程"},
@@ -152,6 +154,7 @@
   }
   function ready(v) {
     if (!permitted(v)) return false;
+    if (Object.hasOwn(v,"open")) return typeof v.open === "function";
     const trigger = v.settings ? "settings-open" : v.trigger;
     return !trigger || !!by(trigger) && !by(trigger).disabled && !by(trigger).hidden;
   }
@@ -202,7 +205,8 @@
       window.scrollTo(0,0);
       current = view.id;
     } else {
-      by(view.settings ? "settings-open" : view.trigger).click();
+      if (view.open) view.open();
+      else by(view.settings ? "settings-open" : view.trigger).click();
       const modal = by(view.settings ? "settings" : view.modal);
       if (!modal?.open) return;
       overlay = modal;

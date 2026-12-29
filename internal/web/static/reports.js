@@ -64,7 +64,7 @@
       const valid=Number.isSafeInteger(read) && Number.isSafeInteger(write) && read>=0 && write>=0 && read+write<=input;
       const cost=r.status==="simulated" ? 0 : r.cost_usd;
       calls.push({repo,day:completed,task,estimated,model,agent,cost_usd:cost,status:r.status,
-        fallback:!!r.fallback,ms:r.status!=="interrupted" && recorded(r.duration_ms) ? r.duration_ms : null,
+        fallback:!!r.fallback,ms:r.status!=="interrupted" && !(estimated && !input && !r.usage.completion_tokens) && recorded(r.duration_ms) ? r.duration_ms : null,
         input,output:r.usage.completion_tokens,
         read:valid ? read : 0,write:valid ? write : 0,
         readUSD:valid && read ? amount(r.cache_read_usd) : 0, writeUSD:valid && write ? amount(r.cache_write_usd) : 0});
@@ -93,7 +93,7 @@
       const records = t.agent_calls || [];
       let omitted = 0, tracked = 0;
       for (const r of records) {
-        const cost=appendCall(r,repo,t.id);
+        const cost=appendCall(r,repo,t.id,r.estimated===true);
         if (cost===null) omitted++;
         else tracked+=cost;
       }
@@ -267,10 +267,12 @@
     const finished=live.filter(c=>c.status!=="interrupted").length;
     const plans=includePlanning ? live.filter(c=>c.task===null) : [];
     const estimates=plans.filter(c=>c.estimated);
+    const taskEstimates=live.filter(c=>c.task && c.estimated);
     const ms = live.map(c=>c.ms).filter(n=>n!=null).sort((a,b)=>a-b);
     return {
       calls:rows.length, tasks:new Set(rows.map(c=>c.task).filter(Boolean)).size, simulated:rows.length-live.length,
       live:live.length, finished, failed, fallback:live.filter(c=>c.fallback).length,
+      task_estimated:taskEstimates.length,task_estimated_usd:sumCost(taskEstimates),
       failure_ratio:finished ? failed/finished : null,
       ...(includePlanning ? {
         planning_calls:plans.length, planning_usd:sumCost(plans),
@@ -359,7 +361,7 @@
       ["缓存费用",usd(m.cache_read_usd+m.cache_write_usd),"已含在所选时段费用中","cache-cost"],
       ["读取费用",usd(m.cache_read_usd),"按调用时生效的单价","cache-read"],
       ["写入费用",usd(m.cache_write_usd),"仅统计已报告的写入","cache-write"]
-    ]) + planningNote(s,m,period) +
+    ]) + (m.task_estimated ? `<p class="rp-warning" id="report-task-estimates">其中 ${m.task_estimated} 次任务调用缺少完整用量，已按估算计入 ${usd(m.task_estimated_usd)}。请与服务商账单核对。</p>` : "") + planningNote(s,m,period) +
       `<p class="rp-description">今日和本月按快照日计算，应用仓库、模型和 Agent 筛选，独立于所选时段。缓存分项缺失时显示为零，输入仍按原价计费。${description}</p>` +
       (m.calls ? trend(bins,true) +
         usageBreakdown("model","模型用量",s.models,rows,tables) +
@@ -459,8 +461,8 @@
           daily_ledger_usd:!agent.value && !model.value ? s.ledger.get(repo.value) ?? null : null
         };
         if (s.planning) {
-          period.today_planning_estimated_usd=sumCost(eligible.filter(c=>c.estimated && c.day===end));
-          period.month_planning_estimated_usd=sumCost(eligible.filter(c=>c.estimated && c.day>=month));
+          period.today_planning_estimated_usd=sumCost(eligible.filter(c=>c.task===null && c.estimated && c.day===end));
+          period.month_planning_estimated_usd=sumCost(eligible.filter(c=>c.task===null && c.estimated && c.day>=month));
         }
         const metrics = summarizeCalls(rows,s.planning);
         bounds.daily_mismatch = period.daily_ledger_usd != null &&

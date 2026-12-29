@@ -46,7 +46,7 @@
     if (a.replay) top.append(node("small", "重放发布"));
     if (a.pr_number) top.append(node("small", "PR #" + a.pr_number));
     const metrics = node("p", "", "attempt-metrics");
-    metrics.append(node("span", (a.simulated ? "模拟调用 " : "模型调用 ") + a.calls + " 次"), node("span", money.format(a.cost_usd)));
+    metrics.append(node("span", (a.simulated ? "模拟调用 " : "模型调用 ") + a.calls + " 次"), node("span", (a.estimated?"含估算 ":"")+money.format(a.cost_usd)));
     if (a.finished_at) {
       const sec = Math.max(0, Date.parse(a.finished_at) - Date.parse(a.started_at))/1000;
       metrics.append(node("span", sec < 0.1 ? "不足 0.1 秒" : sec.toLocaleString("zh-CN",{maximumFractionDigits:1}) + " 秒"));

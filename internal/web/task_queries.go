@@ -36,7 +36,10 @@ func queryParams(r *http.Request, keys ...string) (url.Values, bool) {
 
 func writeTaskView(w http.ResponseWriter, v pilot.TaskView, err error) {
 	switch {
-	case errors.Is(err, pilot.ErrInvalidTaskQuery):
+	case errors.Is(err, pilot.ErrLogBusy):
+		w.Header().Set("Retry-After", "1")
+		reply(w, 429, "error", err.Error())
+	case errors.Is(err, pilot.ErrInvalidTaskQuery), errors.Is(err, pilot.ErrInvalidLogQuery):
 		reply(w, 400, "error", err.Error())
 	case errors.Is(err, pilot.ErrNoTask):
 		reply(w, 404, "error", err.Error())
@@ -56,7 +59,27 @@ func writeTaskView(w http.ResponseWriter, v pilot.TaskView, err error) {
 	}
 }
 
+func queryLimit(q url.Values) (int, bool) {
+	if !q.Has("limit") {
+		return 0, true
+	}
+	n, err := strconv.Atoi(q.Get("limit"))
+	return n, err == nil && n > 0 && strconv.Itoa(n) == q.Get("limit")
+}
+
 func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
+	mux.HandleFunc("GET /api/logs", func(w http.ResponseWriter, r *http.Request) {
+		q, ok := queryParams(r, "repo", "task", "agent", "kind", "q", "limit", "cursor")
+		n, valid := queryLimit(q)
+		if !ok || !valid {
+			reply(w, 400, "error", pilot.ErrInvalidLogQuery.Error())
+			return
+		}
+		view, err := e.QueryLogs(r.Context(), identity(r), pilot.LogQuery{
+			Repo: q.Get("repo"), Task: q.Get("task"), Agent: q.Get("agent"), Kind: q.Get("kind"), Q: q.Get("q"), Cursor: q.Get("cursor"), Limit: n,
+		}, r.Header.Get("If-None-Match"))
+		writeTaskView(w, view, err)
+	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := queryParams(r, "view")
 		if !ok {
@@ -80,13 +103,8 @@ func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
 	})
 	mux.HandleFunc("GET /api/tasks", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := queryParams(r, "repo", "source", "status", "label", "q", "archived", "paused", "sort", "limit", "cursor")
-		var limit int
-		if ok && q.Has("limit") {
-			n, err := strconv.Atoi(q.Get("limit"))
-			ok = err == nil && n > 0 && strconv.Itoa(n) == q.Get("limit")
-			limit = n
-		}
-		if !ok {
+		limit, valid := queryLimit(q)
+		if !ok || !valid {
 			reply(w, 400, "error", pilot.ErrInvalidTaskQuery.Error())
 			return
 		}

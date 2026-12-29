@@ -79,6 +79,7 @@ async function liveCatalog(page,config,data,token,snap) {
     const file=path.join(data,"live-config.json");
     fs.writeFileSync(file,JSON.stringify(config));
     const addr=await localAddress(),url="http://"+addr;
+    const startControl=async()=>{
     live=spawn(path.resolve(env.PILOT_BIN),["-config",file,"-listen",addr,"-data",data,"-runner-socket",path.join(data,"absent.sock")],{
       env:{...env,FORGEPILOT_TOKEN:token,FORGEPILOT_TOKEN_FILE:"",FORGEPILOT_GITHUB_TOKEN:"fake-github",
         FORGEPILOT_GITHUB_TOKEN_FILE:"",FORGEPILOT_MODEL_KEY:"fake-model",FORGEPILOT_MODEL_KEY_FILE:"",
@@ -89,9 +90,13 @@ async function liveCatalog(page,config,data,token,snap) {
       windowsHide:true,stdio:"inherit"
     });
     for(let i=0;i<80;i++){
-      try{if((await fetch(url+"/healthz")).ok)break}catch{}
+      try{if((await fetch(url+"/healthz")).ok)return}catch{}
+      if(live.exitCode!==null) throw new Error("test control exited "+live.exitCode);
       await delay(100);
     }
+    throw new Error("test control health timeout");
+    };
+    await startControl();
     await page.setViewportSize({width:1360,height:880});
     await page.goto(url);
     await page.fill("#token",token);
@@ -193,6 +198,62 @@ async function liveCatalog(page,config,data,token,snap) {
     assert.ok(!JSON.stringify(plans).includes("梳理人工验收项"));
     assert.deepEqual(requests,[catalogPath,catalogPath]);
     console.log("Goal preview, local model, dependency mapping, replay and separate billing verified");
+    if(!native) {
+      // Exercise startup from a synthetic, paused snapshot in the test's
+      // disposable state directory. A missing runner also prevents dispatch.
+      await page.goto("about:blank");
+      await stop(live);
+      const volume=path.join(data,"live.json");
+      const interrupted=JSON.parse(fs.readFileSync(volume,"utf8"));
+      assert.equal(interrupted.schema_version,4);
+      assert.equal(interrupted.tasks?.length||0,0);
+      const id="feeddad000000001",repo=config.repositories[0],when=new Date().toISOString();
+      interrupted.paused=true;
+      interrupted.tasks=[{id,repo:repo.name,base:repo.base,branch:"forgepilot/"+id,source:"manual",status:"running",
+        title:"中断恢复检查",attempt:1,max_attempts:3,created_at:when,updated_at:when}];
+      interrupted.history={[id]:[{attempt:1,started_at:when,status:"running"}]};
+      interrupted.inflight_calls=[{task_id:id,repo:repo.name,attempt:1,attempt_started_at:when,started_at:when,
+        slot:"main",name:"主 Agent",stage:"code",provider:"default",model:"writer-v2",estimate_usd:.125}];
+      fs.writeFileSync(volume,JSON.stringify(interrupted));
+      for(let pass=0;pass<2;pass++){
+        await startControl();
+        const restored=await (await fetch(url+"/api/state",{headers})).json();
+        assert.ok(restored.paused && !restored.inflight_calls);
+        const task=restored.tasks[0];
+        assert.equal(task.status,"failed");
+        assert.equal(task.cost_usd,.125);
+        assert.equal(task.agent_calls.length,1);
+        assert.equal(task.agent_calls[0].estimated,true);
+        if(pass===0) await stop(live);
+      }
+      await page.goto(url);
+      await page.click(".task-link");
+      await page.waitForSelector("#detail .agent-log");
+      assert.match(await page.innerText("#detail .meta"),/\$0\.125 · 含估算/);
+      assert.match(await page.innerText("#detail .agent-log"),/预留额估算/);
+      const metrics=await (await fetch(url+"/api/v1/metrics",{headers})).text();
+      assert.match(metrics,/^forgepilot_task_calls_estimated_usd 0\.125$/m);
+      assert.match(metrics,/^forgepilot_task_calls_estimated 1$/m);
+      assert.match(metrics,/^forgepilot_task_calls_inflight 0$/m);
+      await snap("call-recovery");
+      await page.click("#attempts-open");
+      await page.waitForSelector(".attempt-card");
+      assert.match(await page.innerText("#attempts-list"),/含估算/);
+      await page.click("#attempts-close");
+      await page.click("#task-open-logs");
+      await page.waitForSelector('#logs-dialog[data-phase="ready"]');
+      assert.match(await page.innerText("#logs-results"),/估算.*0\.125/);
+      await page.click("#logs-close");
+      await page.click("#report-open");
+      await page.waitForSelector('#pilot-report[data-phase="ready"]');
+      await page.click("#report-usage");
+      await page.waitForSelector("#report-task-estimates");
+      assert.match(await page.innerText("#report-task-estimates"),/1 次任务调用/);
+      assert.equal(await page.innerText("#report-planning-estimated"),"0");
+      assert.equal(plans.length,1);
+      assert.deepEqual(requests,[catalogPath,catalogPath]);
+      console.log("Two controller restarts preserved one estimated charge without automatic model replay");
+    }
   } finally {
     await stop(live);
     catalog.close();
@@ -521,6 +582,54 @@ async function main() {
       assert.equal(result.status,200);
       await page.waitForFunction(n=>document.querySelector("#inbox-count")?.textContent===n,paused?"4":"3",{timeout:5000});
     };
+    const logsReady='#logs-dialog[data-phase="ready"]';
+    await click('#nav-panel [data-nav="logs"]');
+    await visible(logsReady);
+    assert.equal(await page.locator("#logs-results [data-log-task]").count(),25);
+    await snap("logs");
+    await click("#logs-next");
+    await page.waitForFunction(()=>document.querySelector("#logs-page").textContent.startsWith("2 /"));
+    await click("#logs-prev");
+    await page.waitForFunction(()=>document.querySelector("#logs-page").textContent.startsWith("1 /"));
+    await pauseOutsidePage(true);
+    const staleLogs=page.waitForResponse(r=>r.url().startsWith(url+"/api/logs?") && r.status()===409);
+    await click("#logs-next");
+    await staleLogs;
+    await page.waitForFunction(()=>document.querySelector("#logs-status").textContent.includes("已返回最新第一页"));
+    await pauseOutsidePage(false);
+    await fill("#logs-task","abc");
+    await click("#logs-submit");
+    await visible('#logs-dialog[data-phase="error"]');
+    await fill("#logs-task","");
+    await fill("#logs-q","no-match-948243");
+    await click("#logs-submit");
+    await visible("#logs-empty");
+    await page.selectOption("#logs-kind","call");
+    await page.selectOption("#logs-repo","demo/checkout");
+    await fill("#logs-agent","审查");
+    await fill("#logs-q","REVIEWER-v1");
+    await click("#logs-submit");
+    await visible(logsReady);
+    const logEntries=page.locator("#logs-results [data-log-task]");
+    assert.equal(await logEntries.count(),4);
+    const linked=await logEntries.first().getAttribute("data-log-task");
+    await page.setViewportSize({width:375,height:800});
+    await layout("#logs-dialog");
+    await snap("mobile-logs");
+    await logEntries.first().click();
+    await page.waitForFunction(id=>selected===id && detailReady(),linked);
+    await click("#task-open-logs");
+    await visible(logsReady);
+    assert.equal(await page.inputValue("#logs-task"),linked);
+    assert.ok(await logEntries.evaluateAll((links,id)=>links.length>0 && links.every(l=>l.dataset.logTask===id),linked));
+    await click("#logs-reset");
+    await visible(logsReady);
+    assert.equal(await page.inputValue("#logs-task"),"");
+    await click("#logs-refresh");
+    await visible(logsReady);
+    await click("#logs-close");
+    await page.setViewportSize({width:1360,height:880});
+    console.log("Execution logs, stale cursor recovery, task navigation and mobile filtering verified");
     // A global change invalidates the dashboard while a stable task can be
     // revalidated without transferring its logs or diff again.
     await page.locator(".task-link").first().click();
@@ -959,7 +1068,7 @@ async function main() {
       await viewer.locator("#login").waitFor({state:"hidden"});
       await viewer.waitForFunction(()=>eventStream?.active);
       await viewer.locator("#scope-notice").waitFor();
-      for(const id of ["#new","#scan","#pause","#settings-open","#toggle-batch","#knowledge-open","#schedules-open",'[data-nav="schedules"]'])
+      for(const id of ["#new","#scan","#pause","#settings-open","#toggle-batch","#knowledge-open","#schedules-open",'[data-nav="schedules"]','[data-nav="logs"]'])
         assert.equal(await viewer.locator(id).isVisible(),false,id);
       await viewer.click("#goals-open");
       await viewer.locator("[data-goal-id]").waitFor();
@@ -969,6 +1078,7 @@ async function main() {
       assert.equal(who.scope,"selected");
       assert.deepEqual(who.repositories,["demo/checkout"]);
       assert.equal((await fetch(url+"/api/metrics",{headers})).status,403);
+      assert.equal((await fetch(url+"/api/logs",{headers})).status,403);
       assert.equal((await fetch(url+"/api/schedules",{headers})).status,403);
       assert.equal((await fetch(url+"/api/attempts?id=invalid",{headers})).status,403);
       assert.equal((await fetch(url+"/api/pause",{headers,method:"POST",body:'{"paused":true}'})).status,403);
