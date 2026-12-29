@@ -122,8 +122,21 @@ func (e *Engine) planBulkTasks(items []BulkTaskItem, labelErrors []error, skip b
 		first[key] = i + 1
 	}
 	for _, t := range e.db.Tasks {
+		// A cross-source copy cannot become an "existing" manual task
+		// in a receipt. Reject the batch without exposing the source ID.
+		if n := first[e.cancelledCopyKey(t)]; n != 0 && t.Repo == items[n-1].Repo && e.sameCopyDescription(t, items[n-1].Description) {
+			row := &res.Items[n-1]
+			if row.Status == "existing" {
+				res.Skipped--
+			}
+			row.Status, row.TaskID, row.Error = "invalid", "", "与保留原 PR 或费用记录的已取消任务内容相同，请在原任务中重试"
+			if res.Error == "" {
+				res.Error = fmt.Sprintf("第 %d 行无效，%s", n, row.Error)
+			}
+			continue
+		}
 		n := first[t.Key]
-		if n == 0 || t.Repo != items[n-1].Repo || t.Source != "manual" || t.Status == "cancelled" || t.Status == "merged" || t.Status == "closed" {
+		if n == 0 || t.Repo != items[n-1].Repo || t.Source != "manual" || !e.holdsTaskKey(t) {
 			continue
 		}
 		row := &res.Items[n-1]

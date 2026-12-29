@@ -420,7 +420,10 @@ func (e *Engine) enqueue(x candidate) error {
 	}
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte(x.repo+"\x00"+x.source+"\x00"+x.key)))
 	for _, t := range e.db.Tasks {
-		if t.Key == key && t.Status != "cancelled" && (x.source != "manual" || !slices.Contains([]string{"merged", "closed"}, t.Status)) {
+		if t.Key == key && e.holdsTaskKey(t) {
+			return duplicate
+		}
+		if x.source == "manual" && x.repo == t.Repo && e.cancelledCopyKey(t) == key && e.sameCopyDescription(t, x.description) {
 			return duplicate
 		}
 	}

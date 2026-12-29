@@ -3,7 +3,7 @@
 "use strict";
 const {chromium} = require("playwright-core");
 const {spawn} = require("node:child_process");
-const {randomBytes} = require("node:crypto");
+const {randomBytes,createHash} = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
 const http = require("node:http");
@@ -453,6 +453,7 @@ async function liveCatalog(page,config,data,token,snap) {
       const id="feeddad000000001",repo=config.repositories[0],when=new Date().toISOString();
       interrupted.paused=true;
       interrupted.tasks=[{id,repo:repo.name,base:repo.base,branch:"forgepilot/"+id,source:"manual",status:"running",
+        key:createHash("sha256").update([repo.name,"manual","中断恢复检查"].join("\0")).digest("hex"),
         title:"中断恢复检查",attempt:1,max_attempts:3,created_at:when,updated_at:when}];
       interrupted.history={[id]:[{attempt:1,started_at:when,status:"running"}]};
       interrupted.inflight_calls=[{task_id:id,repo:repo.name,attempt:1,attempt_started_at:when,started_at:when,
@@ -518,6 +519,36 @@ async function liveCatalog(page,config,data,token,snap) {
       await page.click("#pref-close");
     }
     await require("./test-providers.cjs").providerLive({page,url,headers,plans,requests,catalogPath,native,receipt,providerKey,standbyKey,snap});
+    if (!native) {
+      const read=async()=> (await fetch(url+"/api/state",{headers})).json();
+      const before=await read();
+      assert.ok(before.paused);
+      const title="中断恢复检查";
+      await page.locator("#rows .task-link").filter({hasText:title}).click();
+      for (const action of ["retry","cancel"]) {
+        await page.click('#detail-actions [data-action="'+action+'"]');
+        if (action==="cancel") assert.match(await page.innerText("#confirm"),/保留已有费用与 PR/);
+        const done=page.waitForResponse(r=>r.url()===url+"/api/batch");
+        await page.click("#confirm-action");
+        assert.equal((await done).status(),200);
+      }
+      await page.waitForSelector('#detail-actions [data-action="retry"]');
+      await page.click("#task-copy");
+      await page.waitForSelector("#copy-warning");
+      assert.match(await page.innerText("#copy-warning"),/已取消的原任务/);
+      assert.ok(await page.isDisabled("#submit"));
+      await page.fill("#title",title+" 新需求");
+      assert.ok(await page.isEnabled("#submit"));
+      await page.keyboard.press("Escape");
+      const duplicate=await fetch(url+"/api/tasks",{method:"POST",headers,body:JSON.stringify({repo:config.repositories[0].name,title})});
+      assert.equal(duplicate.status,409);
+      const after=await read(),task=after.tasks.find(t=>t.title===title);
+      assert.equal(task.status,"cancelled");
+      assert.equal(task.cost_usd,.125);
+      assert.equal(after.tasks.length,before.tasks.length);
+      assert.equal(plans.length,1);
+      console.log("Cancellation retained the recovered charge and prevented duplicate creation");
+    }
   } finally {
     await stop(live);
     catalog.close();

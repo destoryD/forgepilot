@@ -541,8 +541,9 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 	cfg := e.cfg
 	timeout := time.Duration(cfg.Workflow.effective().PollTimeout) * time.Second
 	var list []Task
+	checked := goalVisibility{}
 	for _, t := range e.db.Tasks {
-		if (id == "" || t.ID == id) && t.Status == "pr_open" && t.Number > 0 && !e.disabled(t.Repo) {
+		if (id == "" || t.ID == id) && t.Number > 0 && !e.disabled(t.Repo) && (t.Status == "pr_open" || e.watchCancelledPR(t, checked)) {
 			if _, ok := e.cfg.repo(t.Repo); ok {
 				list = append(list, *t)
 			}
@@ -568,7 +569,24 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 		}
 		e.mu.Lock()
 		cur := e.find(t.ID)
-		if cur.Status == "pr_open" && cur.Head == t.Head {
+		if cur.Status == t.Status && cur.Head == t.Head && cur.Number == t.Number {
+			if t.Status == "cancelled" {
+				// A manual retry, even one cancelled again before our GET
+				// finished, supersedes the observation made outside the lock.
+				if !cur.Updated.Equal(t.Updated) || !e.watchCancelledPR(cur, nil) {
+					e.mu.Unlock()
+					continue
+				}
+				if s.HeadSHA != t.Head || s.BaseRef != t.Base || s.HeadRef != t.Branch {
+					problem = errors.New("已取消任务的原 PR 或分支已变更，请人工核对")
+					e.mu.Unlock()
+					continue
+				}
+				if s.State != "closed" && s.State != "merged" {
+					e.mu.Unlock()
+					continue
+				}
+			}
 			switch {
 			case (s.BaseRef != "" && s.BaseRef != t.Base) || (s.HeadRef != "" && s.HeadRef != t.Branch) ||
 				(s.State == "merged" && (s.BaseRef == "" || s.HeadRef == "")):

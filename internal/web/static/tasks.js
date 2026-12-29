@@ -88,6 +88,7 @@
 
   function prefill(t) {
     draft = Object.fromEntries(copyFields.map(id=>[id,by(id).value]));
+    draft.origin = {id:t.id,description:t.description || ""};
     by("new-title").textContent = "复制为新任务";
     by("title").setAttribute("aria-describedby","copy-origin copy-warning");
     by("copy-origin").textContent = "复制自 "+source(t)+" · "+t.repo+" · "+t.id;
@@ -126,10 +127,15 @@
   function validateCopy() {
     if (!draft || !by("create").open || !state) return;
     const repo = by("repo").value, title = by("title").value.trim();
+    const plain=s=>s.trim().replace(/\r\n?/g,"\n");
+    const retained = state.tasks.some(t=>t.status==="cancelled" && (t.pr_number>0 || t.cost_usd>0) &&
+      t.repo===repo && t.title.trim().toLowerCase()===title.toLowerCase() &&
+      (t.source==="manual" || t.id===draft.origin.id && plain(draft.origin.description)===plain(by("description").value)));
     const duplicate = state.tasks.some(t=>t.repo===repo && t.source==="manual" &&
       !["cancelled","merged","closed"].includes(t.status) && t.title.trim().toLowerCase()===title.toLowerCase());
     const warning = !repo ? "原仓库不可用，请重新选择目标仓库。" :
       [...title].length>160 || [...by("description").value.trim()].length>4000 ? "请将标题缩短至 160 字以内，描述缩短至 4000 字以内。" :
+      retained ? "已取消的原任务仍保留费用或 PR。请在原任务中重新执行，或修改标题以创建独立任务。" :
       duplicate ? "这个仓库已有同名手动任务，请修改标题或选择其他仓库。" : "";
     by("copy-warning").hidden = !warning;
     by("copy-warning").textContent = warning;

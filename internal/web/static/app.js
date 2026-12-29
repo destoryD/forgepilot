@@ -520,7 +520,7 @@ function updateBatch(shown) {
 }
 function actOn(ids,action) {
   const note={archive:"归档后仍保留历史、费用和去重记录。",restore:"仅恢复显示，不会重新执行。",
-    retry:"任务将重新排队，实仓可能产生新的模型费用。",cancel:"运行中的任务将停止。已产生的费用会保留。",
+    retry:"任务将重新排队，实仓可能产生新的模型费用。",cancel:"将停止执行和自动返修，保留已有费用与 PR。如需继续，请在原任务中重新执行。",
     pause:"仅暂停所选任务的调度。保留队列顺序和重试间隔，其他任务照常处理。",
     resume:"重新允许调度所选任务。仍需满足全局调度、仓库、依赖、限额与重试条件。",
     prioritize:"将选中的任务移至队首，仍受限额和重试间隔约束。"};
@@ -772,7 +772,8 @@ function paintDetail(task) {
   for (const action of window.pilotCanOperate() ? state.actions[t.id] || [] : []) {
     control(actionNames[action],()=>actOn([t.id],action),action==="cancel"?"danger":action==="retry"?"primary":"").dataset.action=action;
   }
-  if (window.pilotCanOperate() && t.status==="pr_open" && t.pr_number && state.repositories.includes(t.repo)) {
+  const canWatch=t.status==="cancelled" && t.pr_url && t.head && state.actions[t.id]?.includes("retry");
+  if (window.pilotCanOperate() && (t.status==="pr_open" || canWatch) && t.pr_number && state.repositories.includes(t.repo)) {
     control("同步 PR",()=>post("sync",{id:t.id},"已同步"));
   }
   if (t.status==="awaiting_approval" && ["admin","approver"].includes(accessRole)) {

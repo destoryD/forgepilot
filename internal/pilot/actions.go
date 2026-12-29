@@ -70,7 +70,14 @@ func (e *Engine) Batch(ids []string, action string) error {
 			t.move("queued", "操作员恢复此任务的调度")
 		case "cancel":
 			t.Paused = false
-			t.move("cancelled", "操作员取消任务")
+			msg := "操作员取消任务"
+			if t.Number > 0 {
+				msg += " · 保留原 PR，停止自动返修，仅同步关闭或合并状态"
+			}
+			if t.Number > 0 || t.Cost > 0 {
+				msg += " · 如需继续，请在原任务中手动重试"
+			}
+			t.move("cancelled", msg)
 		case "retry":
 			t.Next = time.Time{}
 			t.Max = t.Attempt + 1 + e.cfg.Retries
@@ -181,21 +188,20 @@ func (e *Engine) checkAction(t *Task, action string, checked goalVisibility) err
 // Follow enqueue's logical key semantics. Two cancelled tasks with the same
 // key can exist, but may not both be retried, even within the same batch.
 func (e *Engine) retryConflict(selected map[string]*Task) bool {
-	keys := make(map[string]bool, len(selected))
+	keys := make(map[string]*Task, len(selected))
 	for _, t := range selected {
-		if keys[t.Key] {
+		if keys[t.Key] != nil {
 			return true
 		}
-		keys[t.Key] = true
+		keys[t.Key] = t
 	}
 	for _, t := range e.db.Tasks {
-		if !keys[t.Key] || selected[t.ID] != nil {
-			continue
-		}
-		if _, pending := e.db.Pending[t.ID]; pending || e.active[t.ID] != nil {
+		if selected[t.ID] == nil && keys[t.Key] != nil && e.holdsTaskKey(t) {
 			return true
 		}
-		if t.Status != "cancelled" && !(t.Source == "manual" && (t.Status == "merged" || t.Status == "closed")) {
+		// A batch may include both a protected source and a previously
+		// cancelled manual copy of it. Check these even within the batch.
+		if item := keys[e.cancelledCopyKey(t)]; item != nil && item.Source == "manual" && t.Repo == item.Repo && e.sameCopyDescription(t, item.Description) {
 			return true
 		}
 	}
