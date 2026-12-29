@@ -263,6 +263,42 @@ func (e *Engine) acquireModel(ctx context.Context, t Task, r role) (func(), erro
 	return e.waitModel(ctx, t, r, 30*time.Second)
 }
 
+// A seat may be granted before another worker reports an overage. Recheck
+// under the same lock as the durable call registration, including on failover.
+func (e *Engine) checkCallBudgetLocked(t Task, r role) error {
+	cfg, estimate := t.dispatch, r.callEstimate()
+	e.day()
+	hold := e.allowance.claims[t.ID][r.name]
+	if e.fault != nil || hold == nil || hold.slot != cfg.roleSlot(r.name) {
+		return errors.New("模型调用缺少有效预留或存储不可用")
+	}
+	if e.exceedsRouteCap(t) {
+		return errRouteCap
+	}
+	// A model can report more than was reserved. Check the latest
+	// settlements after every slot wait, including before a fallback.
+	// Outstanding estimates already include the requested call.
+	over := func(spent, reserved, cap float64) bool {
+		return spent >= cap || spent+max(reserved, estimate) > cap*(1+1e-12)
+	}
+	if over(e.db.Spent, e.reserved, cfg.Budget) {
+		return errors.New("已结算与预留费用超出全局每日预算，停止本轮模型调用")
+	}
+	if repo, ok := cfg.repo(t.Repo); ok && repo.DailyUSD > 0 {
+		load := e.currentRepoLoad()[t.Repo]
+		if over(load.Spent, load.Reserved, repo.DailyUSD) {
+			return errors.New("已结算与预留费用超出仓库每日预算，停止本轮模型调用")
+		}
+	}
+	// The primary can report more than its estimate. In that case a
+	// backup request must still fit the role's daily and attempt caps.
+	if r.profile.AttemptUSD > 0 && hold.charged+estimate > r.profile.AttemptUSD ||
+		r.profile.DailyUSD > 0 && e.dailyCommitted(hold.slot) > r.profile.DailyUSD {
+		return fmt.Errorf("%s 的费用已超出单次或每日预算", r.name)
+	}
+	return nil
+}
+
 func (e *Engine) waitModel(ctx context.Context, t Task, r role, limit time.Duration) (func(), error) {
 	cfg := t.dispatch
 	seat := &modelSeat{
@@ -283,39 +319,9 @@ func (e *Engine) waitModel(ctx context.Context, t Task, r role, limit time.Durat
 			e.mu.Unlock()
 			return nil, fmt.Errorf("%s 等待模型并发名额超时", r.name)
 		}
-		e.day()
-		hold := e.allowance.claims[t.ID][r.name]
-		if e.fault != nil || hold == nil || hold.slot != seat.slot {
+		if err := e.checkCallBudgetLocked(t, r); err != nil {
 			e.mu.Unlock()
-			return nil, errors.New("模型调用缺少有效预留或存储不可用")
-		}
-		if e.exceedsRouteCap(t) {
-			e.mu.Unlock()
-			return nil, errRouteCap
-		}
-		// A model can report more than was reserved. Check the latest
-		// settlements after every slot wait, including before a fallback.
-		// Outstanding estimates already include the requested call.
-		over := func(spent, reserved, cap float64) bool {
-			return spent >= cap || spent+max(reserved, r.callEstimate()) > cap*(1+1e-12)
-		}
-		if over(e.db.Spent, e.reserved, cfg.Budget) {
-			e.mu.Unlock()
-			return nil, errors.New("已结算与预留费用超出全局每日预算，停止本轮模型调用")
-		}
-		if repo, ok := cfg.repo(t.Repo); ok && repo.DailyUSD > 0 {
-			load := e.currentRepoLoad()[t.Repo]
-			if over(load.Spent, load.Reserved, repo.DailyUSD) {
-				e.mu.Unlock()
-				return nil, errors.New("已结算与预留费用超出仓库每日预算，停止本轮模型调用")
-			}
-		}
-		// The primary can report more than its estimate. In that case a
-		// backup request must still fit the role's daily and attempt caps.
-		if r.profile.AttemptUSD > 0 && hold.charged+r.callEstimate() > r.profile.AttemptUSD ||
-			r.profile.DailyUSD > 0 && e.dailyCommitted(hold.slot) > r.profile.DailyUSD {
-			e.mu.Unlock()
-			return nil, fmt.Errorf("%s 的费用已超出单次或每日预算", r.name)
+			return nil, err
 		}
 		a := &e.allowance
 		if a.available(seat) {

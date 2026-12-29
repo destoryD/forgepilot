@@ -101,7 +101,7 @@ func (c callIntent) conflicts(pending []callIntent) bool {
 // Called only after the model and role gates and after local client setup.
 // Use the existing stage write as the write-ahead barrier. No provider call
 // may start until the intent is durable and the scheduler lock is released.
-func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec CallRecord, estimate float64) (callIntent, error) {
+func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec CallRecord, r role) (callIntent, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var empty callIntent
@@ -111,12 +111,12 @@ func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec 
 	if ctx.Err() != nil || current != nil && current.Status == "cancelled" {
 		return empty, context.Canceled
 	}
-	if e.fault != nil || e.db.Mode != "live" || pending || hold == nil || a == nil || len(e.db.Inflight) >= maxInflightCalls {
+	if e.fault != nil || e.db.Mode != "live" || pending || hold == nil || rec.Name != r.name || a == nil || len(e.db.Inflight) >= maxInflightCalls {
 		return empty, errors.New("模型调用缺少有效预留或存储不可用")
 	}
 	// A parallel sibling may have settled while the client was resolved.
-	if e.exceedsRouteCap(t) {
-		return empty, errRouteCap
+	if err := e.checkCallBudgetLocked(t, r); err != nil {
+		return empty, err
 	}
 	for _, other := range e.db.Inflight {
 		if other.TaskID == t.ID && other.incomplete != nil {
@@ -124,7 +124,7 @@ func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec 
 		}
 	}
 	intent := callIntent{TaskID: t.ID, Repo: t.Repo, Attempt: rec.Attempt, AttemptStarted: a.Started, Started: now(),
-		Name: rec.Name, Slot: hold.slot, Stage: rec.Stage, Provider: rec.Provider, Model: rec.Model, Fallback: rec.Fallback, Estimate: estimate}
+		Name: rec.Name, Slot: hold.slot, Stage: rec.Stage, Provider: rec.Provider, Model: rec.Model, Fallback: rec.Fallback, Estimate: r.callEstimate()}
 	if !intent.belongsTo(current, a) || intent.conflicts(e.db.Inflight) {
 		return empty, errors.New("模型调用与当前执行记录不匹配，已阻止重复调用")
 	}

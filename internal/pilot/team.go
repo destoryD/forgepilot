@@ -449,7 +449,7 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 	if err != nil {
 		return err
 	}
-	intent, err := e.beginCall(ctx, t, status, msg, rec, r.callEstimate())
+	intent, err := e.beginCall(ctx, t, status, msg, rec, r)
 	if err != nil {
 		return err
 	}
