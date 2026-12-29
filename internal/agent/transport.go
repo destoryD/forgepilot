@@ -147,6 +147,9 @@ func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, qu
 		return nil, cause
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, rejection429(resp.Header.Get("Retry-After"))
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, statusError(resp.StatusCode)
 	}

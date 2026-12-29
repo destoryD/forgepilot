@@ -71,26 +71,58 @@ func (p *KeyPool) observe(index int, err error, more bool) bool {
 // incomplete output and JSON errors can represent billable work. They must
 // never trigger an extra same-provider generation under the same reserve.
 func (c *Client) withKey(ctx context.Context, call func(key string) error) error {
+	_, err := c.withKeyRetries(ctx, Profile{}, call)
+	return err
+}
+
+// Complete normal rotation exactly once. Only a final explicit 429 can
+// authorize additional sends, using that same credential. Keep the selected
+// index local even if another task changes the preferred key while we wait.
+func (c *Client) withKeyRetries(ctx context.Context, p Profile, call func(key string) error) (RetryCount, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	pool := c.KeyPool
-	if pool == nil {
-		return call(c.APIKey)
+	keys, first := []string{c.APIKey}, 0
+	if pool != nil {
+		if len(pool.keys) == 0 || pool.keys[0] != c.APIKey {
+			return 0, errors.New("model credential set is unavailable")
+		}
+		keys, first = pool.keys, pool.Health().Preferred-1
 	}
-	if len(pool.keys) == 0 || pool.keys[0] != c.APIKey {
-		return errors.New("model credential set is unavailable")
-	}
-	first := pool.Health().Preferred - 1
-	for n := range len(pool.keys) {
+	var err error
+	var index int
+	for n := range len(keys) {
 		if err := ctx.Err(); err != nil {
-			return err
+			return 0, err
 		}
-		index := (first + n) % len(pool.keys)
-		err := call(pool.keys[index])
-		if !pool.observe(index, err, n+1 < len(pool.keys) && ctx.Err() == nil) {
-			return err
+		index = (first + n) % len(keys)
+		err = call(keys[index])
+		if pool == nil || !pool.observe(index, err, n+1 < len(keys) && ctx.Err() == nil) {
+			break
 		}
 	}
-	return errors.New("model credential set exhausted")
+	var done RetryCount
+	for done < p.RateLimitRetries && errors.Is(err, statusError(http.StatusTooManyRequests)) {
+		if !waitForRetry(ctx, p, done, err) {
+			if ctx.Err() != nil {
+				return done, ctx.Err()
+			}
+			break
+		}
+		if c.BeforeRetry != nil {
+			if err := c.BeforeRetry(ctx); err != nil {
+				return done, err
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return done, err
+		}
+		done++
+		err = call(keys[index])
+		if pool != nil {
+			pool.observe(index, err, false)
+		}
+	}
+	return done, err
 }

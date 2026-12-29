@@ -18,6 +18,8 @@ type Client struct {
 	Protocol                    string
 	HTTPClient                  *http.Client
 	Options                     Profile
+	// Per-call policy check, installed on the dispatch copy only.
+	BeforeRetry func(context.Context) error `json:"-"`
 }
 
 type Task struct {
@@ -47,11 +49,12 @@ type Review struct {
 
 type Usage struct {
 	// Internal provenance, persisted separately on the call and attempt.
-	Estimated  bool `json:"-"`
-	Input      int  `json:"prompt_tokens"`
-	Output     int  `json:"completion_tokens"`
-	CacheRead  int  `json:"cache_read_tokens,omitempty"`
-	CacheWrite int  `json:"cache_write_tokens,omitempty"`
+	RateLimitRetries RetryCount `json:"-"`
+	Estimated        bool       `json:"-"`
+	Input            int        `json:"prompt_tokens"`
+	Output           int        `json:"completion_tokens"`
+	CacheRead        int        `json:"cache_read_tokens,omitempty"`
+	CacheWrite       int        `json:"cache_write_tokens,omitempty"`
 }
 
 const (
@@ -190,7 +193,7 @@ func (c *Client) chat(ctx context.Context, model string, spec promptSpec, input 
 	ctx, cancel := context.WithTimeout(ctx, spec.timeout)
 	defer cancel()
 	var b []byte
-	err = c.withKey(ctx, func(key string) error {
+	retries, err := c.withKeyRetries(ctx, p, func(key string) error {
 		var requestErr error
 		b, requestErr = c.send(ctx, wire, path, nil, body, maxResponse, key)
 		return requestErr
@@ -202,9 +205,11 @@ func (c *Client) chat(ctx context.Context, model string, spec promptSpec, input 
 			_, u, _ = wire.answer(b)
 			u = u.Normalized()
 		}
+		u.RateLimitRetries = retries
 		return u, err
 	}
 	content, u, err := wire.answer(b)
+	u.RateLimitRetries = retries
 	// Preserve reported usage even on truncated or malformed completions.
 	u.Estimated = u.Input <= 0 || u.Output <= 0
 	if u.Input <= 0 {
