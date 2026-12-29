@@ -141,7 +141,7 @@ sh scripts/deploy.sh live status --secrets
 
 数据保存在 [Docker 命名卷](https://docs.docker.com/engine/storage/volumes/) `data` 中，演示和实仓分别写入 `demo.json`、`live.json`。部署目录改名时保持 `COMPOSE_PROJECT_NAME` 不变。普通 down 保留卷，**不要使用 down -v**。备份命令导出指定模式的状态快照至 `backups/`，包括在线设置、审批记录、源码片段、失败日志和待恢复的发布请求。请妥善加密保存，单独保存配置和密钥。若部署策略变化且有在线覆盖，启动时会清除覆盖并暂停，按 [设置指南](console.md) 核对后再恢复。
 
-升级成功后核对任务和分支再恢复调度。镜像回滚使用 `rollback`，数据恢复使用 `restore`，两者互相独立。单机快照使用独占文件锁，不要给服务增加副本。
+升级成功后核对任务和分支再恢复调度。镜像回滚使用 `rollback`，数据恢复使用 `restore`。实仓普通还原后须由部署管理员核对 GitHub、账单和队列，确认后仍暂停。旧版回退另有[限制和操作顺序](deployment.md#退回格式-7-以前的实仓版本)。单机快照使用独占文件锁，不要给服务增加副本。
 
 ## 5. 隔离边界与 CI
 

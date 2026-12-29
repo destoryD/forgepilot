@@ -29,7 +29,9 @@
 - [x] P0 已取消且已发布或产生费用的任务继续去重。同步原 PR 时不自动触发返修。
 - [x] P0 修复新增文件行数，保留旧审批差异并检查现在的上限。
 - [x] P0 校验已发布 PR 的合并状态、CI 身份与审查时效，阻止退避期内已合并的 PR 继续自动付费，重查同时出现的人工处理信号。
-- [ ] P0 还原旧卷后避免未核对备份之后的外部写入与费用就恢复调度。
+- [x] P0 实仓还原要求管理员核对远端写入、费用与队列，隔离旧事件，刷新审批，单独暂停已尝试的任务。
+- [ ] P0 在 Linux 容器运行格式 7 升级、实仓还原和显式旧版回退演练；确认部署脚本与旧版镜像配合。
+- [ ] P0 持久保存 GitHub 仓库和 PR 数字身份，阻止同名替换，处理限流后的派发与事件重试。
 - [x] P0 记录 GitHub 发布阶段、验证身份和精确提交。中断恢复覆盖已关闭、合并和第三方同分支 PR。
 - [x] P1 按仓库控制审批、测试和补丁上限，按仓库追加角色模板，核对提示词及工作流试算。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
@@ -64,12 +66,15 @@
 
 [1.16.0 发布检查](https://github.com/destoryD/forgepilot/commit/e464a8147bd62b91c0bceb19cb46d5b5b1925823/checks) 五项均通过。两个独立 Linux Compose 作业覆盖 1.5、1.8、1.11、1.12、1.14、1.15 到格式 6 的升级和旧程序拒读。Windows 和 Ubuntu 的回环 TCP 测试模拟 GitHub 丢失响应。
 
+1.17.0 本地提交 `cdbf40b` 通过 Go 全量、三轮返修专项、两种部署配置、维护脚本及 Edge，打包解压后再次通过 Go 全量。1.18.0 本地通过 Go 全量、三轮恢复专项、53 项 Python 测试和 Edge 临时卷联调。1.16、1.17 真实旧程序拒绝格式 7 还原文件。控制面和执行器已交叉构建并核对 Linux AMD64、ARM64 ELF 文件。两个版本的远程 CI、格式 7 实际 Docker 升级恢复和真机 ARM64 运行仍未验证。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 实仓备份核对 | 从旧快照还原 | 部分 | 提示、核对、移动端、审计 | 权限、过期保护、事件隔离、单独暂停 | 格式 7，首次迁移前拒绝旧程序 | restore-review 两种版本 | 临时卷、并发、旧程序、Edge、Python | Docker 待测，实际账单和远端写入仍需人工核对 | P0 | 核对前不能派发，确认后仍暂停，已付费阶段不自动重复 | TestRestoreReviewGuardAcrossUpgradeAndRestart、TestRestoreReviewAPI、TestRestoreReviewHoldAlreadyPaidStage、test-publication-volume.cjs |
 | 服务商中心 | 排查密钥轮换和模型分配 | 已有 | 只读汇总、目录核对、筛选 | 协议识别与计量 | 调用在卷中，检查和轮换统计在内存 | providers、providers/check | 协议、并发、HTTP、Edge、基准 | 目录无法证明生成权限，静默截断不可判定 | P1 | 浏览不联网，跨角色隔离，部分目录不推断缺失，归档及独立规划不重复计费 | TestProviderCenterHTTP、TestInspectCatalogBounds、TestProviderCatalogChangeOfPreferredKey、scripts/test-providers.cjs |
 | 密钥与配置 | 避免误把模型密钥写入可导出字段 | 已有 | 原表单显示错误 | 载入、预览、保存、回滚校验 | 拒绝错误写入 | settings、config/validate、预览 | 启动、HTTP、历史读取 | 仅核对已载入模型密钥 | P0 | 错误、目录和导出无已识别密钥，拒绝覆盖旧状态 | TestConfigCredentialGuardValidationEndpoint、TestConfigCredentialGuardStartupAndHistoricalRotation、TestProviderCatalogCrossPoolFiltering |
 | 取消去重 | 停止返修后保留既有 PR | 已有 | 提示、重试、同步、复制防重 | 限定去重范围并核对 PR | 复用任务、PR、调用和费用 | tasks、tasks/bulk、batch、sync | 取消竞态、中断、归档、重启、Edge | 旧版已生成的重复任务须人工核对 | P0 | 已发布或已计费任务不重复建单，取消后的合并经核实才解锁目标 | TestCancelledPublishedCorrectionRetainsBranch、TestCancelledAmbiguousGenerationSurvivesRescan、TestCancelledGoalWaitsForVerifiedMerge、scripts/test-ui.cjs |

@@ -4,6 +4,8 @@
 
 ## 可复现实验
 
+1.18 使用 `go test -count=3 -run TestRestoreReview ./...`、`python3 -I -B scripts/test-maintenance.py` 和浏览器套件。还原确认覆盖并发重放、队列变化、存储故障、委派角色、旧 Webhook、付费编码后中断、旧版拒读及多次重启。`scripts/test-restore-review.cjs` 用隔离响应验证交互，`scripts/test-publication-volume.cjs` 在暂停的临时实仓卷验证真实 API、迁移和审计。预置仓库、模型和发布记录均为测试数据。
+
 1.17 使用 `go test -count=3 -run 'Status|Repair|PublishedPR|BaseFailure|TrackedTerminal' ./internal/forge ./internal/pilot`。覆盖合并终态与父任务依赖、发布恢复的异常时间与空提交、仓库和提交归属、跨应用同名检查、CI 重跑、500 条分页边界、多类反馈、返修退避、等待模型名额以及旧授权的一次性消费。浏览器从暂停的临时实仓卷检查返修提示、历史和手动入队，切换向导的 App 与令牌文件提示，不调用外部服务。
 
 1.16 使用 `go test -count=3 -run 'Tracked|PublicationProof' ./internal/forge ./internal/pilot`。测试用内存模拟 GitHub 验证首次发布、返修、身份和时间、多个写入断点以及禁止重复提交。另以 `FORGEPILOT_TEST_LOOPBACK=1 go test -count=2 -run TestLostResponseGitHubPublication ./internal/pilot` 经本机 TCP 核对磁盘落盘时点，再由模拟服务断开 PR 创建请求，重启验证合并、查无记录和作者不符。浏览器分别用[本机响应样例](../scripts/test-publication.cjs)和[暂停的临时卷](../scripts/test-publication-volume.cjs)验证详情及权限。无真实 GitHub 写入或模型扣费。
@@ -18,7 +20,7 @@
 
 1.13 使用 `go test -count=3 -run TestAccount ./internal/pilot ./internal/web` 验证并发激活、撤权、登录限流、会话上限、过期、改密、编辑版本冲突、审计、重启、格式 4 原件备份及实时连接关闭。浏览器脚本 [test-accounts.cjs](../scripts/test-accounts.cjs) 由主脚本调用，在管理员和普通用户的独立浏览器环境核对桌面、手机、跨页面冲突、重新登录与撤权。只使用随机临时密码和本机演示。
 
-Compose CI 以固定的 1.5、1.8、1.11、1.12、1.14、1.15 提交分别创建旧卷，验证迁移至格式 6 和旧程序拒读。保留 1.11 至 1.12、1.14 至 1.15 的同格式升级与回退演练。维护脚本单测覆盖邀请、账户和发布进度校验。容器恢复测试覆盖普通升级保留用户、服务重启使会话过期、备份还原清除旧授权。
+Compose CI 以固定的 1.5、1.8、1.11、1.12、1.14、1.15、1.16、1.17 提交分别创建旧卷，目标是迁移至格式 7 并验证旧程序拒读。保留 1.11 至 1.12、1.14 至 1.15 的同格式升级与回退演练。维护脚本单测覆盖邀请、账户和发布进度校验。容器测试包括普通升级保留用户、服务重启使会话过期、还原后清除旧授权、实仓还原核对及配套旧版回退。实际执行结果见[功能矩阵](../TASKS.md)。
 
 1.12 的普通测试用内存连接运行真实 HTTP 客户端与服务端。Linux 和 Windows CI 还会运行本机 TCP 断连、超时、取消、已返回用量和备用模型测试。可在 Linux 复现。
 

@@ -40,7 +40,9 @@
 | POST /api/tasks | `{"repo":"demo/checkout","title":"修正收据","description":"验收条件"}`。取消后仍有费用、PR 或待结算记录的任务继续去重，重复请求返回 409，见[取消与重试](task-controls.md) |
 | POST /api/tasks/bulk/preview | `{"items":[{"repo":"demo/checkout","title":"补充退款测试","priority":true,"labels":["QA"]}]}`，返回逐行查重、每日余量、首轮费用和 preview_id。提交前检查 ready 是否为 true |
 | POST /api/tasks/bulk | 提交同一 items、必填随机 idempotency_key 和可选 preview_id。跨仓库整批入队，最多 100 行。默认阻止重复，可显式传 skip_duplicates。最近 256 个成功批次支持幂等核对，详见[批量创建](bulk-tasks.md) |
-| POST /api/pause | `{"paused":true}` 暂停，传 false 恢复 |
+| POST /api/pause | `{"paused":true}` 暂停，传 false 恢复。需要还原核对时禁止恢复 |
+| GET /api/restore-review | 仅部署管理员。[读取还原记录](#实仓还原核对)和当前确认编号 |
+| POST /api/restore-review | 仅部署管理员。提交当前编号与三项核对结果，成功后仍需单独恢复调度 |
 | GET /api/schedules | 管理员列出 [UTC 定时计划](schedules.md)、启用的仓库和扫描器、最近结果和下次运行时间 |
 | POST /api/schedules | `{"action":"create","repo":"demo/checkout","source":"duplicate","cron":"0 9 * * 1-5","enabled":true}`，或 `{"action":"disable","id":"计划 ID"}`。支持 enable、disable、remove。实仓创建及启用另传 confirm_live 为 true。返回 id |
 | POST /api/tasks/{id}/cancel | `{}` |
@@ -71,6 +73,14 @@
 | POST /api/access/tokens | `{"name":"发布值班","role":"approver","days":7,"repositories":["org/repo"]}`。省略 repositories 授予全部仓库。返回 entry 与一次性显示的 token。支持 viewer、operator、approver，有效期 1–365 天 |
 | POST /api/access/tokens/{id}/revoke | `{}` 撤销指定委派令牌，重复撤销有效记录安全 |
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
+
+## 实仓还原核对
+
+全量和摘要看板的 `restore_required` 对所有角色可见。核对接口仅限部署管理员，其他登录身份返回 403。无待核对记录时 GET 只返回 `{"required":false}`。有记录时返回 `required:true`、确认编号 `id`、原文件摘要 `source_sha256`、还原时间 `restored_at`、当前排队数 `queued`、待审批数 `approvals`、其余未处理发布记录数 `publications`。排队和发布可能重叠。另返回备份内原有的未完成事件数 `webhooks`、中断调用数 `interrupted_calls`、快照当日已记账金额 `spent_usd`。
+
+完成[人工核对](deployment.md#离线恢复)后提交 `{"id":"GET 返回的当前编号","github_checked":true,"billing_checked":true,"queue_checked":true}`。漏勾、无记录、已提交或编号失效返回 409。队列、配置、发布进度和计划的变化可能使旧编号失效。响应丢失时重新读取 GET，仍需核对时重新检查。成功后审计写入 `restore.confirm`，需分别恢复被单独暂停的任务和全局调度。
+
+核对期间允许普通本地入队、单项暂停及符合条件的取消。扫描、PR 同步、目标规划试算与付费调用、审批、任务重试及恢复排队、全局恢复均受限。有效 GitHub 投递暂时返回 503。确认后主动重扫或重新投递需要处理的事件。
 
 ## 服务商检查
 

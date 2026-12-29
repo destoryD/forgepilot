@@ -1,5 +1,7 @@
 # 配置参考
 
+1.18 的实仓备份核对由维护脚本随还原写入，没有在线开关，无需新环境变量。普通升级会保留有效授权。还原实仓后，重新核对部署密钥、在线覆盖、仓库范围与预算。若还原的基础配置摘要与当前部署不符，仍按原规则清除旧覆盖并暂停。普通还原和显式旧版回退的区别见[离线恢复](deployment.md#离线恢复)。
+
 使用 [最小实仓示例](../config.example.json) 或 [多角色示例](../examples/multi-agent.json)。用 `forgepilot -config config.json -check` 校验，未知字段会被拒绝。默认值由 [Defaults](../internal/pilot/config.go) 给出。
 
 1.10 的实仓调用登记默认生效，无需新增环境变量或密钥。登记与任务使用同一个持久卷。部署时请遵循[升级与回退说明](deployment.md)，发生异常退出后按[中断核账指南](call-recovery.md)检查估价。
