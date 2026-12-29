@@ -15,3 +15,15 @@
 .fp-workflow .wf-checks label input {margin:0;accent-color:var(--brand);width:16px;height:16px;flex:none}
 .fp-workflow .wf-error {color:#ac2b21}
 @container (max-width:480px){.fp-workflow .wf-grid {grid-template-columns:1fr}.fp-workflow section {padding:12px}.fp-workflow .wf-checks {display:grid}}
+
+#detail-body #goal-context {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:14px 16px;border:1px solid var(--line);border-radius:11px;font-size:13px}
+#goal-context .gc-heading,#detail-body #goal-context-title {display:flex;align-items:center;gap:5px 9px;flex-wrap:wrap;margin:0}
+#goal-context .gc-heading {justify-content:space-between}
+#goal-context .icon {color:var(--brand)}
+#goal-context p,#goal-context .gc-heading span {color:var(--muted);font-size:12px;line-height:1.65}
+#goal-context strong {font-weight:550}
+#goal-context ol {font:12px/1.6 var(--mono);overflow:auto;max-height:11rem;background:var(--subtle);border-radius:8px;margin:0;padding:8px 10px 8px 32px;overflow-wrap:anywhere}
+#goal-context ol:focus-visible {outline:2px solid var(--brand);outline-offset:2px}
+#goal-context li::marker {color:var(--muted)}
+#goal-context li+li {margin-top:5px}
+#detail-body .agent-log .gc-packed {justify-self:start;border:1px solid var(--line);border-radius:6px;color:var(--ink);padding:2px 7px}

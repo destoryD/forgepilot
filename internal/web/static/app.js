@@ -629,6 +629,35 @@ function diffHTML(diff) {
   }).join("");
 }
 
+function hasGoalParents(t) {
+  return state.mode==="live" && !state.restore_required && state.repositories.includes(t.repo) &&
+    t.base && t.branch && t.source==="goal" && t.goal_id && Array.isArray(t.depends_on) && t.depends_on.length>0;
+}
+
+function goalContextPanel(t) {
+  if (!hasGoalParents(t) || !t.goal_context) return "";
+  const {limit,dependencies,completed,candidates,paths}=t.goal_context;
+  // Use only the authorized detail projection. The board's related tasks
+  // and prior diffs cannot establish which files are eligible now.
+  if (![limit,dependencies,completed,candidates].every(Number.isSafeInteger) ||
+      limit<1 || limit>8 || dependencies!==t.depends_on.length || completed<0 || completed>dependencies ||
+      candidates<0 || !completed && candidates>0 || !Array.isArray(paths) || paths.length!==Math.min(limit,candidates) ||
+      new Set(paths).size!==paths.length || paths.some(p=>typeof p!=="string" || !p)) return "";
+  const title=candidates ? `候选 ${candidates} 个 · 上限 ${limit} 个` : `暂无候选 · 上限 ${limit} 个`;
+  const note=candidates ? "路径来自合并记录。规划和编码仅在相关性评分相同时优先选择，实际只读取当前快照。文件已删除或不可用时会从其余候选中补选。" :
+    completed ? "已合并的任务暂无符合身份和路径授权要求的文件。" : "直接前置任务合并后，符合条件的文件会列在这里。";
+  return `<section id="goal-context" aria-labelledby="goal-context-title">
+    <div class="gc-heading"><h4 id="goal-context-title">${icon("file")}前置任务文件</h4>
+      <span>直接前置任务已合并 ${completed} / ${dependencies}</span>
+    </div>
+    <strong id="goal-context-count">${title}</strong>
+    ${paths.length ? `<ol aria-label="优先考虑的候选路径" tabindex="0">${paths.map(p=>
+      `<li><bdi>${esc(p)}</bdi></li>`).join("")}</ol>` : ""}
+    <p>${note}</p>
+    <p>实际数量受上下文窗口限制，如有纳入可在 Agent 调用中查看。独立审查和重审不使用此设置。</p>
+  </section>`;
+}
+
 function agentHistory(task) {
   if(!task.agent_calls?.length) return "";
   const status={ok:"成功",failed:"失败",simulated:"模拟"};
@@ -637,6 +666,9 @@ function agentHistory(task) {
     const demo=item.status==="simulated";
     const retry=Number.isInteger(item.rate_limit_retries) && item.rate_limit_retries>0 ?
       ` · 限流重试 ${item.rate_limit_retries} 次` : "";
+    const n=item.goal_context_files;
+    const files=!demo && hasGoalParents(task) && ["plan","code"].includes(item.stage) && Number.isInteger(n) && n>0 && n<=8 ?
+      `<span class="gc-packed">请求含前置文件 ${n} 个</span>` : "";
     const usage=item.usage||{};
     const cache=usage.cache_read_tokens||usage.cache_write_tokens ?
       `（含缓存读取 ${usage.cache_read_tokens||0}、写入 ${usage.cache_write_tokens||0}，合计 $${((item.cache_read_usd||0)+(item.cache_write_usd||0)).toFixed(6)}）`:"";
@@ -646,7 +678,7 @@ function agentHistory(task) {
     return `<li><div><b>${esc(item.name)}${item.fallback?" · 备用":""}</b><span>第 ${item.attempt} 次 · ${stage[item.stage]||"执行"}</span>
       <strong class="${item.status==="failed"?"call-failed":""}">${status[item.status]||"—"}</strong></div>
       <code>${esc(item.provider)} / ${esc(item.model)}</code>
-      <small>${cost}${retry}</small></li>`;
+      <small>${cost}${retry}</small>${files}</li>`;
   });
   return `<section><h4>Agent 调用 · 最近 ${items.length} 次</h4><ol class="agent-log">${items.join("")}</ol></section>`;
 }
@@ -820,6 +852,7 @@ function paintDetail(task) {
       <button class="btn" id="task-copy" type="button" aria-haspopup="dialog">复制为新任务</button>
       ${t.archived ? '<small class="muted">恢复归档后可编辑标签</small>' : '<button class="btn" id="task-labels-edit" type="button" aria-haspopup="dialog">编辑标签</button>'}
     </div>` : ""}
+    ${goalContextPanel(t)}
     ${section("任务描述",t.description)}
     ${section("改动摘要",t.summary)}
     ${section("反馈",t.feedback)}

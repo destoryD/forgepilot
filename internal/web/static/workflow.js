@@ -33,6 +33,15 @@
         <p>仅适用于实仓中尚未发布 PR 且已通过沙箱测试的补丁。遇到 HTTP 429、408、5xx 或可确认请求未送达的连接失败时，若没有审查拒绝或未知结果，系统会保留符合条件的补丁，等待操作员选择重审或重新执行。</p>
         <p>默认关闭，按原计划重试整单。次数耗尽后，仍可能保留可重审的补丁。重审会重新测试并运行全部独立审查，通过后须重新人工审批。</p>
       </section>
+      <section class="wf-goal-context">
+        <h4>长期目标的前置任务文件</h4>
+        <label>优先选用的文件数上限
+          <input type="number" min="0" max="8" step="1" inputmode="numeric" data-work="goal_context_files" placeholder="0">
+          <small>仅实仓生效。留空或填 0 关闭，最多 8 个。</small>
+        </label>
+        <p>规划和编码时，文件相关性评分相同才优先选择已合并的直接前置任务改动过的文件。只读当前快照中仍获授权的内容，不传递历史补丁或摘要。</p>
+        <p>上下文窗口保持不变，实际纳入的文件可能更少。独立审查和重审均不使用这项设置。</p>
+      </section>
       <section><h4>分支与草稿 PR</h4>
         <p>分支分组只影响新任务，原有分支保持不变。不要填写密钥。</p>
         <div class="wf-grid">
@@ -73,6 +82,10 @@
       }
       const repeat=v.repeat_failure_limit;
       if(get("repeat_failure_limit").validity.badInput || repeat!==undefined && (!Number.isInteger(repeat) || repeat<0 || repeat===1 || repeat>9)) fail("repeat_failure_limit","相同补丁连续失败上限须为 2–9 次或 0（关闭）");
+      const files=get("goal_context_files");
+      if(files.validity.badInput || files.value!=="" && (!/^\d+$/.test(files.value) || v.goal_context_files>8)) {
+        fail("goal_context_files","前置任务文件数上限须为 0–8 的整数。");
+      }
       const delay=v.retry_delay_seconds||5, cap=v.retry_cap_seconds||320;
       if(cap<delay)fail("retry_cap_seconds","最长重试等待不能小于初次重试等待");
       if(v.branch_group&&!/^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$/.test(v.branch_group))fail("branch_group","分组可用字母、数字、下划线和短横线，不能以短横线开头");

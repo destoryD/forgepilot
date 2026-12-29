@@ -521,6 +521,11 @@ async function liveCatalog(page,config,data,token,snap) {
       await page.click("#pref-close");
     }
     await require("./test-providers.cjs").providerLive({page,url,headers,plans,requests,catalogPath,native,receipt,providerKey,standbyKey,snap});
+    if (native) {
+      await require("./test-goal-context.cjs").settings({page,url,repo:config.repositories[0].name,headers,snap});
+      assert.equal(plans.length,1);
+      assert.deepEqual(requests,Array(3).fill(catalogPath));
+    }
     if (!native) {
       const read=async()=> (await fetch(url+"/api/state",{headers})).json();
       const before=await read();
@@ -555,6 +560,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await require("./test-pr-identity.cjs")({page,url,id:task.id,snap});
       await require("./test-rate-limit-retries.cjs")({page,url,id:task.id,snap});
       await require("./test-review-retry.cjs")({page,url,id:task.id,snap});
+      await require("./test-goal-context.cjs").detail({page,url,id:task.id,snap});
       await page.goto("about:blank");
       await stop(live);
       await require("./test-review-volume.cjs")({page,url,repo:config.repositories[0],data,headers,snap,startControl,stopControl:()=>stop(live)});
@@ -724,6 +730,9 @@ async function main() {
     assert.equal(await page.isChecked("#pref-workflow "+pauseReview),false);
     await page.check("#pref-workflow "+pauseReview);
     await snap("workflow");
+    const contextFiles='[data-work="goal_context_files"]';
+    assert.equal(await page.inputValue("#pref-workflow "+contextFiles),"");
+    await fill("#pref-workflow "+contextFiles,"4");
     await click("#pref-tab-policy");
     await page.locator('[name="require_approval"]').check();
     await saved();
@@ -792,6 +801,12 @@ async function main() {
     assert.ok(await page.isChecked("#setup-workflow "+pauseReview));
     await page.uncheck("#setup-workflow "+pauseReview);
     await page.check("#setup-workflow "+pauseReview);
+    assert.equal(await page.inputValue("#setup-workflow "+contextFiles),"4");
+    await fill("#setup-workflow "+contextFiles,"9");
+    await click("#setup-next");
+    await visible("#setup-error");
+    assert.match(await page.innerText("#setup-error"),/前置任务文件数上限/);
+    await fill("#setup-workflow "+contextFiles,"8");
     await click("#setup-workflow-panel > summary");
     await click("#setup-deployment-panel > summary");
     await fill("#setup-sandbox-cpu","1.5");
@@ -834,6 +849,7 @@ async function main() {
     assert.equal(config.workflow.branch_group,"maintenance");
     assert.equal(config.workflow.repeat_failure_limit,0);
     assert.equal(config.workflow.pause_review_failure,true);
+    assert.equal(config.workflow.goal_context_files,8);
     assert.equal(config.sandbox.cpu,1.5);
     assert.equal(config.sandbox.slots,2);
     assert.ok(!JSON.stringify(config).includes(token));
