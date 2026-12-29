@@ -27,6 +27,7 @@ type AttemptRecord struct {
 	Finished  time.Time `json:"finished_at,omitzero"`
 	Status    string    `json:"status"`
 	Replay    bool      `json:"replay,omitempty"`
+	Simulated bool      `json:"simulated,omitempty"`
 	Decision  string    `json:"decision,omitempty"`
 	Cost      float64   `json:"cost_usd"`
 	Calls     int       `json:"calls"`
@@ -47,7 +48,7 @@ func (e *Engine) beginAttempt(t *Task) {
 		e.db.History = map[string][]AttemptRecord{}
 	}
 	_, replay := e.db.Pending[t.ID]
-	a := AttemptRecord{Attempt: t.Attempt, Started: t.Updated, Status: "running", Replay: replay}
+	a := AttemptRecord{Attempt: t.Attempt, Started: t.Updated, Status: "running", Replay: replay, Simulated: e.cfg.Mode == "demo"}
 	history := e.db.History[t.ID]
 	if len(history) >= attemptsPerTask {
 		history = slices.Delete(history, 0, 1)
@@ -109,21 +110,25 @@ func (e *Engine) stageAttempt(t *Task, status string, patch bool) {
 	if !patch && !(a.Replay && status == "publishing") {
 		return
 	}
+	if len(t.Files) == 0 || len(t.Files) > 50 {
+		a.Hidden = true
+		return
+	}
 	files := 0
 	for _, path := range t.Files {
 		files += len(path)
-		if files > attemptFileLimit || attemptSensitive.MatchString(path) {
+		if files > attemptFileLimit || !safeName(path) || attemptSensitive.MatchString(path) {
 			a.Hidden = true
 			return
 		}
 	}
 	a.Files = slices.Clone(t.Files)
-	a.Summary = attemptText(t.Summary)
-	if a.Replay {
-		return
-	}
 	if attemptSensitive.MatchString(t.Diff) {
 		a.Hidden = true
+		return
+	}
+	a.Summary = attemptText(t.Summary)
+	if a.Replay {
 		return
 	}
 	if len(t.Diff) > attemptDiffLimit {
@@ -243,7 +248,12 @@ func (e *Engine) validateAttempts() error {
 			return bad
 		}
 		for i, a := range records {
-			if a.Attempt < 1 || a.Started.IsZero() || a.Calls < 0 || a.Cost < 0 || math.IsNaN(a.Cost) || math.IsInf(a.Cost, 0) || a.PR < 0 || len(a.Files) > 50 || len(a.Summary) > attemptTextLimit || len(a.Review) > attemptTextLimit || len(a.Failure) > 128 || len(a.Diff) > attemptDiffLimit || !utf8.ValidString(a.Diff) {
+			if a.Attempt < 1 || a.Started.IsZero() || a.Calls < 0 || a.PR < 0 ||
+				a.Cost < 0 || math.IsNaN(a.Cost) || math.IsInf(a.Cost, 0) {
+				return bad
+			}
+			if len(a.Files) > 50 || len(a.Summary) > attemptTextLimit || len(a.Review) > attemptTextLimit ||
+				len(a.Failure) > 128 || len(a.Diff) > attemptDiffLimit || !utf8.ValidString(a.Diff) {
 				return bad
 			}
 			switch a.Status {
@@ -261,7 +271,7 @@ func (e *Engine) validateAttempts() error {
 			if a.Decision != "" && (a.Status != "awaiting_approval" || (a.Decision != "approve" && a.Decision != "reject")) {
 				return bad
 			}
-			if a.Replay && (a.Calls != 0 || a.Cost != 0 || a.Diff != "") || a.PR > 0 && a.Status != "pr_open" {
+			if (a.Replay && (a.Calls != 0 || a.Cost != 0 || a.Diff != "")) || (a.PR > 0 && a.Status != "pr_open") {
 				return bad
 			}
 			if len(a.Files) == 0 && (a.Diff != "" || a.Summary != "" || a.Review != "") {
