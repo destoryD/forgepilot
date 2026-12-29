@@ -232,6 +232,9 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			return nil, Task{}, false
 		}
 		job := *t
+		if !replay && cfg.Mode == "live" && t.Source == "issue" {
+			job.issueCheck = &issueObservation{}
+		}
 		if source != 0 {
 			job.reviewDraft = &draft
 		}
@@ -318,6 +321,10 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	// publication checkpoint exists, the normal attempt and replay rules apply.
 	deferred := !retryAt.IsZero() && !res.permanent && current.Status == "running" &&
 		attempt != nil && !attempt.Replay && attempt.Calls == 0 && current.Cost == t.Cost
+	issueStop := issueStopReason(err, attempt)
+	if issueStop != nil {
+		err, res.permanent, deferred = issueStop, true, false
+	}
 	if err != nil && !deferred && !res.permanent && current.Status != "cancelled" && ctx.Err() == nil {
 		if stop := current.observeFailure(res.repetition, t.dispatch.Workflow.repeatLimit(), err); stop != nil {
 			err, res.permanent = stop, true
@@ -325,6 +332,8 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	}
 	switch {
 	case current.Status == "cancelled":
+	case issueStop != nil:
+		e.stopIssue(current, issueStop)
 	case res.review != nil && ctx.Err() == nil && (current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
 		// A storage or policy limit must never turn a manual stop into a
 		// new paid coding attempt, even when the patch cannot be retained.
@@ -599,6 +608,11 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		}
 		return err
 	}
+	// Review may outlast the original authorization. Check before creating
+	// a new approval or journal, never in the recovery path above.
+	if err = e.checkIssue(ctx, t); err != nil {
+		return err
+	}
 	body := fmt.Sprintf("## Summary\n%s\n\n## Verification\n- Isolated test command passed\n- Independent model review passed\n\nTask %s · %s · attempt %d\n\nPlease review before merging.", p.Summary, t.ID, t.Source, t.Attempt)
 	if t.Source == "issue" && t.IssueNumber > 0 {
 		body += fmt.Sprintf("\n\nRelated issue: #%d", t.IssueNumber)
@@ -628,6 +642,9 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string, pub forge.Publication, changed int, res *result) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := e.issuePolicyLocked(t); err != nil {
+		return err
+	}
 	if err := e.repairPolicyLocked(t); err != nil {
 		return err
 	}

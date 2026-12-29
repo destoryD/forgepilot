@@ -152,10 +152,11 @@ func TestConfigAndPolicy(t *testing.T) {
 }
 
 type recorder struct {
-	requested            []agent.Task
-	publications         []forge.Publication
-	status               forge.Status
-	reject, loseResponse bool
+	issueTitle, issueBody string
+	requested             []agent.Task
+	publications          []forge.Publication
+	status                forge.Status
+	reject, loseResponse  bool
 }
 
 func (f *recorder) BaseFailure(context.Context, string, string) (string, string, error) {
@@ -177,7 +178,22 @@ func (f *recorder) Snapshot(context.Context, string, string) (forge.Snapshot, er
 	return forge.Snapshot{SHA: "base", Files: map[string]string{"src/y": "old"}}, nil
 }
 func (f *recorder) Issues(context.Context, string, string) ([]forge.Issue, error) {
-	return []forge.Issue{{Number: 9, Title: "fix y", Body: "expected behavior"}}, nil
+	body := f.issueBody
+	if body == "" {
+		body = "expected behavior"
+	}
+	title := f.issueTitle
+	if title == "" {
+		title = "fix y"
+	}
+	return []forge.Issue{{Number: 9, Title: title, Body: body}}, nil
+}
+func (f *recorder) CheckIssue(ctx context.Context, repo, label string, number int) (forge.Issue, error) {
+	items, _ := f.Issues(ctx, repo, label)
+	if number != items[0].Number {
+		return forge.Issue{}, forge.ErrIssueChanged
+	}
+	return items[0], nil
 }
 func (f *recorder) Status(context.Context, string, int) (forge.Status, error) { return f.status, nil }
 func taskSignal(t *Task, state, feedback string) forge.Status {

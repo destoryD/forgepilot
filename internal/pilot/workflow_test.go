@@ -47,6 +47,16 @@ type workflowForge struct {
 	scan, poll time.Time
 }
 
+func (f *workflowForge) CheckIssue(ctx context.Context, repo, label string, number int) (forge.Issue, error) {
+	switch number {
+	case 10:
+		return forge.Issue{Number: 10, Title: "second"}, nil
+	case 11:
+		return forge.Issue{Number: 11, Title: "third"}, nil
+	}
+	return f.Forge.CheckIssue(ctx, repo, label, number)
+}
+
 func (f *workflowForge) Issues(ctx context.Context, repo, label string) ([]forge.Issue, error) {
 	f.scan, _ = ctx.Deadline()
 	issues, err := f.Forge.Issues(ctx, repo, label)

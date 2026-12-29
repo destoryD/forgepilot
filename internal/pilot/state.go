@@ -31,6 +31,7 @@ type Task struct {
 	binding       PullIdentity       // frozen at dispatch or sync, never in the task JSON
 	ManualRepair  bool               `json:"manual_repair,omitempty"`
 	repairCheck   *repairObservation // worker-local only, never used on journal replay
+	issueCheck    *issueObservation  // shared by roles of one worker only
 	Repetition    repeatState        `json:"repeat_failure,omitzero"`
 	PathInfo      taskPathInfo       `json:"path_info,omitzero"`
 	Paused        bool               `json:"paused,omitempty"`
@@ -106,6 +107,7 @@ type State struct {
 type Forge interface {
 	BaseFailure(context.Context, string, string) (string, string, error)
 	Issues(context.Context, string, string) ([]forge.Issue, error)
+	CheckIssue(context.Context, string, string, int) (forge.Issue, error)
 	Snapshot(context.Context, string, string) (forge.Snapshot, error)
 	PublishTracked(context.Context, forge.Publication, forge.PublicationProof, func(forge.PublicationProof) error) (forge.Pull, error)
 	Status(context.Context, string, int) (forge.Status, error)

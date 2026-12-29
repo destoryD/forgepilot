@@ -115,6 +115,9 @@ func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec 
 		return empty, errors.New("模型调用缺少有效预留或存储不可用")
 	}
 	// A parallel sibling may have settled while the client was resolved.
+	if err := e.issuePolicyLocked(t); err != nil {
+		return empty, err
+	}
 	if err := e.repairPolicyLocked(t); err != nil {
 		return empty, err
 	}
@@ -150,6 +153,9 @@ func (e *Engine) recheckModelRetry(ctx context.Context, t Task, r role, intent c
 			return err
 		}
 	}
+	if err := e.checkIssue(ctx, t); err != nil {
+		return err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	current := e.find(t.ID)
@@ -161,6 +167,9 @@ func (e *Engine) recheckModelRetry(ctx context.Context, t Task, r role, intent c
 	}
 	if !slices.Contains(e.db.Inflight, intent) {
 		return errors.New("限流等待期间模型调用登记已失效")
+	}
+	if err := e.issuePolicyLocked(t); err != nil {
+		return err
 	}
 	for _, other := range e.db.Inflight {
 		if other.TaskID == t.ID && other.incomplete != nil {

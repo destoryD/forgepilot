@@ -452,11 +452,14 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 	if err != nil {
 		return err
 	}
+	if err := e.checkIssue(ctx, t); err != nil {
+		return err
+	}
 	intent, err := e.beginCall(ctx, t, status, msg, rec, r)
 	if err != nil {
 		return err
 	}
-	if adapter, ok := client.(*agent.Client); ok && r.profile.RateLimitRetries > 0 {
+	if adapter, ok := client.(*agent.Client); ok && (r.profile.RateLimitRetries > 0 || adapter.KeyPool != nil) {
 		adapter.BeforeRetry = func(ctx context.Context) error {
 			return e.recheckModelRetry(ctx, t, r, intent)
 		}

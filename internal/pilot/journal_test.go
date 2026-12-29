@@ -10,6 +10,7 @@ func TestPublicationBindsFullContent(t *testing.T) {
 	applyPolicy(t, e, `{"require_approval":true}`)
 	task := e.db.Tasks[0]
 	task.Title += " @nobody"
+	f.issueTitle = "fix y @nobody"
 	if !e.step(t.Context()) {
 		t.Fatal("not claimed")
 	}

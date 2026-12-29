@@ -186,7 +186,11 @@ scan:
 			issues, err := e.forge.Issues(ctx, r.Name, cfg.Label)
 			record(err)
 			for _, i := range issues {
-				batch = append(batch, candidate{r.Name, "issue", fmt.Sprint(i.Number), clip(fmt.Sprintf("#%d %s", i.Number, i.Title), 220), i.Body, nil})
+				if i.Number <= 0 || strings.TrimSpace(i.Title) == "" {
+					record(errors.New("GitHub Issue 缺少有效编号或标题，已跳过"))
+					continue
+				}
+				batch = append(batch, issueCandidate(r.Name, i))
 			}
 		}
 		if !limited && cfg.Mode == "live" && slices.Contains(kinds, "ci") {

@@ -364,6 +364,7 @@ func TestReviewCandidateRequiresOnlyTemporaryFailures(t *testing.T) {
 			}
 			if mode == "sensitive" {
 				task.Description = "password: sample-only"
+				repo.issueBody = task.Description
 			}
 			if !e.step(t.Context()) {
 				t.Fatal("no run")
