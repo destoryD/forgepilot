@@ -135,6 +135,8 @@ func TestKnowledgeHistoryAndPagination(t *testing.T) {
 		}
 	}
 	task := e.db.Tasks[0]
+	// The substring 12 must not pick up unrelated opaque task IDs.
+	e.db.Tasks[1].ID = "12ea1234bcde9900"
 	task.Number, task.PR, task.Archived = 17, "https://invalid.example/incorrect", true
 	task.Files = []string{"src/cart.ts", "src/secret.txt", "other/data"}
 	task.fail("Docker test failed private-body")
@@ -156,6 +158,14 @@ func TestKnowledgeHistoryAndPagination(t *testing.T) {
 		if _, err = e.SearchKnowledge(repo, bad, "all", 1); err == nil {
 			t.Fatal("invalid query accepted")
 		}
+	}
+	k, err = e.SearchKnowledge(repo, "#1", "prs", 1)
+	if err != nil || k.HistoryMatches != 0 {
+		t.Fatal("partial PR number matched", k, err)
+	}
+	k, err = e.SearchKnowledge(repo, "12ea1234", "tasks", 1)
+	if err != nil || k.HistoryMatches != 1 || k.History[0].ID != e.db.Tasks[1].ID {
+		t.Fatal("task prefix mismatch", k, err)
 	}
 }
 

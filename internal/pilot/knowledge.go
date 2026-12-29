@@ -79,9 +79,36 @@ func searchMatch(words []string, text string) bool {
 	return true
 }
 
-func matchingFiles(k *KnowledgePage, idx RepoIndex, words []string, offset, limit int, show bool) {
+// Short numeric keywords should match a title or path, not random fragments
+// of an opaque task ID. A hash-prefixed PR number selects that exact PR.
+func historyMatch(words []string, item KnowledgeHistory) bool {
+	text := strings.ToLower(strings.Join([]string{item.Title, item.Status, item.Failure, strings.Join(item.Files, " ")}, " "))
+	number := ""
+	if item.PR > 0 {
+		number = fmt.Sprintf("#%d", item.PR)
+		text += " pr " + number
+	}
+	for _, word := range words {
+		if len(word) > 1 && word[0] == '#' && strings.Trim(word[1:], "0123456789") == "" {
+			if word != number {
+				return false
+			}
+			continue
+		}
+		if !strings.Contains(text, word) && !(len(word) >= 6 && strings.HasPrefix(item.ID, word)) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchingFiles(k *KnowledgePage, repo Repo, idx RepoIndex, words []string, offset, limit int, show bool) {
 	var exact, other []IndexFile
 	for _, f := range idx.Files {
+		// Recheck restored records against the current deployment allowlist.
+		if !allowed(repo, f.Path) {
+			continue
+		}
 		k.FileCount++
 		k.Languages[f.Language]++
 		k.SymbolCount += len(f.Symbols)
@@ -141,6 +168,10 @@ func (e *Engine) SearchKnowledge(name, query, kind string, page int) (KnowledgeP
 			if t.Repo != name || kind == "prs" && (e.cfg.Mode != "live" || t.Number <= 0) || kind == "failures" && t.Status != "failed" {
 				continue
 			}
+			if len(words) == 0 && (out.HistoryMatches < offset || len(out.History) >= limit) {
+				out.HistoryMatches++
+				continue
+			}
 			item := KnowledgeHistory{ID: t.ID, Title: clip(t.Title, 480), Status: t.Status, Updated: t.Updated, Archived: t.Archived, Failure: failureGroup(t)}
 			if e.cfg.Mode == "live" && t.Number > 0 {
 				item.PR = t.Number
@@ -155,14 +186,8 @@ func (e *Engine) SearchKnowledge(name, query, kind string, page int) (KnowledgeP
 					break
 				}
 			}
-			if len(words) > 0 {
-				text := strings.Join([]string{item.ID, item.Title, item.Status, item.Failure, strings.Join(item.Files, " ")}, " ")
-				if item.PR > 0 {
-					text += fmt.Sprintf(" PR #%d", item.PR)
-				}
-				if !searchMatch(words, text) {
-					continue
-				}
+			if len(words) > 0 && !historyMatch(words, item) {
+				continue
 			}
 			if out.HistoryMatches >= offset && len(out.History) < limit {
 				out.History = append(out.History, item)
@@ -176,7 +201,7 @@ func (e *Engine) SearchKnowledge(name, query, kind string, page int) (KnowledgeP
 		out.SHA = idx.SHA
 		out.IndexedAt = &idx.IndexedAt
 		out.Truncated = idx.Truncated
-		matchingFiles(&out, idx, words, offset, limit, kind == "" || kind == "all" || kind == "files")
+		matchingFiles(&out, r, idx, words, offset, limit, kind == "" || kind == "all" || kind == "files")
 	}
 	out.Pages = max(1, (max(out.FileMatches, out.HistoryMatches)+limit-1)/limit)
 	if page > out.Pages {
