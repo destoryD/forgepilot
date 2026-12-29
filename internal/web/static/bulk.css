@@ -39,6 +39,7 @@
 }
 #bulk-dialog [data-bulk=result] button {margin-left:auto;min-height:26px;color:var(--nav-active);white-space:normal}
 #bulk-dialog :is([data-status=existing],[data-status=repeated]) [data-bulk=result] {color:var(--bu-alert)}
+#bulk-dialog [data-bulk=result][data-route-blocked] {color:var(--bu-alert)}
 #bulk-dialog [data-status=invalid] {border-color:var(--bu-error)}
 #bulk-dialog [data-status=invalid] [data-bulk=result] {color:var(--bu-error)}
 #bulk-dialog #bulk-error {flex:none;border-radius:0;max-height:16dvh;padding-inline:22px}

@@ -60,11 +60,29 @@
 
   const routeSources = {manual:"手动创建",goal:"长期目标",issue:"GitHub Issue",ci:"CI 失败",todo:"代码待办",
     fixme:"修复标记",missing_doc:"缺失文档",duplicate:"重复代码",missing_test:"缺失测试"};
-  function match(cfg,repo,source) {
+  const complexities = {simple:"简单",standard:"标准",complex:"复杂"};
+  function previewComplexity(select,source) {
+    if (!select.options.length) {
+      for (const [id,label] of Object.entries(complexities)) select.add(new Option(label,id));
+      select.value="standard";
+    }
+    // Preserve the administrator's previous choice when testing CI.
+    if (source==="ci") {
+      select.dataset.prior ||= select.value;
+      select.value="complex";
+    } else if (select.dataset.prior) {
+      select.value=select.dataset.prior;
+      delete select.dataset.prior;
+    }
+    select.disabled=source==="ci";
+  }
+  function match(cfg,repo,source,complexity="standard") {
+    if (source==="ci") complexity="complex";
     let rank = 0, index = 0;
     for (const [i,rule] of (cfg.model_routes || []).entries()) {
-      if (rule.repo && rule.repo!==repo || rule.source && rule.source!==source) continue;
-      const score = (rule.repo ? 2 : 0) + (rule.source ? 1 : 0);
+      if (rule.repo && rule.repo!==repo || rule.source && rule.source!==source ||
+          rule.complexity && rule.complexity!==complexity) continue;
+      const score = (rule.repo ? 4 : 0) + (rule.source ? 2 : 0) + (rule.complexity ? 1 : 0);
       if (score>rank) {rank=score;index=i+1;}
     }
     return index;
@@ -100,16 +118,53 @@
     const first=attempt("first"), repair=attempt("repair");
     return {index,main,reviewer,repairer,first,repair,reserve:Math.max(first,repair)};
   }
+  function routeEstimate(cfg,repo,source,complexity,phase,cache=new Map()) {
+    const price=index=>{
+      if (!cache.has(index)) cache.set(index,projected(cfg,index));
+      return cache.get(index);
+    };
+    if (phase==="repair" || source==="ci") complexity="complex";
+    const index=match(cfg,repo,source,complexity);
+    const limit=cfg.model_routes?.[index-1]?.max_attempt_usd || 0;
+    const candidate=price(index)[phase];
+    // The cap applies to this entire attempt. Do not try lower ranked rules.
+    const fallback=limit>0 && candidate>limit;
+    const route=fallback ? 0 : index;
+    const plan=price(route);
+    return {route,complexity,plan,attempt_usd:plan[phase],max_attempt_usd:limit,
+      matched_route:fallback?index:0,matched_usd:candidate,blocked:fallback && plan[phase]>limit};
+  }
+  function describeRoute(estimate,format) {
+    const details=[];
+    if (Object.hasOwn(complexities,estimate.complexity)) details.push(complexities[estimate.complexity]);
+    const cap=estimate.max_attempt_usd>0 ? "本轮上限 "+format(estimate.max_attempt_usd) : "";
+    if (estimate.matched_route) {
+      details.push("规则 #"+estimate.matched_route+" 超出"+cap);
+      details.push(estimate.blocked?"默认模型也超限，暂不调度":"改用角色默认模型");
+    } else {
+      details.push(estimate.route ? "规则 #"+estimate.route : "角色默认模型");
+      if (cap) details.push(cap);
+    }
+    return details.join(" · ");
+  }
   function reservation(cfg,repo,source) {
     if (cfg.mode==="demo") return 0;
     if (!cfg.model_routes?.length) return projected(cfg,0).reserve;
-    const targets = repo===undefined ? (cfg.repositories || []).map(r=>r.name) : [repo];
+    const named = new Set(cfg.model_routes.map(rule=>rule.repo));
+    const targets = repo===undefined ? new Set((cfg.repositories || []).map(r=>named.has(r.name)?r.name:"")) : new Set([repo]);
     const kinds = source===undefined ? ["",...Object.keys(routeSources)] : [source];
-    const indices = new Set();
-    for (const target of targets.length ? targets : [""]) {
-      for (const kind of kinds) indices.add(match(cfg,target,kind));
+    const base=projected(cfg,0), cache=new Map([[0,base]]);
+    let highest=base.reserve;
+    for (const target of targets.size ? targets : [""]) {
+      for (const kind of kinds) {
+        for (const level of kind==="ci" ? ["complex"] : Object.keys(complexities)) {
+          const first=routeEstimate(cfg,target,kind,level,"first",cache);
+          highest=Math.max(highest,first.attempt_usd);
+        }
+        highest=Math.max(highest,routeEstimate(cfg,target,kind,"complex","repair",cache).attempt_usd);
+      }
     }
-    return Math.max(...[...indices].map(index=>projected(cfg,index).reserve));
+    return highest;
   }
 
   function selector(key) {
@@ -452,7 +507,7 @@
           <div class="ag-route"></div>
           <p>${config().mode==="demo" ? "本地演示使用内置样例模拟此路线，实际费用为零。模型配置在实仓部署后生效。" :
             !config().repositories ? "这里显示默认角色的预留额。导入模型路由后，请以实仓向导的预算预估为准。" :
-            "显示所有仓库和来源中最高的单次预留额。下方为默认角色，匹配结果请见模型路由。"}</p>
+            "最高预留覆盖各仓库、来源和复杂度的可执行路线及默认角色。下方为默认角色，匹配结果请见模型路由。"}</p>
         </div>
         <div class="ag-fixed"></div>
         <div class="ag-extra-head"><b>自定义子 Agent</b><span class="ag-count"></span>
@@ -500,5 +555,5 @@
     setValue(initial || {});
     return {getValue, setValue, validate, refresh, focusError};
   }
-  window.ForgeAgents = {mount,reservation,routeSources,match,projected};
+  window.ForgeAgents = {mount,reservation,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute};
 })();

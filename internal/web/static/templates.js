@@ -48,11 +48,12 @@
   function mount(root, {read, confirm, setTeam}) {
     root.innerHTML=`
       <div class="wt-heading"><h4>工作流模板与试算</h4><span>仅预览 · 不调用模型</span></div>
-      <p>先选择场景，按指定仓库和来源试算执行顺序与费用。模板应用到全局 Agent 草稿，保存后才生效。</p>
+      <p id="wt-help">按仓库、来源和首轮复杂度试算执行顺序与费用。CI 和带反馈的返修始终按复杂任务计算。模板应用到全局 Agent 草稿，保存后才生效。</p>
       <div class="wt-grid">
         <label>工作流<select id="wt-template" disabled></select></label>
         <label>测试仓库<select id="wt-repo" disabled></select></label>
         <label>任务来源<select id="wt-source" disabled></select></label>
+        <label>首轮复杂度<select id="wt-complexity" aria-describedby="wt-help" disabled></select></label>
       </div>
       <p id="wt-info"></p>
       <div class="wt-actions">
@@ -63,7 +64,7 @@
       <p id="wt-status" role="status"></p>
       <div id="wt-result" hidden>
         <ul id="wt-changes"></ul>
-        <div class="wt-heading"><h4 id="wt-match"></h4><span>预留金额含备用模型</span></div>
+        <div class="wt-heading"><h4 id="wt-match" role="status"></h4><span id="wt-cap"></span></div>
         <div class="wt-mode" role="group" aria-label="执行轮次">
           <button id="wt-first" type="button"></button><button id="wt-repair" type="button"></button>
         </div>
@@ -119,6 +120,7 @@
         get("template").replaceChildren(new Option("当前草稿",""), ...catalog.templates.map(t=>new Option(t.name,t.id)));
         get("source").replaceChildren(...catalog.sources.map(s=>new Option(window.ForgeAgents.routeSources[s] || s,s)));
         get("source").value="manual";
+        window.ForgeAgents.previewComplexity(get("complexity"),get("source").value);
         get("template").disabled=get("source").disabled=false;
         note("");
         describe();
@@ -132,7 +134,8 @@
     }
     function request() {
       const {revision,values}=read();
-      return {revision,values,template:get("template").value,repo:get("repo").value,source:get("source").value};
+      return {revision,values,template:get("template").value,repo:get("repo").value,source:get("source").value,
+        complexity:get("complexity").value};
     }
     function refresh() {
       if (!catalog) return;
@@ -141,9 +144,13 @@
     }
     function phase(key) {
       if (!result) return;
+      const choice=result[key];
+      get("match").textContent=window.ForgeAgents.describeRoute({route:result.route,...choice},money);
+      get("match").classList.toggle("wt-warn",!!choice.blocked);
+      get("cap").textContent=choice.blocked?"以下为默认角色试算，当前不能执行":"预留金额含备用模型";
       for (const k of ["first","repair"]) {
         get(k).setAttribute("aria-pressed",String(k===key));
-        get(k).textContent=(k==="first"?"首次执行":"返修")+" · "+money(result[k].reserved_usd);
+        get(k).textContent=(k==="first"?"首次执行":"返修")+(result[k].blocked?"超限 · 需 ":" · ")+money(result[k].reserved_usd);
       }
       diagram(get("graph"),result,key);
     }
@@ -165,7 +172,6 @@
         const list=get("changes");
         list.replaceChildren(...changes.map(c=>element("li",c)), ...warnings.map(w=>element("li",w,"wt-warn")));
         list.hidden=!list.children.length;
-        get("match").textContent=res.route ? "使用模型路由 #"+res.route : "使用角色默认模型";
         get("details").hidden=!input.template;
         if (input.template) get("json").textContent=JSON.stringify(res.agents,null,2);
         phase("first");
@@ -195,7 +201,11 @@
     get("reload").onclick=open;
     get("first").onclick=()=>phase("first");
     get("repair").onclick=()=>phase("repair");
-    for(const name of ["template","repo","source"]) get(name).onchange=()=>{reset();describe();};
+    for(const name of ["template","repo","source","complexity"]) get(name).onchange=()=>{
+      window.ForgeAgents.previewComplexity(get("complexity"),get("source").value);
+      reset();
+      describe();
+    };
     return {open,refresh};
   }
   window.ForgeTemplates={mount};

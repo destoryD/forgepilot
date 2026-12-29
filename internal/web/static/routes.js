@@ -2,7 +2,7 @@
   "use strict";
 
   const schema = "forgepilot.model_routes.v1", maxBytes = 96*1024;
-  const {match,projected,reservation,routeSources:sources} = window.ForgeAgents;
+  const {projected,reservation,routeSources:sources,complexities,previewComplexity,routeEstimate,describeRoute} = window.ForgeAgents;
   const roles = {main:"主 Agent",reviewer:"审查 Agent"};
   const prices = {input_per_million_usd:"输入",output_per_million_usd:"输出",
     cache_read_per_million_usd:"缓存读取", cache_write_per_million_usd:"缓存写入"};
@@ -26,13 +26,16 @@
   }
 
   function validateRule(rule,seen,cfg) {
-    reason(only(rule,["repo","source","main","reviewer"]),"规则含有未知字段或格式不正确。");
-    const {repo="",source=""}=rule;
+    reason(only(rule,["repo","source","complexity","max_attempt_usd","main","reviewer"]),"规则含有未知字段或格式不正确。");
+    const {repo="",source="",complexity="",max_attempt_usd:limit=0}=rule;
     reason(safe(repo) && (!cfg || !repo || cfg.repositories?.some(r=>r.name===repo)),"请选择已部署的仓库并核对大小写。","repo");
     reason(typeof source==="string" && (!source || Object.hasOwn(sources,source)),"请选择有效的来源。","source");
-    reason(repo || source,"请至少指定一个仓库或任务来源。","repo");
-    const key=JSON.stringify([repo,source]);
-    reason(!seen.has(key),"同一仓库和来源条件只能配置一次。","source");
+    reason(typeof complexity==="string" && (!complexity || Object.hasOwn(complexities,complexity)),"请选择有效的复杂度。","complexity");
+    reason(repo || source || complexity,"请至少指定仓库、任务来源或复杂度。","repo");
+    reason(source!=="ci" || !complexity || complexity==="complex","CI 失败始终按复杂任务处理，请选择「复杂」或「全部复杂度」。","complexity");
+    reason(Number.isFinite(limit) && limit>=0 && limit<=1e9,"每轮费用上限应为 0 至 10 亿美元，留空或 0 表示不限。","max_attempt_usd");
+    const key=JSON.stringify([repo,source,complexity]);
+    reason(!seen.has(key),"每组仓库、来源和复杂度条件只能配置一次。","complexity");
     seen.add(key);
     reason(rule.main || rule.reviewer,"请至少选择一个需要覆盖的角色。","enabled","main");
     for (const [role,name] of Object.entries(roles)) {
@@ -90,16 +93,23 @@
     return inspect(rules,cfg)[0]?.message || "";
   }
 
+  // An underflowed nonzero cap must never become the "unlimited" sentinel.
+  const losesAmount = raw => Number(raw)===0 && /[1-9]/.test(raw.split(/[eE]/,1)[0]);
+  function readAmount(input) {
+    return input.validity.badInput || losesAmount(input.value) ? NaN : Number(input.value);
+  }
+
   // Do not let JSON.parse silently replace one price or provider by another.
   function parse(raw,cfg) {
     reason(typeof raw==="string" && length(raw)<=maxBytes,"文件大小不能超过 96 KiB。");
     let value;
     try {value=JSON.parse(raw);} catch {throw new Error("无法读取 JSON，请检查文件内容。");}
     const stack=[];
-    for (const token of raw.matchAll(/"(?:[^"\\]|\\.)*"|[{}]/g)) {
+    for (const token of raw.matchAll(/"(?:[^"\\]|\\.)*"|[{}]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g)) {
       const text=token[0];
       if (text==="{") stack.push(new Set());
       else if (text==="}") stack.pop();
+      else if (!text.startsWith('"')) reason(!losesAmount(text),"金额过小，无法准确保存，请检查单价和每轮上限。");
       else if (/^\s*:/.test(raw.slice(token.index+text.length))) {
         const key=JSON.parse(text);
         reason(!stack.at(-1)?.has(key),"文件中出现了重复属性。");
@@ -130,7 +140,9 @@
     node.className="mr-rule";
     node.open=open;
     node.innerHTML='<summary></summary><div class="mr-content"><div class="mr-pair">'+
-      '<label>仓库<select data-route="repo"></select></label><label>任务来源<select data-route="source"></select></label></div>'+
+      '<label>仓库<select data-route="repo"></select></label><label>任务来源<select data-route="source"></select></label>'+
+      '<label>复杂度<select data-route="complexity" aria-describedby="route-levels"></select></label>'+
+      '<label>每轮费用上限（美元）<input type="number" min="0" max="1000000000" step="any" inputmode="decimal" data-route="max_attempt_usd" placeholder="留空或 0 表示不限" aria-describedby="route-cap"></label></div>'+
       Object.entries(roles).map(([role,name])=>
         '<div data-route-role="'+role+'"><label class="mr-role"><input type="checkbox" data-route="enabled">指定'+name+'</label>'+
         '<div class="mr-fields"><div class="mr-pair"><label>服务商<select data-route="provider"></select></label>'+
@@ -141,6 +153,8 @@
       '<div class="mr-footer"><span class="mr-error"></span><button type="button" class="plain" data-route="remove">移除规则</button></div></div>';
     choices(by(node,"repo"),[["","所有仓库"],...repoChoices(cfg)],rule.repo || "");
     choices(by(node,"source"),[["","所有来源"],...Object.entries(sources)],rule.source || "");
+    choices(by(node,"complexity"),[["","全部复杂度"],...Object.entries(complexities)],rule.complexity || "");
+    by(node,"max_attempt_usd").value=rule.max_attempt_usd || "";
     for (const role of Object.keys(roles)) {
       const form=side(node,role), target=rule[role];
       by(form,"enabled").checked=!!target;
@@ -154,7 +168,9 @@
 
   function read(node) {
     const rule={};
-    for (const key of ["repo","source"]) if (by(node,key).value) rule[key]=by(node,key).value;
+    for (const key of ["repo","source","complexity"]) if (by(node,key).value) rule[key]=by(node,key).value;
+    const limit=readAmount(by(node,"max_attempt_usd"));
+    if (limit!==0) rule.max_attempt_usd=limit;
     for (const role of Object.keys(roles)) {
       const form=side(node,role);
       if (!by(form,"enabled").checked) continue;
@@ -163,7 +179,8 @@
       if (provider!==inherited) target.provider=provider;
       for (const key in prices) {
         const el=by(form,key);
-        if (el.validity.badInput || Number(el.value)!==0) target[key]=el.valueAsNumber;
+        const amount=readAmount(el);
+        if (amount!==0) target[key]=amount;
       }
       rule[role]=target;
     }
@@ -175,14 +192,19 @@
       '<button type="button" class="btn" id="route-choose">导入 JSON</button>'+
       '<input type="file" id="route-import" accept=".json,application/json" hidden aria-label="导入路由规则">'+
       '<button type="button" class="btn" id="route-export">导出 JSON</button><span id="route-count"></span></div>'+
-      '<p id="route-message" role="status"></p><p>按仓库和来源精确匹配，优先级依次为「仓库＋来源」「仅仓库」「仅来源」。只用胜出的一条，其余角色沿用原设置，规则顺序不影响结果。</p>'+
-      '<section class="mr-preview"><h4>匹配预览</h4><div class="mr-pair"><label>测试仓库<select id="route-test-repo"></select></label>'+
-      '<label>测试来源<select id="route-test-source"></select></label></div><div id="route-result" role="status"></div></section>'+
+      '<p id="route-message" role="status"></p><p>只应用一条匹配规则。优先选指定仓库的规则，再看是否指定来源，最后看是否指定复杂度。列表顺序不影响匹配。</p>'+
+      '<section class="mr-preview"><h4>匹配预览</h4><div class="mr-tests"><label>测试仓库<select id="route-test-repo"></select></label>'+
+      '<label>测试来源<select id="route-test-source"></select></label>'+
+      '<label>首轮复杂度<select id="route-test-complexity" aria-describedby="route-levels"></select></label></div>'+
+      '<div id="route-result" role="status" aria-atomic="true"></div></section>'+
+      '<p id="route-levels">CI、带反馈的返修、至少 2 个前置任务或标题与描述共 600 字符以上均为复杂。无前置任务且最多 80 字符为简单，其余为标准。</p>'+
+      '<p id="route-cap">每轮上限按本轮所有角色及备用模型的预留合计判断。超限改用默认角色配置，仍超限则保留排队，等待调整设置。</p>'+
       '<p>单价为美元 / 百万 Token，留空或 0 继承，不可低于原角色单价。未指定缓存价格时沿用角色缓存价，角色也未指定时按匹配后的输入单价计费。</p>'+
       '<p>预留包含原备用模型。实仓按返回的普通输入、缓存读取、缓存写入和输出用量分别计费。演示模式只模拟调用，费用为零。</p>'+
       '<p id="route-empty">尚未设置路由。所有任务沿用 Agent 控制台配置。</p><div id="route-list"></div>';
     const el=key=>root.querySelector("#route-"+key);
     const list=el("list"), repo=el("test-repo"), source=el("test-source"), result=el("result");
+    const level=el("test-complexity");
     const getValue=()=>Array.from(list.children,read);
     const note=(text="",error=false)=>{
       el("message").textContent=text;
@@ -200,22 +222,32 @@
     };
 
     function validate() {
+      previewComplexity(level,source.value);
       const rules=getValue(), cfg={...config(),model_routes:rules};
       const errors=inspect(rules,cfg);
       el("count").textContent=rules.length+" / 32";
       el("add").disabled=rules.length>=32;
       el("empty").hidden=!!rules.length;
-      for (const item of list.querySelectorAll("[aria-invalid]")) item.removeAttribute("aria-invalid");
+      for (const item of list.querySelectorAll("[aria-invalid]")) {
+        item.removeAttribute("aria-invalid");
+        item.removeAttribute("aria-errormessage");
+      }
       for (const [i,rule] of rules.entries()) {
         const node=list.children[i], error=errors.find(e=>e.index===i);
-        const title="规则 "+(i+1)+" · "+(rule.repo || "所有仓库")+" / "+(sources[rule.source] || "所有来源");
+        const title="规则 "+(i+1)+" · "+(rule.repo || "所有仓库")+" / "+(sources[rule.source] || "所有来源")+
+          (rule.complexity?" / "+complexities[rule.complexity]:"")+
+          (rule.max_attempt_usd>0?" · 每轮上限 "+money(rule.max_attempt_usd):"");
         const summary=node.querySelector("summary");
         summary.textContent=title+(error?" · 需检查":"");
-        node.querySelector(".mr-error").textContent=error?.message || "";
+        const warning=node.querySelector(".mr-error");
+        warning.id="route-error-"+i;
+        warning.textContent=error?.message || "";
         by(node,"remove").setAttribute("aria-label","移除"+title);
         if (error) {
           const form=error.role ? side(node,error.role) : node;
-          (by(form,error.key) || summary).setAttribute("aria-invalid","true");
+          const invalid=by(form,error.key) || summary;
+          invalid.setAttribute("aria-invalid","true");
+          invalid.setAttribute("aria-errormessage",warning.id);
         }
         for (const role of Object.keys(roles)) {
           const form=side(node,role);
@@ -239,15 +271,26 @@
         result.classList.add("mr-error");
         return error;
       }
-      const index=match(cfg,repo.value,source.value), p=projected(cfg,index);
-      const name=role=>role.model+"（"+(role.provider || "默认服务商")+"）";
       result.classList.remove("mr-error");
       result.replaceChildren();
-      const headline=document.createElement("b");
-      headline.textContent=(index?"命中规则 "+index:"沿用角色配置")+" · 首轮预留 "+money(p.first)+" / 返修预留 "+money(p.repair);
-      const details=document.createElement("p");
-      details.textContent="主 Agent  "+name(p.main)+"  ·  审查  "+name(p.reviewer)+(cfg.agents?.repair?.enabled?"  ·  独立返修  "+name(p.repairer):"");
-      result.append(headline,details);
+      const name=role=>role.model+"（"+(role.provider || "默认服务商")+"）";
+      for (const phase of ["first","repair"]) {
+        const entry=document.createElement("div");
+        entry.dataset.routePhase=phase;
+        const estimate=routeEstimate(cfg,repo.value,source.value,level.value,phase);
+        const {plan,blocked,matched_route}=estimate;
+        const headline=document.createElement("b");
+        headline.textContent=(phase==="first"?"首轮":"返修")+(blocked?"需":"预留")+" "+money(estimate.attempt_usd);
+        const decision=document.createElement("div");
+        decision.textContent=describeRoute(estimate,money);
+        if (matched_route) decision.textContent+="（原规则需 "+money(estimate.matched_usd)+"）";
+        if (blocked) decision.className="mr-error";
+        const details=document.createElement("small");
+        const repair=phase==="repair" && cfg.agents?.repair?.enabled;
+        details.textContent=(repair?"返修 Agent  "+name(plan.repairer):"主 Agent  "+name(plan.main))+" · 审查  "+name(plan.reviewer);
+        entry.append(headline,decision,details);
+        result.append(entry);
+      }
       return "";
     }
 
@@ -276,7 +319,7 @@
       (next?.querySelector("summary") || el("add")).focus();
     };
     list.oninput=notify;
-    repo.onchange=source.onchange=validate;
+    repo.onchange=source.onchange=level.onchange=validate;
     el("export").onclick=()=>{
       if (validate()) {focusError();return;}
       const raw=JSON.stringify({schema,model_routes:getValue()},null,2);

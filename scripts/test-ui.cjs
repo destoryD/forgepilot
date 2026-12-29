@@ -34,6 +34,119 @@ async function stop(child) {
 
 // Start a live-mode control plane with disposable credentials and an isolated
 // local catalog. There is no runner and no job, so no code is ever published.
+// Use the real pricing and settings endpoints while dispatch is paused.
+// Only the planner fixture is allowed to make a model request in this test.
+async function adaptiveCosts(page,url,headers,repo,snap) {
+  const api=async (endpoint,payload)=>{
+    const response=await fetch(url+"/api/"+endpoint,{headers,...(payload?{method:"POST",body:JSON.stringify(payload)}:{})});
+    const result=await response.json();
+    assert.ok(response.ok,endpoint+" "+(result.error||response.status));
+    return result;
+  };
+  const first='#route-result [data-route-phase="first"]';
+  const cap='.mr-rule [data-route="max_attempt_usd"]';
+  const settings=await api("settings");
+  const preview=values=>api("workflows/preview",{revision:settings.revision,repo,source:"manual",complexity:"simple",values});
+  const basic=await preview({model_routes:[]});
+  const model_routes=structuredClone(settings.config.model_routes);
+  assert.equal(model_routes.length,1);
+  model_routes[0].complexity="simple";
+  model_routes[0].main.input_per_million_usd=4;
+  const expensive=await preview({model_routes});
+  assert.equal(expensive.first.route,1);
+  assert.equal(expensive.repair.route,0);
+  assert.equal(expensive.repair.complexity,"complex");
+  const lower=basic.first.attempt_usd,upper=expensive.first.attempt_usd;
+  assert.ok(upper>lower && lower>0);
+  await page.click("#settings-open");
+  await page.click("#pref-tab-routes");
+  await page.selectOption('.mr-rule [data-route="complexity"]',"simple");
+  await page.selectOption("#route-test-source","manual");
+  await page.selectOption("#route-test-complexity","simple");
+  await page.fill('.mr-rule [data-route-role="main"] [data-route="input_per_million_usd"]',"4");
+  assert.match(await page.innerText(first),/pilot-writer/);
+  assert.match(await page.innerText('#route-result [data-route-phase="repair"]'),/复杂.*角色默认模型/);
+  assert.ok(await page.evaluate(()=>{
+    try {
+      window.ForgeRoutes.parse('{"schema":"forgepilot.model_routes.v1","model_routes":[{"complexity":"simple","main":{"model":"pilot-writer"},"max_attempt_usd":1e-999}]}');
+      return false;
+    } catch (err) { return err.message.includes("金额过小"); }
+  }));
+  await page.fill(cap,"1e-999");
+  await page.waitForSelector(cap+'[aria-invalid="true"]');
+  await page.fill(cap,String((upper+lower)/2));
+  assert.match(await page.innerText(first),/改用角色默认模型/);
+  await page.fill(cap,String(lower/2));
+  assert.match(await page.innerText(first),/默认模型也超限/);
+  await page.selectOption("#route-test-source","ci");
+  assert.ok(await page.isDisabled("#route-test-complexity"));
+  assert.equal(await page.inputValue("#route-test-complexity"),"complex");
+  await page.selectOption("#route-test-source","manual");
+  await page.selectOption("#route-test-complexity","simple");
+  await page.locator(first).scrollIntoViewIfNeeded();
+  await snap("cost-route");
+  const save=async()=>{
+    const response=page.waitForResponse(r=>r.url()===url+"/api/settings" && r.request().method()==="POST");
+    await page.click("#pref-save");
+    assert.equal((await response).status(),200);
+    await page.waitForFunction(()=>document.querySelector("#pref-save")?.disabled);
+  };
+  await save();
+  await page.click("#pref-tab-workflow");
+  await page.waitForFunction(()=>document.querySelector("#wt-template")?.options.length===10);
+  await page.selectOption("#wt-source","manual");
+  await page.selectOption("#wt-complexity","simple");
+  const quoted=page.waitForResponse(r=>r.url()===url+"/api/workflows/preview");
+  await page.click("#wt-preview");
+  const quote=await (await quoted).json();
+  assert.ok(quote.first.blocked && quote.first.matched_route===1);
+  assert.equal(quote.first.attempt_usd,lower);
+  assert.equal(quote.repair.route,0);
+  await page.waitForSelector("#wt-result");
+  assert.match(await page.innerText("#wt-match"),/默认模型也超限/);
+  await page.click("#wt-repair");
+  assert.match(await page.innerText("#wt-match"),/复杂.*角色默认模型/);
+  await page.click("#pref-close");
+  const title="为订单检查补充测试";
+  await api("tasks",{repo,title,description:"验证缺少订单号时的行为。"});
+  await api("tasks",{repo,title:"跨模块检查",description:"复核不同模块之间的数据边界。".repeat(50)});
+  const state=await api("state");
+  assert.ok(state.paused && !state.running);
+  const task=state.tasks.find(t=>t.title===title);
+  const complex=state.tasks.find(t=>t.title==="跨模块检查");
+  assert.ok(task && complex);
+  const estimate=state.task_estimates[task.id];
+  assert.ok(estimate.blocked && estimate.matched_route===1 && estimate.route===0);
+  assert.equal(estimate.complexity,"simple");
+  assert.equal(estimate.attempt_usd,lower);
+  assert.equal(state.task_estimates[complex.id].complexity,"complex");
+  assert.equal(state.task_estimates[complex.id].route,0);
+  await page.reload();
+  await page.waitForSelector("#rows [data-route-blocked]");
+  assert.equal(await page.locator("#rows [data-route-blocked]").count(),1);
+  await page.locator("#rows .task-link").filter({hasText:title}).click();
+  await page.waitForSelector("#detail [data-route-blocked]");
+  assert.match(await page.innerText("#detail-body"),/规则 #1 超出.*默认模型也超限/);
+  await page.setViewportSize({width:375,height:800});
+  assert.ok(await page.locator("#detail").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await snap("mobile-cost-route");
+  await page.click("#detail [data-close]");
+  await page.setViewportSize({width:1360,height:880});
+  await page.click("#settings-open");
+  await page.click("#pref-tab-routes");
+  assert.equal(Number(await page.inputValue(cap)),lower/2);
+  await page.fill(cap,String((lower+upper)/2));
+  await save();
+  await page.click("#pref-close");
+  await page.waitForFunction(()=>!document.querySelector("#rows [data-route-blocked]"));
+  const updated=await api("state");
+  const revised=updated.task_estimates[task.id];
+  assert.ok(!revised.blocked && revised.matched_route===1 && revised.route===0);
+  assert.equal(revised.attempt_usd,lower);
+  assert.equal(updated.tasks.find(t=>t.id===task.id).attempt,0);
+  console.log("Complexity, cost ceiling, fallback pricing, blocked queue and hot updates verified");
+}
+
 async function liveCatalog(page,config,data,token,snap) {
   const requests=[];
   const plans=[];
@@ -80,21 +193,21 @@ async function liveCatalog(page,config,data,token,snap) {
     fs.writeFileSync(file,JSON.stringify(config));
     const addr=await localAddress(),url="http://"+addr;
     const startControl=async()=>{
-    live=spawn(path.resolve(env.PILOT_BIN),["-config",file,"-listen",addr,"-data",data,"-runner-socket",path.join(data,"absent.sock")],{
-      env:{...env,FORGEPILOT_TOKEN:token,FORGEPILOT_TOKEN_FILE:"",FORGEPILOT_GITHUB_TOKEN:"fake-github",
-        FORGEPILOT_GITHUB_TOKEN_FILE:"",FORGEPILOT_MODEL_KEY:"fake-model",FORGEPILOT_MODEL_KEY_FILE:"",
-        FORGEPILOT_PROVIDER_SECONDARY_KEY:providerKey,FORGEPILOT_PROVIDER_SECONDARY_KEY_FILE:"",
-        FORGEPILOT_WEBHOOK_SECRET:"",FORGEPILOT_WEBHOOK_SECRET_FILE:"",
-        FORGEPILOT_MODEL_KEY_2:randomBytes(25).toString("hex"),FORGEPILOT_MODEL_KEY_2_FILE:"",
-        FORGEPILOT_PROVIDER_SECONDARY_KEY_2:standbyKey,FORGEPILOT_PROVIDER_SECONDARY_KEY_2_FILE:""},
-      windowsHide:true,stdio:"inherit"
-    });
-    for(let i=0;i<80;i++){
-      try{if((await fetch(url+"/healthz")).ok)return}catch{}
-      if(live.exitCode!==null) throw new Error("test control exited "+live.exitCode);
-      await delay(100);
-    }
-    throw new Error("test control health timeout");
+      live=spawn(path.resolve(env.PILOT_BIN),["-config",file,"-listen",addr,"-data",data,"-runner-socket",path.join(data,"absent.sock")],{
+        env:{...env,FORGEPILOT_TOKEN:token,FORGEPILOT_TOKEN_FILE:"",FORGEPILOT_GITHUB_TOKEN:"fake-github",
+          FORGEPILOT_GITHUB_TOKEN_FILE:"",FORGEPILOT_MODEL_KEY:"fake-model",FORGEPILOT_MODEL_KEY_FILE:"",
+          FORGEPILOT_PROVIDER_SECONDARY_KEY:providerKey,FORGEPILOT_PROVIDER_SECONDARY_KEY_FILE:"",
+          FORGEPILOT_WEBHOOK_SECRET:"",FORGEPILOT_WEBHOOK_SECRET_FILE:"",
+          FORGEPILOT_MODEL_KEY_2:randomBytes(25).toString("hex"),FORGEPILOT_MODEL_KEY_2_FILE:"",
+          FORGEPILOT_PROVIDER_SECONDARY_KEY_2:standbyKey,FORGEPILOT_PROVIDER_SECONDARY_KEY_2_FILE:""},
+        windowsHide:true,stdio:"inherit"
+      });
+      for(let i=0;i<80;i++){
+        try{if((await fetch(url+"/healthz")).ok)return}catch{}
+        if(live.exitCode!==null) throw new Error("test control exited "+live.exitCode);
+        await delay(100);
+      }
+      throw new Error("test control health timeout");
     };
     await startControl();
     await page.setViewportSize({width:1360,height:880});
@@ -253,6 +366,10 @@ async function liveCatalog(page,config,data,token,snap) {
       assert.equal(plans.length,1);
       assert.deepEqual(requests,[catalogPath,catalogPath]);
       console.log("Two controller restarts preserved one estimated charge without automatic model replay");
+      await page.click("#report-close");
+      await adaptiveCosts(page,url,headers,repo.name,snap);
+      assert.equal(plans.length,1);
+      assert.deepEqual(requests,[catalogPath,catalogPath]);
     }
   } finally {
     await stop(live);

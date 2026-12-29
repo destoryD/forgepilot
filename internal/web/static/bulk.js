@@ -320,18 +320,21 @@
 
   function present(data,done) {
     const nodes=rows();
-    let total=0;
+    let total=0, blockedCount=0;
     for (const item of data.items) {
       const node=nodes[item.index-1], result=rowField(node,"result");
       node.dataset.status=item.status;
+      result.toggleAttribute("data-route-blocked",!!item.blocked);
       result.hidden=false;
       let text="";
       if (item.status==="invalid") text=item.error || "无效任务，请核对内容。";
       else if (["existing","repeated"].includes(item.status)) {
         text=(el("skip").checked?"跳过 · ":"重复 · ")+(item.status==="existing"?"已存在同名任务":"与第 "+item.duplicate_of+" 行重复");
       } else {
-        total+=item.attempt_usd || 0;
-        text=(done?"已创建":"可创建")+" · "+(item.route?"路由 "+item.route:"默认路由")+" · 首轮预估 "+money(item.attempt_usd || 0);
+        if (item.blocked) blockedCount++;
+        else total+=item.attempt_usd || 0;
+        text=(done?"已创建":"可创建")+" · "+window.ForgeAgents.describeRoute(item,money)+
+          (item.blocked?" · 默认角色需 ":" · 首轮预估 ")+money(item.attempt_usd || 0);
       }
       result.textContent=text;
       if (item.task_id) {
@@ -346,6 +349,7 @@
     el("summary").textContent=done ?
       (data.replayed?"已核对原批次 · ":"")+"已创建 "+data.created+" 条，跳过 "+data.skipped+" 条。批次 "+data.batch_id :
       "可创建 "+data.creatable+" 条 · 重复 "+data.skipped+" 条 · 今日剩余 "+data.remaining+" 个名额 · 首轮预留合计 "+money(total);
+    if (blockedCount) el("summary").textContent+=" · "+blockedCount+" 条路由超限，仅排队"+(done?"":"，未计入合计");
     error(data.error);
     const target=el("rows").querySelector('[data-status="invalid"]') ||
       (!data.ready && el("rows").querySelector('[data-status="existing"],[data-status="repeated"]'));

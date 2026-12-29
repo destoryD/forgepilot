@@ -35,7 +35,7 @@
     workflow:["工作流细节","调整任务执行、重试与 PR 发布的规则。"],
     policy:["发布策略","限制单次补丁的规模，控制何时写入 GitHub。"],
     models:["模型与预算","设置每日费用上限，控制模型调用。"],
-    routes:["模型路由","按仓库和任务来源为主 Agent 或审查 Agent 选择模型。保存后只影响下一次领取的任务。"],
+    routes:["模型路由","按仓库、任务来源和复杂度选择主 Agent 或审查模型，可为每条规则设置每轮费用上限。保存后从下次领取生效。"],
     repos:["仓库管理","启用或停用已部署的仓库。仓库和测试环境由部署配置指定。"],
     deploy:["部署信息","查看当前服务使用的部署参数。修改部署文件后需要重启服务。"],
     checks:["状态与诊断","检查运行环境及已保存的连接配置。不会创建任务或提交 PR。"],
@@ -339,7 +339,7 @@
         revision:snapshot.revision,values:edits,error:Object.values(errors)[0],
         repos:snapshot.config.repositories || [],disabled:values.disabled_repos || []
       }),
-      confirm:fn=>prompt("应用工作流模板？","这会调整全局 Agent 草稿。所选仓库和来源仅用于试算。保存设置后，所有仓库新领取的任务都会使用修改后的角色，可能增加模型费用。","应用到草稿",fn),
+      confirm:fn=>prompt("应用工作流模板？","这会调整全局 Agent 草稿。所选仓库、来源和复杂度仅用于试算。保存设置后，所有仓库新领取的任务都会使用修改后的角色，可能增加模型费用。","应用到草稿",fn),
       setTeam:team=>{editors.agents.setValue(team); modified();}
     });
     for (const b of all("[data-default]")) b.onclick = () => {
@@ -416,7 +416,7 @@
       const estimate = reserve.toLocaleString("zh-CN",{maximumFractionDigits:8});
       const bad = errors.input_per_million_usd || errors.output_per_million_usd || errors.agents || errors.model_routes;
       byId("reservation").textContent = bad ? "请核对角色配置、路由和单价，以计算每次执行需要预留的预算。" :
-        `按仓库、来源和首轮或返修的实际路线计算，单次最高预留 $${estimate}。每日预算需覆盖该金额。`;
+        `按仓库、来源、复杂度及轮次计算，含默认角色的单次最高预留 $${estimate}。每日预算需覆盖该金额。`;
       if (!bad && !errors.daily_usd && values.daily_usd < reserve) errors.daily_usd = "预算不足以启动一次执行。";
     }
     for (const key of fields) {

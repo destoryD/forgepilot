@@ -394,6 +394,8 @@ function render() {
 
 function statusBadge(t) {
   if (t.status==="queued" && t.paused) return '<span class="status queued task-paused" title="单项排队已暂停">已暂停</span>';
+  if (t.status==="queued" && state.task_estimates?.[t.id]?.blocked)
+    return '<span class="status queued" data-route-blocked title="路由与默认模型均超出本轮上限，任务仍在排队">路由超限</span>';
   const cls = processing.includes(t.status) ? "processing" : t.status;
   return `<span class="status ${esc(cls)}">${esc(labels.get(t.status) || t.status)}</span>`;
 }
@@ -692,6 +694,7 @@ function paintDetail(task) {
     readiness === "unavailable" ? "等待执行环境恢复" :
     state.paused ? "调度已暂停" :
     pendingParents.length ? "等待前置任务完成 · "+pendingParents.map(t=>t.title).join("、") :
+    estimate?.blocked ? "本轮所需费用超过路由上限，请管理员核对模型路由和角色设置。" :
     repoLimits && repoLimits.running>=repoLimits.workers ? "仓库执行器已占满" :
     repoLimits && !task.journal_digest && repoLimits.spent_usd+repoLimits.reserved_usd+attemptUSD>repoLimits.daily_usd ? "仓库可用预算不足" :
     new Date(task.next_run) > new Date() ? "下次尝试 " + timestamp(task.next_run) :
@@ -728,7 +731,7 @@ function paintDetail(task) {
     </dl>
     ${section("排队原因",waiting)}
     ${estimate ? section("模型路由与预留",task.journal_digest ? "按已有发布记录重试，不调用模型" :
-      (estimate.route ? "规则 #"+estimate.route : "角色默认模型")+" · 预计预留 $"+attemptUSD.toFixed(6)) : ""}
+      window.ForgeAgents.describeRoute(estimate,preciseMoney)+(estimate.blocked?" · 默认角色需 ":" · 预计预留 ")+preciseMoney(attemptUSD)) : ""}
     ${window.pilotCanOperate() ? `<div class="task-tools">
       <button class="btn" id="attempts-open" type="button" aria-haspopup="dialog">执行历史</button>
       <button class="btn" id="task-open-logs" type="button" aria-haspopup="dialog">运行日志</button>

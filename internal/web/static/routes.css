@@ -1,3 +1,4 @@
+#rows .status[data-route-blocked],#detail .status[data-route-blocked] {background:var(--nav-soft);color:var(--nav-active)}
 #pref-routes {font-size:13px;line-height:1.55;overflow-wrap:anywhere}
 #pref-routes [hidden],#route-message:empty {display:none}
 #pref-routes .mr-actions,#pref-routes .mr-footer {display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -6,8 +7,25 @@
 #pref-routes .mr-preview,#pref-routes .mr-rule {
   margin:14px 0;border:1px solid var(--line);border-radius:11px;
 }
-#pref-routes .mr-preview {padding:14px 17px;background:var(--nav-hover)}
-#route-result {padding-top:13px;margin-top:13px;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
+#pref-routes .mr-preview {padding:14px 17px;background:var(--nav-hover);container-type:inline-size}
+#pref-routes .mr-tests,#route-result {display:grid;gap:10px;margin-top:12px}
+#pref-routes .mr-tests {grid-template-columns:minmax(0,1.45fr) minmax(0,1fr) minmax(0,.8fr)}
+#route-result {grid-template-columns:repeat(2,minmax(0,1fr));font-variant-numeric:tabular-nums}
+#route-result.mr-error {display:block}
+#route-result [data-route-phase] {
+  display:grid;gap:5px;align-content:start;padding:11px 12px;border:1px solid var(--line);
+  background:var(--nav-paper);border-radius:9px;min-width:0;
+}
+#route-result b {font-size:14px}
+#route-result small {color:var(--nav-text);font-size:12px}
+#pref-routes #route-levels,#pref-routes #route-cap {color:var(--nav-text)}
+#pref-routes select {text-overflow:ellipsis}
+#route-test-complexity:disabled {opacity:.8}
+@container (max-width:470px) {
+  #pref-routes .mr-tests {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #pref-routes .mr-tests label:first-child {grid-column:1/-1}
+  #route-result {grid-template-columns:minmax(0,1fr)}
+}
 #pref-routes #route-message:not(:empty) {margin-bottom:10px;padding:10px;border-radius:8px;background:var(--nav-hover)}
 #pref-routes #route-empty {padding:24px 10px;text-align:center;border-radius:11px;border:1px dashed var(--line);margin-top:16px}
 #pref-routes summary {padding:13px 17px;cursor:pointer;font-weight:620;border-radius:11px}
@@ -34,6 +52,7 @@
   #pref-routes .mr-rates {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:520px) {
+  #pref-routes :is(select,input:not([type=checkbox])) {font-size:16px}
   #pref-routes .mr-pair {grid-template-columns:minmax(0,1fr)}
   #pref-routes .mr-actions {gap:6px}
   #pref-routes .mr-actions .btn {font-size:12px;padding:0 8px}

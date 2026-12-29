@@ -5,7 +5,7 @@
 #pref-templates .wt-heading,#pref-templates .wt-actions {display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap}
 #pref-templates .wt-heading {justify-content:space-between}
 #pref-templates .wt-heading span,#pref-templates small {font-size:12px;color:var(--muted);line-height:1.6}
-#pref-templates .wt-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 12px}
+#pref-templates .wt-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}
 #pref-templates label {display:grid;gap:6px;min-width:0;font-weight:580}
 #pref-templates select {color:var(--ink);background:transparent;border:1px solid var(--line);width:100%;min-width:0;
   font:inherit;font-weight:400;border-radius:8px;padding:9px 10px;text-overflow:ellipsis;cursor:pointer}
@@ -35,11 +35,13 @@
 #wt-json {margin:8px 0 0;max-height:270px;overflow:auto;padding:12px;white-space:pre-wrap;font:12px/1.6 var(--mono);
   background:var(--subtle);color:var(--ink);border-radius:8px}
 @container (max-width:500px) {
-  #pref-templates .wt-grid {grid-template-columns:1fr 1fr}
-  #pref-templates label:first-child {grid-column:1/-1}
+  #pref-templates .wt-grid label:nth-child(-n+2) {grid-column:1/-1}
   #pref-templates .wt-mode {font-size:12px}
   #pref-templates .wt-role {grid-template-columns:minmax(0,1fr) auto}
   #pref-templates .wt-role code {grid-column:1/-1;grid-row:2}
   #pref-templates .wt-cost {grid-row:1;grid-column:2}
 }
-@media(max-width:480px) {#pref-templates {padding:13px}}
+@media(max-width:480px) {
+  #pref-templates {padding:13px}
+  #pref-templates select {font-size:16px}
+}
