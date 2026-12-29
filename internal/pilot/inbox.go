@@ -58,6 +58,10 @@ func (e *Engine) refreshPauseLocked() {
 }
 
 func (e *Engine) inboxEventsLocked() []InboxEvent {
+	return e.visibleInboxLocked(AdminEntry())
+}
+
+func (e *Engine) visibleInboxLocked(actor AccessEntry) []InboxEvent {
 	result := make([]InboxEvent, 0, maxInboxEvents)
 	if e.fault != nil {
 		result = append(result, newInboxEvent("storage_fault", "", time.Time{}))
@@ -74,7 +78,7 @@ func (e *Engine) inboxEventsLocked() []InboxEvent {
 
 	var active []*Task
 	for _, t := range e.db.Tasks {
-		if t.Archived {
+		if t.Archived || !actor.AllowsRepo(t.Repo) {
 			continue
 		}
 		switch t.Status {
@@ -187,7 +191,7 @@ func (e *Engine) Inbox(actor AccessEntry) (InboxPreference, error) {
 	return cloneInbox(e.db.Inbox[actor.ID]), nil
 }
 
-func (e *Engine) changeInboxLocked(p *InboxPreference, change InboxChange) error {
+func (e *Engine) changeInboxLocked(actor AccessEntry, p *InboxPreference, change InboxChange) error {
 	switch change.Action {
 	case "mute", "unmute":
 		if len(change.IDs) > 0 || !slices.Contains(inboxKinds, change.Kind) {
@@ -206,7 +210,7 @@ func (e *Engine) changeInboxLocked(p *InboxPreference, change InboxChange) error
 		}
 		e.day()
 		current := make(map[string]bool)
-		for _, event := range e.inboxEventsLocked() {
+		for _, event := range e.visibleInboxLocked(actor) {
 			current[event.ID] = true
 		}
 		seen := make(map[string]bool)
@@ -265,7 +269,7 @@ func (e *Engine) UpdateInbox(actor AccessEntry, change InboxChange) (InboxPrefer
 	old := e.db.Inbox
 	before := old[actor.ID]
 	next := cloneInbox(before)
-	if err := e.changeInboxLocked(&next, change); err != nil {
+	if err := e.changeInboxLocked(actor, &next, change); err != nil {
 		return InboxPreference{}, err
 	}
 	if slices.Equal(before.Read, next.Read) && slices.Equal(before.Muted, next.Muted) {

@@ -25,6 +25,7 @@ type Event struct {
 	Message string    `json:"message"`
 }
 type Task struct {
+	PathInfo      taskPathInfo `json:"path_info,omitzero"`
 	Paused        bool         `json:"paused,omitempty"`
 	Labels        []string     `json:"labels,omitempty"`
 	JournalDigest string       `json:"journal_digest,omitempty"`
@@ -253,9 +254,14 @@ func (e *Engine) View() ([]byte, error) {
 	return body, err
 }
 
-func (e *Engine) viewLocked() ([]byte, error) {
+func (e *Engine) viewLocked(actor AccessEntry) ([]byte, error) {
 	repos := []string{}
+	visible := make([]Repo, 0, len(e.cfg.Repos))
 	for _, r := range e.cfg.Repos {
+		if !actor.AllowsRepo(r.Name) {
+			continue
+		}
+		visible = append(visible, r)
 		if e.disabled(r.Name) {
 			continue
 		}
@@ -272,31 +278,55 @@ func (e *Engine) viewLocked() ([]byte, error) {
 	public.Schedules = nil
 	public.Webhooks = nil
 	public.Pending = nil // only the operator's diff, never the private replay data
+	loads := e.currentRepoLoad()
+	if actor.Restricted() {
+		public.Tasks = make([]*Task, 0)
+		for _, t := range e.db.Tasks {
+			if actor.AllowsRepo(t.Repo) {
+				public.Tasks = append(public.Tasks, t)
+			}
+		}
+		public.Scan = ""
+		public.RoleSpend = nil
+		for repo := range loads {
+			if !actor.AllowsRepo(repo) {
+				delete(loads, repo)
+			}
+		}
+	}
 	actions := map[string][]string{}
-	for _, t := range e.db.Tasks {
+	prices := e.cfg.routeEstimates()
+	estimates := map[string]taskEstimate{}
+	for _, t := range public.Tasks {
+		if t.Status == "queued" {
+			_, replay := e.db.Pending[t.ID]
+			estimates[t.ID] = prices.forTask(t, replay)
+		}
 		for _, name := range []string{"prioritize", "pause", "resume", "cancel", "retry", "archive", "restore"} {
 			if e.checkAction(t, name) == nil {
 				actions[t.ID] = append(actions[t.ID], name)
 			}
 		}
 	}
+	public.Tasks = e.visibleTaskPaths(public.Tasks)
 	return json.Marshal(struct {
 		State
-		RepoLimits   map[string]repoLoad `json:"repo_limits"`
-		Workers      int                 `json:"workers"`
-		Running      int                 `json:"running"`
-		Daily        int                 `json:"daily_limit"`
-		Limit        int                 `json:"pr_limit"`
-		Budget       float64             `json:"budget_usd"`
-		Repos        []string            `json:"repositories"`
-		StorageFault bool                `json:"storage_fault"`
-		Reserved     float64             `json:"reserved_usd"`
-		AttemptUSD   float64             `json:"attempt_usd"`
-		Scanners     []string            `json:"scanners"`
-		Approval     bool                `json:"require_approval"`
-		Actions      map[string][]string `json:"actions"`
-		InboxEvents  []InboxEvent        `json:"inbox_events"`
-	}{public, e.currentRepoLoad(), e.cfg.Workers, len(e.active), e.cfg.Daily, e.cfg.PRs, e.cfg.Budget, repos, e.fault != nil, e.reserved, e.cfg.reservation(), e.cfg.Scanners, e.cfg.Approval, actions, e.inboxEventsLocked()})
+		RepoLimits    map[string]repoLoad     `json:"repo_limits"`
+		Workers       int                     `json:"workers"`
+		Running       int                     `json:"running"`
+		Daily         int                     `json:"daily_limit"`
+		Limit         int                     `json:"pr_limit"`
+		Budget        float64                 `json:"budget_usd"`
+		Repos         []string                `json:"repositories"`
+		StorageFault  bool                    `json:"storage_fault"`
+		Reserved      float64                 `json:"reserved_usd"`
+		AttemptUSD    float64                 `json:"attempt_usd"`
+		Scanners      []string                `json:"scanners"`
+		Approval      bool                    `json:"require_approval"`
+		Actions       map[string][]string     `json:"actions"`
+		InboxEvents   []InboxEvent            `json:"inbox_events"`
+		TaskEstimates map[string]taskEstimate `json:"task_estimates"`
+	}{public, loads, e.cfg.Workers, len(e.active), e.cfg.Daily, e.cfg.PRs, e.cfg.Budget, repos, e.fault != nil, e.reserved, prices.maximum(visible), e.cfg.Scanners, e.cfg.Approval, actions, e.visibleInboxLocked(actor), estimates})
 }
 func (t *Task) move(s, msg string) {
 	t.Updated = now()
@@ -355,6 +385,9 @@ func (e *Engine) enqueue(x candidate) error {
 	if !ok {
 		return errors.New("仓库不在允许列表")
 	}
+	if fileScanner(x.source) && (len(x.files) > 2 || slices.ContainsFunc(x.files, func(name string) bool { return !allowed(r, name) })) {
+		return errTaskPathScope
+	}
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte(x.repo+"\x00"+x.source+"\x00"+x.key)))
 	for _, t := range e.db.Tasks {
 		if t.Key == key && t.Status != "cancelled" && (x.source != "manual" || !slices.Contains([]string{"merged", "closed"}, t.Status)) {
@@ -369,6 +402,9 @@ func (e *Engine) enqueue(x candidate) error {
 	t := &Task{ID: id, Key: key, Repo: r.Name, Base: r.Base, Title: x.title, Description: clip(x.description, 8000), Files: x.files, Source: x.source, Max: e.cfg.Retries + 1, Created: ts, Branch: e.cfg.Workflow.branch(id)}
 	if x.source == "issue" {
 		t.IssueNumber, _ = strconv.Atoi(x.key)
+	}
+	if fileScanner(x.source) {
+		t.PathInfo.Origin = slices.Clone(x.files)
 	}
 	t.move("queued", "任务已加入队列")
 	e.db.Tasks = append([]*Task{t}, e.db.Tasks...)

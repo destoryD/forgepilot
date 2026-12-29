@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -28,7 +29,7 @@ func TestAccessRegistryPersistence(t *testing.T) {
 	if err != nil || entry.Name != "QA 审批组" || entry.Expires.Sub(entry.Created) != 14*24*time.Hour {
 		t.Fatal("mint", err)
 	}
-	if got, ok := e.AuthenticateToken(raw); !ok || got != entry {
+	if got, ok := e.AuthenticateToken(raw); !ok || !reflect.DeepEqual(got, entry) {
 		t.Fatal("authentication failed")
 	}
 	altered := raw[:len(raw)-1] + "!"

@@ -168,6 +168,9 @@ func (e *Engine) SearchKnowledge(name, query, kind string, page int) (KnowledgeP
 			if t.Repo != name || kind == "prs" && (e.cfg.Mode != "live" || t.Number <= 0) || kind == "failures" && t.Status != "failed" {
 				continue
 			}
+			if (len(r.ExcludePaths) > 0 || fileScanner(t.Source)) && !taskPathsAllowed(r, t) {
+				continue
+			}
 			if len(words) == 0 && (out.HistoryMatches < offset || len(out.History) >= limit) {
 				out.HistoryMatches++
 				continue

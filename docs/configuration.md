@@ -23,6 +23,8 @@
 | model、review_model | 实仓编码模型必填，未设置审查模型时继承主角色的有效模型，均为单行 ≤256 字节 | 实仓在线 |
 | input_per_million_usd、output_per_million_usd、daily_usd | 每百万 Token 美元单价实仓必填，总预算默认 10 美元。均须大于零且 ≤10 亿。预算须足够预留一次 | 在线 |
 | agents | 角色、模型与指令见下文 | 在线 |
+| model_routes | 最多 32 条。按仓库或来源选择主模型和审查模型。显式单价不得低于对应角色有效单价。见[路由字段及示例](model-routes.md) | 在线 |
+| repositories[].exclude_paths | 最多 128 个相对路径，排除项优先。目录以 / 结尾，测试沙箱同样排除。见[目录和文件规则](path-policy.md) | 部署 |
 | workflow | 超时、分支、扫描及人工介入策略见下文 | 在线 |
 | sandbox | CPU、内存、临时目录、进程及执行槽位见下文 | 部署 |
 

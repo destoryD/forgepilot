@@ -139,7 +139,7 @@ func (c Config) validateAgents() error {
 			return err
 		}
 	}
-	return nil
+	return c.validateModelRoutes(check)
 }
 
 // Keys are populated once, before the engine is made available to HTTP or Run.
@@ -183,6 +183,14 @@ func (c Config) route(repair bool) route {
 		path.before = append(path.before, resolve("规划", "plan", team.Planner.Profile))
 	}
 	path.after = append(path.after, resolve("审查", "review", team.Reviewer))
+	// Resolve inheritance before selecting routes. A main-model choice
+	// must not silently redirect the planner, reviewers or repair agent.
+	if rule := c.activeRoute; rule != nil {
+		if !repair || !team.Repair.Enabled {
+			path.writer.profile = rule.Main.apply(path.writer.profile)
+		}
+		path.after[0].profile = rule.Reviewer.apply(path.after[0].profile)
+	}
 	for _, s := range team.Specialists {
 		if !s.Enabled {
 			continue
@@ -266,18 +274,7 @@ func (r role) callEstimate() float64 {
 	return r.cost(agent.Usage{Input: ctx*1024 + 2656, Output: out})
 }
 func (c Config) reservation() float64 {
-	if c.Mode == "demo" {
-		return 0
-	}
-	path := c.route(false)
-	amount := max(path.writer.estimate(), c.route(true).writer.estimate())
-	for _, item := range path.before {
-		amount += item.estimate()
-	}
-	for _, item := range path.after {
-		amount += item.estimate()
-	}
-	return amount
+	return c.routeEstimates().maximum(c.Repos)
 }
 
 func (e *Engine) clientFor(cfg Config, p agent.Profile) (Models, error) {

@@ -84,7 +84,7 @@ func TestAllowanceRoleSlotConditionsAndLegacySpend(t *testing.T) {
 	applyPolicy(t, e, `{"agents":{"specialists":[{"name":"First","enabled":true,"stage":"plan","when":"repair","daily_usd":0.06}]}}`)
 	task := e.db.Tasks[0]
 	e.db.Spent = .05 // global daily cost from an older state, no slot records
-	if !e.reserveRoles(task) {
+	if !e.reserveRoles(task, e.cfg) {
 		t.Fatal("inactive condition blocked fresh task")
 	}
 	if _, ok := e.allowance.claims[task.ID]["First"]; ok {
@@ -92,18 +92,18 @@ func TestAllowanceRoleSlotConditionsAndLegacySpend(t *testing.T) {
 	}
 	e.releaseRoles(task.ID)
 	task.Feedback = "failed tests"
-	if e.reserveRoles(task) {
+	if e.reserveRoles(task, e.cfg) {
 		t.Fatal("unknown historical charges discarded")
 	}
 	e.db.Spent = 0
-	if !e.reserveRoles(task) {
+	if !e.reserveRoles(task, e.cfg) {
 		t.Fatal("funded role not admitted")
 	}
 	e.cfg.Team.Specialists[0].Name = "Renamed"
 	e.settleRole(task.ID, CallRecord{Name: "First", Status: "ok", Cost: .03}, .05)
 	e.releaseRoles(task.ID)
 	e.db.Spent = .03
-	if e.db.RoleSpend["specialist:1"] != .03 || e.reserveRoles(task) {
+	if e.db.RoleSpend["specialist:1"] != .03 || e.reserveRoles(task, e.cfg) {
 		t.Fatal("renaming specialist reset its daily spend")
 	}
 }

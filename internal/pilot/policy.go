@@ -26,11 +26,11 @@ func safeName(p string) bool {
 	return true
 }
 func allowed(r Repo, p string) bool {
-	if !safeName(p) {
+	if !safeName(p) || excluded(r, p) {
 		return false
 	}
 	for _, scope := range r.Paths {
-		if strings.HasSuffix(scope, "/") && strings.HasPrefix(p, scope) || p == scope {
+		if pathMatches(scope, p) {
 			return true
 		}
 	}
@@ -119,7 +119,10 @@ func checkPatch(c Config, r Repo, base, patch map[string]string) (string, error)
 	total := 0
 	for _, p := range names(patch) {
 		s := patch[p]
-		if !allowed(r, p) || len(s) > 1<<20 || strings.TrimSpace(s) == "" || strings.ContainsRune(s, 0) || !utf8.ValidString(s) || base[p] == s {
+		if !allowed(r, p) {
+			return "", errors.New("补丁包含不在当前授权范围内的文件")
+		}
+		if len(s) > 1<<20 || strings.TrimSpace(s) == "" || strings.ContainsRune(s, 0) || !utf8.ValidString(s) || base[p] == s {
 			return "", fmt.Errorf("文件超出授权范围、内容无效或无改动: %s", clip(p, 160))
 		}
 		n, diff := changes(base[p], s)

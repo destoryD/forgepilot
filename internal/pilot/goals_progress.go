@@ -44,16 +44,23 @@ type GoalBoard struct {
 // cancelled or closed ancestor blocks its whole downstream subgraph. Retrying
 // it automatically clears the blockage without editing any stored edges.
 func (e *Engine) GoalBoard() GoalBoard {
+	return e.GoalsFor(AdminEntry())
+}
+
+func (e *Engine) GoalsFor(actor AccessEntry) GoalBoard {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.day()
 	b := GoalBoard{Mode: e.db.Mode, Paused: e.db.Paused, StorageFault: e.fault != nil, Remaining: max(0, e.cfg.Daily-e.db.Today), MaxTasks: maxGoalSteps, Repositories: []string{}, Goals: make([]GoalProgress, 0, len(e.db.Goals))}
 	for _, r := range e.cfg.Repos {
-		if !e.disabled(r.Name) {
+		if !e.disabled(r.Name) && actor.AllowsRepo(r.Name) {
 			b.Repositories = append(b.Repositories, r.Name)
 		}
 	}
 	for _, g := range e.db.Goals {
+		if !actor.AllowsRepo(g.Repo) {
+			continue
+		}
 		r, ok := e.cfg.repo(g.Repo)
 		p := GoalProgress{ID: g.ID, Repo: g.Repo, Base: g.Base, Title: g.Title, Description: g.Description, Created: g.Created, Disabled: !ok || r.Base != g.Base || e.disabled(g.Repo)}
 		for i, s := range g.Steps {

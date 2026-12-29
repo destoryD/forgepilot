@@ -7,6 +7,7 @@
       "name": "YOUR-ORG/YOUR-REPO",
       "base": "main",
       "paths": ["internal/", "pkg/"],
+      "exclude_paths": [],
       "test_image": "golang:1.24-bookworm",
       "test_command": ["go", "test", "./..."]
     }
@@ -27,6 +28,7 @@
   "model_endpoint": "https://api.example.com/v1",
   "model": "YOUR-CODING-MODEL",
   "review_model": "YOUR-REVIEW-MODEL",
+  "model_routes": [],
   "agents": {
     "main": {"max_tokens": 8192, "context_kib": 48, "timeout_seconds": 180},
     "reviewer": {"max_tokens": 1536, "context_kib": 64},

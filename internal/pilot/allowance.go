@@ -77,6 +77,17 @@ func (c Config) validateAllowances() error {
 	if c.Mode != "live" {
 		return nil
 	}
+	for index := 0; index <= len(c.ModelRoutes); index++ {
+		if err := c.withModelRoute(index).validateRoleBudgets(); err != nil {
+			if index == 0 {
+				return err
+			}
+			return fmt.Errorf("模型路由 %d · %w", index, err)
+		}
+	}
+	return nil
+}
+func (c Config) validateRoleBudgets() error {
 	for _, repair := range []bool{false, true} {
 		for _, r := range c.attemptRoles(repair) {
 			required := r.estimate()
@@ -130,16 +141,16 @@ func (e *Engine) dailyCommitted(slot string) float64 {
 
 // Called under the claim lock after the global and repository gates. Check
 // the whole active route before reserving anything or consuming an attempt.
-func (e *Engine) reserveRoles(t *Task) bool {
-	if e.cfg.Mode != "live" {
+func (e *Engine) reserveRoles(t *Task, cfg Config) bool {
+	if cfg.Mode != "live" {
 		return true
 	}
 	if e.allowance.claims[t.ID] != nil {
 		return false
 	}
 	claim := map[string]*roleHold{}
-	for _, r := range e.cfg.attemptRoles(t.Feedback != "") {
-		hold := &roleHold{slot: e.cfg.roleSlot(r.name), remaining: r.estimate()}
+	for _, r := range cfg.attemptRoles(t.Feedback != "") {
+		hold := &roleHold{slot: cfg.roleSlot(r.name), remaining: r.estimate()}
 		if hold.slot == "" {
 			return false
 		}

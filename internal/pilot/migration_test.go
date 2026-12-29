@@ -89,7 +89,7 @@ func TestUpgradeV1KeepsUniqueBackups(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if x.db.Schema != 2 || len(x.db.Tasks) != 1 || x.db.Tasks[0].Title != "v1 queue" {
+		if x.db.Schema != stateSchema || len(x.db.Tasks) != 1 || x.db.Tasks[0].Title != "v1 queue" {
 			t.Fatal("v1 task lost")
 		}
 		if err = x.Close(); err != nil {

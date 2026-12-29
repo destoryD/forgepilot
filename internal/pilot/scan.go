@@ -25,7 +25,7 @@ func discover(ctx context.Context, r Repo, files map[string]string, kinds []stri
 			if ctx.Err() != nil {
 				return nil
 			}
-			if strings.HasSuffix(p, "_test.go") {
+			if strings.HasSuffix(p, "_test.go") && !excluded(r, p) {
 				dir := path.Dir(p)
 				testFiles[dir] = append(testFiles[dir], v)
 			}
@@ -174,7 +174,7 @@ scan:
 		if ctx.Err() == nil && slices.ContainsFunc(kinds, fileScanner) {
 			files := samples()
 			if cfg.Mode == "live" {
-				s, err := e.forge.Snapshot(ctx, r.Name, r.Base)
+				s, err := e.repositorySnapshot(ctx, r)
 				files = s.Files
 				if err != nil {
 					problems = append(problems, err)

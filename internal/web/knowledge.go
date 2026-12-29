@@ -30,6 +30,9 @@ func knowledgeRoutes(mux *http.ServeMux, e *pilot.Engine) {
 				return
 			}
 		}
+		if !allowTarget(w, r, e, identity(r).AllowsRepo(query.Get("repo"))) {
+			return
+		}
 		result, err := e.SearchKnowledge(query.Get("repo"), query.Get("q"), query.Get("kind"), page)
 		if err != nil {
 			reply(w, 409, "error", err.Error())

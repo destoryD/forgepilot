@@ -36,6 +36,7 @@ func events(e *pilot.Engine) http.HandlerFunc {
 		last := ""
 		for r.Context().Err() == nil {
 			tag, next := e.Changes()
+			tag = actor.ViewTag(tag)
 			if actor.Role != "admin" {
 				entry, ok := e.AuthenticateToken(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 				if !ok || entry.ID != actor.ID {

@@ -53,7 +53,7 @@ func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handle
 	mux.HandleFunc("GET /api/metrics", metrics(e))
 	mux.HandleFunc("GET /api/events", events(e))
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
-		tag, b, err := e.ViewSince(r.Header.Get("If-None-Match"))
+		tag, b, err := e.ViewFor(identity(r), r.Header.Get("If-None-Match"))
 		if err != nil {
 			reply(w, 500, "error", "状态不可用")
 			return
@@ -106,11 +106,44 @@ func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handle
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		json.NewEncoder(w).Encode(map[string]any{"checks": checks})
 	})
+	type batchInput struct {
+		IDs    []string
+		Action string
+	}
+	type approvalInput struct {
+		ID, Decision, Feedback string
+		ApprovalID             string `json:"approval_id"`
+	}
+	type syncInput struct{ ID string }
+	type createInput struct{ Repo, Title, Description string }
+	type scanInput struct{ Source, Repo string }
 	bind := func(path string, makeInput func() (any, func(*http.Request) (string, error))) {
 		mux.HandleFunc("POST /api/"+path, func(w http.ResponseWriter, r *http.Request) {
 			dest, run := makeInput()
 			if !decode(w, r, dest) {
 				return
+			}
+			if actor := identity(r); actor.Restricted() {
+				allowed := false
+				switch p := dest.(type) {
+				case *batchInput:
+					allowed = e.AllowsTasks(actor, p.IDs...)
+				case *approvalInput:
+					allowed = e.AllowsTasks(actor, p.ID)
+				case *syncInput:
+					allowed = e.AllowsTasks(actor, p.ID)
+				case *createInput:
+					allowed = actor.AllowsRepo(p.Repo)
+				case *scanInput:
+					allowed = actor.AllowsRepo(p.Repo)
+				default:
+					if path == "tasks/{id}/labels" || path == "tasks/{id}/{action}" {
+						allowed = e.AllowsTasks(actor, r.PathValue("id"))
+					}
+				}
+				if !allowTarget(w, r, e, allowed) {
+					return
+				}
 			}
 			msg, err := run(r)
 			if err != nil {
@@ -134,10 +167,7 @@ func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handle
 		}
 	})
 	bind("batch", func() (any, func(*http.Request) (string, error)) {
-		var p struct {
-			IDs    []string
-			Action string
-		}
+		var p batchInput
 		return &p, func(*http.Request) (string, error) {
 			if len(p.IDs) > 200 {
 				return "", fmt.Errorf("每次最多操作 200 项")
@@ -146,16 +176,13 @@ func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handle
 		}
 	})
 	bind("decide", func() (any, func(*http.Request) (string, error)) {
-		var p struct {
-			ID, Decision, Feedback string
-			ApprovalID             string `json:"approval_id"`
-		}
+		var p approvalInput
 		return &p, func(*http.Request) (string, error) {
 			return "审批结果已记录", e.Decide(p.ID, p.ApprovalID, p.Decision, p.Feedback)
 		}
 	})
 	bind("sync", func() (any, func(*http.Request) (string, error)) {
-		var p struct{ ID string }
+		var p syncInput
 		return &p, func(r *http.Request) (string, error) {
 			if p.ID == "" {
 				return "", fmt.Errorf("缺少任务编号")
@@ -164,7 +191,7 @@ func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handle
 		}
 	})
 	bind("tasks", func() (any, func(*http.Request) (string, error)) {
-		var p struct{ Repo, Title, Description string }
+		var p createInput
 		return &p, func(*http.Request) (string, error) {
 			return "任务已加入队列", e.Create(p.Repo, p.Title, p.Description)
 		}
@@ -183,7 +210,7 @@ func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handle
 		}
 	})
 	bind("scan", func() (any, func(*http.Request) (string, error)) {
-		var p struct{ Source, Repo string }
+		var p scanInput
 		return &p, func(r *http.Request) (string, error) {
 			n, err := e.ScanRepository(r.Context(), p.Source, p.Repo)
 			return fmt.Sprintf("扫描完成，新增 %d 个任务", n), err

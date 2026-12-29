@@ -15,7 +15,7 @@ import (
 // Repository caps are additional restrictions on the shared scheduler.
 // Keeping zero fields omitted preserves deployment hashes on upgrade.
 func (c Config) validateRepoLimits() error {
-	estimate := c.reservation()
+	estimates := c.routeEstimates()
 	for _, r := range c.Repos {
 		if r.Workers < 0 || r.Workers > 64 {
 			return fmt.Errorf("仓库 %s 的并发数应为 0–64，0 表示继承全局设置", r.Name)
@@ -23,7 +23,7 @@ func (c Config) validateRepoLimits() error {
 		if !validCost(r.DailyUSD) || r.DailyUSD > 1e9 {
 			return fmt.Errorf("仓库 %s 的每日预算应为 0 至 10 亿美元，0 表示继承全局设置", r.Name)
 		}
-		if r.DailyUSD > 0 && r.DailyUSD < estimate {
+		if estimate := estimates.forRepo(r.Name); r.DailyUSD > 0 && r.DailyUSD < estimate {
 			return fmt.Errorf("仓库 %s 的每日预算不足以预留一次执行费用（至少 $%g）", r.Name, estimate)
 		}
 	}

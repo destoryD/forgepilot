@@ -86,6 +86,21 @@ func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {
 			}
 		}
 		cacheRates := 0
+		// Routed primary and reviewer profiles can introduce additional
+		// providers. The inherited fallback IDs were already included above.
+		for i, rule := range cfg.ModelRoutes {
+			bound := cfg.withModelRoute(i + 1).route(false)
+			addRoute := func(r role) {
+				r.name = fmt.Sprintf("路由 %d · %s", i+1, r.name)
+				roles = append(roles, r)
+			}
+			if rule.Main != nil {
+				addRoute(bound.writer)
+			}
+			if rule.Reviewer != nil {
+				addRoute(bound.after[0])
+			}
+		}
 		for _, r := range roles {
 			if r.profile.CacheReadPrice > 0 || r.profile.CacheWritePrice > 0 {
 				cacheRates++

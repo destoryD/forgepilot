@@ -22,12 +22,14 @@ const (
 )
 
 type AccessEntry struct {
-	ID      string     `json:"id"`
-	Name    string     `json:"name"`
-	Role    string     `json:"role"`
-	Created time.Time  `json:"created_at"`
-	Expires time.Time  `json:"expires_at"`
-	Revoked *time.Time `json:"revoked_at,omitempty"`
+	Scope        string     `json:"scope"`
+	Repositories []string   `json:"repositories,omitempty"`
+	ID           string     `json:"id"`
+	Name         string     `json:"name"`
+	Role         string     `json:"role"`
+	Created      time.Time  `json:"created_at"`
+	Expires      time.Time  `json:"expires_at"`
+	Revoked      *time.Time `json:"revoked_at,omitempty"`
 }
 
 type storedToken struct {
@@ -75,6 +77,9 @@ func (a *AccessState) validate() error {
 	}
 	seen := map[string]bool{}
 	for _, t := range a.Tokens {
+		if !t.validScope() {
+			return errors.New("invalid repository grant")
+		}
 		if !accessID.MatchString(t.ID) || seen[t.ID] || !validDelegatedRole(t.Role) || !validAccessName(t.Name) ||
 			t.Created.IsZero() || !t.Expires.After(t.Created) || t.Expires.Sub(t.Created) > 365*24*time.Hour ||
 			t.Revoked == nil && !accessDigest.MatchString(t.Digest) || t.Revoked != nil && (t.Revoked.IsZero() || t.Digest != "") {
@@ -99,7 +104,7 @@ func (e *Engine) AccessList() ([]AccessEntry, []AccessEvent) {
 	events := []AccessEvent{}
 	if a := e.db.Access; a != nil {
 		for _, t := range a.Tokens {
-			entries = append(entries, t.AccessEntry)
+			entries = append(entries, t.clone())
 		}
 		events = append(events, a.Audit...)
 	}
@@ -124,7 +129,14 @@ func (e *Engine) AuthenticateToken(raw string) (AccessEntry, bool) {
 			}
 			digest, err := hex.DecodeString(record.Digest)
 			if err == nil && subtle.ConstantTimeCompare(digest, hash[:]) == 1 {
-				return record.AccessEntry, true
+				entry := record.clone()
+				// Removing a repository from deployment must also hide old history.
+				// An empty intersection remains restricted.
+				entry.Repositories = slices.DeleteFunc(entry.Repositories, func(name string) bool {
+					_, ok := e.cfg.repo(name)
+					return !ok
+				})
+				return entry, true
 			}
 		}
 	}
@@ -162,12 +174,20 @@ func (e *Engine) saveAccess(a *AccessState, actor AccessEntry, action, target st
 }
 
 func (e *Engine) MintToken(name, role string, days int) (string, AccessEntry, error) {
+	return e.MintForRepos(name, role, days, nil)
+}
+
+func (e *Engine) MintForRepos(name, role string, days int, repositories []string) (string, AccessEntry, error) {
 	name = strings.TrimSpace(name)
 	if !validAccessName(name) || !validDelegatedRole(role) || days < 1 || days > 365 {
 		return "", AccessEntry{}, errors.New("请填写 1–48 字的名称、有效角色和 1–365 天的有效期")
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	grant, err := e.repositoryGrant(repositories)
+	if err != nil {
+		return "", AccessEntry{}, err
+	}
 	a := e.accessCopy()
 	at := now()
 	if len(a.Tokens) >= maxTokens {
@@ -186,14 +206,14 @@ func (e *Engine) MintToken(name, role string, days int) (string, AccessEntry, er
 	var secret [32]byte
 	rand.Read(id[:])
 	rand.Read(secret[:])
-	entry := AccessEntry{ID: hex.EncodeToString(id[:]), Name: name, Role: role, Created: at, Expires: at.Add(time.Duration(days) * 24 * time.Hour)}
+	entry := AccessEntry{ID: hex.EncodeToString(id[:]), Name: name, Role: role, Created: at, Expires: at.Add(time.Duration(days) * 24 * time.Hour), Scope: grant.Scope, Repositories: grant.Repositories}
 	token := tokenPrefix + entry.ID + "_" + base64.RawURLEncoding.EncodeToString(secret[:])
 	sum := sha256.Sum256([]byte(token))
 	a.Tokens = append([]storedToken{{AccessEntry: entry, Digest: hex.EncodeToString(sum[:])}}, a.Tokens...)
 	if err := e.saveAccess(a, AdminEntry(), "token.create", entry.ID); err != nil {
 		return "", AccessEntry{}, err
 	}
-	return token, entry, nil
+	return token, entry.clone(), nil
 }
 
 func (e *Engine) RevokeToken(id string) error {
@@ -216,7 +236,7 @@ func (e *Engine) RevokeToken(id string) error {
 }
 
 func AdminEntry() AccessEntry {
-	return AccessEntry{ID: "root", Name: "管理员", Role: "admin"}
+	return AccessEntry{ID: "root", Name: "管理员", Role: "admin", Scope: "all"}
 }
 
 // Record the authorization before dispatch, not the success of a later

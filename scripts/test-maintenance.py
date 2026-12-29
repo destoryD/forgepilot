@@ -42,7 +42,7 @@ class Snapshots(unittest.TestCase):
     def test_reject_invalid_backups(self):
         for raw in [b"{", b"{}", b'{"mode":"live","mode":"demo","tasks":null,"paused":true}',
                     *[json.dumps(dict(STATE, **fields)).encode() for fields in [
-                        {"schema_version": 3}, {"schema_version": True}, {"paused": 0},
+                        {"schema_version": 4}, {"schema_version": True}, {"paused": 0},
                         {"schema_version": 2, "tasks": [{"id":"x","status":"running","paused":True}]},
                         {"schema_version": 1, "tasks": [{"id":"x","status":"queued","paused":True}]},
                         {"tasks": [None]}, {"tasks": STATE["tasks"] * 2},
@@ -61,6 +61,22 @@ class Snapshots(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Schema mismatch"):
             deployment.check_rollback(raw, {"schema":1,"backup":"before.json"})
         deployment.check_rollback(raw, {"schema":2,"backup":"before.json"})
+
+    def test_repository_grants_require_version_three_and_survive_preflight(self):
+        def raw(version, grant):
+            return json.dumps(dict(STATE, schema_version=version, access={"tokens":[grant]})).encode()
+        grant = {"scope":"selected", "repositories":["demo/one","demo/two"]}
+        self.assertEqual(ops.snapshot(raw(3, grant), "demo")["access"]["tokens"], [grant])
+        self.assertTrue(ops.snapshot(raw(3, {"scope":"all"}), "demo"))
+        for version, data in [(2, grant), (3, {}), (3, {"scope":"selected"}),
+                              (3, dict(grant, scope="all")), (3, dict(grant, repositories=[])),
+                              (3, dict(grant, repositories=["demo/one","demo/one"]))]:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                ops.snapshot(raw(version, data), "demo")
+        deployment = object.__new__(ops.Deployment)
+        deployment.mode = "demo"
+        with self.assertRaisesRegex(ValueError, "Schema mismatch"):
+            deployment.check_rollback(raw(3, grant), {"schema":2,"backup":"before.json"})
 
     def test_restore_requires_valid_data_and_pauses_before_install(self):
         path = ops.backup(json.dumps(dict(STATE, paused=False)).encode(), "demo")

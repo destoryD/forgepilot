@@ -13,6 +13,9 @@ func goalRoutes(mux *http.ServeMux, e *pilot.Engine) {
 		if !decode(w, r, &req) {
 			return
 		}
+		if !allowTarget(w, r, e, identity(r).AllowsRepo(req.Repo)) {
+			return
+		}
 		result, err := e.PreviewOutline(req)
 		if err != nil {
 			reply(w, 409, "error", err.Error())
@@ -23,11 +26,14 @@ func goalRoutes(mux *http.ServeMux, e *pilot.Engine) {
 	})
 	mux.HandleFunc("GET /api/goals", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		json.NewEncoder(w).Encode(e.GoalBoard())
+		json.NewEncoder(w).Encode(e.GoalsFor(identity(r)))
 	})
 	mux.HandleFunc("POST /api/goals", func(w http.ResponseWriter, r *http.Request) {
 		var plan pilot.GoalRequest
 		if !decode(w, r, &plan) {
+			return
+		}
+		if !allowTarget(w, r, e, identity(r).AllowsRepo(plan.Repo)) {
 			return
 		}
 		id, created, err := e.CreateGoal(plan)

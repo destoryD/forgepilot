@@ -24,7 +24,7 @@ var editable = map[string]string{
 	"poll_minutes": "轮询间隔", "issue_label": "Issue 标签", "scanners": "扫描器",
 	"max_files": "文件限制", "max_lines": "行数限制", "daily_usd": "每日预算",
 	"require_approval": "发布审批", "disabled_repos": "仓库开关",
-	"agents": "Agent 角色与模型", "workflow": "工作流细节",
+	"agents": "Agent 角色与模型", "workflow": "工作流细节", "model_routes": "模型路由",
 }
 var liveEditable = map[string]string{
 	"model": "编码模型", "review_model": "审查模型", "input_per_million_usd": "输入单价", "output_per_million_usd": "输出单价",
@@ -119,6 +119,9 @@ func overlay(base Config, patch fields) (Config, error) {
 	if _, ok := patch["agents"]; ok {
 		out.Team = nil
 	}
+	if _, ok := patch["model_routes"]; ok {
+		out.ModelRoutes = nil
+	}
 	if _, ok := patch["workflow"]; ok {
 		out.Workflow = nil
 	}
@@ -162,7 +165,7 @@ func (e *Engine) restoreSettings() error {
 func (e *Engine) Settings(auth bool) SettingsView {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	info := RuntimeInfo{Ready: e.fault == nil && !e.runnerDown, Fault: e.fault != nil, Auth: auth, Started: e.started, Version: "1.5.0", Runner: "本地演示", GitHub: "离线演示"}
+	info := RuntimeInfo{Ready: e.fault == nil && !e.runnerDown, Fault: e.fault != nil, Auth: auth, Started: e.started, Version: "1.6.0", Runner: "本地演示", GitHub: "离线演示"}
 	if e.cfg.Mode == "live" {
 		info.Runner = "本机 Docker"
 		if e.runnerProbe != nil {
@@ -192,6 +195,10 @@ func configFields(c Config) fields {
 	// an explicit zero when removing a nonzero deployment limit.
 	if c.ModelConcurrency == 0 {
 		f["model_concurrency"] = json.RawMessage("0")
+	}
+	if len(c.ModelRoutes) == 0 {
+		// Persist explicitly clearing a non-empty deployment rule list.
+		f["model_routes"] = json.RawMessage("[]")
 	}
 	return f
 }

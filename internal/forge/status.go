@@ -74,7 +74,7 @@ type review struct {
 	User        struct{ Login string }
 }
 
-func (c *Client) reviews(ctx context.Context, root, sha string) (string, error) {
+func (c *Client) reviews(ctx context.Context, root, sha string, include func(string) bool) (string, error) {
 	// GitHub returns reviews in chronological order. Keep the latest verdict
 	// per reviewer; ordinary comments must not erase requested changes.
 	byUser := map[string]review{}
@@ -122,7 +122,7 @@ func (c *Client) reviews(ctx context.Context, root, sha string) (string, error) 
 		return "", err
 	}
 	for _, line := range comments {
-		if line.Commit == sha && ids[line.ReviewID] {
+		if line.Commit == sha && ids[line.ReviewID] && (include == nil || include(line.Path)) {
 			msg = append(msg, excerpt(line.Path+": "+line.Body, 1500))
 		}
 	}
@@ -187,6 +187,12 @@ func (c *Client) failures(ctx context.Context, root string) (string, error) {
 // Status reports workflow signals, not merge authorization. In particular,
 // "open" does not imply CI completion, approval or mergeability.
 func (c *Client) Status(ctx context.Context, repo string, number int) (Status, error) {
+	return c.StatusForPaths(ctx, repo, number, nil)
+}
+
+// StatusForPaths filters inline review comments before joining them with
+// free-form feedback. A denied comment must not erase a reviewer's veto.
+func (c *Client) StatusForPaths(ctx context.Context, repo string, number int, include func(string) bool) (Status, error) {
 	if !validRepo(repo) || number <= 0 {
 		return Status{}, errors.New("invalid GitHub PR")
 	}
@@ -211,7 +217,7 @@ func (c *Client) Status(ctx context.Context, repo string, number int) (Status, e
 		s.State = "conflict"
 		s.Feedback = "Rebuild the change against the latest base branch to resolve the merge conflict."
 	default:
-		notes, err := c.reviews(ctx, root, s.HeadSHA)
+		notes, err := c.reviews(ctx, root, s.HeadSHA, include)
 		if err != nil {
 			return Status{}, err
 		}

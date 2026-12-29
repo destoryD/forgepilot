@@ -41,13 +41,16 @@
 | POST /api/goals | `{"repo":"demo/checkout","title":"结算","steps":[{"title":"确认边界"},{"title":"补充测试","depends_on":[1]}]}`。返回 id 和 created，重复提交相同计划不扣额度 |
 | GET /api/knowledge | 参数 repo 必填，q、kind、page 可选。kind 可选 all、files、tasks、prs、failures。返回文件、符号、历史和分页，见 [项目知识库](knowledge.md) |
 | POST /api/knowledge | `{"repo":"demo/checkout"}` 重新读取允许范围的仓库索引 |
-| GET /api/access/me | 当前身份 id、name、role、managed，有效期有限时含 expires_at |
-| GET /api/access | 管理员读取 tokens、audit、managed。无秘密和摘要 |
-| POST /api/access/tokens | `{"name":"发布值班","role":"approver","days":7}`。返回 entry 与一次性显示的 token。支持 viewer、operator、approver，有效期 1–365 天 |
+| GET /api/access/me | 当前身份 id、name、role、managed、scope。selected 另含当前可见 repositories，有效期有限时含 expires_at |
+| GET /api/access | 管理员读取 tokens、audit、managed、repositories。无秘密和摘要 |
+| POST /api/access/tokens | `{"name":"发布值班","role":"approver","days":7,"repositories":["org/repo"]}`。省略 repositories 授予全部仓库。返回 entry 与一次性显示的 token。支持 viewer、operator、approver，有效期 1–365 天 |
 | POST /api/access/tokens/{id}/revoke | `{}` 撤销指定委派令牌，重复撤销有效记录安全 |
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
 
 ## 客户端约定
+
+- 指定仓库令牌必须在扫描时传入 repo，不能访问全局暂停或监控接口。单项、批量、审批、目标与查询都按[仓库范围](access.md#仓库范围)检查。越界返回 403。共享总计仍可见，任务通知、预留和动作按仓库过滤，last_scan 为空，role_spend_usd 省略。更换身份后请重新获取状态。
+- 排队任务的 task_estimates 按 ID 返回 route 和 attempt_usd。编号 0 使用默认角色，发布重放费用为零。设置接口可整组替换 values.model_routes，空数组清空规则。见[配置和计价](model-routes.md)。
 
 tasks[].paused 表示单项暂停，缺省为 false。顶层 paused 仍表示整个调度器暂停。tasks[].labels 为本地分类数组。agent_calls 中的 usage.cache_read_tokens、usage.cache_write_tokens 是 prompt_tokens 的子集，cache_read_usd 和 cache_write_usd 均已计入 cost_usd。零值或旧记录可能省略这些字段。
 

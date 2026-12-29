@@ -143,9 +143,13 @@ func extractSymbols(file, language, text string) ([]Symbol, bool) {
 	return symbols, skipped
 }
 
-// Changing the deployment branch or allowed path list invalidates older results.
+// Keep the prior hash for deployments that have no exclusion rules.
 func indexScope(repo Repo) string {
-	raw, _ := json.Marshal([]any{repo.Name, repo.Base, repo.Paths})
+	scope := []any{repo.Name, repo.Base, repo.Paths}
+	if len(repo.ExcludePaths) > 0 {
+		scope = append(scope, repo.ExcludePaths)
+	}
+	raw, _ := json.Marshal(scope)
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
@@ -235,7 +239,7 @@ func (e *Engine) Reindex(ctx context.Context, name string) error {
 		snap.SHA = fmt.Sprintf("%x", sha256.Sum256(b))
 	} else {
 		var err error
-		snap, err = e.forge.Snapshot(ctx, repo.Name, repo.Base)
+		snap, err = e.repositorySnapshot(ctx, repo)
 		if err != nil {
 			return errors.New("无法读取仓库快照，请检查权限、基准分支和网络")
 		}

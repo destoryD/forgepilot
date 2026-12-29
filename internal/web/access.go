@@ -12,6 +12,39 @@ import (
 
 type actorContext struct{}
 
+func identity(r *http.Request) pilot.AccessEntry {
+	return r.Context().Value(actorContext{}).(pilot.AccessEntry)
+}
+
+func allowTarget(w http.ResponseWriter, r *http.Request, e *pilot.Engine, allowed bool) bool {
+	a := identity(r)
+	if !a.Restricted() {
+		return true
+	}
+	if !allowed {
+		reply(w, http.StatusForbidden, "error", "请指定授权范围内的仓库或任务")
+		return false
+	}
+	if _, action := accessPolicy(r); action != "" {
+		if err := e.AuditAccess(a, action); err != nil {
+			reply(w, http.StatusServiceUnavailable, "error", err.Error())
+			return false
+		}
+	}
+	return true
+}
+
+// Only explicitly reviewed paths can be used with a restricted credential.
+func scopedPath(path, action string) bool {
+	switch path {
+	case "/api/access/me", "/api/events", "/api/state", "/api/inbox",
+		"/api/goals", "/api/goals/preview", "/api/attempts", "/api/knowledge",
+		"/api/scan", "/api/sync", "/api/tasks", "/api/decide", "/api/batch":
+		return true
+	}
+	return strings.HasPrefix(action, "tasks.")
+}
+
 // Exact paths and verbs intentionally default to administrator-only. Future
 // endpoints must be explicitly reviewed before they are delegated.
 func accessPolicy(r *http.Request) (scope, action string) {
@@ -87,14 +120,15 @@ func authorize(w http.ResponseWriter, r *http.Request, e *pilot.Engine, root str
 		}
 	}
 	scope, action := accessPolicy(r)
-	if actor.Role != "admin" && scope != "read" && actor.Role != scope {
+	if actor.Role != "admin" && scope != "read" && actor.Role != scope || actor.Restricted() && !scopedPath(r.URL.Path, action) {
 		reply(w, 403, "error", "当前角色无权执行此操作")
 		return false
 	}
 	if r.Method == http.MethodPost && !limits.allow(w, limits.writes, actor.ID, 120, true) {
 		return false
 	}
-	if action != "" {
+	// Scoped writes are audited after their target has been authorized.
+	if action != "" && !actor.Restricted() {
 		if err := e.AuditAccess(actor, action); err != nil {
 			reply(w, http.StatusServiceUnavailable, "error", err.Error())
 			return false
@@ -112,6 +146,10 @@ func accessRoutes(mux *http.ServeMux, e *pilot.Engine, root string) {
 	mux.HandleFunc("GET /api/access/me", func(w http.ResponseWriter, r *http.Request) {
 		actor := r.Context().Value(actorContext{}).(pilot.AccessEntry)
 		out := map[string]any{"id": actor.ID, "name": actor.Name, "role": actor.Role, "managed": root != ""}
+		out["scope"] = actor.Scope
+		if actor.Restricted() {
+			out["repositories"] = append([]string{}, actor.Repositories...)
+		}
 		if !actor.Expires.IsZero() {
 			out["expires_at"] = actor.Expires
 		}
@@ -119,7 +157,7 @@ func accessRoutes(mux *http.ServeMux, e *pilot.Engine, root string) {
 	})
 	mux.HandleFunc("GET /api/access", func(w http.ResponseWriter, r *http.Request) {
 		tokens, audit := e.AccessList()
-		send(w, map[string]any{"managed": root != "", "tokens": tokens, "audit": audit})
+		send(w, map[string]any{"managed": root != "", "tokens": tokens, "audit": audit, "repositories": e.GrantableRepositories()})
 	})
 	mux.HandleFunc("POST /api/access/tokens", func(w http.ResponseWriter, r *http.Request) {
 		if root == "" {
@@ -127,8 +165,9 @@ func accessRoutes(mux *http.ServeMux, e *pilot.Engine, root string) {
 			return
 		}
 		var p struct {
-			Name, Role string
-			Days       int
+			Name, Role   string
+			Days         int
+			Repositories json.RawMessage `json:"repositories"`
 		}
 		if !decode(w, r, &p) {
 			return
@@ -137,7 +176,12 @@ func accessRoutes(mux *http.ServeMux, e *pilot.Engine, root string) {
 			reply(w, 400, "error", "名称中不能包含管理员凭据")
 			return
 		}
-		raw, entry, err := e.MintToken(p.Name, p.Role, p.Days)
+		var names []string
+		if p.Repositories != nil && (json.Unmarshal(p.Repositories, &names) != nil || len(names) == 0) {
+			reply(w, 400, "error", "仓库范围不能为空，请至少选择一个仓库")
+			return
+		}
+		raw, entry, err := e.MintForRepos(p.Name, p.Role, p.Days, names)
 		if err != nil {
 			reply(w, 409, "error", err.Error())
 			return

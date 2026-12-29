@@ -18,6 +18,9 @@ func attemptRoutes(mux *http.ServeMux, e *pilot.Engine) {
 			reply(w, http.StatusBadRequest, "error", "请指定单个有效的任务编号")
 			return
 		}
+		if !allowTarget(w, r, e, e.AllowsTasks(identity(r), q.Get("id"))) {
+			return
+		}
 		records, ok := e.AttemptHistory(q.Get("id"))
 		if !ok {
 			reply(w, http.StatusNotFound, "error", "任务不存在或当前部署无权查看")

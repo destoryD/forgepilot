@@ -12,8 +12,8 @@ import (
 	"slices"
 )
 
-// Schema 2 prevents older workers from treating a paused queue item as runnable.
-const stateSchema = 2
+// A pre-v3 server must never interpret a restricted credential as global.
+const stateSchema = 3
 
 // CheckState shares startup validation with the offline volume restore path.
 func CheckState(mode string, input io.Reader) error {
@@ -48,6 +48,9 @@ func (e *Engine) validateState() error {
 			return errors.New("invalid or duplicate task record")
 		}
 		seen[t.ID] = true
+		if !t.PathInfo.valid() {
+			return errors.New("invalid task path provenance")
+		}
 		if t.Paused && (s.Schema < 2 || t.Status != "queued" || t.Archived) {
 			return errors.New("only queued tasks can be paused")
 		}
@@ -96,6 +99,14 @@ func (e *Engine) validateState() error {
 	}
 	if err := s.validateRepoSpend(); err != nil {
 		return err
+	}
+	if s.Schema < 3 && s.Access != nil {
+		for i, t := range s.Access.Tokens {
+			if t.Scope != "" || t.Repositories != nil {
+				return errors.New("unexpected repository grant in legacy state")
+			}
+			s.Access.Tokens[i].Scope = "all"
+		}
 	}
 	if err := s.Access.validate(); err != nil {
 		return err

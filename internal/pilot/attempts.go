@@ -219,6 +219,9 @@ func (e *Engine) AttemptHistory(id string) ([]AttemptRecord, bool) {
 		return nil, false
 	}
 	out := []AttemptRecord{}
+	if !taskPathsAllowed(repo, t) {
+		return out, true
+	}
 	for _, a := range slices.Backward(e.db.History[id]) {
 		if slices.ContainsFunc(a.Files, func(path string) bool { return !allowed(repo, path) }) {
 			continue

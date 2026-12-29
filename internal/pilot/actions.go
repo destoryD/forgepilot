@@ -136,6 +136,8 @@ func (e *Engine) checkAction(t *Task, action string) error {
 		if action == "resume" {
 			if r, ok := e.cfg.repo(t.Repo); !ok || r.Base != t.Base || e.disabled(t.Repo) {
 				return errors.New("仓库已停用、已移除或目标分支已变更")
+			} else if !taskPathsAllowed(r, t) {
+				return errTaskPathScope
 			}
 		}
 		if t.Paused == (action == "pause") {
@@ -157,6 +159,8 @@ func (e *Engine) checkAction(t *Task, action string) error {
 	case "retry", "prioritize":
 		if r, ok := e.cfg.repo(t.Repo); !ok || r.Base != t.Base || e.disabled(t.Repo) {
 			return errors.New("仓库已停用、已移除或目标分支已变更")
+		} else if !taskPathsAllowed(r, t) {
+			return errTaskPathScope
 		}
 		if action == "retry" {
 			if active || !(t.Status == "failed" || t.Status == "cancelled" && !pending) {

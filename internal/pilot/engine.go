@@ -131,7 +131,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		return nil, Task{}, false
 	}
 	e.repoLoad = e.currentRepoLoad()
-	reservation := e.cfg.reservation()
+	var estimates routeEstimates
 	for i := len(e.db.Tasks) - 1; i >= 0; i-- {
 		t := e.db.Tasks[i]
 		if t.Status != "queued" || t.Paused || e.disabled(t.Repo) || e.active[t.ID] != nil || t.Next.After(now()) || !e.dependenciesMet(t) || e.busy(t, t.Files) {
@@ -140,14 +140,17 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		if t.Number == 0 && !t.ReservedPR && e.db.PRs >= e.cfg.PRs {
 			continue
 		}
-		amount := reservation
-		if _, replay := e.db.Pending[t.ID]; replay {
-			amount = 0
+		if estimates.prices == nil {
+			estimates = e.cfg.routeEstimates()
 		}
+		_, replay := e.db.Pending[t.ID]
+		choice := estimates.forTask(t, replay)
+		amount := choice.AttemptUSD
 		if !e.canDispatchRepo(t, amount) || amount > 0 && e.db.Spent+e.reserved+amount > e.cfg.Budget {
 			continue
 		}
-		if amount > 0 && !e.reserveRoles(t) {
+		cfg := e.cfg.withModelRoute(choice.Route)
+		if amount > 0 && !e.reserveRoles(t, cfg) {
 			continue
 		}
 		sub, stop := context.WithTimeout(ctx, time.Duration(e.cfg.Timeout)*time.Minute)
@@ -156,7 +159,11 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		t.reservation = amount
 		t.Attempt++
 		t.Error = ""
-		t.move("running", fmt.Sprintf("第 %d 次执行 · 获取 %s 快照", t.Attempt, t.Base))
+		message := fmt.Sprintf("第 %d 次执行 · 获取 %s 快照", t.Attempt, t.Base)
+		if choice.Route != 0 {
+			message += fmt.Sprintf(" · 模型路由 #%d", choice.Route)
+		}
+		t.move("running", message)
 		e.beginAttempt(t)
 		if e.save() != nil {
 			stop()
@@ -165,7 +172,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			e.reserved -= amount
 			return nil, Task{}, false
 		}
-		cfg, job := e.cfg, *t
+		job := *t
 		job.dispatch = &cfg
 		return sub, job, true
 	}
@@ -223,6 +230,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		current.Number = res.pr.Number
 		current.PR = res.pr.URL
 		current.Head = res.pr.HeadSHA
+		if current.Number > 0 {
+			current.PathInfo.Published = slices.Clone(current.Files)
+		}
 		current.Feedback = ""
 		current.Error = ""
 		if e.cfg.Mode == "demo" {
@@ -273,6 +283,12 @@ func (e *Engine) stageLocked(ctx context.Context, id, status, msg string, p *age
 			return errors.New("另一个任务正在修改相同文件")
 		}
 		t.Summary = p.Summary
+		if fileScanner(t.Source) && len(t.PathInfo.Origin) == 0 && t.Diff == "" {
+			t.PathInfo.Origin = slices.Clone(t.Files)
+		}
+		if r, ok := e.cfg.repo(t.Repo); ok {
+			t.PathInfo.Scope = indexScope(r)
+		}
 		t.Files = files
 		t.Diff = diff
 	}
@@ -293,6 +309,10 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	if !ok || t.Base != r.Base {
 		res.permanent = true
 		return errors.New("仓库配置已移除或目标分支已变更")
+	}
+	if !taskPathsAllowed(r, &t) || namesExcludedPath(r, t.Title) || namesExcludedPath(r, t.Description) {
+		res.permanent = true
+		return errTaskPathScope
 	}
 	e.mu.Lock()
 	pending, resume := e.db.Pending[t.ID]
@@ -335,7 +355,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	if demo {
 		snap.Files = samples()
 	} else {
-		snap, err = e.forge.Snapshot(ctx, r.Name, r.Base)
+		snap, err = e.repositorySnapshot(ctx, r)
 		if err != nil {
 			return fmt.Errorf("获取仓库失败: %w", err)
 		}
@@ -344,10 +364,17 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		return err
 	}
 	feedback := t.Feedback
-	if feedback != "" && t.Diff != "" {
+	if feedback != "" && (changedPathScope(r, &t) || namesExcludedPath(r, feedback) || namesExcludedPath(r, t.Diff)) {
+		feedback = "Repository policy changed. Use only the current file excerpts."
+	} else if feedback != "" && t.Diff != "" {
 		feedback += "\nPrevious attempt (regenerate full solution against current base):\n" + clip(t.Diff, 4500)
 	}
-	req := agent.Task{Title: t.Title, Description: t.Description, Feedback: feedback, Files: snap.Files, Paths: t.Files, Allowed: r.Paths}
+	visible, scopes := modelContext(r, snap.Files)
+	if len(visible) == 0 {
+		res.permanent = true
+		return errors.New("授权范围内没有可用的源文件，请核对仓库路径设置")
+	}
+	req := agent.Task{Title: t.Title, Description: t.Description, Feedback: feedback, Files: visible, Paths: t.Files, Allowed: scopes}
 	path := cfg.route(t.Feedback != "")
 	p, err := e.draft(ctx, t, path, &req)
 	if err != nil {
@@ -463,7 +490,8 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 	}
 	defer e.polling.Unlock()
 	e.mu.Lock()
-	timeout := time.Duration(e.cfg.Workflow.effective().PollTimeout) * time.Second
+	cfg := e.cfg
+	timeout := time.Duration(cfg.Workflow.effective().PollTimeout) * time.Second
 	var list []Task
 	for _, t := range e.db.Tasks {
 		if (id == "" || t.ID == id) && t.Status == "pr_open" && t.Number > 0 && !e.disabled(t.Repo) {
@@ -482,7 +510,8 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 			return ctx.Err()
 		}
 		sub, stop := context.WithTimeout(ctx, timeout)
-		s, err := e.forge.Status(sub, t.Repo, t.Number)
+		r, _ := cfg.repo(t.Repo)
+		s, err := e.statusForPaths(sub, r, t.Number)
 		stop()
 		if err != nil {
 			problem = errors.New("无法读取 PR 的最新状态，请核对仓库权限和服务日志")
@@ -503,6 +532,13 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 			case s.State == "closed":
 				cur.move("closed", "GitHub 已关闭 PR")
 			case s.State == "failed" || s.State == "changes_requested" || s.State == "conflict":
+				if r, ok := e.cfg.repo(cur.Repo); !ok || !taskPathsAllowed(r, cur) {
+					cur.fail(errTaskPathScope.Error())
+					break
+				}
+				if len(cur.PathInfo.Published) == 0 {
+					cur.PathInfo.Published = slices.Clone(cur.Files)
+				}
 				msg := s.State + ": " + s.Feedback
 				if e.cfg.Workflow.manual(s.State) {
 					cur.fail("工作流设置要求人工处理 · " + msg)

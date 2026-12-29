@@ -27,13 +27,20 @@ func (e *Engine) Changes() (string, <-chan struct{}) {
 
 // ViewSince avoids serializing the entire history for idle browser polls.
 func (e *Engine) ViewSince(prior string) (string, []byte, error) {
+	return e.ViewFor(AdminEntry(), prior)
+}
+
+func (e *Engine) ViewFor(actor AccessEntry, prior string) (string, []byte, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.day()
 	tag := e.revisionPulse.tag
+	if actor.Restricted() {
+		tag = actor.ViewTag(tag)
+	}
 	if tag != "" && prior == tag {
 		return tag, nil, nil
 	}
-	body, err := e.viewLocked()
+	body, err := e.viewLocked(actor)
 	return tag, body, err
 }

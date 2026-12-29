@@ -36,7 +36,23 @@ def snapshot(raw, mode):
     require(isinstance(state, dict) and state.get("mode") == mode,
             "Invalid snapshot or mode mismatch")
     version = state.get("schema_version", 0)
-    require(type(version) is int and version in (0, 1, 2), "Unsupported snapshot schema")
+    require(type(version) is int and version in (0, 1, 2, 3), "Unsupported snapshot schema")
+    registry = state.get("access", {})
+    require(isinstance(registry, dict), "Invalid access registry")
+    entries = registry.get("tokens")
+    require(entries is None or isinstance(entries, list), "Invalid token list")
+    for entry in entries or []:
+        require(isinstance(entry, dict), "Invalid token entry")
+        if version < 3:
+            require("scope" not in entry and "repositories" not in entry,
+                    "Legacy snapshots cannot contain repository grants")
+        elif entry.get("scope") == "all":
+            require("repositories" not in entry, "Ambiguous global grant")
+        else:
+            names = entry.get("repositories")
+            require(entry.get("scope") == "selected" and isinstance(names, list)
+                    and 0 < len(names) <= 256 and all(isinstance(n, str) and n for n in names)
+                    and sorted(set(names)) == names, "Invalid repository grant")
     require(type(state.get("paused")) is bool and "tasks" in state,
             "Missing scheduling state")
     require(sum(k.lower() == "paused" for k in state) == 1,
@@ -136,7 +152,7 @@ if [ -e "$file" ]; then
     ln "$file" "$3"
     echo "Previous snapshot preserved in the volume as $3"
 fi
-if { [ "$4" = 0 ] || [ "$4" = 1 ]; } && [ -e "$file.v$4.bak" ]; then
+if { [ "$4" = 0 ] || [ "$4" = 1 ] || [ "$4" = 2 ]; } && [ -e "$file.v$4.bak" ]; then
     # The next legacy migration must get its own exact copy.
     mv "$file.v$4.bak" "$3.v$4.bak"
 fi

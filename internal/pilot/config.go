@@ -18,13 +18,14 @@ import (
 )
 
 type Repo struct {
-	Workers  int      `json:"workers,omitempty"`
-	DailyUSD float64  `json:"daily_usd,omitempty"`
-	Name     string   `json:"name"`
-	Base     string   `json:"base"`
-	Paths    []string `json:"paths"`
-	Image    string   `json:"test_image"`
-	Command  []string `json:"test_command"`
+	Workers      int      `json:"workers,omitempty"`
+	DailyUSD     float64  `json:"daily_usd,omitempty"`
+	Name         string   `json:"name"`
+	Base         string   `json:"base"`
+	Paths        []string `json:"paths"`
+	ExcludePaths []string `json:"exclude_paths,omitempty"`
+	Image        string   `json:"test_image"`
+	Command      []string `json:"test_command"`
 }
 type Config struct {
 	ModelConcurrency int            `json:"model_concurrency,omitempty"`
@@ -54,6 +55,8 @@ type Config struct {
 	Disabled         []string       `json:"disabled_repos"`
 	Team             *AgentTeam     `json:"agents,omitempty"`
 	Providers        []Provider     `json:"model_providers,omitempty"`
+	ModelRoutes      []ModelRoute   `json:"model_routes,omitempty"`
+	activeRoute      *ModelRoute    // worker-local, never serialized
 	Workflow         *Workflow      `json:"workflow,omitempty"`
 	Sandbox          *agent.Sandbox `json:"sandbox,omitempty"`
 
@@ -142,6 +145,11 @@ func (c Config) Validate() error {
 	if err := c.Workflow.validate(); err != nil {
 		return err
 	}
+	for _, r := range c.Repos {
+		if err := validateRepoPaths(r); err != nil {
+			return fmt.Errorf("%s: %w", r.Name, err)
+		}
+	}
 	if c.Mode == "demo" {
 		return nil
 	}
@@ -163,11 +171,6 @@ func (c Config) Validate() error {
 		}
 		if err := agent.ValidateTest(r.Image, r.Command); err != nil {
 			return fmt.Errorf("%s 的测试镜像或命令无效 (%w)", r.Name, err)
-		}
-		for _, p := range r.Paths {
-			if !safeName(strings.TrimSuffix(p, "/")) {
-				return fmt.Errorf("invalid allowed path: %s", p)
-			}
 		}
 		seen[k] = true
 	}
