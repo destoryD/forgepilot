@@ -35,7 +35,9 @@ scrape_configs:
 | `daily_tasks`、`daily_task_limit` | UTC 当日新建任务和上限 |
 | `daily_pr_slots_used`、`daily_pr_limit` | 当日已占用的新草稿发布名额和上限。发布失败也可能占用名额 |
 | `daily_budget_usd`、`daily_spent_usd`、`reserved_usd` | 当日调度预算、当日估算支出、仍在运行任务预留金额。服务商实际费用以账单为准 |
-| `agent_calls{outcome="ok"}` 等 | 保留的调用记录，结果有 ok、failed、simulated。默认每个任务最多保留最近 100 条 |
+| `agent_calls{outcome="ok"}` 等 | 每个任务最近 100 条调用，以及独立规划最近 64 条中的成功与失败。排除运行中和进程中断的规划 |
+| `goal_plans_interrupted` | 最近保留的独立规划中因进程退出而中断的次数 |
+| `goal_plans_estimated`、`goal_plans_estimated_usd` | 保留的独立规划中用量不完整或中断的调用数和已计入账本的金额，不重复累加 |
 | `agent_call_failure_ratio`、`agent_call_mean_duration_seconds` | 保留的非模拟调用中失败的占比和平均耗时。包含审查退回与协议错误，不可直接用来判断服务商故障率 |
 | `model_tokens{direction="input"}` / `output` | 保留的非模拟调用中记录的输入、输出 Token，缺少 usage 时可能为估算值 |
 | `go_goroutines`、`go_heap_objects_bytes` | 主服务的 Go 协程数和堆对象字节数 |

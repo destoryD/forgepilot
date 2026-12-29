@@ -13,6 +13,10 @@
 | 请求 | 请求体或结果 |
 |---|---|
 | GET /api/state | 模式、已启用仓库、并发、UTC 配额、任务、日志、补丁、各任务可用操作和最近扫描 |
+| POST /api/goals/plan/preview | 仅管理员。传 repo、title、description。只读返回 revision、provider、model、estimate_usd 和 remaining。详见[规划调用](goal-planning-ui.md) |
+| POST /api/goals/plan | 仅管理员。携带预览输入、revision、confirm 为 true 和 idempotency_key。可能产生费用，返回 steps、provider、model、cost_usd、estimated、remaining 及 replayed，不创建任务 |
+| POST /api/goals/plan/lookup | 仅管理员。使用完全相同的预览输入查找近期最近一条成功草稿，响应同上。无匹配时返回 404，不调用模型 |
+| GET /api/goals/plan/history | 仅管理员。返回 plans 数组，包含 repo、estimate_usd、estimated 和 call，不返回输入、草稿或幂等键 |
 | GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |
 | GET /api/state?view=report | [报表数据](reports.md)，按授权仓库返回任务统计与调用记录 |
 | GET /api/tasks | [分页查询](task-queries.md)，支持 repo、source、status、q、label、archived、paused、sort、limit 和 cursor。快照变化返回 409 |

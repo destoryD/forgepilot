@@ -4,6 +4,10 @@
 
 ## 可复现实验
 
+1.9 使用 `go test -count=3 -run 'GoalPlan|Decompose|Trace|PanicAndCancellation' ./...`。覆盖三种模型协议的内存模拟、管理员权限、使用原请求重放、过期报价、估算与超额、存储故障、崩溃恢复及日志脱敏。浏览器在隔离的正式模式连接本机 HTTP 模型，验证未确认不发送、依赖重排、保留已有任务、刷新后找回成功草稿、费用导出及未自动入队。该场景故意不启动测试执行器，无真实模型或 GitHub 写入。
+
+Compose 脚本在一次性环境启用 JSON 日志，核对控制服务和执行器的 HTTP 响应编号及对应日志，检查路径参数、密钥和请求正文没有进入日志。
+
 1.8 的查询基准可用 `go test -run '^TestTask(View|Query)' -bench '^BenchmarkTaskViews$' -benchtime=5x ./internal/pilot` 复现。固定 1,000 条归档任务，仅比较未压缩 JSON 大小。Windows amd64 本机一次运行中完整响应 11,221,419 字节，摘要 361,436 字节，25 条分页 8,389 字节。具体载荷和时间会随数据变化。并发写入和长时间压力需另测。
 
 用 `go test -count=3 -run Repeated ./internal/...` 验证相同补丁、失败来源变化、恢复与审批。浏览器脚本另测详情及报告读取失败、恢复、单任务 304、审批流程和登录切换。Compose 在容器升级、回滚和还原后校验摘要、按标签查询以及完整任务。
