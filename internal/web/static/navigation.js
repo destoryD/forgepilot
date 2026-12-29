@@ -358,7 +358,12 @@
     if (!connected) {
       connected = true;
       mark(current);
-      requestAnimationFrame(followHash);
+      // The first dashboard render may already have accepted Ctrl+K or
+      // opened the drawer. Do not let deferred routing dismiss user input.
+      const initialHash = location.hash;
+      requestAnimationFrame(() => {
+        if (connected && initialHash === location.hash && !document.querySelector("dialog[open]")) followHash();
+      });
     }
   }
   window.ForgeNavigation = {refresh,open:id=>go(items.get(id))};

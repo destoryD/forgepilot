@@ -16,6 +16,8 @@
     max_tokens:["输出上限（Token）",65536,true],
     context_kib:["上下文（KiB）",256,true],
     timeout_seconds:["超时（秒）",1800,true],
+    rate_limit_retries:["限流重试次数",2,true],
+    retry_delay_seconds:["首次等待（秒）",60,true],
     temperature:["温度（0–2）",2],
     top_p:["Top P（0–1）",1],
     input_per_million_usd:["输入单价",1e9],
@@ -180,6 +182,18 @@
     return `<label>${title}<input type="number" data-key="${key}" min="0" max="${max}"
       step="${integer?"1":"any"}" placeholder="模型默认" inputmode="${integer?"numeric":"decimal"}"></label>`;
   }
+  function retrySchedule(p) {
+    const count = p.rate_limit_retries || 0, delay = p.retry_delay_seconds || 2;
+    if (!Number.isInteger(count) || count<0 || count>2 || !Number.isInteger(delay) || delay<1 || delay>60) return "请检查限流重试参数";
+    if (!count) return "未启用限流重试";
+    const timeout = p.timeout_seconds || 180;
+    // Backoff alone can exhaust the deadline, even before request latency.
+    if (delay>=timeout) return `限流后需等 ${delay} 秒，已达到超时，无法重试`;
+    const first=`遇 429 最多重试 ${count} 次 · 先等 ${delay} 秒`;
+    if (count===1) return first;
+    if (delay*3>=timeout) return `两次等待合计 ${delay*3} 秒，超时前最多能重试 1 次`;
+    return first+`，再等 ${delay*2} 秒`;
+  }
   const action = (id,label,title = label) => `<button type="button" class="ag-action" data-action="${id}"
     aria-label="${title}" title="${title}">${label}</button>`;
 
@@ -216,6 +230,12 @@
           <div class="ag-advanced-body">
             <div class="ag-triple">${number("max_tokens")}${number("context_kib")}${number("timeout_seconds")}</div>
             <p>留空或填 0 使用默认值。输出最多 65,536 Token，上下文 8–256 KiB，超时不超过 1,800 秒。</p>
+            <div class="ag-retry" role="group" aria-label="主调用限流重试">
+              <div class="ag-pair">${number("rate_limit_retries")}${number("retry_delay_seconds")}</div>
+              <div class="ag-retry-plan" role="status"></div>
+              <p>仅在主模型返回 HTTP 429 时重试。多密钥轮换后只重试最后受限的密钥。备用模型、目标拆解和其他错误不适用。</p>
+              <p class="ag-retry-note" hidden>首次等待留空或填 0 时默认为 2 秒。若 Retry-After 更长，按服务商要求等待。剩余时间不足时跳过重试。</p>
+            </div>
             <div class="ag-triple">${number("temperature")}${number("top_p")}${selector("reasoning_effort")}</div>
             <div class="ag-pair">${selector("token_field")}${selector("response_format")}</div>
             <p class="ag-protocol"></p>
@@ -238,7 +258,7 @@
               <label>备用缓存写入单价<input data-fb="cache_write_per_million_usd" type="number" min="0" max="1000000000" step="any" placeholder="使用备用输入单价"></label>
             </div>
             <p class="ag-cache-backup-note" hidden></p>
-            <p>仅在超时、限流、网络或服务端故障时切换一次。两次请求都预留预算。备用服务商也将收到相同的代码和任务内容。</p>
+            <p>限流重试结束或遇到可切换的临时故障时，最多切换一次。已发送但结果未知时停止。主备分别预留预算，备用服务商也会收到相同的代码和任务内容。</p>
             <label>附加系统指令<textarea data-key="prompt" rows="3" placeholder="补充角色关注点，请勿填入密钥或个人数据。"></textarea></label>
             <p class="ag-counter"></p>
           </div>
@@ -269,8 +289,10 @@
       else if (key==="prompt" && originalPrompts.has(el)) data.prompt=originalPrompts.get(el);
       else if (numeric[key]) {
         const value = Number(el.value);
-        // Only sampling fields distinguish explicit zero from an omitted value.
-        if (el.value !== "" && (value !== 0 || key==="temperature" || key==="top_p")) data[key] = value;
+        // Preserve explicit zeroes in role files. A disabled delay stays in
+        // this draft only, so temporarily clearing the count does not lose it.
+        if (key==="retry_delay_seconds" && !data.rate_limit_retries && value!==0) continue;
+        if (el.value !== "" && (value !== 0 || ["temperature","top_p","rate_limit_retries","retry_delay_seconds"].includes(key))) data[key] = value;
       } else if (el.value !== "" || key==="name") data[key] = el.value;
     }
     const fallback = {};
@@ -400,6 +422,7 @@
         for (const el of find(card,"[data-key]")) {
           el.removeAttribute("aria-invalid");
           const key = el.dataset.key, raw = el.value;
+          if (key==="retry_delay_seconds" && el.disabled) continue;
           if (key==="name" || key==="model") {
             const limit = key==="name" ? 64 : 256;
             const normalized = raw.toLowerCase();
@@ -411,7 +434,9 @@
           } else if (key==="provider" && raw && !ids.includes(raw)) problem(el,"请重新选择已配置的模型服务商。");
           else if (numeric[key]) {
             const [title,max,integer] = numeric[key], n = Number(raw);
-            if (el.validity.badInput || !Number.isFinite(n) || n<0 || n>max || integer && !Number.isInteger(n)) {
+            const retryField=key==="rate_limit_retries" || key==="retry_delay_seconds";
+            if (el.validity.badInput || !Number.isFinite(n) || n<0 || n>max || integer && !Number.isInteger(n) ||
+                retryField && raw!=="" && !/^-?\d+$/.test(raw)) {
               problem(el,`${title}应为 0 到 ${max} 之间的${integer?"整数":"数字"}。`);
             } else if (key==="context_kib" && n>0 && n<8) problem(el,"上下文为 0 或 8–256 KiB。");
           }
@@ -495,13 +520,23 @@
         control(card,"context_kib").placeholder = resolved.context;
         control(card,"max_tokens").placeholder = resolved.output;
         control(card,"timeout_seconds").placeholder = "180";
+        const count=control(card,"rate_limit_retries"), delay=control(card,"retry_delay_seconds");
+        count.placeholder="0 · 关闭";
+        delay.disabled=!p.rate_limit_retries;
+        delay.placeholder=delay.disabled ? "启用重试后可选" : "2";
+        const retryPlan=card.querySelector(".ag-retry-plan");
+        const text=count.validity.badInput || !delay.disabled && delay.validity.badInput
+          ? "请检查限流重试参数" : retrySchedule(p)+(p.rate_limit_retries ? ` · 共用 ${p.timeout_seconds || 180} 秒超时` : " · 可选 1 或 2 次");
+        if(retryPlan.textContent!==text) retryPlan.textContent=text;
+        card.querySelector(".ag-retry-note").hidden=delay.disabled;
         for (const key of ["input_per_million_usd","output_per_million_usd"]) {
           control(card,key).placeholder = cfg[key] ? "继承 · "+cfg[key] : "继承默认单价";
         }
         const combined=window.ForgePrompts.resolve(p,cfg.prompt_templates);
         card.querySelector(".ag-counter").textContent=(p.prompt_template?"含模板合计 ":"")+combined.length+" / 6,000 字节";
         const price = cfg.mode==="demo" ? "演示 · $0.00" : resolved.priced ? "预留 "+money(resolved.cost) : "单价未配置";
-        card.querySelector(".ag-summary").textContent = `${p.context_kib || resolved.context} KiB 上下文 · ${p.max_tokens || resolved.output} Token 输出 · ${p.timeout_seconds || 180} 秒 · ${price}`;
+        const retry=p.rate_limit_retries ? ` · 限流重试上限 ${p.rate_limit_retries} 次` : "";
+        card.querySelector(".ag-summary").textContent = `${p.context_kib || resolved.context} KiB 上下文 · ${p.max_tokens || resolved.output} Token 输出 · ${p.timeout_seconds || 180} 秒${retry} · ${price}`;
       }
       const a = cfg.agents;
       const steps = [...(a.planner.enabled ? ["规划"] : []),...route.plan,a.repair.enabled ? "编码或返修" : "编码","审查",...route.review];
@@ -575,5 +610,5 @@
     setValue(initial || {});
     return {getValue, setValue, validate, refresh, focusError,setPromptTemplate};
   }
-  window.ForgeAgents = {mount,reservation,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute};
+  window.ForgeAgents = {mount,reservation,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
 })();

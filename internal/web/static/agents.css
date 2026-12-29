@@ -39,6 +39,9 @@
 .ag-body .ag-pair:has(label[hidden]) label:not([hidden]) {grid-column:1/-1}
 .ag-body .ag-triple:has(label[hidden]) {grid-template-columns:repeat(2,minmax(0,1fr))}
 .ag-body .ag-protocol {background:var(--subtle);padding:8px 11px;border-radius:7px}
+.ag-retry {display:grid;gap:7px;grid-template-columns:minmax(0,1fr);padding:11px;background:var(--subtle);border:1px solid var(--line);border-radius:8px}
+.ag-retry-plan {font-size:12px;font-weight:600;line-height:1.55;color:var(--ink);font-variant-numeric:tabular-nums}
+.ag-card .ag-retry p {margin:0}
 .ag-body input:disabled {color:var(--muted);background:var(--subtle);cursor:not-allowed}
 .ag-body label {display:grid;min-width:0;gap:5px;font-size:13px;font-weight:530;color:#3a455a}
 .ag-body :is(input,select,textarea) {

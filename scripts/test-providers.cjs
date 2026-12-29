@@ -33,6 +33,7 @@ async function providerLive({page,url,headers,plans,requests,catalogPath,native,
   const [primary,secondary]=local.providers;
   assert.equal(primary.usage.calls,native?1:2);
   assert.equal(primary.usage.planning_calls,1);
+  assert.equal(primary.usage.rate_limit_retries,0);
   assert.equal(primary.usage.duration_samples,1);
   assert.equal(primary.usage.estimated,native?0:1);
   assert.ok(Math.abs(primary.usage.cost_usd-receipt.cost_usd-(native?0:.125))<1e-10);
@@ -43,6 +44,7 @@ async function providerLive({page,url,headers,plans,requests,catalogPath,native,
   await page.waitForSelector('#providers-list [data-provider="default"]');
   assert.equal(await page.innerText("#provider-name"),"default");
   assert.match(await page.innerText("#provider-usage"),/含目标拆解 1 次/);
+  assert.match(await page.innerText("#provider-usage"),/限流重试 0 次/);
   await layout();
   await snap("providers");
   await page.click('#providers-list [data-provider="secondary"]');

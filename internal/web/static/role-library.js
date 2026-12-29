@@ -24,7 +24,7 @@
   const schema = "forgepilot.roles.v1";
   const limit = 128*1024;
   const size = s => new TextEncoder().encode(s).length;
-  const fieldNames = ["model","provider","fallback","prompt","prompt_template","max_tokens","context_kib","timeout_seconds","temperature","top_p",
+  const fieldNames = ["model","provider","fallback","prompt","prompt_template","max_tokens","context_kib","timeout_seconds","rate_limit_retries","retry_delay_seconds","temperature","top_p",
     "reasoning_effort","token_field","response_format","max_concurrency","daily_usd","attempt_usd","input_per_million_usd","output_per_million_usd",
     "cache_read_per_million_usd","cache_write_per_million_usd"];
   const check = (ok,text) => {if(!ok) throw new Error(text)};
@@ -44,6 +44,10 @@
       else if(/^\s*:/.test(source.slice(match.index+text.length))) {
         const key = JSON.parse(text), keys = stack.at(-1);
         check(keys && !keys.has(key),"文件包含重复属性，无法安全导入。");
+        // Reject non-integer wire values even if JSON.parse rounded them.
+        if(key==="rate_limit_retries" || key==="retry_delay_seconds") {
+          check(/^\s*:\s*-?\d+\s*[,}]/.test(source.slice(match.index+text.length)),"限流重试次数和首次等待须为整数。");
+        }
         keys.add(key);
       }
     }
@@ -62,6 +66,7 @@
     record(p,[...fieldNames,...(optional ? ["enabled"] : []),...(custom ? ["stage","name","when","parallel","depends_on"] : [])]);
     if(optional) check(typeof p.enabled==="boolean","可选角色必须指定布尔值 enabled。");
     if(custom) check(typeof p.name==="string" && p.name.trim() && ["plan","review"].includes(p.stage),"请检查子 Agent 名称与执行阶段。");
+    check(!p.retry_delay_seconds || p.rate_limit_retries>0,"请先启用限流重试，再设置首次等待。");
     if(p.fallback!==undefined) {
       record(p.fallback,["model","provider","input_per_million_usd","output_per_million_usd","cache_read_per_million_usd","cache_write_per_million_usd"]);
       check(typeof p.fallback.model==="string" && p.fallback.model && typeof p.fallback.provider==="string","请明确指定备用模型与服务商。");
@@ -71,6 +76,11 @@
     for(const route of routes) {
       for(const [key,value] of Object.entries(route)) {
         if(["fallback","enabled","parallel","depends_on"].includes(key)) continue;
+        if(key==="rate_limit_retries" || key==="retry_delay_seconds") {
+          const max=key==="rate_limit_retries" ? 2 : 60;
+          check(Number.isInteger(value) && value>=0 && value<=max,"限流重试次数应为 0–2 的整数，首次等待应为 0–60 秒的整数。");
+          continue;
+        }
         if(["temperature","top_p","max_tokens","context_kib","timeout_seconds","max_concurrency","daily_usd","attempt_usd","input_per_million_usd","output_per_million_usd","cache_read_per_million_usd","cache_write_per_million_usd"].includes(key)) {
           check(Number.isFinite(value),"数值字段必须填写有效数字。");
           continue;

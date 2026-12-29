@@ -26,6 +26,7 @@
   const counts=(v,keys)=>keys.every(k=>Number.isSafeInteger(v?.[k]) && v[k]>=0);
   const validUsage=v=>counts(v,["calls","errors","estimated","planning_calls","prompt_tokens","completion_tokens",
     "cache_read_tokens","cache_write_tokens","duration_samples","p50_ms","p95_ms"]) &&
+    (v.rate_limit_retries===undefined || counts(v,["rate_limit_retries"])) &&
     ["cost_usd","cache_read_usd","cache_write_usd"].every(k=>Number.isFinite(v[k]) && v[k]>=0);
   const label=v=>typeof v==="string" && v && !/[\p{Cc}]|:\/\/|^\/\//u.test(v);
   function validProvider(p) {
@@ -87,7 +88,8 @@
       if (cost!==undefined) item.append(node("small",usd(cost)));
       tokens.append(item);
     }
-    root.append(stats,tokens,node("p","延迟样本 "+count(u.duration_samples)+" 次。缓存已计入输入与总费用。仅统计留存记录，实际费用请核对服务商账单。","pv-note"));
+    const retry=u.rate_limit_retries===undefined?"":"限流重试 "+count(u.rate_limit_retries)+" 次，计入原调用耗时。";
+    root.append(stats,tokens,node("p",retry+"延迟样本 "+count(u.duration_samples)+" 次。缓存已计入输入与总费用。仅统计留存记录，实际费用请核对服务商账单。","pv-note"));
   }
 
   function renderBindings(root,p) {

@@ -628,6 +628,8 @@ function agentHistory(task) {
   const stage={plan:"分析",code:"编码",review:"审查"};
   const items=task.agent_calls.slice().reverse().map(item=>{
     const demo=item.status==="simulated";
+    const retry=Number.isInteger(item.rate_limit_retries) && item.rate_limit_retries>0 ?
+      ` · 限流重试 ${item.rate_limit_retries} 次` : "";
     const usage=item.usage||{};
     const cache=usage.cache_read_tokens||usage.cache_write_tokens ?
       `（含缓存读取 ${usage.cache_read_tokens||0}、写入 ${usage.cache_write_tokens||0}，合计 $${((item.cache_read_usd||0)+(item.cache_write_usd||0)).toFixed(6)}）`:"";
@@ -637,7 +639,7 @@ function agentHistory(task) {
     return `<li><div><b>${esc(item.name)}${item.fallback?" · 备用":""}</b><span>第 ${item.attempt} 次 · ${stage[item.stage]||"执行"}</span>
       <strong class="${item.status==="failed"?"call-failed":""}">${status[item.status]||"—"}</strong></div>
       <code>${esc(item.provider)} / ${esc(item.model)}</code>
-      <small>${cost}</small></li>`;
+      <small>${cost}${retry}</small></li>`;
   });
   return `<section><h4>Agent 调用 · 最近 ${items.length} 次</h4><ol class="agent-log">${items.join("")}</ol></section>`;
 }

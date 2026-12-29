@@ -553,6 +553,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await require("./test-publication.cjs")({page,url,id:task.id,snap});
       await require("./test-restore-review.cjs")({page,url,id:task.id,snap});
       await require("./test-pr-identity.cjs")({page,url,id:task.id,snap});
+      await require("./test-rate-limit-retries.cjs")({page,url,id:task.id,snap});
       await page.goto("about:blank");
       await stop(live);
       await require("./test-publication-volume.cjs")({page,url,repo:config.repositories[0],volume:path.join(data,"live.json"),headers,snap,startControl});
@@ -639,6 +640,18 @@ async function main() {
     await visible("#nav-launcher[open]");
     await fill("#nav-command","长期目标");
     await snap("launcher");
+    await page.keyboard.press("Escape");
+    await gone("#nav-launcher");
+    // Reproduce a command arriving in the same frame as session setup.
+    // A deferred restoration of #/tasks must not close this new dialog.
+    await page.evaluate(async()=>{
+      history.replaceState(null,"","#/tasks");
+      window.ForgeNavigation.refresh({});
+      window.ForgeNavigation.refresh({state,role:accessRole});
+      document.getElementById("nav-search").click();
+      await new Promise(requestAnimationFrame);
+    });
+    assert.ok(await page.isVisible("#nav-launcher[open]"));
     await page.keyboard.press("Escape");
     await gone("#nav-launcher");
     await click("#nav-theme");
@@ -747,6 +760,9 @@ async function main() {
     await page.selectOption('#setup-agents [data-role="reviewer"] [data-key="provider"]',"secondary");
     const reviewCard = page.locator('#setup-agents [data-role="reviewer"]');
     await reviewCard.locator('summary').click();
+    await reviewCard.locator('[data-key="rate_limit_retries"]').fill("1");
+    await reviewCard.locator('[data-key="retry_delay_seconds"]').fill("8");
+    assert.match(await reviewCard.locator(".ag-retry-plan").innerText(),/1 次.*8 秒/);
     await reviewCard.locator('[data-key="temperature"]').scrollIntoViewIfNeeded();
     assert.equal(await reviewCard.locator('[data-key="temperature"]').getAttribute("max"),"1");
     assert.equal(await reviewCard.locator('[data-key="token_field"]').isVisible(),false);
@@ -793,6 +809,8 @@ async function main() {
     assert.equal(config.agents.main.attempt_usd,1);
     assert.equal(config.agents.main.temperature,0);
     assert.equal(config.agents.reviewer.provider,"secondary");
+    assert.equal(config.agents.reviewer.rate_limit_retries,1);
+    assert.equal(config.agents.reviewer.retry_delay_seconds,8);
     assert.equal(config.model_providers[0].id,"secondary");
     assert.deepEqual(config.model_key_envs,{default:["FORGEPILOT_MODEL_KEY_2"],secondary:["FORGEPILOT_PROVIDER_SECONDARY_KEY_2"]});
     assert.equal(config.model_providers[0].protocol,"anthropic");

@@ -30,9 +30,13 @@
         const node=element("div","","wt-role");
         node.append(element("span",role.name),element("code",role.provider+" / "+role.model),
           element("span",money(role.reserved_usd),"wt-cost"));
+        if (role.timeout_seconds>0) {
+          node.append(element("small",`主调用 ${role.timeout_seconds} 秒 · ${window.ForgeAgents.retrySchedule(role)}`,"wt-retry"));
+        }
         if (role.fallback) {
           const b=role.fallback;
-          node.append(element("small","含备用 "+b.provider+" / "+b.model+" · "+money(b.reserved_usd)));
+          const timeout=b.timeout_seconds>0 ? ` · ${b.timeout_seconds} 秒` : "";
+          node.append(element("small","含备用 "+b.provider+" / "+b.model+timeout+" · "+money(b.reserved_usd)));
         }
         body.append(node);
       }
@@ -44,6 +48,9 @@
     if (data.require_approval) step("人工审批","批准后复用已验证的补丁");
     step(demo?"模拟草稿 PR":"创建或更新草稿 PR",demo?"不会写入 GitHub":"由维护者在 GitHub 决定合并");
     root.replaceChildren(timeline);
+    if (flow.waves?.some(wave=>wave.roles.some(r=>r.rate_limit_retries>0))) {
+      root.append(element("p","限流重试与等待共用主调用超时，服务商要求更久时遵循 Retry-After。备用模型另计超时，所有阶段受任务总时限约束。"));
+    }
   }
   function mount(root, {read, confirm, setTeam}) {
     root.innerHTML=`
