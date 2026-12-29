@@ -44,7 +44,7 @@
 | GET /api/schedules | 管理员列出 [UTC 定时计划](schedules.md)、启用的仓库和扫描器、最近结果和下次运行时间 |
 | POST /api/schedules | `{"action":"create","repo":"demo/checkout","source":"duplicate","cron":"0 9 * * 1-5","enabled":true}`，或 `{"action":"disable","id":"计划 ID"}`。支持 enable、disable、remove。实仓创建及启用另传 confirm_live 为 true。返回 id |
 | POST /api/tasks/{id}/cancel | `{}` |
-| POST /api/tasks/{id}/retry | `{}`，失败或取消后重试。旧版锁定的发布拒绝重试，其他阶段参见[发布恢复](github.md#发布和故障恢复)。也支持 prioritize、archive 和 restore |
+| POST /api/tasks/{id}/retry | `{}`，失败或取消后重试。无发布日志的已关联 PR 可提交一次手动返修。旧版锁定的发布拒绝重试，其他阶段参见[发布恢复](github.md#发布和故障恢复)。也支持 prioritize、archive 和 restore |
 | POST /api/tasks/{id}/pause 或 resume | `{}`，只对 queued 生效，保留退避及审批记录，重复相同状态不改任务 |
 | POST /api/tasks/{id}/labels | `{"labels":["P1","结算"]}` 替换任务标签，空数组清空。详见 [任务控制](task-controls.md) |
 | POST /api/batch | `{"ids":["任务 ID"],"action":"archive"}`，支持 cancel、retry、prioritize、archive、restore、pause 和 resume，最多 200 项 |
@@ -99,6 +99,7 @@ GET /api/state 返回 ETag。再次读取时通过 If-None-Match 提交上次标
 
 可选的 [GitHub 事件入口](webhooks.md) 使用 `POST /hooks/github` 和独立签名，不使用控制台 Bearer，不提供 v1 别名。默认关闭。
 
+- 任务详情 `manual_repair=true` 表示手动返修等待领取。`GET /api/attempts` 的 `pr_rechecked=true` 表示本轮仅核对原 PR，无新模型调用。`pr_open` 只表示继续跟踪。两项都是响应字段，重试请求不接受客户端指定授权标记。
 - `GET /api/tasks/{id}` 中 `publication_stage` 可取 `ref`（可能继续写分支和 PR）、`create` 或 `patch`（仅核对仓库）、`legacy`（锁定）。未进入上述阶段、路径被隐藏时省略。进度变化会使该详情的 ETag 失效。以 `actions` 和当前用户权限共同决定可用操作。
 - GET /api/state 的 tasks 是快照。空集合可为 null。actions 按任务 ID 给出状态允许的动作，还需应用登录角色约束。repo_limits 按授权仓库名给出并发、预留、费用和 require_approval。settings 的 repo_policies 按[完整数组](configuration.md)替换。role_spend_usd 按角色槽位计费。详情包含源代码，仅授权人员可见。
 - GET /api/settings 的 defaults 为部署值，config 为当前生效值，overrides 为在线覆盖字段，versions 为最多 20 个变更前版本，changes 为最多 100 条变更说明。写入应使用最新 revision。agents 和 workflow 更新提交完整子对象，未提交的顶层字段不变。服务地址、仓库、沙箱和凭据只能在部署侧调整。

@@ -28,7 +28,8 @@
 | 字段 | 含义 |
 |---|---|
 | `attempt`、`started_at`、`finished_at` | 尝试编号、UTC 开始与结束时间，执行中省略结束时间 |
-| `status` | 阶段或本次结果，包含 `retry`、`interrupted`、`cancelled`、`failed`、`awaiting_approval` 和 `pr_open` |
+| `status` | 阶段或本次结果，包含 `retry`、`interrupted`、`cancelled`、`failed`、`awaiting_approval`、`pr_open`、`merged` 和 `closed` |
+| `pr_rechecked` | 本次返修前核对了 PR，未调用模型或写入仓库。`pr_open` 表示继续跟踪，仍计入一次派发 |
 | `calls`、`cost_usd`、`simulated` | 调用次数、美元费用及是否模拟 |
 | `summary`、`files`、`diff` | 可用时返回变更摘要、相对路径与预览 |
 | `truncated`、`hidden` | 预览已截断或内容被省略 |

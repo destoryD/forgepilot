@@ -98,7 +98,7 @@ sh scripts/deploy.sh live up --secrets
 sh scripts/deploy.sh live status --secrets
 ```
 
-如用 GitHub 令牌，可将 App 的三项设置换成 `FORGEPILOT_GITHUB_TOKEN_FILE=/run/secrets/forgepilot/github-token`。不要同时设置同一个密钥的明文和文件变量。
+私仓请优先安装 GitHub App，确保 Checks 和 Commit statuses 可读。细粒度 PAT 无法读取私仓 Checks。使用其他受支持的 GitHub 令牌时，可将 App 的三项设置换成 `FORGEPILOT_GITHUB_TOKEN_FILE=/run/secrets/forgepilot/github-token`。不要同时设置同一个密钥的明文和文件变量。
 
 每个非匿名的额外服务商使用独立文件。例如 [多服务商样例](../examples/multi-agent.json) 中的 `quality` 要求 `secrets/provider-quality`。使用相同的 UID 10001 可读权限及 `--secrets` 启动。此目录只挂载给主服务。密钥缺失会阻止启动，额外服务商不会借用默认模型密钥。
 

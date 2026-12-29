@@ -28,7 +28,7 @@
 - [x] P0 在启动、配置预览和保存前拦截已加载的模型密钥。修复并发超额结算与新调用登记的先后顺序。
 - [x] P0 已取消且已发布或产生费用的任务继续去重。同步原 PR 时不自动触发返修。
 - [x] P0 修复新增文件行数，保留旧审批差异并检查现在的上限。
-- [ ] P0 校验已发布 PR 的合并状态、CI 身份与审查时效，阻止退避期内已合并的 PR 继续自动付费，重查同时出现的人工处理信号。
+- [x] P0 校验已发布 PR 的合并状态、CI 身份与审查时效，阻止退避期内已合并的 PR 继续自动付费，重查同时出现的人工处理信号。
 - [ ] P0 还原旧卷后避免未核对备份之后的外部写入与费用就恢复调度。
 - [x] P0 记录 GitHub 发布阶段、验证身份和精确提交。中断恢复覆盖已关闭、合并和第三方同分支 PR。
 - [x] P1 按仓库控制审批、测试和补丁上限，按仓库追加角色模板，核对提示词及工作流试算。
@@ -61,6 +61,8 @@
 [1.14.0 发布检查](https://github.com/destoryD/forgepilot/commit/2b369a256bd36e7fdf4eb483eee1938fe7d602bc/checks) 四项均通过。Linux 容器验证凭据防泄漏、无密钥的服务商汇总和旧版卷升级、回退、恢复。未使用商业模型。
 
 [1.15.0 发布检查](https://github.com/destoryD/forgepilot/commit/74230df0602c5aeafd658b32595afc957fa0b831/checks) 四项均通过。Linux Compose 从固定 1.14 版本升级，验证策略存在于当前或历史时的回滚保护和恢复。Windows、Ubuntu 竞态检测与浏览器回归通过。
+
+[1.16.0 发布检查](https://github.com/destoryD/forgepilot/commit/e464a8147bd62b91c0bceb19cb46d5b5b1925823/checks) 五项均通过。两个独立 Linux Compose 作业覆盖 1.5、1.8、1.11、1.12、1.14、1.15 到格式 6 的升级和旧程序拒读。Windows 和 Ubuntu 的回环 TCP 测试模拟 GitHub 丢失响应。
 
 ## 功能矩阵
 
@@ -106,6 +108,7 @@
 | 定时扫描 | 周期发现 | 已有 | 计划管理 | UTC 五段 Cron | 先记分钟 | schedules | 取消及重启 | 不补跑错过时段 | P1 | 同分钟去重、手动暂停有效 | TestScheduleInterruptedClaimAndBusyScan |
 | 长期目标 | 分阶段交付 | 部分 | 手工、清单和模型拆分 | 依赖图 | 目标与任务 | goals/preview、goals/plan | 并发、重启 | 随仓库变化跨轮调整 | P1 | 预览不入队，前置 PR 合并再派发 | TestPreviewOutline、TestGoalLiveRequiresMergedPR |
 | 仓库与发现 | Issue、CI、FIXME | 部分 | 多仓向导 | 七类来源 | 仓库限额 | scan | 受控 GitHub | OAuth、自动发现、依赖更新 | P1 | 不重复创建，文档任务不能改实现 | TestDiscoveryDocumentationBoundary、TestCIScanner |
+| 返修前核对 | CI 重跑、审查撤销、排队期间合并 | 已有 | 重试确认、任务详情、执行历史 | 当前反馈复查、混合条件与人工处理 | 格式 6 可选字段 | sync、retry、attempts | 模拟 GitHub、并发、重启及 Edge | 读取次数增加，跨轮数字 ID 持久化和限流冷却待补 | P0 | 过时反馈不触发付费，人工意图只用一次，合并证据不全不解锁目标 | TestPublishedPRIdentityAndDependentAdmission、TestRepairChecksBeforeSpend、TestRepairWaitRevalidation、TestStatusRechecksBeforeRepair |
 | PR 跟踪 | 反馈返修 | 部分 | 手动同步 | 轮询与对账 | 分支、SHA、PR | sync | 仿真 | 关闭、自动合并和汇总 | P1 | 人工改动时停止写入 | TestPublicationReconciliation |
 | 看板与详情 | 跟踪执行 | 部分 | 调用分析、日志、Diff | 按需查询 | 8 轮及 100 次调用 | state/attempts | 浏览器、重启 | 长期费用汇总、历史截断 | P1 | 真实任务刷新、历史权限与移动端操作 | scripts/test-ui.cjs、TestAttemptLifecycleAndReadScope |
 | 凭据轮换 | 服务商限流 | 已有 | 导出变量名 | 拒绝后换钥 | 部署秘密 | models/diagnostics | 协议模拟 | 切换统计不跨重启 | P1 | 不把密钥值带入导出和日志 | TestModelPoolsAccountingAndFallback |

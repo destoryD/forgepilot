@@ -27,7 +27,7 @@ export FORGEPILOT_INSTALLATION_ID=12345
 export FORGEPILOT_PRIVATE_KEY_FILE=/run/secrets/forgepilot-app.pem
 ```
 
-**也可注入单个 GitHub 令牌** `FORGEPILOT_GITHUB_TOKEN`。它优先于 App 配置，程序不会自动续期。确保令牌能调用上表涉及的接口，部分个人令牌无法读取 Checks。不要将 GitHub 令牌填入控制台或模型配置。
+**也可注入单个 GitHub 令牌** `FORGEPILOT_GITHUB_TOKEN`。它优先于 App 配置，程序不会自动续期。私仓建议使用 GitHub App 并授予 Checks 和 Commit statuses 读取权限。[细粒度 PAT 的限制](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)包含不支持 Checks API。[私仓读取检查运行](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference)要求传统 PAT 具备范围较大的 `repo` 权限。只读分支诊断成功不能证明能读取检查。读取检查失败时，开放 PR 的同步会报错，自动返修在调用模型前停止。不要将 GitHub 令牌填入控制台或模型配置。
 
 ## 第一次验证
 
@@ -62,10 +62,19 @@ export FORGEPILOT_PRIVATE_KEY_FILE=/run/secrets/forgepilot-app.pem
 
 GitHub 的分支与 PR 分属不同 REST 请求。服务在写入前后复核状态，但无法与其他客户端原子地锁定分支或描述。请避免同时编辑正在发布的分支和 PR 正文。
 
+## 返修前核对
+
+GitHub 可能在开放 PR 上给出临时合并提交，`mergeable` 也可能暂时未知。ForgePilot 以[PR 详情](https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request)核对分支和当前提交。已合并需要明确的合并标志、关闭时间、合并时间与合并提交。身份不明或状态矛盾时，不解锁依赖该 PR 的目标步骤。
+
+- 对开放 PR 核对当前提交的[正式审查](https://docs.github.com/en/rest/pulls/reviews#list-reviews-for-a-pull-request)、[检查运行](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference)和[传统状态汇总](https://docs.github.com/en/rest/commits/statuses#get-the-combined-status-for-a-specific-reference)。可能触发返修时再次读取反馈，再取 PR 详情。检查重跑、修改请求撤销或提交变动时，不沿用旧结果。
+- 按仓库合并所有适用的人工处理条件。即便首要问题是合并冲突，人工审查要求仍有效。启用人工处理冲突且合并能力未知时，其他失败信号也需人工跟进。
+- 自动返修派发后，在调用模型前再次读原 PR。若已关闭或合并则直接记录终态。若触发条件消失则回到跟踪状态。两种情况均计入一次派发，模型调用和写入次数为零。操作员[主动重试](task-controls.md#主动返修原-pr)只适用于下一次派发，仍要核实原分支、提交和基准。
+- 不分页时，开放 PR 无反馈通常需要 4 次读取。有返修条件通常需要 8 次，有正式修改要求且需读取行评论时通常需要 10 次。返修前和等待模型名额后会再次核对。分页、凭证更新、仓库快照和后续实际发布另计。上述核对无法锁住远端，其他人仍能在最后一次读取后修改或关闭 PR。
+
 ## 行为和限制
 
 - **来源和保密**。归档固定到基准分支的提交 SHA。服务会读取仓库快照，项目路径限制控制可修改的文件，并不限制 GitHub 凭证的实际权限。文件名和常见密钥格式过滤无法识别所有敏感内容。应仅接入允许相关模型服务处理的代码和反馈。在授权任务前审查外部 Issue，并核对 CI 是否会向同仓库分支暴露生产凭证或执行自动部署。
 - **仓库大小**。压缩包最多 50 MiB、40,000 条目，候选普通文件累计展开上限 128 MiB。忽略软链接、非 UTF-8 或含 NUL 的文件、超过 1 MiB 的单文件、`.github` 及常见凭证路径等。可用文本合计最多 20 MiB。不展开子模块，测试只使用过滤后的快照。GitHub 返回被截断的 Git 树会阻止发布。
 - **路径与脱敏**。拒绝目录大小写冲突、文件与目录同名、Windows 保留设备名等不安全路径。识别到常见密钥、私钥段的文件会被过滤，Issue 标题、正文、审查及 CI 摘要中的匹配内容会替换为 `[redacted]`。发布前还会检查补丁和 PR 标题、正文。
-- **轮询范围**。每轮读取最多 500 个带标签的开放条目并排除 PR。每个 PR 最多读取 500 个审批记录，达到上限需人工检查。反馈只取当前提交的正式修改请求及对应行评论（最近 100 条内）。[Check Runs](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) 按提交分页读取，最多 500 项。超出上限则报告错误。另取 GitHub 汇总状态和前 100 个传统状态详情。开放状态不代表已通过 CI。GitHub 权限、频率限制或网络故障会影响轮询，需检查服务日志。
+- **轮询范围**。每轮读取最多 500 个带标签的开放条目并排除 PR。每个 PR 最多读取 500 个审批记录，超限或不能确认已读完时需人工检查。反馈只取当前提交的正式修改请求及对应行评论（每次最多检查 500 条）。[Check Runs](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference) 按提交分页读取，最多 500 项。超出上限则报告错误。另取 GitHub 汇总状态和最多 500 个传统状态详情。开放状态不代表已通过 CI。GitHub 权限、频率限制或网络故障会影响轮询，需检查服务日志。
 - **本地回归**。`go test ./internal/forge -count=1` 使用进程内模拟 GitHub，覆盖 App 鉴权与失效、快照筛选、Issue、审批、跨页 CI 失败、草稿 PR 的创建与返修。`TestTrackedPublicationRecovery` 和 `TestTrackedTerminalAfterInterruption` 核对网络中断、返修及终态。`TestLostResponseGitHubPublication` 在本机 TCP 测试中验证服务重启及实际写请求次数。未使用真实凭证，未向外部仓库写入。这些测试无法证明特定仓库的分支规则或权限与上述配置一致。

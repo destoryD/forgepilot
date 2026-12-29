@@ -4,6 +4,8 @@
 
 ## 可复现实验
 
+1.17 使用 `go test -count=3 -run 'Status|Repair|PublishedPR|BaseFailure|TrackedTerminal' ./internal/forge ./internal/pilot`。覆盖合并终态与父任务依赖、发布恢复的异常时间与空提交、仓库和提交归属、跨应用同名检查、CI 重跑、500 条分页边界、多类反馈、返修退避、等待模型名额以及旧授权的一次性消费。浏览器从暂停的临时实仓卷检查返修提示、历史和手动入队，切换向导的 App 与令牌文件提示，不调用外部服务。
+
 1.16 使用 `go test -count=3 -run 'Tracked|PublicationProof' ./internal/forge ./internal/pilot`。测试用内存模拟 GitHub 验证首次发布、返修、身份和时间、多个写入断点以及禁止重复提交。另以 `FORGEPILOT_TEST_LOOPBACK=1 go test -count=2 -run TestLostResponseGitHubPublication ./internal/pilot` 经本机 TCP 核对磁盘落盘时点，再由模拟服务断开 PR 创建请求，重启验证合并、查无记录和作者不符。浏览器分别用[本机响应样例](../scripts/test-publication.cjs)和[暂停的临时卷](../scripts/test-publication-volume.cjs)验证详情及权限。无真实 GitHub 写入或模型扣费。
 
 1.15 使用 `go test -count=3 -run 'RepoPolicy|Approval' ./...`。三仓并发测试通过本地模拟模型核对主备请求，另测超时、反馈、热更新、待审批旧补丁及缩小路径范围。[界面用例](../scripts/test-repo-policies.cjs)覆盖两仓审批提示、指令预览、版本回滚和移动端。Compose 脚本从固定 1.14.0 升级，检查格式 5 下当前或历史策略阻止不兼容切换。远程结果按[提交](../TASKS.md)记录。
