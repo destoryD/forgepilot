@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -35,6 +37,7 @@ func (c *Client) Issues(ctx context.Context, repo, label string) ([]Issue, error
 			}
 			for _, l := range entry.Labels {
 				if strings.EqualFold(label, l.Name) {
+					entry.Title = strings.Join(strings.Fields(excerpt(entry.Title, 256)), " ")
 					entry.Body = excerpt(entry.Body, 6000)
 					out = append(out, entry.Issue)
 					break
@@ -85,9 +88,9 @@ func (c *Client) reviews(ctx context.Context, root, sha string) (string, error) 
 			}
 			switch rv.State {
 			case "CHANGES_REQUESTED":
-				byUser[rv.User.Login] = rv
+				byUser[strings.ToLower(rv.User.Login)] = rv
 			case "APPROVED", "DISMISSED":
-				delete(byUser, rv.User.Login)
+				delete(byUser, strings.ToLower(rv.User.Login))
 			}
 		}
 		if len(list) < 100 {
@@ -102,7 +105,8 @@ func (c *Client) reviews(ctx context.Context, root, sha string) (string, error) 
 	}
 	ids := map[int64]bool{}
 	msg := []string{"Reviewer requested changes."}
-	for _, v := range byUser {
+	for _, login := range slices.Sorted(maps.Keys(byUser)) {
+		v := byUser[login]
 		ids[v.ID] = true
 		if v.Body != "" {
 			msg = append(msg, excerpt(v.Body, 2000))
@@ -135,20 +139,30 @@ func (c *Client) BaseFailure(ctx context.Context, repo, ref string) (string, str
 }
 
 func (c *Client) failures(ctx context.Context, root string) (string, error) {
-	var checks struct {
-		Runs []struct {
-			Name, Conclusion string
-			Output           struct{ Title, Summary string }
-		} `json:"check_runs"`
-	}
-	if err := c.api(ctx, "GET", root+"/check-runs?filter=latest&per_page=100", nil, &checks); err != nil {
-		return "", err
-	}
 	var msg []string
-	for _, run := range checks.Runs {
-		switch run.Conclusion {
-		case "failure", "timed_out", "startup_failure":
-			msg = append(msg, excerpt(run.Name+": "+run.Output.Title+"\n"+run.Output.Summary, 2000))
+	for page := 1; page <= 5; page++ {
+		var checks struct {
+			Total int `json:"total_count"`
+			Runs  []struct {
+				Name, Conclusion string
+				Output           struct{ Title, Summary string }
+			} `json:"check_runs"`
+		}
+		path := fmt.Sprintf("%s/check-runs?filter=latest&per_page=100&page=%d", root, page)
+		if err := c.api(ctx, "GET", path, nil, &checks); err != nil {
+			return "", err
+		}
+		for _, run := range checks.Runs {
+			switch run.Conclusion {
+			case "failure", "timed_out", "startup_failure":
+				msg = append(msg, excerpt(run.Name+": "+run.Output.Title+"\n"+run.Output.Summary, 2000))
+			}
+		}
+		if len(checks.Runs) < 100 || (checks.Total > 0 && checks.Total <= page*100) {
+			break
+		}
+		if page == 5 {
+			return "", errors.New("too many check runs; manual inspection required")
 		}
 	}
 	var combined struct {
@@ -179,6 +193,9 @@ func (c *Client) Status(ctx context.Context, repo string, number int) (Status, e
 	var p pullResult
 	if err := c.api(ctx, "GET", root, nil, &p); err != nil {
 		return Status{}, err
+	}
+	if (p.Number != 0 && p.Number != number) || (p.Base.Repo.FullName != "" && !strings.EqualFold(p.Base.Repo.FullName, repo)) {
+		return Status{}, errors.New("mismatched GitHub pull request")
 	}
 	s := Status{HeadSHA: p.Head.SHA, State: "open"}
 	switch {

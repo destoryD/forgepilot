@@ -3,9 +3,9 @@ package pilot
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,8 +17,8 @@ const stateSchema = 1
 // CheckState shares startup validation with the offline volume restore path.
 func CheckState(mode string, input io.Reader) error {
 	var e Engine
-	d:=json.NewDecoder(input)
-	if mode!="live" && mode!="demo" || d.Decode(&e.db)!=nil || d.Decode(new(any))!=io.EOF || e.db.Mode!=mode {
+	d := json.NewDecoder(input)
+	if mode != "live" && mode != "demo" || d.Decode(&e.db) != nil || d.Decode(new(any)) != io.EOF || e.db.Mode != mode {
 		return errors.New("unreadable state or mode mismatch")
 	}
 	return e.validateState()
@@ -47,11 +47,23 @@ func (e *Engine) validateState() error {
 			return errors.New("unknown task status")
 		}
 		p, exists := s.Pending[t.ID]
+		if exists && s.Schema == 0 {
+			if p.PreparedAt.IsZero() {
+				p.PreparedAt = t.Updated
+			}
+			if p.PreparedAt.IsZero() {
+				p.PreparedAt = t.Created
+			}
+			if p.ExpectedPR == 0 {
+				p.ExpectedPR = t.Number
+			}
+			s.Pending[t.ID] = p
+		}
 		if (t.Status == "awaiting_approval") != (t.ApprovalID != "") || !exists && (t.Status == "awaiting_approval" || t.Status == "publishing" && s.Mode == "live") {
 			return errors.New("missing approval or publication journal")
 		}
 		if exists && (!slices.Contains([]string{"queued", "running", "publishing", "awaiting_approval", "failed"}, t.Status) || t.Archived ||
-			p.Base != t.Base || p.Repo != t.Repo || p.Branch != t.Branch || p.ExpectedHead != t.Head || len(p.Changes) == 0) {
+			p.Base != t.Base || p.Repo != t.Repo || p.Branch != t.Branch || p.ExpectedHead != t.Head || p.ExpectedPR != t.Number || p.PreparedAt.IsZero() || len(p.Changes) == 0) {
 			return errors.New("inconsistent publication journal")
 		}
 	}

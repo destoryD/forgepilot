@@ -2,19 +2,23 @@ package pilot
 
 import (
 	"bytes"
-	"strings"
 	"encoding/json"
 	"forgepilot/internal/agent"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestOfflineStateCheck(t *testing.T){
- for _,raw:=range []string{`{}`,`{"mode":"live"}`,`{"mode":"demo"}{}`,`{"mode":"demo","schema_version":12}`,`{"mode":"demo","tasks":[null]}`}{
-  if CheckState("demo",strings.NewReader(raw))==nil{t.Fatalf("accepted %s",raw)}
- }
- if err:=CheckState("live",strings.NewReader(`{"mode":"live","schema_version":1,"tasks":[]}`));err!=nil{t.Fatal(err)}
+func TestOfflineStateCheck(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"mode":"live"}`, `{"mode":"demo"}{}`, `{"mode":"demo","schema_version":12}`, `{"mode":"demo","tasks":[null]}`} {
+		if CheckState("demo", strings.NewReader(raw)) == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+	if err := CheckState("live", strings.NewReader(`{"mode":"live","schema_version":1,"tasks":[]}`)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestStateUpgradeAndRecovery(t *testing.T) {

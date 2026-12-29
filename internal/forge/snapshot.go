@@ -24,13 +24,13 @@ type Snapshot struct {
 }
 
 var (
-	deviceName  = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$`)
+	deviceName  = regexp.MustCompile(`(?i)^(con|conin\$|conout\$|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(\..*)?$`)
 	secretName  = regexp.MustCompile(`(?i)^(\.env($|[.-])|\.netrc$|\.npmrc$|\.pypirc$|\.aws$|\.ssh$|\.kube$|\.docker$|\.gnupg$|\.git-credentials$|\.gitmodules$|id_(rsa|ed25519|dsa|ecdsa)|credentials?($|[.-])|secrets?($|[.-])|.*\.(pem|p8|key|p12|pfx|jks|keystore|kdbx|tfstate|crt|cer|der)$)`)
-	secretValue = regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:gh[opsur]_|github_pat_)[A-Za-z0-9_]{28,}|(?:AKIA|ASIA)[A-Z0-9]{16}|sk-[A-Za-z0-9_-]{30,}`)
+	secretValue = regexp.MustCompile(`(?s:-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z))|(?:gh[opsur]_|github_pat_)[A-Za-z0-9_]{28,}|(?:AKIA|ASIA)[A-Z0-9]{16}|sk-[A-Za-z0-9_-]{30,}|AIza[A-Za-z0-9_-]{35}|xox[baprs]-[A-Za-z0-9-]{20,}`)
 )
 
 func safePath(name string) bool {
-	if len(name) > 1024 || !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:*?\"<>|") {
+	if len(name) > 1024 || !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:*?\"<>|") || secretValue.MatchString(name) {
 		return false
 	}
 	for _, r := range name {
@@ -43,7 +43,7 @@ func safePath(name string) bool {
 		case ".git", ".github", ".hg", ".svn", "node_modules", ".venv", "__pycache__":
 			return false
 		}
-		if strings.HasSuffix(d, ".") || strings.HasSuffix(d, " ") || deviceName.MatchString(d) || secretName.MatchString(d) {
+		if len(d) > 255 || strings.HasSuffix(d, ".") || strings.HasSuffix(d, " ") || deviceName.MatchString(d) || secretName.MatchString(d) {
 			return false
 		}
 	}
@@ -81,7 +81,9 @@ func readArchive(ctx context.Context, b []byte) (map[string]string, error) {
 		return nil, errors.New("too many files in repository archive")
 	}
 	out := map[string]string{}
-	seen := map[string]bool{}
+	// Directory entries may be omitted from a zipball. Track implicit parents
+	// to reject file/directory and directory spelling conflicts on every OS.
+	seen := map[string]string{}
 	total, processed := 0, 0
 	var prefix string
 	for _, f := range z.File {
@@ -121,11 +123,25 @@ func readArchive(ctx context.Context, b []byte) (map[string]string, error) {
 		if total > maxText {
 			return nil, errors.New("repository exceeds 20 MiB text limit")
 		}
+		for i := strings.LastIndexByte(rel, '/'); i > 0; i = strings.LastIndexByte(rel[:i], '/') {
+			parent := rel[:i]
+			key := strings.ToLower(parent)
+			if prev, ok := seen[key]; ok {
+				if _, file := out[prev]; file || prev != parent {
+					return nil, errors.New("conflicting directory in repository")
+				}
+				break // its ancestors were already checked
+			}
+			seen[key] = parent
+			if len(seen) > 2*maxEntries {
+				return nil, errors.New("too many implicit directories in repository")
+			}
+		}
 		key := strings.ToLower(rel)
-		if seen[key] {
+		if _, exists := seen[key]; exists {
 			return nil, errors.New("duplicate case-insensitive path in repository")
 		}
-		seen[key] = true
+		seen[key] = rel
 		out[rel] = string(file)
 	}
 	if len(out) == 0 {

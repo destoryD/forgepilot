@@ -30,7 +30,7 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 	switch decision {
 	case "approve":
 		repo, ok := e.cfg.repo(t.Repo)
-		if !ok || e.disabled(t.Repo) || repo.Base != pub.Base || t.Base != pub.Base || pub.Repo != t.Repo || pub.ExpectedHead != t.Head || pub.Branch != t.Branch {
+		if !ok || e.disabled(t.Repo) || repo.Base != pub.Base || t.Base != pub.Base || pub.Repo != t.Repo || pub.ExpectedHead != t.Head || pub.Branch != t.Branch || pub.ExpectedPR != t.Number {
 			return errors.New("仓库已停用或任务基准已变更")
 		}
 		diff, err := checkPatch(e.cfg, repo, pub.Original, pub.Changes)

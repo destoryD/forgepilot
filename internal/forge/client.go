@@ -35,10 +35,11 @@ type Client struct {
 }
 
 var (
-	notFound   = errors.New("GitHub resource not found or inaccessible")
-	repository = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$`)
-	branchName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./-]*$`)
-	objectID   = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	notFound     = errors.New("GitHub resource not found or inaccessible")
+	unauthorized = errors.New("GitHub rejected credentials (HTTP 401)")
+	repository   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$`)
+	branchName   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./-]*$`)
+	objectID     = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
 func validRepo(s string) bool {
@@ -118,11 +119,26 @@ func (c *Client) credential(ctx context.Context) (string, error) {
 }
 
 func (c *Client) api(ctx context.Context, method, path string, body, dst any) error {
-	token, err := c.credential(ctx)
-	if err != nil {
-		return err
+	for attempt := 0; ; attempt++ {
+		token, err := c.credential(ctx)
+		if err != nil {
+			return err
+		}
+		err = c.request(ctx, method, path, token, body, dst)
+		if !errors.Is(err, unauthorized) || c.Token != "" {
+			return err
+		}
+		// An installation token can be revoked before its advertised expiry.
+		// Don't discard a concurrent worker's newer token or replay a write.
+		c.mu.Lock()
+		if c.cached == token {
+			c.cached = ""
+		}
+		c.mu.Unlock()
+		if attempt != 0 || method != http.MethodGet || ctx.Err() != nil {
+			return err
+		}
 	}
-	return c.request(ctx, method, path, token, body, dst)
 }
 
 const maxArchive = 50 << 20
@@ -175,6 +191,9 @@ func (c *Client) request(ctx context.Context, method, path, token string, body, 
 		return fmt.Errorf("GitHub %s transport failed", method)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return unauthorized
+	}
 	if resp.StatusCode == 404 {
 		return notFound
 	}
@@ -200,7 +219,7 @@ func (c *Client) request(ctx context.Context, method, path, token string, body, 
 		return nil
 	}
 	if err = json.Unmarshal(b, dst); err != nil {
-		return fmt.Errorf("invalid GitHub JSON: %w", err)
+		return errors.New("invalid GitHub JSON")
 	}
 	return nil
 }
@@ -217,11 +236,14 @@ func (c *Client) resolve(ctx context.Context, repo, branch string) (string, erro
 	if !validRepo(repo) || !validBranch(branch) {
 		return "", errors.New("invalid repository or branch")
 	}
-	var ref struct{ Object struct{ SHA string } }
+	var ref struct {
+		Ref    string
+		Object struct{ SHA, Type string }
+	}
 	if err := c.api(ctx, "GET", "/repos/"+repo+"/git/ref/heads/"+branch, nil, &ref); err != nil {
 		return "", err
 	}
-	if !objectID.MatchString(ref.Object.SHA) {
+	if !objectID.MatchString(ref.Object.SHA) || (ref.Ref != "" && ref.Ref != "refs/heads/"+branch) || (ref.Object.Type != "" && ref.Object.Type != "commit") {
 		return "", errors.New("invalid branch object")
 	}
 	return ref.Object.SHA, nil

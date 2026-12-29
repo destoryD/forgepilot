@@ -265,7 +265,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	pending, resume := e.db.Pending[t.ID]
 	e.mu.Unlock()
 	if resume {
-		if pending.Base != r.Base || pending.Repo != t.Repo || pending.Branch != t.Branch || pending.ExpectedHead != t.Head {
+		if pending.Base != r.Base || pending.Repo != t.Repo || pending.Branch != t.Branch || pending.ExpectedHead != t.Head || pending.ExpectedPR != t.Number {
 			res.permanent = true
 			return errors.New("发布记录与任务不匹配")
 		}
@@ -354,7 +354,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	}
 	body := fmt.Sprintf("## Summary\n%s\n\n## Verification\n- Isolated test command passed\n- Independent model review passed\n\nTask %s · %s · attempt %d\n\nPlease review before merging.", p.Summary, t.ID, t.Source, t.Attempt)
 	body += cfg.Workflow.suffix()
-	pub := forge.Publication{Repo: r.Name, Base: r.Base, BaseSHA: snap.SHA, Branch: t.Branch, Title: clip(cfg.Workflow.prefix()+strings.ReplaceAll(t.Title, "\n", " "), 200), Body: strings.ReplaceAll(body, "@", "＠"), Changes: p.Changes, Original: map[string]string{}, ExpectedHead: t.Head}
+	pub := forge.Publication{Repo: r.Name, Base: r.Base, BaseSHA: snap.SHA, Branch: t.Branch, Title: clip(cfg.Workflow.prefix()+strings.ReplaceAll(t.Title, "\n", " "), 200), Body: strings.ReplaceAll(body, "@", "＠"), Changes: p.Changes, Original: map[string]string{}, ExpectedHead: t.Head, ExpectedPR: t.Number, PreparedAt: now()}
 	for path := range pub.Changes {
 		if original, ok := snap.Files[path]; ok {
 			pub.Original[path] = original
@@ -397,7 +397,10 @@ func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string,
 func (e *Engine) publish(ctx context.Context, id string, pub forge.Publication, res *result) error {
 	var err error
 	res.pr, err = e.forge.Publish(ctx, pub)
-	if errors.Is(err, forge.ErrBaseChanged) {
+	if errors.Is(err, forge.ErrNoProgress) || errors.Is(err, forge.ErrPublicationConflict) {
+		res.permanent = true
+	}
+	if errors.Is(err, forge.ErrBaseChanged) || errors.Is(err, forge.ErrNoProgress) {
 		e.mu.Lock()
 		delete(e.db.Pending, id)
 		e.mu.Unlock()
