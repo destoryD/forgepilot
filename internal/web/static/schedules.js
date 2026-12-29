@@ -18,25 +18,42 @@
         <label>扫描来源<select id="schedule-source" required></select></label>
         <label>Cron 表达式<input id="schedule-cron" required maxlength="128" autocomplete="off" spellcheck="false" value="0 9 * * 1-5" aria-describedby="schedule-help"></label>
         <small id="schedule-help">分 · 时 · 日 · 月 · 星期（0 或 7 为周日）。例如 <code>0 9 * * 1-5</code> 表示周一到周五 09:00 UTC。支持列表、区间和步长。</small>
+        <label>每次最多新增任务数<input id="schedule-max-new" inputmode="numeric" required autocomplete="off" value="0" aria-describedby="schedule-max-help"></label>
+        <small id="schedule-max-help" class="schedule-limit-hint" aria-live="polite"></small>
         <div class="schedule-controls">
           <label><input type="checkbox" id="schedule-enabled" checked> 创建后启用</label>
           <button type="submit" id="schedule-submit" class="btn primary" disabled>${icon("plus")}添加计划</button>
+        </div>
+      </form>
+      <form id="schedule-limit-editor" hidden>
+        <h3>调整单次限额</h3>
+        <small id="schedule-limit-identity"></small>
+        <label>每次最多新增任务数<input id="schedule-limit-input" inputmode="numeric" required autocomplete="off" aria-describedby="schedule-limit-help"></label>
+        <small id="schedule-limit-help" class="schedule-limit-hint" aria-live="polite"></small>
+        <div id="schedule-limit-conflict" role="alert" hidden>
+          <span>计划有变更或保存结果待核对。已保留输入，请重新读取后再修改。</span>
+          <button type="button" class="btn" id="schedule-limit-reload">重新读取</button>
+        </div>
+        <div class="schedule-controls">
+          <button type="button" class="btn" id="schedule-limit-cancel">取消修改</button>
+          <button type="submit" class="btn primary" id="schedule-limit-save" disabled>保存限额</button>
         </div>
       </form>
       <div class="schedule-controls"><h3>扫描计划 <small id="schedule-count"></small></h3>
         <small id="schedule-status" role="status"></small>
       </div>
       <div id="schedule-list"></div>
-      <small id="schedule-info">按 UTC 整分执行，停机和暂停期间不补跑。计划与手动、间隔扫描共用一个扫描通道，忙时本次扫描失败。已入队任务不受删除计划影响。</small>
+      <small id="schedule-info">同一 UTC 分钟内，同仓库、分支和来源的计划只扫描一次，采用最严格的适用上限。重复候选不占新增名额，仍受每日总限额约束。停机和暂停期间不补跑。计划与手动、间隔扫描共用一个扫描通道，忙时本次扫描失败。已入队任务不受删除计划影响。</small>
     </div>`;
   document.body.append(panel);
   const form = by("schedule-form"), list = by("schedule-list");
+  const editor = by("schedule-limit-editor"), input = by("schedule-limit-input"), createLimit = by("schedule-max-new");
   const runStatus = {ok:"完成",running:"扫描中",failed:"扫描失败",unavailable:"来源不可用",cancelled:"已中止",
     interrupted:"服务中断",coalesced:"已合并同一时段的扫描"};
-  const actionText = {create:"已保存扫描计划",enable:"计划已启用",disable:"计划已停用",remove:"计划已移除"};
+  const actionText = {create:"已保存扫描计划",limit:"已保存计划限额",enable:"计划已启用",disable:"计划已停用",remove:"计划已移除"};
   const utc = value => new Date(value).toISOString().slice(0,16).replace("T"," ") + " UTC";
   const sourceLabel = source => sources.get(source) || source;
-  let data, busy = false, dirty = false, generation = 0, timer, rendered;
+  let data, edit, busy = false, dirty = false, generation = 0, timer, rendered;
   const say = text => by("schedule-status").textContent = text;
   function failure(text) {
     by("schedule-error").hidden = !text;
@@ -51,14 +68,45 @@
     if (values.includes(old)) select.value = old;
     else if (old && dirty) select.value = "";
   }
+  const editDirty = () => edit && input.value !== edit.initial;
+  const canEdit = s => s && s.last_status!=="running" && /^[0-9a-f]{64}$/.test(s.revision);
+  const actual = n => n ? "每次最多新增 " + n + " 项" : "无单次上限";
+  function preview(field, help) {
+    const valid = /^[0-9]{1,5}$/.test(field.value) && Number(field.value)<=10000;
+    field.setAttribute("aria-invalid",String(!valid));
+    const global = data?.scan_limit || 0, own = Number(field.value);
+    const limit = global && own ? Math.min(global,own) : global || own;
+    const rule = global ? "全局上限为 " + global + " 项，取较小值。" : "全局未设单次上限。";
+    const text = valid ? "可填 0 至 10000，0 表示继承。" + rule + actual(limit) + "。" : "请输入 0 至 10000 的整数。";
+    if (help.textContent!==text) help.textContent = text;
+    return valid;
+  }
+  function showEditor(plan) {
+    edit = plan ? {id:plan.id,revision:plan.revision,initial:String(plan.max_new_tasks||0)} : undefined;
+    input.value = edit?.initial || "";
+    by("schedule-limit-identity").textContent = plan ?
+      [plan.repo,plan.base,sourceLabel(plan.source),plan.cron].join(" · ") : "";
+    form.hidden = !!edit;
+    editor.hidden = !edit;
+    if (!edit) by("schedule-limit-help").textContent = "";
+    if (edit) {
+      input.focus({preventScroll:true});
+      input.select();
+      editor.scrollIntoView({block:"nearest"});
+    }
+  }
   function controls() {
     const disabled = !data || data.storage_fault || busy || !window.pilotIsAdmin();
     by("schedule-refresh").disabled = busy;
     by("schedule-close").disabled = busy;
-    by("schedule-submit").disabled = disabled || !data.repositories.length || !data.scanners.length ||
+    by("schedule-submit").disabled = !preview(createLimit,by("schedule-max-help")) || disabled || !!edit || !data.repositories.length || !data.scanners.length ||
       data.schedules.length >= data.max_schedules;
+    by("schedule-limit-conflict").hidden = !edit?.conflict;
+    by("schedule-limit-reload").disabled = by("schedule-limit-cancel").disabled = busy;
+    by("schedule-limit-save").disabled = !edit || !preview(input,by("schedule-limit-help")) || disabled ||
+      edit.conflict || Number(input.value)===Number(edit.initial);
     for (const btn of list.querySelectorAll("button")) {
-      btn.disabled = disabled || btn.dataset.blocked === "true";
+      btn.disabled = disabled || !!edit || btn.dataset.blocked === "true";
     }
   }
   function render() {
@@ -73,7 +121,11 @@
       mode==="live" ? "正式环境中的扫描可能触发模型计费并创建草稿 PR。" : "本地演示仅扫描内置样例，不访问第三方服务。";
     by("schedule-note").textContent = note;
     by("schedule-note").hidden = false;
-    const key = JSON.stringify(schedules);
+    if (edit) {
+      const plan = schedules.find(s=>s.id===edit.id);
+      if (!canEdit(plan) || plan.revision!==edit.revision) edit.conflict = true;
+    }
+    const key = JSON.stringify([schedules,paused]);
     if (rendered === key) return;
     rendered = key;
     if (!schedules.length) {
@@ -91,11 +143,13 @@
       return `<article data-schedule-id="${esc(s.id)}">
         <div><h4>${esc(s.repo)} · ${esc(s.base)}</h4>
           <small>${esc(sourceLabel(s.source))} <code>${esc(s.cron)}</code></small>
+          <small class="schedule-limit-value">${esc(s.max_new_tasks ? "计划上限 " + s.max_new_tasks + " 项" : "继承全局上限")} · ${esc(actual(s.effective_limit))}</small>
           ${next?`<small>${esc(next)}</small>`:""}<small>${esc(previous)}</small>
           ${s.last_error?`<p class="schedule-warning">${esc(s.last_error)}</p>`:""}
         </div>
         <div class="schedule-ops">
           <span class="status ${s.enabled&&s.available&&!paused?"pr_open":"queued"}">${label}</span>
+          <button type="button" class="btn" data-schedule-action="limit" data-blocked="${!canEdit(s)}">调整限额</button>
           <button type="button" class="btn" data-schedule-action="${s.enabled?"disable":"enable"}" data-blocked="${!s.enabled&&(!s.available||pending)}">${s.enabled?"停用":"启用"}</button>
           <button type="button" class="btn danger" data-schedule-action="remove" data-blocked="${pending}">移除</button>
         </div>
@@ -103,13 +157,14 @@
     }).join("");
     if (focus) list.querySelector(`[data-schedule-id="${focus}"] button`)?.focus({preventScroll:true});
   }
-  async function sync(command, automatic=false) {
+  async function sync(command, automatic=false, reloadEdit=false) {
     if (!panel.open || busy || !window.pilotIsAdmin()) return;
     const id = ++generation;
     busy = true;
     controls();
+    if (reloadEdit) editor.inert = true;
     if (command) {
-      form.inert = true;
+      form.inert = editor.inert = true;
       say("正在保存…");
     }
     if (!automatic) failure("");
@@ -118,21 +173,33 @@
         await window.pilotAPI("schedules",command);
         if (id!==generation) return;
         if (command.action==="create") dirty = false;
+        if (command.action==="limit") showEditor();
         say(actionText[command.action]);
       }
       const fresh = await window.pilotAPI("schedules");
       if (id!==generation || !panel.open) return;
       data = fresh;
       render();
+      if (reloadEdit && edit) {
+        const plan = data.schedules.find(s=>s.id===edit.id);
+        if (!canEdit(plan)) {
+          failure(plan ? "当前无法修改此计划，请稍后再试。" : "该计划已移除，请取消修改。");
+          return;
+        }
+        editor.inert = false;
+        showEditor(plan);
+      }
       if (!command && !automatic) say("已同步");
     } catch (err) {
       if (id===generation) {
+        // A rejected or interrupted write must never rebase the draft silently.
+        if (command?.action==="limit" && edit) edit.conflict = true;
         failure(err.message);
         say("请刷新后核对计划");
       }
     } finally {
       if (id===generation) {
-        form.inert = false;
+        form.inert = editor.inert = false;
         busy = false;
         controls();
       }
@@ -140,33 +207,64 @@
   }
   function submit(command) {
     if (busy || !data || !window.pilotIsAdmin()) return;
-    if (data.mode==="live" && ["create","enable"].includes(command.action)) {
+    if (data.mode==="live" && ["create","enable","limit"].includes(command.action)) {
       if (!window.confirm("定时扫描会自动添加任务，可能产生模型费用并创建草稿 PR。确认继续？")) return;
       command.confirm_live = true;
     }
     sync(command);
   }
-  form.oninput = () => {dirty=true;};
+  form.oninput = () => {dirty=true;controls();};
   form.onsubmit = event => {
     event.preventDefault();
+    if (by("schedule-submit").disabled) return;
     submit({action:"create",repo:by("schedule-repo").value,source:by("schedule-source").value,
-      cron:by("schedule-cron").value,enabled:by("schedule-enabled").checked});
+      cron:by("schedule-cron").value,enabled:by("schedule-enabled").checked,max_new_tasks:Number(createLimit.value)});
+  };
+  editor.oninput = controls;
+  editor.onsubmit = event => {
+    event.preventDefault();
+    if (!edit || by("schedule-limit-save").disabled) return;
+    submit({action:"limit",id:edit.id,revision:edit.revision,max_new_tasks:Number(input.value)});
+  };
+  const discardLimit = () => !editDirty() || window.confirm("放弃尚未保存的限额修改？");
+  by("schedule-limit-reload").onclick = () => {
+    if (discardLimit()) sync(undefined,false,true);
+  };
+  by("schedule-limit-cancel").onclick = () => {
+    if (!discardLimit()) return;
+    const id = edit.id;
+    showEditor();
+    controls();
+    failure("");
+    say("");
+    list.querySelector(`[data-schedule-id="${id}"] [data-schedule-action="limit"]`)?.focus();
   };
   list.onclick = event => {
     const button = event.target.closest("[data-schedule-action]");
     if (!button || button.disabled) return;
     const action = button.dataset.scheduleAction;
+    const id = button.closest("[data-schedule-id]").dataset.scheduleId;
+    if (action==="limit") {
+      const plan = data.schedules.find(s=>s.id===id);
+      if (!canEdit(plan)) return;
+      failure("");
+      say("");
+      showEditor(plan);
+      controls();
+      return;
+    }
     if (action==="remove" && !window.confirm("移除此扫描计划？已入队任务会保留。")) return;
-    submit({action,id:button.closest("[data-schedule-id]").dataset.scheduleId});
+    submit({action,id});
   };
   function close() {
-    if (!busy && (!dirty || window.confirm("放弃尚未保存的计划？"))) panel.close();
+    if (!busy && (!(dirty || editDirty()) || window.confirm("放弃尚未保存的计划修改？"))) panel.close();
   }
   function reset() {
     generation++;
     clearInterval(timer);
     data = rendered = undefined;
-    busy = dirty = form.inert = false;
+    busy = dirty = form.inert = editor.inert = false;
+    showEditor();
     form.reset();
     for (const select of form.querySelectorAll("select")) {
       delete select.dataset.options;
@@ -192,5 +290,5 @@
   panel.oncancel = e => {e.preventDefault();close();};
   panel.onclose = reset;
   window.addEventListener("forgepilot:logout",()=>{panel.close();reset();});
-  window.addEventListener("beforeunload",event=>{if (dirty){event.preventDefault();event.returnValue=true;}});
+  window.addEventListener("beforeunload",event=>{if (dirty || editDirty()){event.preventDefault();event.returnValue=true;}});
 })();

@@ -448,7 +448,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await stop(live);
       const volume=path.join(data,"live.json");
       const interrupted=JSON.parse(fs.readFileSync(volume,"utf8"));
-      assert.equal(interrupted.schema_version,9);
+      assert.equal(interrupted.schema_version,10);
       assert.equal(interrupted.tasks?.length||0,0);
       const id="feeddad000000001",repo=config.repositories[0],when=new Date().toISOString();
       interrupted.paused=true;
@@ -561,6 +561,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await require("./test-rate-limit-retries.cjs")({page,url,id:task.id,snap});
       await require("./test-review-retry.cjs")({page,url,id:task.id,snap});
       await require("./test-goal-context.cjs").detail({page,url,id:task.id,snap});
+      await require("./test-schedule-limits.cjs")({page,url,headers,snap});
       await require("./test-publication-overlap.cjs")({page,url,id:task.id,token,snap});
       await page.goto("about:blank");
       await stop(live);

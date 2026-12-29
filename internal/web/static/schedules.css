@@ -5,17 +5,24 @@
 #schedules-dialog small {font-size:12px;color:var(--muted)}
 #schedule-note {margin:0}
 #schedule-error {margin:12px 22px 0;overflow-wrap:anywhere}
-#schedule-form {
+#schedule-form,#schedule-limit-editor {
   display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr);
   gap:12px;padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--subtle)
 }
-#schedule-form label {min-width:0;grid-template-columns:minmax(0,1fr)}
-#schedule-form :is(small,.schedule-controls) {grid-column:1/-1}
+#schedules-dialog form label {min-width:0;grid-template-columns:minmax(0,1fr)}
+#schedule-help,#schedule-limit-editor :is(h3,#schedule-limit-identity),#schedule-limit-conflict,#schedules-dialog form .schedule-controls {grid-column:1/-1}
+.schedule-limit-hint {grid-column:2/-1;align-self:center;line-height:1.65}
+#schedules-dialog label:has([aria-invalid=true])+.schedule-limit-hint {color:var(--nav-active)}
+#schedules-dialog [aria-invalid=true] {border-color:var(--brand)}
+#schedule-limit-conflict {display:flex;gap:10px;align-items:center;flex-wrap:wrap;color:var(--ink);font-size:13px}
+#schedule-limit-conflict span {flex:1 1 180px}
+#schedule-limit-editor .schedule-controls {justify-content:flex-end}
 #schedule-form label:has(#schedule-enabled) {display:flex;align-items:center;cursor:pointer}
 #schedule-enabled {width:16px;height:16px;margin:0;accent-color:var(--brand)}
 #schedule-cron,#schedules-dialog code {font-family:var(--mono)}
 #schedules-dialog code {padding:2px 5px;border-radius:4px;color:var(--ink);background:var(--nav-hover,#e9edf4)}
 #schedules-dialog .schedule-controls,#schedule-list article,.schedule-ops {display:flex;align-items:center;gap:9px;justify-content:space-between}
+#schedules-dialog .schedule-controls,.schedule-ops {flex-wrap:wrap}
 #schedules-dialog h3,#schedules-dialog h4 {margin:0;font-size:14px;font-weight:620}
 #schedules-dialog h3 {font-size:16px}
 #schedule-list {border:1px solid var(--line);border-radius:10px}
@@ -27,11 +34,17 @@
 .schedule-warning {color:var(--brand);font-size:12px;margin-top:5px}
 .schedule-empty {padding:26px;text-align:center;color:var(--muted);font-size:13px}
 @media (max-width:650px){
-  #schedule-form {grid-template-columns:minmax(0,1fr);padding:12px}
-  #schedule-form :is(select,input) {font-size:16px}
+  #schedule-form,#schedule-limit-editor {grid-template-columns:minmax(0,1fr);padding:12px}
+  .schedule-limit-hint {grid-column:1/-1}
+  #schedules-dialog form :is(select,input) {font-size:16px}
   #schedule-submit {padding:0 11px}
-  .schedule-ops {width:100%}
+  .schedule-ops {width:100%;gap:7px}
+  .schedule-ops .btn {padding:0 8px}
   .schedule-ops .status {margin-right:auto}
   #schedules-dialog .body {padding:14px}
   #schedule-list article {padding:12px}
+}
+@media (max-width:365px){
+  .schedule-ops {display:grid;grid-template-columns:repeat(3,max-content);justify-content:start}
+  .schedule-ops .status {grid-column:1/-1}
 }

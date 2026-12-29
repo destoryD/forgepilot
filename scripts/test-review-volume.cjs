@@ -11,7 +11,7 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
   assert.equal(new URL(url).hostname,"127.0.0.1");
   const original=fs.readFileSync(path.join(data,"live.json"));
   const state=JSON.parse(original);
-  assert.ok(state.mode==="live" && state.schema_version===9 && state.paused &&
+  assert.ok(state.mode==="live" && state.schema_version===10 && state.paused &&
     !state.restore_review && !state.pending && !state.review_candidates && !state.inflight_calls);
   const id="ba5e000000001121",filename="internal/payment_test.go",when=new Date().toISOString();
   const file="package internal\n\n// Check paid orders in the local sandbox.\n";

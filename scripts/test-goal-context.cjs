@@ -39,6 +39,13 @@ exports.settings=async function goalContextSettings({page,url,repo,headers,snap=
   await page.click("#settings-open");
   await page.click("#pref-tab-workflow");
   assert.equal(await page.inputValue(input),"8");
+  const cap='#pref-workflow [data-work="scan_limit"]';
+  const prior=await page.inputValue(cap);
+  for (const raw of ["10001","-1","1.5","1e-999","0","1","10000"]) {
+    await page.fill(cap,raw);
+    assert.equal(await page.getAttribute(cap,"aria-invalid"),["0","1","10000"].includes(raw)?null:"true");
+  }
+  await page.fill(cap,prior);
   for (const bad of ["9","1.5","-1","1e-999"]) {
     await page.fill(input,bad);
     assert.equal(await page.getAttribute(input,"aria-invalid"),"true");

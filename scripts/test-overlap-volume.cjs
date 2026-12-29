@@ -11,7 +11,7 @@ const digest=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 module.exports=async function overlapVolume({page,url,repo,data,headers,snap,startControl,stopControl}) {
   assert.equal(new URL(url).hostname,"127.0.0.1");
   const original=fs.readFileSync(path.join(data,"live.json")),state=JSON.parse(original);
-  assert.ok(state.mode==="live" && state.schema_version===9 && state.paused &&
+  assert.ok(state.mode==="live" && state.schema_version===10 && state.paused &&
     !state.restore_review && !state.inflight_calls && !state.pending && !state.publication_proofs);
   const when=new Date().toISOString().replace(/\.\d{3}Z$/,"Z");
   const filename="internal/payment_test.go",scope=digest([repo.name,repo.base,repo.paths,repo.exclude_paths]);

@@ -21,9 +21,10 @@
       <section><h4>运行与重试</h4>
         <p>留空采用下方默认值。退避时间逐次翻倍，达到上限后保持不变。执行时间仍受任务总超时限制。</p>
         <div class="wf-grid">${limits.map(([key,label,def,max])=>`
-          <label>${label}<input type="number" min="1" step="1" max="${max}" data-work="${key}" placeholder="${def||"仅受每日限额约束"}">
-            <small>${def?"默认 "+def+" 秒，":"默认不限，"}最多 ${max} ${def?"秒":"项"}</small></label>`).join("")}
+          <label>${label}<input type="number" min="${key==="scan_limit"?0:1}" step="1" max="${max}" data-work="${key}" placeholder="${def||"不限单次总数"}">
+            <small>${def?"默认 "+def+" 秒，":"0 表示不设全局上限，"}最多 ${max} ${def?"秒":"项"}</small></label>`).join("")}
         </div>
+        <p>定时扫描还受各计划的单次上限约束。全局和计划均有上限时取较小值，重复任务不占新增名额。</p>
         <label>相同补丁连续失败上限<input type="number" min="0" step="1" max="9" data-work="repeat_failure_limit" placeholder="2">
           <small>默认 2 次，可填 2–9，填 0 关闭。相同基准与补丁连续测试失败或被同一组角色退回时停止自动重试。首次失败计入次数，不增加任务重试额度。</small></label>
         <div class="wf-delay" aria-live="polite"></div>
@@ -78,7 +79,9 @@
       }
       const v=getValue();
       for(const [key,label,,max] of limits) {
-        if(get(key).validity.badInput || key in v && (!Number.isInteger(v[key]) || v[key]<1 || v[key]>max)) fail(key,label+"必须是 1–"+max+" 之间的整数");
+        const min=key==="scan_limit"?0:1;
+        if(get(key).validity.badInput || key in v && (!Number.isInteger(v[key]) || v[key]<min || v[key]>max ||
+           key==="scan_limit" && !/^\d+$/.test(get(key).value))) fail(key,label+"必须是 "+min+"–"+max+" 之间的整数");
       }
       const repeat=v.repeat_failure_limit;
       if(get("repeat_failure_limit").validity.badInput || repeat!==undefined && (!Number.isInteger(repeat) || repeat<0 || repeat===1 || repeat>9)) fail("repeat_failure_limit","相同补丁连续失败上限须为 2–9 次或 0（关闭）");
