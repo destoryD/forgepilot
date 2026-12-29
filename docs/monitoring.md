@@ -36,6 +36,7 @@ scrape_configs:
 | `daily_tasks`、`daily_task_limit` | UTC 当日新建任务和上限 |
 | `daily_pr_slots_used`、`daily_pr_limit` | 当日已占用的新草稿发布名额和上限。发布失败也可能占用名额 |
 | `daily_budget_usd`、`daily_spent_usd`、`reserved_usd` | 当日调度预算、当日估算支出、仍在运行任务预留金额。服务商实际费用以账单为准 |
+| `agent_rate_limit_retries` | 留存角色调用中因 HTTP 429 在原密钥上实际发起的重试数，不计正常换钥、备用和整轮重试。等待耗时包含在原调用内 |
 | `agent_calls{outcome="ok"}` 等 | 每个任务最近 100 条调用，以及独立规划最近 64 条中的成功与失败。排除运行中和进程中断的规划 |
 | `task_calls_inflight` | 实仓任务已持久登记且未结算的模型请求数。持续不降时先排查上游和超时 |
 | `task_calls_estimated`、`task_calls_estimated_usd` | 各任务保留的用量估算调用数和估算部分的美元金额。含异常退出后恢复的登记，已计入费用。窗口裁剪可能使数值下降 |

@@ -34,7 +34,8 @@
 - [x] P0 持久保存 GitHub 仓库和 PR 数字身份，阻止同名替换，处理限流后的派发与事件重试。实仓行为仍待独立验收。
 - [x] P0 记录 GitHub 发布阶段、验证身份和精确提交。中断恢复覆盖已关闭、合并和第三方同分支 PR。
 - [x] P1 按仓库控制审批、测试和补丁上限，按仓库追加角色模板，核对提示词及工作流试算。
-- [ ] P1 为角色主调用配置 HTTP 429 重试和退避，展示实际调用行为，保持现有预算、密钥轮换和响应丢失保护。
+- [x] P1 为角色主调用配置 HTTP 429 重试和退避，展示实际调用行为，保持现有预算、密钥轮换和响应丢失保护。
+- [ ] P1 支持复用已通过沙箱测试的补丁重新执行独立审查。重取同一基准，重新测试并运行全部审查，发布须人工批准。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -70,6 +71,8 @@
 1.17.0 本地提交 `cdbf40b` 通过 Go 全量、三轮返修专项、两种部署配置、维护脚本及 Edge，打包解压后再次通过 Go 全量。1.18.0 本地通过 Go 全量、三轮恢复专项、53 项 Python 测试和 Edge 临时卷联调。1.16、1.17 真实旧程序拒绝格式 7 还原文件。控制面和执行器已交叉构建并核对 Linux AMD64、ARM64 ELF 文件。两个版本的远程 CI、格式 7 实际 Docker 升级恢复和真机 ARM64 运行仍未验证。
 
 1.19.0 本机验证通过 Go 全量、三轮专项、两轮回环 TCP、两份部署配置、Edge 桌面与手机布局、57 项维护脚本测试、237 项离线 CLI 校验和 63 项 PR 关联对照。1.16 至 1.18 的旧版校验程序与新程序完成还原文件兼容性检查。Linux AMD64、ARM64 的控制面和执行器通过交叉构建及 ELF 核对。自 1.17 起推送受限，未运行远程 CI。本机缺少 Docker 和竞态检测所需的 C 工具链，容器演练和竞态结果保持未验证。
+
+1.20.0 本机通过 Go 全量、三轮专项、两轮回环 TCP、两份部署配置和 Linux 双架构交叉构建。Windows 使用 Go 1.27.5 与 LLVM-MinGW 在独立副本和主工作树执行 `go test -race -count=1 ./...`，有测试的 8 个包全部通过。62 项 Python、300 项真实离线校验和 Edge 桌面及手机交互通过。修复首次加载关闭快速查找的时序问题后复跑 Edge 全套。本机两个真实版本通过 1.19 至 1.20 的七阶段升级、重试设置与历史回退保护、还原和再次升级，Docker 操作用临时本地程序模拟。模型请求使用本机模拟服务，浏览器非零重试历史使用夹具。真实费用、远程 CI、Linux 容器、ARM64 实机未验。
 
 ## 功能矩阵
 
@@ -112,6 +115,7 @@
 | 审批 | 核对差异 | 已有 | 退回和批准 | 独立权限 | 待发布内容 | decide | 模拟与浏览器 | 实仓待验 | P0 | 旧审批失效，批准不重调模型 | TestApprovalReplayAndPRRevision |
 | Linux | 独立服务器 | 部分 | 向导 | 控制面和执行器 | 命名卷 | 就绪 | 演示升级恢复 | ARM64 仅交叉构建 | P0 | 重建与回滚后保留任务 | .github/workflows/compose.yml |
 | 缓存计价 | 主备路线按量计费 | 已有 | 角色与报表 | 协议归一化 | 用量与费用 | settings/metrics | 模拟 | 无主动缓存或实账核对 | P0 | 不重复计价 | TestCacheAccountingHistoryAndDiagnostics |
+| 角色限流重试 | 审查服务短暂限流 | 已有 | 设置、向导、试算、历史、服务商 | 共用时限、预算、退避后核对 | 格式 8 配置和调用可选字段 | settings、workflows/preview、tasks、logs、providers、metrics | TCP、重启、竞态、Edge、CLI | 等待占用并发名额，第三方拒绝请求计费待验 | P1 | 不重复规划和编码，不对不确定响应重发，限流次数可追溯 | TestRateLimitRetriesNativeProtocols、TestAgentRateLimitReviewDoesNotReplayPlanningOrCoding、TestAgentRateLimitRecheckBeforePaidRequest、test-rate-limit-retries.cjs |
 | 角色管理 | 组织多角色 | 部分 | 复制、模板、导入导出 | 四个固定槽和六个自定义槽 | 配置历史 | settings | 协议、浏览器 | 模板按阶段执行，非独立工具，费用随槽位 | P1 | 调用使用已保存模型及价格 | TestTeamDispatchReviewVetoAndRepair |
 | 工作流 | 独立质量复核 | 部分 | 依赖和路线预览 | 并行、条件、重试 | 配置和调用记录 | settings | 并发 | 子工作流、任意节点恢复及映射 | P1 | 否决阻断、并发可取消 | TestOrchestrationParallelCallsAndVeto |
 | 任务中心 | 批量运维 | 部分 | 标签、复制、暂停和筛选 | 互斥、重试 | 格式 3 | tasks/batch | 浏览器及重启 | 按阶段重试和看板全量摘要 | P1 | 暂停保留退避与依赖 | TestTaskPauseRespectsDelayPriorityAndRestart、TestTaskPauseAtomicBatchAndDuplicates |

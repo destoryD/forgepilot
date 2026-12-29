@@ -4,6 +4,8 @@
 
 ## 可复现实验
 
+1.20 使用 `go test -count=3 -run 'TestRateLimitRetries|TestAgentRateLimit' ./...`。测试覆盖三种协议、换钥上限、取消、超时、备用模型、已发送但结果未知、价格与调用次数、返修期间状态变化、历史配置及重启。将 `FORGEPILOT_TEST_LOOPBACK=1` 用于 Go 测试可在回环端口运行本机模型夹具。Edge 的 `scripts/test-rate-limit-retries.cjs` 验证角色导入导出、保存、回滚、工作流试算与手机布局，任务历史中的非零重试次数由本地响应夹具注入。Go 测试另行验证调用结算、日志与服务商统计。Compose 脚本增加备份前后试算与旧镜像拒绝检查。
+
 1.19 使用 `go test -count=3 -run 'Identity|Binding|RateLimit|Cooldown' ./...` 检查旧审批、并发确认、损坏卷、变更身份、限流与已付费调用。设置 `FORGEPILOT_TEST_LOOPBACK=1` 后运行 `go test -count=2 -run TestPullIdentityHTTP ./internal/web`，真实处理器和 GitHub 适配器会读取本机模拟 PR。检查超过 JavaScript 安全整数的 ID、授权、重读冲突及重启审计。Edge 套件的 `scripts/test-pr-identity.cjs` 拦截预览和确认接口验证交互，`scripts/test-publication-volume.cjs` 读取真实临时卷验证已核对和旧 PR 的操作限制。
 
 1.18 使用 `go test -count=3 -run TestRestoreReview ./...`、`python3 -I -B scripts/test-maintenance.py` 和浏览器套件。还原确认覆盖并发重放、队列变化、存储故障、委派角色、旧 Webhook、付费编码后中断、旧版拒读及多次重启。`scripts/test-restore-review.cjs` 用隔离响应验证交互，`scripts/test-publication-volume.cjs` 在暂停的临时实仓卷验证真实 API、迁移和审计。预置仓库、模型和发布记录均为测试数据。
@@ -22,7 +24,7 @@
 
 1.13 使用 `go test -count=3 -run TestAccount ./internal/pilot ./internal/web` 验证并发激活、撤权、登录限流、会话上限、过期、改密、编辑版本冲突、审计、重启、格式 4 原件备份及实时连接关闭。浏览器脚本 [test-accounts.cjs](../scripts/test-accounts.cjs) 由主脚本调用，在管理员和普通用户的独立浏览器环境核对桌面、手机、跨页面冲突、重新登录与撤权。只使用随机临时密码和本机演示。
 
-Compose CI 以固定的 1.5、1.8、1.11、1.12、1.14、1.15、1.16、1.17、1.18 提交分别创建旧卷，目标是迁移至格式 8 并验证旧程序拒读。保留 1.11 至 1.12、1.14 至 1.15 的同格式升级与回退演练。维护脚本单测覆盖邀请、账户和发布进度校验。容器测试包括普通升级保留用户、服务重启使会话过期、还原后清除旧授权、实仓还原核对及配套旧版回退。实际执行结果见[功能矩阵](../TASKS.md)。
+Compose CI 以固定的 1.5、1.8、1.11、1.12、1.14、1.15、1.16、1.17、1.18 提交分别创建旧卷，目标是迁移至格式 8 并验证旧程序拒读。保留 1.11 至 1.12 和 1.14 至 1.15 的同格式升级与回退演练，并新增 1.19 至 1.20 演练。维护脚本单测覆盖邀请、账户和发布进度校验。容器测试包括普通升级保留用户、服务重启使会话过期、还原后清除旧授权、实仓还原核对及配套旧版回退。实际执行结果见[功能矩阵](../TASKS.md)。
 
 1.12 的普通测试用内存连接运行真实 HTTP 客户端与服务端。Linux 和 Windows CI 还会运行本机 TCP 断连、超时、取消、已返回用量和备用模型测试。可在 Linux 复现。
 

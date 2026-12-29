@@ -4,6 +4,10 @@
 
 ## HTTP API
 
+1.20 的 Agent 配置沿用 `agents`，支持 `rate_limit_retries` 和 `retry_delay_seconds`，范围见[角色设置](agents.md#角色限流重试)。`POST /api/workflows/preview` 在 first 和 repair 的 `waves[].roles[]` 与备用路线返回实际 `timeout_seconds`、`rate_limit_retries` 和 `retry_delay_seconds`。未启用时后两项为 0。超时是主调用的总时限，备用调用另计，均受任务剩余时限限制。
+
+任务详情的 `agent_calls[]` 与运行日志的 call 事件可含实际重发次数 `rate_limit_retries`，没有发生时通常省略。服务商汇总在每项 `usage.rate_limit_retries` 及 `unassigned.rate_limit_retries` 中返回留存的实际重试总次数。密钥轮换次数另计。
+
 任务详情 `GET /api/tasks/{id}` 可返回 `pr_identity`。值 `legacy` 表示仍须人工核对原目标，`verified` 表示已有数字 ID 记录。字段省略时不能推断身份已核实。两个身份接口都读取当前 PR，确认只更新本地数据，合并状态可能影响任务依赖。确认版本随重启、配置或目标变更失效。详见[核对旧 PR](github.md#核对旧-pr)。
 
 表中所有 /api/ 路径都可替换为 /api/v1/。两种地址共用鉴权、审计、限流与状态，响应携带 X-API-Version 头，当前值为 1。JSON 错误示例为 `{"error":"请求格式有误","code":"bad_request","request_id":"…"}`，其中 request_id 与服务端生成的 X-Request-ID 一致。JSON 须为单个 UTF-8 对象，嵌套不超过 32 层，不接受同一对象中重复或仅大小写不同的字段。413 表示请求过大。
