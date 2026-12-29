@@ -38,6 +38,8 @@
 
 [1.9.0 发布检查](https://github.com/destoryD/forgepilot/commit/0528aaa102a5c0cb25fa221497eeba1269e02bdb/checks) 四项均通过。Linux Compose 验证控制服务和执行器的请求关联及脱敏。Chrome 通过本机模拟模型验证规划、依赖编辑、刷新后找回及计费。
 
+[1.10.0 发布检查](https://github.com/destoryD/forgepilot/commit/5a2b6ef2fd0ee4f1bdf8232dee505a45c2e37193/checks) 四项通过。Linux 上的 1.5 和 1.8 旧容器均通过升级、跨格式拒读、还原回滚和重新迁移。Chrome 验证按任务检索、过期游标与中断费用，ARM64 只检查了两个交叉编译的二进制文件。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。

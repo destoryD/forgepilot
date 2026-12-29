@@ -32,19 +32,66 @@ def unique_fields(pairs):
     return result
 
 
-def canonical_fields(obj, fields):
-    # Go also matches JSON fields case-insensitively. A second spelling
-    # must not change the version or hide an active call from the preflight.
-    return all(k in fields or k.casefold() not in fields for k in obj)
+def read_json(raw):
+    try:
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+        # Reject non-finite numbers and lone escaped surrogates. Go replaces
+        # the latter with U+FFFD, which can silently merge distinct map keys.
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        return value
+    except (UnicodeError, RecursionError) as exc:
+        raise ValueError("Invalid JSON encoding or nesting") from exc
+
+
+# All known field names are ASCII. Go simple folding also maps the long s
+# and Kelvin sign to ASCII, but never expands e.g. ß into two letters.
+FIELD_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZſK", "abcdefghijklmnopqrstuvwxyzsk")
+
+
+# Generated from State and the typed online overrides. No Go installation is
+# needed on the host. A stale manifest fails the Go release tests.
+def field_specs():
+    records = read_json(Path(__file__).with_name("state-fields.json").read_bytes())
+    records["rollback"] = dict.fromkeys(("images", "schema", "backup", "secrets"), "")
+    return {kind: {name.translate(FIELD_FOLD): (name, child) for name, child in row.items()}
+            for kind, row in records.items()}
+
+
+FIELD_SPECS = field_specs()
+
+
+def check_fields(value, kind, depth=0):
+    """Check canonical struct names. Never fold paths or user mapping keys."""
+    require(depth <= 128, "Invalid JSON nesting")
+    if value is None:
+        return
+    if kind.startswith("[]"):
+        require(isinstance(value, list), "Invalid state list")
+    elif kind:
+        require(isinstance(value, dict), "Invalid state record")
+    if isinstance(value, list):
+        child = kind[2:] if kind.startswith("[]") else ""
+        for item in value:
+            check_fields(item, child, depth+1)
+    if not isinstance(value, dict):
+        return
+    fields = FIELD_SPECS.get(kind)
+    dynamic = kind[1:] if kind.startswith("*") else ""
+    for key, item in value.items():
+        child = dynamic
+        if fields:
+            match = fields.get(key) or fields.get(key.translate(FIELD_FOLD))
+            if match is not None:
+                require(key == match[0], "Noncanonical JSON field")
+                child = match[1]
+        check_fields(item, child, depth+1)
 
 
 def snapshot(raw, mode):
-    state = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+    state = read_json(raw)
     require(isinstance(state, dict) and state.get("mode") == mode,
             "Invalid snapshot or mode mismatch")
-    protected = {"schema_version", "mode", "tasks", "paused", "pending", "goal_plans", "inflight_calls"}
-    require(canonical_fields(state, protected),
-            "Ambiguous snapshot fields")
+    check_fields(state, "pilot.State")
     version = state.get("schema_version", 0)
     require(type(version) is int and 0 <= version <= CURRENT_SCHEMA, "Unsupported snapshot schema")
     registry = state.get("access", {})
@@ -69,8 +116,7 @@ def snapshot(raw, mode):
     require(tasks is None or isinstance(tasks, list), "Invalid task collection")
     by_id = {}
     for task in tasks or []:
-        require(isinstance(task, dict) and canonical_fields(task, {"id", "repo", "status", "attempt", "paused"})
-                and isinstance(task.get("id"), str)
+        require(isinstance(task, dict) and isinstance(task.get("id"), str)
                 and task["id"] and task["id"] not in by_id
                 and isinstance(task.get("status"), str) and task["status"],
                 "Invalid or duplicate task")
@@ -83,8 +129,7 @@ def snapshot(raw, mode):
     require(isinstance(pending, dict) and pending.keys() <= by_id.keys(), "Invalid pending publications")
     plans = state.get("goal_plans", [])
     require(isinstance(plans, list) and len(plans) <= 64 and (not plans or mode == "live" and version >= 3)
-            and all(isinstance(plan, dict) and canonical_fields(plan, {"call"})
-                    and isinstance(plan.get("call"), dict) and canonical_fields(plan["call"], {"status"})
+            and all(isinstance(plan, dict) and isinstance(plan.get("call"), dict)
                     and plan["call"].get("status") in ("running", "ok", "failed", "interrupted")
                     for plan in plans), "Invalid goal planning receipts")
     # Lightweight checks for offline verify. The installed binary checks the
@@ -106,8 +151,6 @@ def snapshot(raw, mode):
                 and type(call.get("estimate_usd")) in (int, float) and 0 < call["estimate_usd"] <= 1e9,
                 "Invalid or duplicate in-flight call")
         seen.add(slot)
-    # Reject NaN/Infinity including exponents too large to round-trip.
-    json.dumps(state, allow_nan=False)
     return state
 
 
@@ -247,11 +290,8 @@ class Deployment:
         state["paused"] = True
         # Revocations after a backup are unknowable. Never grant access based
         # on a historical token registry, even for a previously trusted volume.
-        protected = {"access", "inbox", "inbox_paused_at"}
-        require(canonical_fields(state, protected), "Ambiguous access registry")
         access = state.get("access")
         if access is not None:
-            require(isinstance(access, dict) and canonical_fields(access, {"tokens"}), "Invalid access registry")
             access["tokens"] = []
             print("Delegated tokens cleared. Reissue credentials after verifying restored state.")
         # Keep only the built-in administrator's preferences. The restored
@@ -295,8 +335,12 @@ class Deployment:
         print("Upgrade healthy. Scheduling remains paused until operator review.")
 
     def rollback(self):
-        release = json.loads(self.release.read_bytes())
-        require(release["secrets"] == self.secrets, "Use the original --secrets setting")
+        release = read_json(self.release.read_bytes())
+        check_fields(release, "rollback")
+        require(isinstance(release, dict) and isinstance(release.get("images"), dict)
+                and type(release.get("schema")) is int and 0 <= release["schema"] <= CURRENT_SCHEMA
+                and isinstance(release.get("backup"), str), "Invalid rollback metadata")
+        require(release.get("secrets") is self.secrets, "Use the original --secrets setting")
         images = release["images"]
         require(set(images) == set(SERVICES[self.mode]), "Rollback services differ")
         overlay = {"services": {}}

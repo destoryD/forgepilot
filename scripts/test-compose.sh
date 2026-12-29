@@ -159,6 +159,14 @@ for version, expected in ((4, 0), (3, 1)):
     result = subprocess.run([*sys.argv[1:], "exec", "-T", "forgepilot", "forgepilot", "-check-state", "live"],
                             input=json.dumps(state).encode(), capture_output=True)
     assert result.returncode == expected, (version, result.returncode)
+state["schema_version"] = 4
+raw = json.dumps(state).encode()
+for extra in (b'"schema_version":3', b'"INFLIGHT_CALLS":[]', b'"extra":{"id":0,"id":1}'):
+    ambiguous = b"{" + extra + b"," + raw[1:]
+    result = subprocess.run([*sys.argv[1:], "exec", "-T", "forgepilot", "forgepilot", "-check-state", "live"],
+                            input=ambiguous, capture_output=True)
+    assert result.returncode == 1, (extra, result.returncode)
+print("Offline checker rejected ambiguous snapshots")
 PY
 
 echo 'Checking read-only file credentials'

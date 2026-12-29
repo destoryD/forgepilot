@@ -37,6 +37,13 @@ class Snapshots(unittest.TestCase):
         target.start()
         self.addCleanup(target.stop)
 
+    def external_snapshot(self, raw):
+        # Simulate an imported file with a valid checksum, bypassing backup().
+        path = self.path.parent / "incoming.json"
+        path.write_bytes(raw)
+        Path(str(path) + ".sha256").write_text(ops.digest(raw), encoding="ascii")
+        return path
+
     def test_roundtrip_and_integrity(self):
         path = ops.backup(RAW, "demo")
         self.assertEqual(path.read_bytes(), RAW)
@@ -75,6 +82,103 @@ class Snapshots(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Schema mismatch"):
             deployment.check_rollback(raw, {"schema":1,"backup":"before.json"})
         deployment.check_rollback(raw, {"schema":2,"backup":"before.json"})
+
+    def test_ambiguous_json_never_reaches_backup_restore_upgrade_or_rollback(self):
+        deployment = object.__new__(ops.Deployment)
+        deployment.mode = "live"
+        deployment.offline = Mock()
+        deployment.containers = Mock()
+        state = inflight_snapshot()
+        raw = json.dumps(state).encode()
+        malformed = [
+            raw.replace(b'"schema_version": 4', rb'"schema_version": 3, "schema_\u0076ersion": 4'),
+            raw.replace(b'"schema_version"', rb'"\u017fchema_version"'),
+            raw.replace(b'"inflight_calls"', rb'"inflight_calls": [], "inflight_\u0063alls"'),
+            raw.replace(b'"inflight_calls"', rb'"INFLIGHT_CALLS": [], "inflight_calls"'),
+            raw.replace(b'"slot"', rb'"\u017flot": "planner", "slot"'),
+            raw.replace(b'"task_id"', rb'"tas\u212a_id": "other", "task_id"'),
+            raw.replace(b'"estimate_usd"', rb'"estimate_usd": 7, "estimate_\u0075sd"'),
+            raw[:-1] + rb', "future": {"path": 1, "\u0070ath": 2}}',
+        ]
+        for bad in malformed:
+            self.assertNotEqual(raw, bad)
+            deployment.current = Mock(return_value=bad)
+            path = self.external_snapshot(bad)
+            for action, args in [(ops.backup, (bad, "live")), (ops.verify, (path, "live")),
+                                 (deployment.restore, (path,)), (deployment.upgrade, ()),
+                                 (deployment.check_rollback, (bad, {"schema": 4, "backup": "previous.json"}))]:
+                with self.subTest(action=action.__name__, bad=bad), self.assertRaisesRegex(
+                        ValueError, "Duplicate JSON fields|Noncanonical JSON field"):
+                    action(*args)
+        deployment.offline.assert_not_called()
+        deployment.containers.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_nested_record_names_must_match_go_tags(self):
+        state = inflight_snapshot()
+        call, = state["inflight_calls"]
+        for key in call:
+            bad = dict(state, inflight_calls=[dict(call, **{key.upper(): None})])
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Noncanonical"):
+                ops.snapshot(json.dumps(bad).encode(), "live")
+        for fields in [
+            {"access": {"ToKens": []}},
+            {"access": {"tokens": [{"scope": "all", "Scope": "selected"}]}},
+            {"access": {"tokens": [{"scope": "all", "Repoſitories": ["test/other"]}]}},
+            {"access": {"tokens": [{"scope": "all", "Digest": "x"}]}},
+            {"inbox": {"root": {"Read": []}}},
+            {"history": {"abc": [{"status": "failed", "STATUS": "running"}]}},
+            {"tasks": [dict(state["tasks"][0], agent_calls=[{"Estimated": True}])]},
+            {"goal_plans": [{"call": {"status": "ok", "usage": {"Prompt_Tokens": 1}}}]},
+            {"pending": {"abc": {"Changes": {}, "changes": {}}}},
+            {"settings": {"values": {"agents": {"main": {"fallback": {"Provider": "other"}}}}}},
+            {"settings": {"history": [{"values": {"model_routes": [{"Source": "ci"}]}}]}},
+            {"bulk_receipts": [{"result": {"items": [{"Task_id": "other"}]}}]},
+            {"schedules": [{"Enabled": True}]}, {"goals": [{"steps": [{"Depends_on": [1]}]}]},
+        ]:
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "Noncanonical"):
+                ops.snapshot(json.dumps(dict(state, **fields)).encode(), "live")
+
+    def test_case_sensitive_map_keys_and_unknown_extensions_survive_restore(self):
+        files = {"README": "upper", "readme": "lower", "Title": "one", "title": "two"}
+        extension = {"status": 1, "Status": 2, "Schema_Version": 5, "payload": "🚀"}
+        state = dict(STATE, schema_version=4, tasks=[*STATE["tasks"], {"id": "ABC", "status": "queued"}],
+                     history={"abc": [{"status": "failed"}], "ABC": [{"status": "cancelled"}]},
+                     pending={"abc": {"Original": files, "Changes": files, "Extension": extension}},
+                     repo_spend={"test/checkout": 1, "test/Checkout": 2},
+                     future=extension, Future=files, **{"acceß": extension})
+        raw = json.dumps(state).encode()  # Includes a valid escaped surrogate pair.
+        path = ops.backup(raw, "demo")
+        self.assertEqual(ops.verify(path, "demo"), state)
+        deployment = object.__new__(ops.Deployment)
+        deployment.mode = "demo"
+        deployment.offline = Mock(return_value=["mock"])
+        deployment.read_offline = Mock()
+        with patch.object(ops, "run") as run:
+            run.side_effect = lambda *args, data: setattr(deployment.read_offline, "return_value", data)
+            deployment.restore(path)
+            self.assertEqual(json.loads(run.call_args.kwargs["data"]), state)
+
+    def test_no_lossy_unicode_or_key_collisions(self):
+        for suffix in [rb'"\ud800": 1, "\ufffd": 2', rb'"future": "\udc00"', b'"future": "\xff"']:
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "encoding"):
+                ops.backup(RAW[:-1] + b", " + suffix + b"}", "demo")
+        self.assertFalse(self.path.exists())
+
+    def test_rollback_metadata_rejects_duplicate_or_ambiguous_keys_before_docker(self):
+        deployment = object.__new__(ops.Deployment)
+        deployment.mode = "demo"
+        deployment.secrets = False
+        deployment.release = self.path.parent / "rollback.json"
+        with patch.object(ops, "output") as output, patch.object(ops, "run") as run:
+            for override in [rb'"schema": 3', rb'"\u0073chema": 3', rb'"Schema": 3', rb'"Secrets": true',
+                             rb'"future": {"value": 1, "value": 2}']:
+                deployment.release.write_bytes(
+                    b'{"schema": 4, "images": {}, "backup": "before", "secrets": false, ' + override + b'}')
+                with self.subTest(override=override), self.assertRaisesRegex(ValueError, "Duplicate|Noncanonical"):
+                    deployment.rollback()
+            output.assert_not_called()
+            run.assert_not_called()
 
     def test_repository_grants_require_version_three_and_survive_preflight(self):
         def raw(version, grant):
@@ -163,6 +267,18 @@ class Snapshots(unittest.TestCase):
             state["goal_plans"][0]["call"]["status"] = "interrupted"
             ops.idle(ops.snapshot(json.dumps(state).encode(), "live"))
 
+    def test_manifest_and_unknown_nesting(self):
+        self.assertIn("inflight_calls", ops.FIELD_SPECS["pilot.State"])
+        self.assertIn("model_routes", ops.FIELD_SPECS["pilot.fields"])
+        for bad in ({"history": []}, {"tasks": {}}, {"pending": []}):
+            with self.assertRaises(ValueError):
+                ops.snapshot(json.dumps(dict(STATE, **bad)).encode(), "demo")
+        deep = []
+        for _ in range(130):
+            deep = [deep]
+        with self.assertRaisesRegex(ValueError, "nesting"):
+            ops.snapshot(json.dumps(dict(STATE, extension=deep)).encode(), "demo")
+
     def test_restore_cannot_revive_pre_revocation_tokens(self):
         access = {"tokens": [{"id": "old", "digest": "sensitive"}], "audit": [{"action": "token.create"}]}
         inbox = {"old": {"muted": ["budget"]}, "root": {"muted": ["pr_open"]}}
@@ -181,7 +297,10 @@ class Snapshots(unittest.TestCase):
             self.assertNotIn("inbox_paused_at", restored)
             self.assertEqual(ops.verify(path, "demo"), source)
             for invalid in [{"Inbox": inbox}, {"acceſſ": access}, {"inbox": []}]:
-                malformed = ops.backup(json.dumps(dict(STATE, **invalid)).encode(), "demo")
+                raw = json.dumps(dict(STATE, **invalid)).encode()
+                with self.assertRaises(ValueError):
+                    ops.backup(raw, "demo")
+                malformed = self.external_snapshot(raw)
                 with self.assertRaises(ValueError):
                     deployment.restore(malformed)
             self.assertEqual(run.call_count, 1)

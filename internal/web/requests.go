@@ -8,10 +8,10 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
+
+	"forgepilot/internal/jsoncheck"
 )
 
 // Budget maps are local to a handler. Only a direct peer address or an authenticated
@@ -72,55 +72,7 @@ func (l *requestLimits) allow(w http.ResponseWriter, buckets map[string]window, 
 
 // json.Decoder alone accepts null for structs, duplicate keys, and ambiguous
 // spellings of a field. Check the entire tree before decoding into live defaults.
-func validObject(raw []byte) bool {
-	if !utf8.Valid(raw) {
-		return false
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var walk func(int) bool
-	walk = func(depth int) bool {
-		if depth > 32 {
-			return false
-		}
-		tok, err := dec.Token()
-		if err != nil || depth == 0 && tok != json.Delim('{') {
-			return false
-		}
-		switch tok {
-		case json.Delim('{'):
-			seen := make(map[string]bool)
-			for dec.More() {
-				token, err := dec.Token()
-				key, ok := token.(string)
-				if err != nil || !ok {
-					return false
-				}
-				name := strings.ToUpper(key)
-				if seen[name] || !walk(depth+1) {
-					return false
-				}
-				seen[name] = true
-			}
-			end, err := dec.Token()
-			return err == nil && end == json.Delim('}')
-		case json.Delim('['):
-			for dec.More() {
-				if !walk(depth + 1) {
-					return false
-				}
-			}
-			end, err := dec.Token()
-			return err == nil && end == json.Delim(']')
-		}
-		return true
-	}
-	if !walk(0) {
-		return false
-	}
-	_, err := dec.Token()
-	return errors.Is(err, io.EOF)
-}
+func validObject(raw []byte) bool { return jsoncheck.Request(raw) }
 
 func requestObject(w http.ResponseWriter, r *http.Request, dest any) bool {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128<<10))

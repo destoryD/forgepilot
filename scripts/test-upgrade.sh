@@ -15,7 +15,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir "$tmp"/{old,new,home}
 archive() {
   git -C "$1" archive HEAD -- .dockerignore Dockerfile go.mod cmd internal \
-    compose.yaml scripts/deploy.sh scripts/maintenance.py | tar -xf - -C "$2"
+    compose.yaml scripts | tar -xf - -C "$2"
 }
 archive "$baseline" "$tmp/old"
 archive "$repo" "$tmp/new"

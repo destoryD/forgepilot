@@ -154,7 +154,7 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 	b, err := os.ReadFile(e.path)
 	if errors.Is(err, os.ErrNotExist) {
 		e.db.Mode = c.Mode
-	} else if err != nil || json.Unmarshal(b, &e.db) != nil || e.db.Mode != c.Mode {
+	} else if err != nil || !decodeStoredState(b, &e.db) || e.db.Mode != c.Mode {
 		guard.Close()
 		return nil, errors.New("unreadable or invalid state: " + e.path)
 	}

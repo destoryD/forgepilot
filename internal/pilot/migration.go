@@ -2,7 +2,6 @@ package pilot
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,8 +18,8 @@ const stateSchema = 4
 // CheckState shares startup validation with the offline volume restore path.
 func CheckState(mode string, input io.Reader) error {
 	var e Engine
-	d := json.NewDecoder(input)
-	if mode != "live" && mode != "demo" || d.Decode(&e.db) != nil || d.Decode(new(any)) != io.EOF || e.db.Mode != mode {
+	raw, err := io.ReadAll(input)
+	if err != nil || mode != "live" && mode != "demo" || !decodeStoredState(raw, &e.db) || e.db.Mode != mode {
 		return errors.New("unreadable state or mode mismatch")
 	}
 	return e.validateState()

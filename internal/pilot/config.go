@@ -2,10 +2,10 @@
 package pilot
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/url"
 	"os"
@@ -70,18 +70,17 @@ func Defaults() Config {
 func ReadConfig(path string) (Config, error) {
 	c := Defaults()
 	if path != "" {
-		f, err := os.Open(path)
+		raw, err := os.ReadFile(path)
 		if err != nil {
 			return c, err
 		}
-		defer f.Close()
-		dec := json.NewDecoder(f)
+		if !configObject.Object(raw, 128) {
+			return c, errors.New("invalid configuration JSON, duplicate fields or noncanonical field names")
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&c); err != nil {
 			return c, err
-		}
-		if dec.Decode(&struct{}{}) != io.EOF {
-			return c, errors.New("trailing configuration data")
 		}
 	}
 	if c.Mode == "demo" {

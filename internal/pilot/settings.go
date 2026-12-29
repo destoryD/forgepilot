@@ -129,6 +129,9 @@ func overlay(base Config, patch fields) (Config, error) {
 	if err != nil {
 		return base, err
 	}
+	if len(patch) != 0 && !configObject.Object(b, 128) {
+		return base, errors.New("设置中存在重复或大小写不规范的字段，请按配置示例填写")
+	}
 	decoder := json.NewDecoder(bytes.NewReader(b))
 	decoder.DisallowUnknownFields()
 	if err = decoder.Decode(&out); err != nil || decoder.Decode(new(any)) != io.EOF {
