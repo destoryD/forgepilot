@@ -28,7 +28,9 @@
 - [x] P0 在启动、配置预览和保存前拦截已加载的模型密钥。修复并发超额结算与新调用登记的先后顺序。
 - [x] P0 已取消且已发布或产生费用的任务继续去重。同步原 PR 时不自动触发返修。
 - [x] P0 修复新增文件行数，保留旧审批差异并检查现在的上限。
-- [ ] P0 记录 GitHub 发布阶段、验证身份和精确提交。中断恢复覆盖已关闭、合并和第三方同分支 PR。
+- [ ] P0 校验已发布 PR 的合并状态、CI 身份与审查时效，阻止退避期内已合并的 PR 继续自动付费，重查同时出现的人工处理信号。
+- [ ] P0 还原旧卷后避免未核对备份之后的外部写入与费用就恢复调度。
+- [x] P0 记录 GitHub 发布阶段、验证身份和精确提交。中断恢复覆盖已关闭、合并和第三方同分支 PR。
 - [x] P1 按仓库控制审批、测试和补丁上限，按仓库追加角色模板，核对提示词及工作流试算。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
@@ -57,6 +59,8 @@
 [1.13.0 发布检查](https://github.com/destoryD/forgepilot/commit/46898f28559edbc4cc3ad983ac712f7a6274be19/checks) 四项均通过。Linux Compose 实测用户激活、重启与撤权，还原备份后旧密码、邀请和会话失效，审计保留。1.5、1.8、1.11、1.12 旧卷均经过升级、回退保护与再次迁移。ARM64 仅验证交叉编译。
 
 [1.14.0 发布检查](https://github.com/destoryD/forgepilot/commit/2b369a256bd36e7fdf4eb483eee1938fe7d602bc/checks) 四项均通过。Linux 容器验证凭据防泄漏、无密钥的服务商汇总和旧版卷升级、回退、恢复。未使用商业模型。
+
+[1.15.0 发布检查](https://github.com/destoryD/forgepilot/commit/74230df0602c5aeafd658b32595afc957fa0b831/checks) 四项均通过。Linux Compose 从固定 1.14 版本升级，验证策略存在于当前或历史时的回滚保护和恢复。Windows、Ubuntu 竞态检测与浏览器回归通过。
 
 ## 功能矩阵
 
@@ -91,6 +95,7 @@
 | 预算 | 控制支出 | 部分 | 在线限额 | 四级准入 | 即时结算 | state/settings | 跨日和取消 | 上游未报用量可能有偏差 | P0 | 中断后保留已计费用 | TestCallSurvivesInterruptedAttempt、TestAllowancePaidShutdownConsumesAttempt |
 | 服务商 | 按角色选模型 | 部分 | 向导和目录 | 三协议、主备 | 部署文件 | models | 回环测试 | 能力发现、真实权限 | P0 | 协议正确、拒绝串钥 | TestNativePlanProposeAndReview、TestFailoverAndNativeReview |
 | 沙箱 | 执行不可信测试 | 已有 | 向导 | 私有套接字 | 部署资源限制 | 内部 | Linux 容器 | 需要隔离主机 | P0 | 断网并限制命令，失败阻止发布 | TestRunnerDocker、TestLinuxSandbox |
+| 发布恢复 | 网络中断或服务重启 | 已有 | 详情提示、重试说明、历史结果 | 分步保存、只读确认、身份和提交校验 | 格式 6 私有进度 | tasks/{id}、retry | 本机 TCP 断线、重启、Edge | 未发送和结果未知均需保守处置，实仓待验 | P0 | 不重复写 PR，拒绝他人 PR，不重复扣费 | TestLostResponseGitHubPublication、TestTrackedTerminalAfterInterruption、TestPublicationProofUpgrade、test-publication-volume.cjs |
 | 发布 | 维护一个 PR | 部分 | 详情 | App/PAT 与重放 | 完整发布日志 | sync | 丢响应 | 签名提交分支和实仓未验 | P0 | 保留人工编辑，复用原 PR | TestPublicationRecovery、TestManagedBodyKeepsHumanEdits |
 | 审批 | 核对差异 | 已有 | 退回和批准 | 独立权限 | 待发布内容 | decide | 模拟与浏览器 | 实仓待验 | P0 | 旧审批失效，批准不重调模型 | TestApprovalReplayAndPRRevision |
 | Linux | 独立服务器 | 部分 | 向导 | 控制面和执行器 | 命名卷 | 就绪 | 演示升级恢复 | ARM64 仅交叉构建 | P0 | 重建与回滚后保留任务 | .github/workflows/compose.yml |

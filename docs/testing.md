@@ -4,6 +4,8 @@
 
 ## 可复现实验
 
+1.16 使用 `go test -count=3 -run 'Tracked|PublicationProof' ./internal/forge ./internal/pilot`。测试用内存模拟 GitHub 验证首次发布、返修、身份和时间、多个写入断点以及禁止重复提交。另以 `FORGEPILOT_TEST_LOOPBACK=1 go test -count=2 -run TestLostResponseGitHubPublication ./internal/pilot` 经本机 TCP 核对磁盘落盘时点，再由模拟服务断开 PR 创建请求，重启验证合并、查无记录和作者不符。浏览器分别用[本机响应样例](../scripts/test-publication.cjs)和[暂停的临时卷](../scripts/test-publication-volume.cjs)验证详情及权限。无真实 GitHub 写入或模型扣费。
+
 1.15 使用 `go test -count=3 -run 'RepoPolicy|Approval' ./...`。三仓并发测试通过本地模拟模型核对主备请求，另测超时、反馈、热更新、待审批旧补丁及缩小路径范围。[界面用例](../scripts/test-repo-policies.cjs)覆盖两仓审批提示、指令预览、版本回滚和移动端。Compose 脚本从固定 1.14.0 升级，检查格式 5 下当前或历史策略阻止不兼容切换。远程结果按[提交](../TASKS.md)记录。
 
 1.14 使用 `go test -count=3 -run 'Provider|Catalog|ConfigCredential|BudgetAfterSeat|Cancelled' ./...` 覆盖三种目录协议、错误响应、分页、异步轮换、跨服务商凭据隔离、权限、超额登记及取消去重。[浏览器测试](../scripts/test-providers.cjs)由主脚本调用，检查打开页面不访问网关、点击检查的实际请求数、冷却、费用、重启和移动布局。Linux Compose 使用虚拟凭据和不可解析的域名，仅读取本地汇总并检查配置错误不会回显密钥。
@@ -14,7 +16,7 @@
 
 1.13 使用 `go test -count=3 -run TestAccount ./internal/pilot ./internal/web` 验证并发激活、撤权、登录限流、会话上限、过期、改密、编辑版本冲突、审计、重启、格式 4 原件备份及实时连接关闭。浏览器脚本 [test-accounts.cjs](../scripts/test-accounts.cjs) 由主脚本调用，在管理员和普通用户的独立浏览器环境核对桌面、手机、跨页面冲突、重新登录与撤权。只使用随机临时密码和本机演示。
 
-Compose CI 以固定的 1.5、1.8、1.11、1.12 提交分别创建旧卷，验证迁移至格式 5 和旧程序拒读。使用 1.12 版本内的脚本单独重放 1.11 的同格式升级路径。维护脚本单测共 36 项，含邀请与账户记录校验。容器恢复测试覆盖普通升级保留用户、服务重启使会话过期、备份还原清除旧授权。
+Compose CI 以固定的 1.5、1.8、1.11、1.12、1.14、1.15 提交分别创建旧卷，验证迁移至格式 6 和旧程序拒读。保留 1.11 至 1.12、1.14 至 1.15 的同格式升级与回退演练。维护脚本单测覆盖邀请、账户和发布进度校验。容器恢复测试覆盖普通升级保留用户、服务重启使会话过期、备份还原清除旧授权。
 
 1.12 的普通测试用内存连接运行真实 HTTP 客户端与服务端。Linux 和 Windows CI 还会运行本机 TCP 断连、超时、取消、已返回用量和备用模型测试。可在 Linux 复现。
 
