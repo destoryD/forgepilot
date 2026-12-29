@@ -833,6 +833,7 @@ function paintDetail(task) {
       <dt>更新时间</dt><dd>${timestamp(t.updated_at)}</dd>
       <dt>合并请求</dt><dd>${pull(t,true)}${identity.badge || ""}</dd>
     </dl>
+    ${window.ForgeIssueSource.render(t)}
     ${overlap.note || ""}
     ${section("排队原因",waiting)}
     ${t.manual_repair ? section("手动返修","本次派发会先核对原 PR。即使失败信号已消失，仍可按人工要求返修。已关闭、合并或分支变更时停止。") : ""}

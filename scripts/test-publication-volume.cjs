@@ -79,6 +79,10 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
   const scope=digest([repo.name,repo.base,repo.paths,repo.exclude_paths]);
   const filename="internal/summary.txt",files=[filename];
   const stages=["ref","create","patch","legacy"];
+  const issue="ba5e00000000a101";
+  state.tasks.push({id:issue,repo:repo.name,base:repo.base,branch:"forgepilot/"+issue,source:"issue",
+    issue_number:101,key:digest([issue]),title:"#101 确认结账重试提示",status:"queued",max_attempts:2,
+    created_at:when,updated_at:when});
   const ids=[];
   state.pending={};
   state.publication_proofs={};
@@ -130,6 +134,11 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
   assert.equal((await failedDetail()).can_check_failed_pr,undefined);
   await reviewRestore({page,url,headers,snap,source:state.restore_review,body});
   assert.equal((await failedDetail()).can_check_failed_pr,true);
+  await page.evaluate(id=>window.openPilotTask(id),issue);
+  await page.waitForSelector("#issue-source-heading");
+  assert.equal(await page.getAttribute("#issue-source a","href"),"https://github.com/"+repo.name+"/issues/101");
+  await page.click("#detail [data-close]");
+  await page.waitForSelector("#detail-body .meta",{state:"detached"});
   await page.evaluate(id=>window.openPilotTask(id),unbound);
   await page.waitForSelector("#pr-identity-open");
   assert.equal(await page.locator("#failed-pr-check").count(),0);

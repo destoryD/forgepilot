@@ -563,6 +563,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await require("./test-goal-context.cjs").detail({page,url,id:task.id,snap});
       await require("./test-schedule-limits.cjs")({page,url,headers,snap});
       await require("./test-pulls.cjs")({page,url,headers,snap});
+      await require("./test-issue-source.cjs")({page,url,id:task.id,snap});
       await require("./test-publication-overlap.cjs")({page,url,id:task.id,token,snap});
       await page.goto("about:blank");
       await stop(live);

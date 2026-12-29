@@ -55,7 +55,7 @@
     daily_prs:["jobs","每日新 PR 限额","已有关联 PR 的任务仍可更新。","个",1,1000000],
     scan_minutes:["scan","扫描间隔","设为 0 可关闭定时扫描，仍然可以手动扫描。","分钟",0,525600],
     poll_minutes:["scan","PR 轮询间隔","定期同步 GitHub 上的审查和检查结果，仅实仓生效。","分钟",1,525600],
-    issue_label:["scan","Issue 标签","只接收带有此标签的 GitHub Issue。","text"],
+    issue_label:["scan","Issue 标签","调用模型前会复查此标签。关闭 Issue 扫描也会阻止已入队的 Issue 继续调用模型。","text"],
     max_files:["policy","涉及文件上限","限制每次补丁修改的文件数量。","个",1,50],
     max_lines:["policy","变更行数上限","新增和删除的代码行数合计。","行",1,5000],
     daily_usd:["models","每日预算","任务开始时预留预计用量，按模型返回的 Token 用量计费。","美元",0,1e9],
@@ -422,6 +422,7 @@
     if (unit === "text") {
       if (!val && key !== "review_model") return `请输入${title}。`;
       if (val !== val.trim()) return "请去除首尾空格。";
+      if (key==="issue_label" && val.includes(",")) return "请填写单个 Issue 标签，不支持英文逗号。";
       if (new TextEncoder().encode(val).length > 256) return "最多 256 字节。";
     } else if (val === "" || !Number.isFinite(val)) return "请输入有效数字。";
     else if (decimal(key)) {
