@@ -19,7 +19,7 @@ func accessPolicy(r *http.Request) (scope, action string) {
 		switch r.URL.Path {
 		case "/api/access/me", "/api/state", "/api/goals", "/api/metrics":
 			return "read", ""
-		case "/api/knowledge":
+		case "/api/knowledge", "/api/attempts":
 			return "operator", ""
 		}
 	}

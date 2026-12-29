@@ -316,6 +316,7 @@ func (e *Engine) recordCall(id string, rec CallRecord, estimate float64) error {
 	e.day()
 	t := e.find(id)
 	rec.Time = now()
+	e.recordAttemptCall(t, rec)
 	t.Calls = append(t.Calls, rec)
 	if len(t.Calls) > 100 {
 		t.Calls = t.Calls[len(t.Calls)-100:]

@@ -1,0 +1,280 @@
+package pilot
+
+import (
+	"context"
+	"errors"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	attemptsPerTask  = 8
+	attemptsTotal    = 1024
+	attemptDiffLimit = 8 << 10
+	attemptFileLimit = 4 << 10
+	attemptTextLimit = 512
+)
+
+// AttemptRecord is an observation of one dispatch, never an instruction to
+// resume it. The publication journal remains the sole authority for replay.
+type AttemptRecord struct {
+	Attempt   int       `json:"attempt"`
+	Started   time.Time `json:"started_at"`
+	Finished  time.Time `json:"finished_at,omitzero"`
+	Status    string    `json:"status"`
+	Replay    bool      `json:"replay,omitempty"`
+	Decision  string    `json:"decision,omitempty"`
+	Cost      float64   `json:"cost_usd"`
+	Calls     int       `json:"calls"`
+	Files     []string  `json:"files,omitempty"`
+	Summary   string    `json:"summary,omitempty"`
+	Diff      string    `json:"diff,omitempty"`
+	Truncated bool      `json:"truncated,omitempty"`
+	Hidden    bool      `json:"hidden,omitempty"`
+	Review    string    `json:"review,omitempty"`
+	Failure   string    `json:"failure,omitempty"`
+	PR        int       `json:"pr_number,omitempty"`
+}
+
+// Called under the engine lock alongside each existing persistent transition.
+// Do not add writes or confuse a previous patch with a failed new proposal.
+func (e *Engine) beginAttempt(t *Task) {
+	if e.db.History == nil {
+		e.db.History = map[string][]AttemptRecord{}
+	}
+	_, replay := e.db.Pending[t.ID]
+	a := AttemptRecord{Attempt: t.Attempt, Started: t.Updated, Status: "running", Replay: replay}
+	history := e.db.History[t.ID]
+	if len(history) >= attemptsPerTask {
+		history = slices.Delete(history, 0, 1)
+	}
+	e.db.History[t.ID] = append(history, a)
+	var oldest string
+	count := 0
+	for id, items := range e.db.History {
+		count += len(items)
+		if items[0].Finished.IsZero() {
+			continue
+		}
+		if oldest == "" || items[0].Started.Before(e.db.History[oldest][0].Started) {
+			oldest = id
+		}
+	}
+	if count > attemptsTotal && oldest != "" {
+		items := slices.Delete(e.db.History[oldest], 0, 1)
+		if len(items) == 0 {
+			delete(e.db.History, oldest)
+		} else {
+			e.db.History[oldest] = items
+		}
+	}
+}
+
+func (e *Engine) openAttempt(id string) *AttemptRecord {
+	records := e.db.History[id]
+	if len(records) == 0 || !records[len(records)-1].Finished.IsZero() {
+		return nil
+	}
+	return &records[len(records)-1]
+}
+
+func (e *Engine) recordAttemptCall(t *Task, rec CallRecord) {
+	if a := e.openAttempt(t.ID); a != nil && a.Attempt == rec.Attempt {
+		a.Cost += rec.Cost
+		a.Calls++
+	}
+}
+
+// Suppress a suspect patch as a whole. Partial substitution could disclose
+// other lines of a credential or present an inaccurate diff to an operator.
+var attemptSensitive = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|(?:gh[opsur]_|github_pat_|sk-|fp1_|xox[baprs]-|AIza)[A-Za-z0-9_-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}|(?:bearer\s+|(?:token|password|api[_-]?key|secret)["']?\s*[:=]\s*)\S+|https?://[^\s/]+@|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]`)
+
+func attemptText(s string) string {
+	if attemptSensitive.MatchString(s) {
+		return ""
+	}
+	return strings.Clone(clip(strings.Join(strings.Fields(s), " "), attemptTextLimit-len("…")))
+}
+
+func (e *Engine) stageAttempt(t *Task, status string, patch bool) {
+	a := e.openAttempt(t.ID)
+	if a == nil {
+		return
+	}
+	a.Status = status
+	if !patch && !(a.Replay && status == "publishing") {
+		return
+	}
+	files := 0
+	for _, path := range t.Files {
+		files += len(path)
+		if files > attemptFileLimit || attemptSensitive.MatchString(path) {
+			a.Hidden = true
+			return
+		}
+	}
+	a.Files = slices.Clone(t.Files)
+	a.Summary = attemptText(t.Summary)
+	if a.Replay {
+		return
+	}
+	if attemptSensitive.MatchString(t.Diff) {
+		a.Hidden = true
+		return
+	}
+	if len(t.Diff) > attemptDiffLimit {
+		a.Truncated = true
+		a.Diff = strings.Clone(clip(t.Diff, attemptDiffLimit-len("…")))
+	} else {
+		a.Diff = t.Diff
+	}
+}
+
+func (e *Engine) reviewedAttempt(id, verdict string) {
+	if a := e.openAttempt(id); a != nil && !a.Hidden {
+		a.Review = attemptText(verdict)
+		if a.Review == "" {
+			a.Review = "独立审查通过"
+		}
+	}
+}
+
+func (e *Engine) finishAttempt(t *Task, err error, interrupted bool) {
+	a := e.openAttempt(t.ID)
+	if a == nil {
+		return
+	}
+	a.Finished = now()
+	if a.Finished.Before(a.Started) {
+		a.Finished = a.Started
+	}
+	switch {
+	case t.Status == "cancelled":
+		a.Status = "cancelled"
+	case interrupted:
+		a.Status = "interrupted"
+	case t.Status == "pr_open":
+		a.Status = t.Status
+		a.PR = t.Number
+	case t.Status == "awaiting_approval":
+		a.Status = t.Status
+	default:
+		a.Status = "failed"
+		if t.Status == "queued" {
+			a.Status = "retry"
+		}
+		// No arbitrary error text, test output, remote diagnostics or prompts.
+		a.Failure = "执行失败"
+		if errors.Is(err, context.DeadlineExceeded) {
+			a.Failure = "执行超时"
+		} else if err != nil {
+			a.Failure = failureGroup(&Task{Status: "failed", Error: err.Error()})
+		}
+	}
+}
+
+// Startup closes an interrupted claim without manufacturing attempts for
+// older state files. Cancellation may have been saved just before exit.
+func (e *Engine) recoverAttempts() {
+	for _, t := range e.db.Tasks {
+		if e.openAttempt(t.ID) != nil {
+			e.finishAttempt(t, nil, true)
+		}
+	}
+}
+
+func (e *Engine) markAttemptDecision(id, decision string) *AttemptRecord {
+	records := e.db.History[id]
+	if len(records) == 0 {
+		return nil
+	}
+	a := &records[len(records)-1]
+	if a.Status != "awaiting_approval" || a.Decision != "" {
+		return nil
+	}
+	a.Decision = decision
+	return a
+}
+
+// AttemptHistory returns independent copies. A deployment may have removed
+// the repository or narrowed its path allowlist since the worker ran.
+func (e *Engine) AttemptHistory(id string) ([]AttemptRecord, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	t := e.find(id)
+	if t == nil {
+		return nil, false
+	}
+	repo, ok := e.cfg.repo(t.Repo)
+	if !ok || repo.Base != t.Base || e.disabled(t.Repo) {
+		return nil, false
+	}
+	out := []AttemptRecord{}
+	for _, a := range slices.Backward(e.db.History[id]) {
+		if slices.ContainsFunc(a.Files, func(path string) bool { return !allowed(repo, path) }) {
+			continue
+		}
+		a.Files = slices.Clone(a.Files)
+		out = append(out, a)
+	}
+	return out, true
+}
+
+func (e *Engine) validateAttempts() error {
+	if len(e.db.History) == 0 {
+		return nil
+	}
+	bad := errors.New("invalid task attempt history")
+	total := 0
+	tasks := make(map[string]*Task, len(e.db.Tasks))
+	for _, t := range e.db.Tasks {
+		if t != nil {
+			tasks[t.ID] = t
+		}
+	}
+	for id, records := range e.db.History {
+		t := tasks[id]
+		total += len(records)
+		if t == nil || len(records) == 0 || len(records) > attemptsPerTask || total > attemptsTotal {
+			return bad
+		}
+		for i, a := range records {
+			if a.Attempt < 1 || a.Started.IsZero() || a.Calls < 0 || a.Cost < 0 || math.IsNaN(a.Cost) || math.IsInf(a.Cost, 0) || a.PR < 0 || len(a.Files) > 50 || len(a.Summary) > attemptTextLimit || len(a.Review) > attemptTextLimit || len(a.Failure) > 128 || len(a.Diff) > attemptDiffLimit || !utf8.ValidString(a.Diff) {
+				return bad
+			}
+			switch a.Status {
+			case "running", "testing", "reviewing", "publishing":
+				if i != len(records)-1 || !a.Finished.IsZero() || a.Attempt != t.Attempt || (t.Status != a.Status && t.Status != "cancelled") {
+					return bad
+				}
+			case "retry", "failed", "interrupted", "cancelled", "pr_open", "awaiting_approval":
+				if a.Finished.Before(a.Started) {
+					return bad
+				}
+			default:
+				return bad
+			}
+			if a.Decision != "" && (a.Status != "awaiting_approval" || (a.Decision != "approve" && a.Decision != "reject")) {
+				return bad
+			}
+			if a.Replay && (a.Calls != 0 || a.Cost != 0 || a.Diff != "") || a.PR > 0 && a.Status != "pr_open" {
+				return bad
+			}
+			if len(a.Files) == 0 && (a.Diff != "" || a.Summary != "" || a.Review != "") {
+				return bad
+			}
+			size := 0
+			for _, path := range a.Files {
+				size += len(path)
+				if size > attemptFileLimit || !safeName(path) {
+					return bad
+				}
+			}
+		}
+	}
+	return nil
+}

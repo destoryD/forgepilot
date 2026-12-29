@@ -157,6 +157,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		t.Attempt++
 		t.Error = ""
 		t.move("running", fmt.Sprintf("第 %d 次执行 · 获取 %s 快照", t.Attempt, t.Base))
+		e.beginAttempt(t)
 		if e.save() != nil {
 			stop()
 			delete(e.active, t.ID)
@@ -201,6 +202,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	if len(e.active) == 0 {
 		e.reserved = 0
 	}
+	interrupted := false
 	switch {
 	case current.Status == "cancelled":
 	case res.waiting != nil:
@@ -222,6 +224,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 			current.move("pr_open", fmt.Sprintf("已发布草稿 PR #%d · 等待审查", current.Number))
 		}
 	case ctx.Err() != nil && current.Status != "publishing":
+		interrupted = true
 		// A paid model request consumes its attempt even if graceful shutdown
 		// interrupts a later stage. Never silently reuse the allowance.
 		if current.Cost == t.Cost {
@@ -237,6 +240,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	default:
 		e.retry(current, err.Error())
 	}
+	e.finishAttempt(current, err, interrupted)
 	e.save()
 }
 func (e *Engine) retry(t *Task, msg string) {
@@ -273,6 +277,7 @@ func (e *Engine) stageLocked(ctx context.Context, id, status, msg string, p *age
 		t.ReservedPR = true
 	}
 	t.move(status, msg)
+	e.stageAttempt(t, status, p != nil)
 	return e.save()
 }
 func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
@@ -408,6 +413,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string, pub forge.Publication, res *result) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.reviewedAttempt(t.ID, verdict)
 	if t.dispatch.Approval || e.cfg.Approval {
 		if err := e.stageLocked(ctx, t.ID, "reviewing", verdict, nil, ""); err != nil {
 			return err

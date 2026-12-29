@@ -1,0 +1,30 @@
+#attempts-open {justify-self:start;font-size:13px;height:34px}
+#attempts-dialog {width:min(690px,94vw);max-height:90dvh}
+#attempts-dialog[open] {display:flex;flex-direction:column}
+#attempts-close {font-size:23px;font-weight:400}
+#attempts-refresh {margin-left:auto;font-size:13px}
+#attempts-dialog .body {overflow:auto;overscroll-behavior:contain;font-size:13px;align-content:start}
+#attempts-result {text-align:center;padding:20px 0;color:var(--muted)}
+#attempts-list:empty {display:none}
+#attempts-list,.attempt-card {display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+.attempt-card {border:1px solid var(--line);padding:16px;border-radius:12px;gap:8px}
+.attempt-top,.attempt-metrics {display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.attempt-top h3 {font-size:15px;font-weight:640}
+.attempt-top small,.attempt-card .muted {font-size:12px;color:var(--muted)}
+.attempt-status {background:var(--subtle);color:var(--nav-text);border-radius:6px;padding:2px 8px;font-size:12px;font-weight:580}
+.attempt-status:is([data-outcome=approve],[data-outcome=pr_open]) {background:#dcf7ea;color:#106149}
+.attempt-status:is([data-outcome=failed],[data-outcome=reject]) {background:#fde8e6;color:#9c2e22}
+.attempt-status:is([data-outcome=retry],[data-outcome=interrupted],[data-outcome=awaiting_approval]) {background:#fff1d9;color:#905200}
+.attempt-metrics {font-variant-numeric:tabular-nums;line-height:1.2;gap:7px 12px}
+.attempt-metrics span+span {padding-left:12px;border-left:1px solid var(--line)}
+.attempt-card dl {display:grid;grid-template-columns:36px minmax(0,1fr);gap:6px;margin:4px 0 0;padding-top:10px;border-top:1px solid var(--line)}
+.attempt-card dt {color:var(--muted)}
+.attempt-card dd {margin:0}
+.attempt-paths {display:grid;grid-template-columns:minmax(0,1fr);gap:3px;font:12px/1.7 var(--mono)}
+.attempt-diff {margin-top:3px}
+.attempt-diff pre {max-height:min(37dvh,350px);overscroll-behavior:contain}
+@media(max-width:520px) {
+  #attempts-dialog .body {padding:14px;gap:12px}
+  .attempt-card {padding:12px}
+  .attempt-top {gap:8px}
+}

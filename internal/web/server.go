@@ -37,6 +37,7 @@ func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handle
 	goalRoutes(mux, e)
 	knowledgeRoutes(mux, e)
 	scheduleRoutes(mux, e)
+	attemptRoutes(mux, e)
 	accessRoutes(mux, e, token)
 	static, _ := fs.Sub(content, "static")
 	mux.Handle("GET /", http.FileServer(http.FS(static)))

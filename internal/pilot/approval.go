@@ -55,7 +55,11 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 		return errors.New("请选择批准或退回")
 	}
 	t.ApprovalID = ""
+	record := e.markAttemptDecision(id, decision)
 	if err := e.save(); err != nil {
+		if record != nil {
+			record.Decision = ""
+		}
 		*t = before
 		e.db.Pending[id] = pub
 		return errors.New("审批写入失败，调度已暂停")

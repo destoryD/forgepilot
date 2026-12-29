@@ -96,6 +96,9 @@ func (e *Engine) validateState() error {
 	if err := validateKnowledge(s.Knowledge); err != nil {
 		return err
 	}
+	if err := e.validateAttempts(); err != nil {
+		return err
+	}
 	return e.validateGoals()
 }
 

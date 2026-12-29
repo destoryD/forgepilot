@@ -62,6 +62,7 @@ type Task struct {
 	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
+	History   map[string][]AttemptRecord   `json:"history,omitempty"`
 	Webhooks  []WebhookDelivery            `json:"webhooks,omitempty"`
 	Schedules []Schedule                   `json:"schedules,omitempty"`
 	RoleSpend map[string]float64           `json:"role_spend_usd,omitempty"`
@@ -166,6 +167,7 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 			}
 		}
 	}
+	e.recoverAttempts()
 	if e.db.Schema == 0 && len(b) > 0 {
 		if err = backupLegacy(e.path, b); err != nil {
 			guard.Close()
@@ -250,6 +252,7 @@ func (e *Engine) View() ([]byte, error) {
 		repos = append(repos, r.Name)
 	}
 	public := e.db
+	public.History = nil
 	public.Settings = nil
 	public.RepoSpend = nil
 	public.Access = nil

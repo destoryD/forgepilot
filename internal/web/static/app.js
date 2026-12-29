@@ -570,6 +570,7 @@ function showDetail() {
       <dt>合并请求</dt><dd>${pull(t,true)}</dd>
     </dl>
     ${section("排队原因",waiting)}
+      ${window.pilotCanOperate() ? '<button class="btn" id="attempts-open" type="button" aria-haspopup="dialog">执行历史</button>' : ""}
     ${section("任务描述",t.description)}
     ${section("改动摘要",t.summary)}
     ${section("反馈",t.feedback)}
@@ -579,6 +580,7 @@ function showDetail() {
     ${agentHistory(t)}
     <section><h4>执行记录</h4><ol class="steps">${logs.join("")}</ol></section>
   `;
+  if (window.pilotCanOperate()) window.ForgeAttempts?.bind(t.id);
   container.scrollTop = scroll;
   const footer = $("detail-actions");
   footer.replaceChildren();
