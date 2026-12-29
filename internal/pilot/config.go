@@ -119,7 +119,7 @@ func (c Config) Validate() error {
 		}
 		scanners[name] = true
 		switch name {
-		case "issue", "ci", "todo", "duplicate", "missing_test":
+		case "issue", "ci", "todo", "duplicate", "missing_test", "fixme", "missing_doc":
 		default:
 			return fmt.Errorf("unknown scanner %q", name)
 		}

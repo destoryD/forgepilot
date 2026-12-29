@@ -271,6 +271,10 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 			res.permanent = true
 			return errors.New("发布记录与任务不匹配")
 		}
+		if err := checkDiscoveryPatch(t, pending.Original, pending.Changes); err != nil {
+			res.permanent = true
+			return err
+		}
 		diff, err := checkPatch(cfg, r, pending.Original, pending.Changes)
 		if err != nil {
 			res.permanent = true
@@ -317,6 +321,9 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	p, err := e.draft(ctx, t, path, &req)
 	if err != nil {
 		return fmt.Errorf("生成补丁失败: %w", err)
+	}
+	if err := checkDiscoveryPatch(t, snap.Files, p.Changes); err != nil {
+		return err
 	}
 	diff, err := checkPatch(cfg, r, snap.Files, p.Changes)
 	if err != nil {

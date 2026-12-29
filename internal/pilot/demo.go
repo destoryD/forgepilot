@@ -14,6 +14,7 @@ import (
 func samples() map[string]string {
 	return map[string]string{
 		"checkout/pricing.go": "package checkout\n\nfunc price(v int) int {\n\tif v < 10 {\n\t\treturn v * 2\n\t} else {\n\t\treturn v * 2\n\t}\n}\n",
+		"checkout/refund.go":  "package checkout\n\n// FIXME(forgepilot): 修正零额退款条件\nfunc refundable(amount int) bool { return amount >= 0 }\n",
 		"checkout/limit.go":   "package checkout\n\n// TODO(forgepilot): 将负数库存下限修正为零\nfunc stock(n int) int {\n\treturn n\n}\n",
 		"checkout/status.go":  "package checkout\n\nfunc Paid(amount int) bool { return amount > 0 }\n",
 		"checkout/receipt.go": "package checkout\n\nconst receipt = \"Paymant received\"\n",
@@ -25,6 +26,12 @@ func example(source string) agent.Proposal {
 	case "duplicate":
 		p.Summary = "移除 price 中重复的纯条件分支，保留相同的计算结果。"
 		p.Changes["checkout/pricing.go"] = "package checkout\n\nfunc price(v int) int {\n\treturn v * 2\n}\n"
+	case "fixme":
+		p.Summary = "仅允许正数金额退款。"
+		p.Changes["checkout/refund.go"] = "package checkout\n\nfunc refundable(amount int) bool { return amount > 0 }\n"
+	case "missing_doc":
+		p.Summary = "为 Paid 补充金额判断的说明。"
+		p.Changes["checkout/status.go"] = strings.Replace(samples()["checkout/status.go"], "func Paid", "// Paid reports whether the amount is positive.\nfunc Paid", 1)
 	case "todo":
 		p.Summary = "负库存归零，正数与零保持不变。"
 		p.Changes["checkout/limit.go"] = "package checkout\n\nfunc stock(n int) int {\n\treturn max(0, n)\n}\n"

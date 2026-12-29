@@ -33,7 +33,7 @@ document.querySelectorAll("[data-icon]").forEach(el => el.outerHTML = icon(el.da
 
 const sources = new Map(Object.entries({
   goal:"长期目标", manual: "手动创建", issue: "GitHub Issue", duplicate: "重复代码",
-  missing_test: "缺失测试", todo: "代码待办", ci: "持续集成"
+  fixme:"修复标记", missing_doc:"缺失文档", missing_test: "缺失测试", todo: "代码待办", ci: "持续集成"
 }));
 const labels = new Map(Object.entries({
   queued: "排队中", running: "编码中", testing: "测试中", reviewing: "审查中",
@@ -152,7 +152,7 @@ async function api(path, body) {
 window.pilotAPI = (path,body) => api(path.replace(/^\/api\//,""),body);
 window.refreshPilot = () => { requestID++; return refresh(); };
 function scanOptions() {
-  const demo = {todo:"代码待办 · 修正负库存",duplicate:"重复代码 · 合并计价分支",missing_test:"缺失测试 · 补齐支付状态用例"};
+  const demo = {fixme:"修复标记 · 零额退款条件",missing_doc:"缺失文档 · 补充 Paid 注释",todo:"代码待办 · 修正负库存",duplicate:"重复代码 · 合并计价分支",missing_test:"缺失测试 · 补齐支付状态用例"};
   return (state?.scanners || []).filter(k => state.mode === "live" || demo[k])
     .map(k => [k,state.mode === "live" ? sources.get(k) : demo[k]]);
 }

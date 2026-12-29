@@ -19,6 +19,8 @@
   const scanners = [
     ['issue', 'GitHub Issue', '带指定标签的开放 Issue'],
     ['ci', 'CI 失败', '基准分支上的失败检查'],
+    ['fixme', '修复标记', '带 FIXME(forgepilot) 标记的注释'],
+    ['missing_doc', '缺失文档', '缺少文档注释的 Go 导出声明'],
     ['todo', '代码待办', '带 TODO(forgepilot) 标记的注释'],
     ['duplicate', '重复分支', 'Go 中内容相同的 if / else 分支'],
     ['missing_test', '缺失测试', '可能缺少相关测试的 Go 导出函数'],

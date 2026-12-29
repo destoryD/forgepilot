@@ -9,20 +9,22 @@ import (
 	"go/parser"
 	"go/token"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 )
 
-var note = regexp.MustCompile(`(?m)^\s*(?://|#)\s*TODO\(forgepilot\):\s*([^\n]+)`)
-
-func discover(r Repo, files map[string]string, kinds []string) []candidate {
+func discover(ctx context.Context, r Repo, files map[string]string, kinds []string) []candidate {
 	var found []candidate
+	const maxCandidates = 500
+	todo, fixme, docs := slices.Contains(kinds, "todo"), slices.Contains(kinds, "fixme"), slices.Contains(kinds, "missing_doc")
 	seen := map[string]bool{}
 	testFiles := map[string][]string{}
 	if slices.Contains(kinds, "missing_test") {
 		for p, v := range files {
+			if ctx.Err() != nil {
+				return nil
+			}
 			if strings.HasSuffix(p, "_test.go") {
 				dir := path.Dir(p)
 				testFiles[dir] = append(testFiles[dir], v)
@@ -30,28 +32,46 @@ func discover(r Repo, files map[string]string, kinds []string) []candidate {
 		}
 	}
 	for _, file := range names(files) {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if len(found) >= maxCandidates {
+			break
+		}
 		if !allowed(r, file) || strings.HasSuffix(file, "_test.go") {
 			continue
 		}
 		text := files[file]
-		if slices.Contains(kinds, "todo") {
-			for _, m := range note.FindAllStringSubmatch(text, 4) {
-				title := strings.TrimSpace(m[1])
-				if title != "" {
-					found = append(found, candidate{r.Name, "todo", file + "#" + title, clip(title, 220), "处理 " + file + " 中这条 TODO(forgepilot)，验证结果后只移除该标记。", []string{file}})
-				}
-			}
+		if strings.Contains(text, "DO NOT EDIT.") {
+			continue
 		}
-		if !strings.HasSuffix(file, ".go") || strings.Contains(text, "DO NOT EDIT.") {
+		if !strings.HasSuffix(file, ".go") {
+			if todo || fixme {
+				found = append(found, taggedNotes(ctx, r, file, text, nil, nil, todo, fixme)...)
+			}
 			continue
 		}
 		fset := token.NewFileSet()
-		f, err := parser.ParseFile(fset, file, text, 0)
-		if err != nil {
+		f, err := parser.ParseFile(fset, file, text, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil || ast.IsGenerated(f) {
 			continue
+		}
+		if todo || fixme {
+			found = append(found, taggedNotes(ctx, r, file, text, fset, f, todo, fixme)...)
+		}
+		if docs {
+			if entry, ok := missingGoDocs(ctx, r, file, f); ok {
+				found = append(found, entry)
+			}
 		}
 		tests := strings.TrimSuffix(file, ".go") + "_test.go"
 		for _, d := range f.Decls {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if len(found) >= maxCandidates {
+				break
+			}
 			fn, ok := d.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
 				continue
@@ -61,6 +81,9 @@ func discover(r Repo, files map[string]string, kinds []string) []candidate {
 				_, existing := files[tests]
 				covered := false
 				for _, v := range testFiles[path.Dir(file)] {
+					if ctx.Err() != nil {
+						return nil
+					}
 					if strings.Contains(v, name+"(") {
 						covered = true
 						break
@@ -73,6 +96,9 @@ func discover(r Repo, files map[string]string, kinds []string) []candidate {
 			}
 			if slices.Contains(kinds, "duplicate") {
 				ast.Inspect(fn.Body, func(n ast.Node) bool {
+					if ctx.Err() != nil || len(found) >= maxCandidates {
+						return false
+					}
 					stmt, ok := n.(*ast.IfStmt)
 					if !ok {
 						return true
@@ -89,11 +115,8 @@ func discover(r Repo, files map[string]string, kinds []string) []candidate {
 				})
 			}
 		}
-		if len(found) >= 500 {
-			break
-		}
 	}
-	return found
+	return found[:min(maxCandidates, len(found))]
 }
 func (e *Engine) Scan(ctx context.Context, only string) (int, error) {
 	return e.ScanRepository(ctx, only, "")
@@ -148,16 +171,21 @@ scan:
 				batch = append(batch, candidate{r.Name, "ci", sha, fmt.Sprintf("修复 %s 上的失败检查 · %.10s", r.Base, sha), "检查基准分支失败的原因。若问题已经修复或只与外部环境有关，不要修改代码。保持测试严格度。\n" + info, nil})
 			}
 		}
-		if slices.Contains(kinds, "duplicate") || slices.Contains(kinds, "todo") || slices.Contains(kinds, "missing_test") {
+		if ctx.Err() == nil && slices.ContainsFunc(kinds, fileScanner) {
 			files := samples()
 			if cfg.Mode == "live" {
 				s, err := e.forge.Snapshot(ctx, r.Name, r.Base)
 				files = s.Files
 				if err != nil {
 					problems = append(problems, err)
+					files = nil
 				}
 			}
-			batch = append(batch, discover(r, files, kinds)...)
+			batch = append(batch, discover(ctx, r, files, kinds)...)
+		}
+		if ctx.Err() != nil {
+			problems = append(problems, ctx.Err())
+			break
 		}
 		for _, x := range batch {
 			if ctx.Err() != nil {

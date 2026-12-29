@@ -58,6 +58,8 @@
     output_per_million_usd:["models","默认输出单价","每百万输出 Token 的价格。","美元",0,1e9]
   };
   const scans = {
+    fixme:["修复标记","读取含有 FIXME(forgepilot) 标记的修复请求。"],
+    missing_doc:["缺失文档","查找缺少说明的 Go 导出声明，仅允许添加文档注释。"],
     todo:["代码待办","读取源文件中标有 TODO(forgepilot) 的注释。"],
     duplicate:["重复分支","查找 Go 函数中内容相同的 if 和 else 分支。"],
     missing_test:["缺失测试","为缺少测试的 Go 导出函数创建任务。"],

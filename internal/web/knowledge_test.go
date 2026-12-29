@@ -49,7 +49,7 @@ func TestKnowledgeAPIRolesAndValidation(t *testing.T) {
 		{root, endpoint, body, 200, "索引"},
 		{operator, repo + "&q=Paid&kind=files", "", 200, "checkout/status.go"},
 		{operator, repo + "&q=private", "", 200, `"file_matches":0`},
-		{root, repo + "&q=checkout&page=1", "", 200, `"symbol_count":4`},
+		{root, repo + "&q=checkout&page=1", "", 200, `"symbol_count":5`},
 	} {
 		method := "GET"
 		if tc.body != "" {
