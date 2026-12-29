@@ -163,6 +163,13 @@ textarea {resize:vertical}
 #detail {width:min(750px,95%);position:fixed;right:0;left:auto;top:0;bottom:auto;margin:0;border-radius:0;height:100dvh;max-height:100dvh}
 #detail[open] {display:flex;flex-direction:column}
 #detail-body {overflow:auto;align-content:start;flex:1}
+#detail-body .detail-skeleton {
+  height:200px;border-radius:6px;
+  background:linear-gradient(var(--subtle),var(--subtle)) left top / 63% 24px no-repeat,
+    repeating-linear-gradient(transparent 0 18px,var(--subtle) 18px 31px) left bottom / 100% 157px no-repeat;
+}
+#detail-retry {justify-self:start}
+#detail[aria-busy=true] .task-tools {pointer-events:none;opacity:.65}
 #detail footer {flex-wrap:wrap}
 #detail-body h3 {font-size:19px}
 #detail-body h4 {font-size:13px;margin:0 0 8px;font-weight:600}

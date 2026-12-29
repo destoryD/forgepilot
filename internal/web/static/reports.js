@@ -24,12 +24,16 @@
   const pullKey = t => t.repo.toLowerCase()+"#"+t.pr_number;
   const sumCost = rows => rows.reduce((total,r) => total + r.cost_usd,0);
 
-  // Keep the report independent of future refreshes and of the original task
-  // object. In particular, never copy the patch, prompts, logs, URLs or keys.
+  // A missing call list means no retained calls only in the dedicated report
+  // view. Never treat a dashboard summary or an old server as a zero report.
+  const malformed = Symbol("incomplete report");
+  const recorded = n => Number.isFinite(n) && n >= 0;
   function snapshotOf(state) {
-    const snapshot = new Date(typeof lastSync === "number" ? lastSync : Date.now()).toISOString();
-    const recordedDay = day(state.day);
-    const end = Number.isFinite(recordedDay) ? recordedDay : day(snapshot), demo = state.mode === "demo";
+    if (state?.view!=="report" || !["demo","live"].includes(state.mode) ||
+        !Number.isFinite(day(state.day)) || date(day(state.day))!==state.day || !recorded(state.spent_usd) ||
+        !Array.isArray(state.tasks) || !Array.isArray(state.repositories)) throw malformed;
+    const snapshot = new Date().toISOString();
+    const end = day(state.day), demo = state.mode === "demo";
     const history = [], calls = [], issues = [];
     const repos = new Map(), models = new Map(), agents = new Map(), latest = new Map();
     function repository(name) {
@@ -39,14 +43,18 @@
     }
     for (const name of state.repositories || []) repository(name);
     const ledger = new Map([["",state.spent_usd]]);
-    for (const [name,load] of Object.entries(state.repo_limits || {})) ledger.set(repository(name),load.spent_usd);
+    for (const [name,load] of Object.entries(state.repo_limits || {})) {
+      if (recorded(load?.spent_usd)) ledger.set(repository(name),load.spent_usd);
+    }
 
     for (const t of state.tasks || []) {
+      if (!t?.id || !t.repo || !t.status || !recorded(t.cost_usd) ||
+          (t.agent_calls!=null && !Array.isArray(t.agent_calls))) throw malformed;
       const repo = repository(t.repo);
       const summary = {
         id:t.id, repo:t.repo, source:t.source, status:t.status, archived:!!t.archived,
         created_at:t.created_at, updated_at:t.updated_at, attempt:t.attempt,
-        cost_usd:amount(t.cost_usd), pr_number:t.pr_number || null
+        cost_usd:t.cost_usd, pr_number:t.pr_number || null
       };
       const created = day(t.created_at);
       if (Number.isFinite(created) && created <= end && !t.created_at.startsWith("0001-")) {
@@ -61,6 +69,7 @@
       const records = t.agent_calls || [];
       let omitted = 0, tracked = 0;
       for (const r of records) {
+        if (!recorded(r?.cost_usd) || !recorded(r.usage?.prompt_tokens) || !recorded(r.usage?.completion_tokens)) throw malformed;
         const completed = day(r.time);
         if (!Number.isFinite(completed) || completed > end || r.time.startsWith("0001-") ||
             !["ok","failed","simulated"].includes(r.status)) {
@@ -87,7 +96,7 @@
       if (capped || omitted || mismatch) issues.push({repo,capped,omitted,mismatch});
     }
     return {snapshot,end,month:day(date(end).slice(0,7)+"-01"),demo,history,calls,issues,
-      repos,models,agents,latest,ledger,offline:document.getElementById("network")?.hidden===false};
+      repos,models,agents,latest,ledger};
   }
 
   function groups(rows,key) {
@@ -170,17 +179,43 @@
       `<div><span>${name}</span><strong${id?' id="report-'+id+'"':""}>${value}</strong><small>${sub}</small></div>`).join("")}</div>`;
   }
 
-  function breakdown(id,title,headers,rows,description) {
+  const pageSize = 10;
+  function breakdown(tables,id,title,headers,rows,description) {
     if (!rows.length) return "";
-    const entries = rows.map(row => `<li>${row.map((value,i)=>
-      i ? `<span data-label="${headers[i]}">${escape(value)}</span>` : `<b>${escape(value)}</b>`).join("")}</li>`).join("");
+    tables.push({id,headers,rows});
     return `<section id="report-${id}" class="rp-breakdown"><h3>${title}</h3>
       <div class="rp-scroll" tabindex="0" aria-label="${title}">
-        <div>${headers.map(label=>"<span>"+label+"</span>").join("")}</div><ul>${entries}</ul>
-      </div><p>${description}</p></section>`;
+        <div>${headers.map(label=>"<span>"+label+"</span>").join("")}</div><ul></ul>
+      </div>
+      ${rows.length>pageSize ? `<div class="rp-pager" role="group" aria-label="${title}分页">
+        <span role="status"></span>
+        <button class="btn" data-rp-page="prev" aria-label="${title}上一页">上一页</button>
+        <button class="btn" data-rp-page="next" aria-label="${title}下一页">下一页</button>
+      </div>`:""}
+      <p>${description}</p></section>`;
   }
 
-  function overview(s,rows,bins) {
+  function pageTable(section,{id,headers,rows},pages) {
+    const list=section.querySelector("ul"), pager=section.querySelector(".rp-pager");
+    const last=Math.floor((rows.length-1)/pageSize);
+    const prev=pager?.querySelector("[data-rp-page=prev]"), next=pager?.querySelector("[data-rp-page=next]");
+    function show(page) {
+      pages.set(id,page);
+      const start=page*pageSize, end=Math.min(rows.length,start+pageSize);
+      list.innerHTML=rows.slice(start,end).map(row=>`<li>${row.map((value,i)=>
+        i ? `<span data-label="${headers[i]}">${escape(value)}</span>` : `<b>${escape(value)}</b>`).join("")}</li>`).join("");
+      list.parentElement.scrollTop=0;
+      if (!pager) return;
+      pager.querySelector("span").textContent=(start+1)+"–"+end+" / "+rows.length;
+      prev.disabled=page===0;
+      next.disabled=page===last;
+      prev.onclick=()=>show(page-1);
+      next.onclick=()=>show(page+1);
+    }
+    show(Math.min(pages.get(id) || 0,last));
+  }
+
+  function overview(s,rows,bins,tables) {
     if (!rows.length) return `<section class="rp-empty"><h3>没有符合条件的任务</h3><p>请选择其他日期范围或仓库。</p></section>`;
     const tasks = rows.map(row=>row.summary);
     const failures = list => list.filter(t=>t.status==="failed");
@@ -197,7 +232,7 @@
       ["当前失败",failed.length,"占任务 "+pct(failed.length,tasks.length)],
       ["任务累计费用",usd(sumCost(tasks)),"含所选任务的全部尝试"]
     ]) + trend(bins) +
-      breakdown("repositories","仓库活跃度",["仓库","新建任务","当前失败",s.demo?"模拟 PR":"关联 PR","已合并率","累计费用"],
+      breakdown(tables,"repositories","仓库活跃度",["仓库","新建任务","当前失败",s.demo?"模拟 PR":"关联 PR","已合并率","累计费用"],
         repoRows,"按所选时段新建的任务数排列，费用包括这些任务在其他日期的调用。") +
       `<div class="rp-panels">
         ${distribution("任务来源",counts(tasks,"source",sourceNames),"同一任务的多次执行只计一次。")}
@@ -227,13 +262,13 @@
     };
   }
 
-  function usageBreakdown(key,title,labels,rows) {
+  function usageBreakdown(key,title,labels,rows,tables) {
     const details = groups(rows,c=>c[key]).map(([id,items])=>{
       const m = summarizeCalls(items);
       return [labels.get(id),m.calls,pct(m.failed,m.live),latency(m.mean_ms),
         m.live ? count(m.input_tokens)+" / "+count(m.output_tokens) : "—",usd(m.cost_usd)];
     });
-    return breakdown("by-"+key,title,[key==="model"?"服务商 / 模型":"阶段 / Agent","次数","失败率","平均耗时","输入 / 输出","费用"],
+    return breakdown(tables,"by-"+key,title,[key==="model"?"服务商 / 模型":"阶段 / Agent","次数","失败率","平均耗时","输入 / 输出","费用"],
       details,"按调用次数排序。备用模型和重试分别计入实际使用的模型、角色。");
   }
 
@@ -248,8 +283,8 @@
     };
   }
 
-  function notes(c,usage,offline) {
-    const alerts = offline ? ["连接中断，显示上次同步的快照。"] : [];
+  function notes(c,usage) {
+    const alerts = [];
     if (usage) {
       if (c.daily_mismatch) alerts.push("今日调用明细与当日调度计费不一致。");
       if (c.tasks_at_cap) alerts.push(c.tasks_at_cap+" 个任务已达记录上限，早期调用可能被截断。");
@@ -261,7 +296,7 @@
     return `<p id="report-coverage" ${alerts.length?'class="rp-warning"':""}>${alerts.join("")}${info}</p>`;
   }
 
-  function usagePanel(s,rows,bins,metrics,period) {
+  function usagePanel(s,rows,bins,metrics,period,tables) {
     const m = metrics;
     const text = m.live ? count(m.input_tokens)+" / "+count(m.output_tokens) : "—";
     const today = period.today_usd;
@@ -288,8 +323,8 @@
     ]) +
       `<p class="rp-description">今日和本月按快照日计算，应用仓库、模型和 Agent 筛选，独立于所选时段。缓存分项缺失时显示为零，输入仍按原价计费。${description}</p>` +
       (m.calls ? trend(bins,true) +
-        usageBreakdown("model","模型用量",s.models,rows) +
-        usageBreakdown("agent","Agent 用量",s.agents,rows) :
+        usageBreakdown("model","模型用量",s.models,rows,tables) +
+        usageBreakdown("agent","Agent 用量",s.agents,rows,tables) :
         '<section class="rp-empty"><h3>所选时段没有匹配的调用记录</h3><p>可调整时间范围、仓库、模型或 Agent。</p></section>');
   }
 
@@ -302,16 +337,17 @@
     setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   }
 
-  function open(s) {
+  function open() {
     const modal = document.createElement("dialog");
     modal.id = "pilot-report";
     modal.setAttribute("aria-labelledby","report-title");
     modal.innerHTML = `
       <header class="dialog-title"><h2 id="report-title">运行报告</h2>
-        <small>${s.demo ? "本地演示 · 模拟 PR" : "正式环境"}</small>
+        <small id="report-mode"></small>
+        <button class="plain" id="report-refresh" aria-label="刷新运行报告">刷新</button>
         <button class="plain square" id="report-close" aria-label="关闭运行报告" autofocus>×</button>
       </header>
-      <div class="rp-controls">
+      <div class="rp-controls" id="report-filters" hidden>
         <div class="rp-switch" role="group" aria-label="报告类型">
           <button class="plain" id="report-overview" aria-controls="report-body">任务概览</button>
           <button class="plain" id="report-usage" aria-controls="report-body">模型调用</button>
@@ -325,24 +361,41 @@
         <select id="report-agent" aria-label="选择 Agent"><option value="">全部 Agent</option></select>
       </div>
       <div id="report-body" tabindex="0" aria-label="运行统计"></div>
-      <footer><span>同步快照 · ${s.snapshot.slice(0,16).replace("T"," ")} UTC</span>
-        <button class="btn" id="report-export">导出 JSON</button>
+      <footer><span id="report-snapshot"></span>
+        <button class="btn" id="report-export" disabled>导出 JSON</button>
       </footer>`;
     const el = id => modal.querySelector("#report-"+id);
     const range = el("range"), repo = el("repo"), body = el("body");
     const model = el("model"), agent = el("agent"), save = el("export");
-    for (const name of [...s.repos.values()].sort()) repo.add(new Option(name,name));
-    for (const [field,index] of [[model,s.models],[agent,s.agents]]) {
-      for (const [value,label] of [...index].sort((a,b)=>a[1].localeCompare(b[1]))) {
-        field.add(new Option(label,value));
+    const pages=new Map(), selection=new Map();
+    let usage=false, s, generation=0, active, disposed=false;
+
+    function populate(field,index) {
+      const selected=selection.get(field);
+      for (const [value,label] of [...index].sort((a,b)=>a[1].localeCompare(b[1]))) field.add(new Option(label,value));
+      if (selected && index.has(selected)) field.value=selected;
+      else if (selected) {
+        // Do not broaden a selected repository or model after a permissions
+        // change. Require an explicit choice without retaining the old label.
+        const unavailable=new Option("原条件不可用","unavailable");
+        unavailable.disabled=true;
+        field.add(unavailable);
+        field.value=unavailable.value;
       }
     }
-    let usage = false;
+
     function refresh() {
+      if (!s || !modal.open) return;
       const {end,month,snapshot} = s;
       el("overview").setAttribute("aria-pressed",String(!usage));
       el("usage").setAttribute("aria-pressed",String(usage));
       model.hidden = agent.hidden = !usage;
+      if ([repo,...(usage?[model,agent]:[])].some(field=>field.selectedOptions[0]?.disabled)) {
+        body.innerHTML='<section class="rp-empty" role="status"><h3>原筛选条件已不可用</h3><p>请选择新的筛选条件后查看报告。</p></section>';
+        save.disabled=true;
+        save.onclick=null;
+        return;
+      }
 
       // Select calls by completion date even when the task was created in an
       // earlier period. Never allocate an entire task's cost to one participant.
@@ -359,6 +412,7 @@
         repo:repo.value||null,days,from_utc:date(start),through_utc:date(end),include_archived:true
       },coverage:bounds};
       let content = "";
+      const tables=[];
       if (usage) {
         const period = {
           today_usd:sumCost(eligible.filter(c=>c.day===end)),
@@ -373,15 +427,16 @@
         data.filter.model_filtered = !!model.value;
         data.filter.agent_filtered = !!agent.value;
         Object.assign(data,{basis:"retained_call_completion",metrics,period,trend:bins});
-        content = usagePanel(s,rows,bins,metrics,period);
+        content = usagePanel(s,rows,bins,metrics,period,tables);
         save.title = "仅导出调用汇总与趋势，不含模型和角色名称、任务或调用原文";
       } else {
         Object.assign(data,{basis:"task_creation",tasks:rows.map(row=>row.summary)});
-        content = overview(s,rows,bins);
+        content = overview(s,rows,bins,tables);
         save.title = "导出所选任务摘要，不含代码、标题、描述、日志或模型调用";
       }
       body.innerHTML = `<p class="rp-period" role="status">${date(start)} 至 ${date(end)} UTC ·
-        按${usage?"调用完成":"任务创建"}日 · 含归档</p>`+notes(bounds,usage,s.offline)+content;
+        按${usage?"调用完成":"任务创建"}日 · 含归档</p>`+notes(bounds,usage)+content;
+      for (const table of tables) pageTable(el(table.id),table,pages);
       body.scrollTop = 0;
       const bars = body.querySelectorAll(".rp-column");
       for (const bar of bars) {
@@ -394,22 +449,92 @@
       save.disabled = !rows.length;
       save.onclick = () => download(data,"forgepilot-"+(usage?"usage-":"report-")+date(end));
     }
-    const close = () => modal.close();
-    el("close").onclick = close;
-    el("overview").onclick = () => { usage = false; refresh(); };
-    el("usage").onclick = () => { usage = true; refresh(); };
-    repo.onchange = range.onchange = model.onchange = agent.onchange = refresh;
-    window.addEventListener("forgepilot:logout",close);
-    modal.addEventListener("close",() => {
+    function resetSnapshot() {
+      s=undefined;
+      save.disabled=true;
+      save.title="";
+      save.onclick=null;
+      el("filters").hidden=true;
+      for (const field of [repo,model,agent]) field.options.length=1;
+      body.replaceChildren();
+      el("mode").textContent="";
+      el("snapshot").textContent="";
+    }
+
+    async function load() {
+      if (!modal.open || active) return;
+      const id=++generation;
+      const current=()=>id===generation && modal.open && modal.isConnected;
+      active=new AbortController();
+      if (s) for (const field of [repo,model,agent]) selection.set(field,field.value);
+      resetSnapshot();
+      modal.dataset.phase="loading";
+      el("refresh").disabled=true;
+      body.setAttribute("aria-busy","true");
+      body.innerHTML='<section class="rp-empty" id="report-loading" role="status">正在读取获授权仓库的任务与调用记录…</section>';
+      try {
+        const data=await window.pilotAPI("/api/state?view=report",undefined,active.signal);
+        if (!current()) return;
+        s=snapshotOf(data);
+        populate(repo,new Map([...s.repos.values()].map(name=>[name,name])));
+        populate(model,s.models);
+        populate(agent,s.agents);
+        selection.clear();
+        el("filters").hidden=false;
+        el("mode").textContent=s.demo ? "本地演示 · 模拟 PR" : "正式环境";
+        el("snapshot").textContent="快照接收时间 · "+s.snapshot.slice(0,19).replace("T"," ")+" UTC";
+        refresh();
+        modal.dataset.phase="ready";
+      } catch (err) {
+        if (!current()) return;
+        resetSnapshot();
+        modal.dataset.phase="error";
+        const message=err===malformed ? "报告数据不完整，请检查服务版本并重试。" :
+          err?.status===403 ? "当前账号无权查看此报告，请核对权限。" : "请检查服务和网络后重试。";
+        body.innerHTML='<section class="rp-empty" id="report-error"><h3 role="alert">运行报告读取失败</h3>'+
+          '<p>'+message+'</p><button class="btn" id="report-retry">重试</button></section>';
+        el("retry").onclick=load;
+      } finally {
+        if (current()) {
+          active=undefined;
+          body.setAttribute("aria-busy","false");
+          el("refresh").disabled=false;
+        }
+      }
+    }
+
+    function dispose() {
+      if (disposed) return;
+      disposed=true;
+      generation++;
+      active?.abort();
+      active=undefined;
+      selection.clear();
+      pages.clear();
+      resetSnapshot();
       window.removeEventListener("forgepilot:logout",close);
       modal.remove();
-    },{once:true});
+    }
+    function close() {
+      modal.close();
+      dispose();
+    }
+    el("close").onclick = close;
+    el("refresh").onclick=load;
+    el("overview").onclick = () => { usage = false; refresh(); };
+    el("usage").onclick = () => { usage = true; refresh(); };
+    repo.onchange = range.onchange = model.onchange = agent.onchange = () => { pages.clear();refresh(); };
+    window.addEventListener("forgepilot:logout",close);
+    modal.addEventListener("close",dispose,{once:true});
     document.body.append(modal);
-    refresh();
     modal.showModal();
+    load();
   }
 
-  window.openPilotReport = state => {
-    if (state && !document.getElementById("pilot-report")) open(snapshotOf(state));
+  window.openPilotReport = () => {
+    const old=document.getElementById("pilot-report");
+    if (old?.open) return;
+    old?.remove();
+    open();
   };
 })();

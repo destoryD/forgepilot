@@ -67,7 +67,8 @@ let page = 1, group = 0, selected, mutating = false;
 let requestID = 0, pendingRead, lastRows, lastDetail, toastTimer;
 let sessionID = 0, lastSync, readiness, lastProbe, probing;
 let eventStream, streamTimer, stateTag = "";
-const responseTag = Symbol("snapshot");
+let summaryTag = "";
+const dashboardPath = "state?view=summary";
 
 function relative(value) {
   const sec = Math.max(0, (Date.now() - new Date(value)) / 1000);
@@ -92,6 +93,8 @@ function notify(message, isError = false) {
 function lock() {
   stopEvents();
   stateTag = "";
+  summaryTag = "";
+  clearDetail();
   requestID++;
   sessionID++;
   accessRole=accessName="";
@@ -134,21 +137,28 @@ function lock() {
   window.ForgeInbox?.refresh(state);
 }
 
-async function api(path, body) {
+// Keep representation validators separate from the SSE change token. A
+// summary and a detail can describe the same revision with different bytes.
+async function resource(path, body, signal, cache) {
   const session = sessionID;
   const headers = {Accept: "application/json"};
-  if(path==="state" && state && stateTag) headers["If-None-Match"]=stateTag;
+  if(cache?.etag && cache.data) headers["If-None-Match"]=cache.etag;
   if (token) headers.Authorization = "Bearer " + token;
+  const timeout=AbortSignal.timeout(path==="scan"?235000:body?135000:12000);
   const res = await fetch("/api/" + path, {
     headers: body ? {...headers, "Content-Type":"application/json"} : headers,
     method: body ? "POST" : "GET", body: body && JSON.stringify(body),
-    signal: AbortSignal.timeout(path==="scan"?235000:body?135000:12000), cache: "no-store", redirect:"error"
+    signal: signal ? AbortSignal.any([signal,timeout]) : timeout, cache: "no-store", redirect:"error"
   });
   if (res.status === 401) {
     if (session === sessionID) lock();
     throw new Error("令牌无效，请重新输入。");
   }
-  if(res.status===304 && path==="state" && state && session===sessionID) return state;
+  const etag=res.headers.get("ETag") || "";
+  const tag=res.headers.get("X-State-Tag") || "";
+  if(res.status===304 && cache?.data && session===sessionID && etag && etag===cache.etag) {
+    return {data:cache.data,etag,tag};
+  }
   let data;
   try {
     data = await res.json();
@@ -157,10 +167,12 @@ async function api(path, body) {
   }
   if (session !== sessionID) throw new Error("会话已结束");
   if (!res.ok) throw Object.assign(new Error(data.error || "请求失败，状态码 " + res.status),{status:res.status});
-  if(path==="state") data[responseTag]=res.headers.get("ETag") || "";
-  return data;
+  return {data,etag,tag};
 }
-window.pilotAPI = (path,body) => api(path.replace(/^\/api\//,""),body);
+async function api(path, body, signal) {
+  return (await resource(path,body,signal)).data;
+}
+window.pilotAPI = (path,body,signal) => api(path.replace(/^\/api\//,""),body,signal);
 window.refreshPilot = () => { requestID++; return refresh(); };
 function scanOptions() {
   const demo = {fixme:"修复标记 · 零额退款条件",missing_doc:"缺失文档 · 补充 Paid 注释",todo:"代码待办 · 修正负库存",duplicate:"重复代码 · 合并计价分支",missing_test:"缺失测试 · 补齐支付状态用例"};
@@ -189,7 +201,9 @@ function updateButtons() {
   $("new").disabled ||= noRepos;
   $("scan").disabled ||= noRepos || !scanOptions().length;
   $("scan").title = noRepos || !scanOptions().length ? "请先在系统设置中启用仓库和扫描来源" : "";
-  for (const button of document.querySelectorAll("#detail-actions [data-mutate],#batch-actions button")) button.disabled = offline || mutating;
+  for (const button of document.querySelectorAll("#detail-actions [data-mutate],#batch-actions button")) {
+    button.disabled = offline || mutating || Boolean(button.closest("#detail-actions") && !detailReady());
+  }
   window.ForgeTasks.update(offline || mutating);
   window.ForgeBulk.update(state,offline || mutating);
   $("environment").disabled = !state && !token;
@@ -241,8 +255,10 @@ async function refresh(login = false) {
   const id = ++requestID;
   pendingRead = id;
   try {
-    const data = await api("state");
+    const {data,tag,etag} = await resource(dashboardPath,undefined,undefined,
+      login ? undefined : {data:state,etag:summaryTag});
     if (requestID !== id) return;
+    if(data?.view!=="summary" || !tag || !etag) throw new Error("任务摘要不完整，请检查服务版本和反向代理响应头。");
     if (!accessRole || login) {
       const who=await api("access/me");
       if(requestID!==id) return;
@@ -251,8 +267,9 @@ async function refresh(login = false) {
       scopedAccess=who.scope==="selected";
     }
     if (requestID !== id) return;
+    stateTag=tag;
+    summaryTag=etag;
     if(data!==state){
-      stateTag=data[responseTag];
       state = {...data, tasks:data.tasks || [], repositories:data.repositories || []};
     }
     render();
@@ -572,9 +589,95 @@ function agentHistory(task) {
   return `<section><h4>Agent 调用 · 最近 ${items.length} 次</h4><ol class="agent-log">${items.join("")}</ol></section>`;
 }
 
+let detailRequest, detailCache, detailFailure;
+function clearDetail() {
+  detailRequest?.abort();
+  detailRequest=detailCache=detailFailure=lastDetail=undefined;
+  $("detail-body").replaceChildren();
+  $("detail-actions").replaceChildren();
+  $("detail").removeAttribute("aria-busy");
+}
+$("detail").addEventListener("close",()=>{
+  if (!$("detail").open) {
+    clearDetail();
+    selected=undefined;
+  }
+});
+function detailReady() {
+  return Boolean(!detailRequest && detailCache && detailCache.data.id===selected && detailCache.tag===stateTag);
+}
+function detailMessage(error) {
+  const area=$("detail-body");
+  $("detail-actions").replaceChildren();
+  area.replaceChildren();
+  const msg=document.createElement("p");
+  msg.setAttribute("role",error?"alert":"status");
+  msg.className=error?"error":"muted";
+  msg.textContent=error || "正在读取任务详情…";
+  area.append(msg);
+  if(error) {
+    const retry=document.createElement("button");
+    retry.className="btn";
+    retry.id="detail-retry";
+    retry.textContent="重新读取";
+    retry.onclick=()=>{ detailFailure=undefined;showDetail(); };
+    area.append(retry);
+    return;
+  }
+  const skeleton=document.createElement("div");
+  skeleton.className="detail-skeleton";
+  skeleton.setAttribute("aria-hidden","true");
+  area.append(skeleton);
+}
 function showDetail() {
-  const task = state.tasks.find(t => t.id === selected);
-  if (!task) return $("detail").close();
+  if (!state?.tasks.some(t=>t.id===selected)) return $("detail").close();
+  if (detailReady()) return paintDetail(detailCache.data);
+  if (detailRequest || detailFailure===stateTag) return;
+  loadDetail();
+}
+async function loadDetail() {
+  const id=selected, at=stateTag, controller=new AbortController();
+  detailRequest=controller;
+  $("detail").setAttribute("aria-busy","true");
+  if (!detailCache) detailMessage();
+  const toolbar=$("detail-body").querySelector(".task-tools");
+  if (toolbar) toolbar.inert=true;
+  for(const button of document.querySelectorAll("#detail-actions [data-mutate]")) button.disabled=true;
+  const stillOpen=()=>controller===detailRequest && $("detail").open && selected===id;
+  try {
+    const next=await resource("tasks/"+encodeURIComponent(id),undefined,controller.signal,detailCache);
+    if (!stillOpen()) return;
+    if (next.data?.id!==id || !next.tag || !next.etag || !next.data.status || !next.data.repo ||
+        !Object.hasOwn(next.data,"base") || !Object.hasOwn(next.data,"branch")) {
+      throw new Error("任务详情不完整，无法执行操作。");
+    }
+    detailCache=next;
+    detailFailure=undefined;
+    // The task may have changed during the summary fetch. Never attach
+    // approval controls to a patch from a different revision.
+    if (next.tag!==stateTag && at===stateTag) await refresh();
+  } catch (err) {
+    if (!stillOpen()) return;
+    detailCache=lastDetail=undefined;
+    detailFailure=at;
+    detailMessage(err.message);
+  } finally {
+    if (stillOpen()) {
+      detailRequest=undefined;
+      if (toolbar) toolbar.inert=false;
+      $("detail").removeAttribute("aria-busy");
+      if (detailReady()) paintDetail(detailCache.data);
+      else if (at!==stateTag) showDetail();
+      else if (!detailFailure) {
+        detailFailure=at;
+        detailCache=lastDetail=undefined;
+        detailMessage("任务已变化，请刷新看板后重新读取。");
+      }
+      updateButtons();
+    }
+  }
+}
+function paintDetail(task) {
   const repoLimits=state.repo_limits?.[task.repo];
   const estimate=state.task_estimates?.[task.id];
   const attemptUSD=estimate?.attempt_usd ?? state.attempt_usd;
@@ -658,7 +761,7 @@ function showDetail() {
   }
   if (t.status==="awaiting_approval" && ["admin","approver"].includes(accessRole)) {
     control("退回修改",()=>decide(t,false),"danger");
-    if(state.repositories.includes(t.repo)) control("批准发布",()=>decide(t,true),"primary");
+    if(t.approval_id && t.diff && state.repositories.includes(t.repo)) control("批准发布",()=>decide(t,true),"primary");
   }
   const close = document.createElement("button");
   close.className = "btn";
@@ -714,12 +817,11 @@ $("rows").onclick = event => {
 };
 window.openPilotTask = id => {
   if (!state?.tasks.some(t=>t.id===id)) return;
+  clearDetail();
   selected = id;
-  lastDetail = undefined;
-  $("detail-body").replaceChildren();
+  $("detail").showModal();
   showDetail();
   updateButtons();
-  $("detail").showModal();
   $("detail-body").scrollTop = 0;
 };
 
@@ -762,7 +864,7 @@ function renderSystem() {
   $("sys-policy").textContent = state ? $("footnote").textContent : "";
 }
 
-$("report-open").onclick = () => window.openPilotReport(state);
+$("report-open").onclick = () => window.openPilotReport();
 $("environment").onclick = () => {
   renderSystem();
   $("system").showModal();

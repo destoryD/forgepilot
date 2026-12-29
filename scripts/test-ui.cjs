@@ -239,6 +239,10 @@ async function main() {
     await click("#pref-tab-workflow");
     await fill('#pref-workflow [data-work="branch_group"]',"maintenance");
     await fill('#pref-workflow [data-work="scan_limit"]',"3");
+    const repeatField='#pref-workflow [data-work="repeat_failure_limit"]';
+    await fill(repeatField,"1");
+    assert.equal(await page.getAttribute(repeatField,"aria-invalid"),"true");
+    await fill(repeatField,"0");
     await snap("workflow");
     await click("#pref-tab-policy");
     await page.locator('[name="require_approval"]').check();
@@ -336,6 +340,7 @@ async function main() {
     assert.equal(config.agents.specialists[0].stage,"review");
     assert.equal(config.agents.planner.enabled,true);
     assert.equal(config.workflow.branch_group,"maintenance");
+    assert.equal(config.workflow.repeat_failure_limit,0);
     assert.equal(config.sandbox.cpu,1.5);
     assert.equal(config.sandbox.slots,2);
     assert.ok(!JSON.stringify(config).includes(token));
@@ -348,8 +353,24 @@ async function main() {
     await click("#confirm-action");
     await page.waitForFunction(()=>document.querySelectorAll("#rows .awaiting_approval").length===3);
     await snap("approvals");
+    await page.waitForFunction(()=>state.view==="summary" && state.tasks.length===3);
+    assert.ok(await page.evaluate(()=>state.tasks.every(t=>!["logs","approval_id","agent_calls","diff","description","feedback"].some(k=>Object.hasOwn(t,k)))));
+    const headers={Authorization:"Bearer "+token};
+    const original=await (await fetch(url+"/api/v1/state",{headers})).json();
+    assert.ok(original.tasks.every(t=>t.diff && t.approval_id && t.agent_calls?.length));
+    const firstPage=await (await fetch(url+"/api/v1/tasks?limit=2",{headers})).json();
+    assert.equal(firstPage.total,3);
+    assert.equal(firstPage.tasks.length,2);
+    assert.ok(firstPage.next_cursor);
+    const secondPage=await (await fetch(url+"/api/v1/tasks?limit=2&cursor="+encodeURIComponent(firstPage.next_cursor),{headers})).json();
+    assert.equal(secondPage.tasks.length,1);
+    assert.equal(new Set([...firstPage.tasks,...secondPage.tasks].map(t=>t.id)).size,3);
     await click("#review-filter");
+    await page.route(/\/api\/tasks\/[a-f0-9]{16}$/,r=>r.fulfill({status:503,json:{error:"详情不可用"}}),{times:1});
     await page.locator(".task-link").first().click();
+    await visible("#detail-retry");
+    assert.equal(await page.locator("#detail-actions [data-mutate]").count(),0);
+    await click("#detail-retry");
     const route=await page.locator(".agent-log").innerText();
     for(const model of ["planner-v1","writer-v2","reviewer-v1","check-v1"]) assert.ok(route.includes(model),model);
     assert.ok(!route.includes("repair-v3"));
@@ -408,9 +429,21 @@ async function main() {
       assert.equal(result.status,200);
       await page.waitForFunction(n=>document.querySelector("#inbox-count")?.textContent===n,paused?"4":"3",{timeout:5000});
     };
+    // A global change invalidates the dashboard while a stable task can be
+    // revalidated without transferring its logs or diff again.
+    await page.locator(".task-link").first().click();
+    await page.waitForFunction(()=>detailReady());
+    const beforeDetail=await page.evaluate(()=>({id:selected,etag:detailCache.etag,tag:stateTag}));
+    const revalidated=page.waitForResponse(r=>r.url()===url+"/api/tasks/"+beforeDetail.id && r.status()===304);
     await pauseOutsidePage(true);
+    const detail304=await revalidated;
+    assert.equal(detail304.headers().etag,beforeDetail.etag);
+    assert.notEqual(detail304.headers()["x-state-tag"],beforeDetail.tag);
+    await page.waitForFunction(tag=>detailReady() && detailCache.tag===tag,detail304.headers()["x-state-tag"]);
+    await button("#detail-actions","关闭");
+    await page.waitForFunction(()=>!detailCache && !detailRequest && !document.querySelector("#detail-body").children.length);
     await pauseOutsidePage(false);
-    const [cached]=await Promise.all([page.waitForResponse(r=>r.url()===url+"/api/state" && r.status()===304),click("#refresh")]);
+    const [cached]=await Promise.all([page.waitForResponse(r=>r.url()===url+"/api/state?view=summary" && r.status()===304),click("#refresh")]);
     assert.ok(cached.headers().etag);
     await click("#inbox-open");
     await visible("#inbox-list [data-inbox-task]");
@@ -444,7 +477,11 @@ async function main() {
     await contrast(["#scan","#toggle-batch","#toggle-filters",'#nav-panel [data-nav="goals"]']);
     await snap("dark-dashboard");
     await click("#nav-theme");
+    await page.route(url+"/api/state?view=report",r=>r.fulfill({status:503,json:{error:"报表暂不可用"}}),{times:1});
     await click("#report-open");
+    await visible("#report-retry");
+    await click("#report-retry");
+    await visible('#pilot-report[data-phase="ready"]');
     await page.selectOption("#report-range","all");
     await page.selectOption("#report-repo","demo/checkout");
     await snap("report");
@@ -485,6 +522,10 @@ async function main() {
     await layout("#pilot-report");
     await snap("mobile-report-usage");
     await click("#report-overview");
+    const nextReport=page.waitForResponse(r=>r.url()===url+"/api/state?view=report" && r.status()===200);
+    await click("#report-refresh");
+    await nextReport;
+    await visible('#pilot-report[data-phase="ready"]');
     await click("#report-close");
     console.log("Report filters and redacted download verified");
     await page.setViewportSize({width:375,height:800});
@@ -498,6 +539,7 @@ async function main() {
     await snap("mobile-navigation");
     await click("#nav-close");
     await click("#report-open");
+    await visible('#pilot-report[data-phase="ready"]');
     await layout("#pilot-report");
     await snap("mobile-report");
     await click("#report-close");
@@ -679,6 +721,7 @@ async function main() {
     await page.waitForFunction(()=>document.querySelectorAll("[data-goal-task]").length===2);
     await page.locator("[data-goal-task]").first().click();
     await visible("#detail[open]");
+    await visible("#detail-body h3");
     assert.match(await page.innerText("#detail"),/核对支付判断/);
     await click("#detail [data-close]");
     await click("#pause");
@@ -688,6 +731,7 @@ async function main() {
     await fill("#description","只检查演示样例");
     await click("#submit");
     await page.locator("#rows .task-link").filter({hasText:"核对队列状态"}).click();
+    await visible("#detail-body h3");
     assert.match(await page.innerText("#detail-body"),/规则 #1/);
     await click('#detail-actions [data-action="pause"]');
     await click("#confirm-action");

@@ -7,6 +7,15 @@
 }
 #pilot-report[open] {display:flex;flex-direction:column}
 #report-close {font-size:24px;font-weight:400}
+#pilot-report header h2 {flex:none}
+#pilot-report #report-refresh {padding:7px 10px;border:1px solid var(--line);border-radius:7px}
+#pilot-report #report-snapshot {overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#pilot-report #report-export {flex:none}
+#report-body :is(#report-loading,#report-error) {padding:36px 16px;margin:12px auto;max-width:530px}
+#report-retry {margin-top:14px}
+#pilot-report .rp-pager {display:flex;align-items:center;gap:8px;margin:12px 0;font-size:12px}
+#pilot-report .rp-pager span {margin-right:auto;color:var(--muted);font-variant-numeric:tabular-nums}
+#pilot-report .rp-pager .btn {font-size:12px;height:33px;padding-inline:9px}
 #pilot-report header small {margin-right:auto;color:var(--muted)}
 .rp-controls,.rp-caption,.rp-axis {display:flex;gap:10px;align-items:center}
 .rp-controls {padding:13px 22px;border-bottom:1px solid var(--line)}
@@ -108,9 +117,17 @@
   .rp-caption h3 {width:100%}
   .rp-bars li {gap:6px}
   #pilot-report header {padding:10px 14px}
+  #pilot-report header small {font-size:11px}
+  #pilot-report #report-refresh {padding:7px 8px}
   #pilot-report footer {padding:10px 14px max(10px,env(safe-area-inset-bottom))}
   #pilot-report footer .btn {font-size:13px;height:35px;padding-inline:11px}
   #report-body #report-tokens {font-size:17px}
+}
+@media(max-width:365px) {
+  #pilot-report header {gap:6px}
+  #pilot-report header small {max-width:60px}
+  #pilot-report .rp-pager {gap:5px}
+  #pilot-report .rp-pager .btn {padding-inline:6px}
 }
 @media(max-height:480px) {
   #pilot-report[open] {display:block;overflow:auto}
