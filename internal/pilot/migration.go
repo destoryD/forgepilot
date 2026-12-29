@@ -111,6 +111,9 @@ func (e *Engine) validateState() error {
 	if err := s.Access.validate(); err != nil {
 		return err
 	}
+	if err := s.validateBulkReceipts(); err != nil {
+		return err
+	}
 	if err := s.validateInbox(); err != nil {
 		return err
 	}

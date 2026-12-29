@@ -39,7 +39,7 @@ func scopedPath(path, action string) bool {
 	switch path {
 	case "/api/access/me", "/api/events", "/api/state", "/api/inbox",
 		"/api/goals", "/api/goals/preview", "/api/attempts", "/api/knowledge",
-		"/api/scan", "/api/sync", "/api/tasks", "/api/decide", "/api/batch":
+		"/api/scan", "/api/sync", "/api/tasks", "/api/tasks/bulk", "/api/tasks/bulk/preview", "/api/decide", "/api/batch":
 		return true
 	}
 	return strings.HasPrefix(action, "tasks.")
@@ -61,7 +61,9 @@ func accessPolicy(r *http.Request) (scope, action string) {
 	}
 	if r.Method == http.MethodPost {
 		switch r.URL.Path {
-		case "/api/goals/preview":
+		// Bulk commits audit once inside the same state transaction as
+		// admission, after all rows and their repository grants are checked.
+		case "/api/goals/preview", "/api/tasks/bulk/preview", "/api/tasks/bulk":
 			return "operator", ""
 		case "/api/tasks", "/api/batch", "/api/goals", "/api/pause", "/api/sync", "/api/scan":
 			return "operator", strings.TrimPrefix(r.URL.Path, "/api/")

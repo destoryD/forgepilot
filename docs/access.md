@@ -49,6 +49,8 @@
 
 **操作审计** 按新到旧显示最近 500 条记录。签发与撤销的审计和权限变更在同一次状态保存中完成。普通写入在业务处理前先记录授权通过的操作类别、身份、角色和时间。请求随后仍可能因校验、网络或业务冲突失败，具体结果以任务状态和操作响应为准。读取、目录查询、诊断、配置校验、身份失败与权限拒绝不写入此列表。审计不保存请求体、令牌、完整 URL 或响应正文。存储故障会阻止新的授权写入，并暂停委派访问。
 
+[批量创建任务](bulk-tasks.md)会在提交锁内再次检查令牌与所有仓库的权限。新批次和一条 `tasks.bulk` 事件同时保存，`target_id` 是批次编号。预览、校验失败和回执重放不追加事件。幂等键按令牌身份隔离，撤销或过期后无法再取回原回执。重新签发同名令牌也会产生新身份。
+
 状态备份包含令牌摘要和审计记录，应按敏感数据保管。使用部署脚本 restore 时会清空委派令牌，保留原有审计，需重新签发。直接替换旧卷可能恢复已撤销的令牌，务必先隔离访问并核对权限。更换部署管理员密钥不会自动撤销委派令牌。
 
 本地回归命令为 `go test -count=1 -run TestAccess ./internal/pilot ./internal/web`。覆盖四种角色、令牌不可回显、重启、过期、并发撤销、审计上限、错误数据及存储故障。设计参考 [OWASP 授权指南](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)、[OWASP 日志指南](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html) 和 [Go crypto/rand](https://pkg.go.dev/crypto/rand)。

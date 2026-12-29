@@ -65,6 +65,7 @@ type Task struct {
 	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
+	BulkReceipts  []bulkReceipt                `json:"bulk_receipts,omitempty"`
 	Inbox         map[string]InboxPreference   `json:"inbox,omitempty"`
 	InboxPausedAt time.Time                    `json:"inbox_paused_at,omitzero"`
 	History       map[string][]AttemptRecord   `json:"history,omitempty"`
@@ -268,6 +269,7 @@ func (e *Engine) viewLocked(actor AccessEntry) ([]byte, error) {
 		repos = append(repos, r.Name)
 	}
 	public := e.db
+	public.BulkReceipts = nil
 	public.History = nil
 	public.Inbox = nil
 	public.Settings = nil

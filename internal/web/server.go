@@ -35,6 +35,7 @@ func Handler(e *pilot.Engine, token string, webhookSecret ...string) http.Handle
 	githubWebhookRoutes(mux, e, webhookSecret...)
 	limits := newRequestLimits()
 	goalRoutes(mux, e)
+	bulkTaskRoutes(mux, e)
 	knowledgeRoutes(mux, e)
 	scheduleRoutes(mux, e)
 	attemptRoutes(mux, e)
