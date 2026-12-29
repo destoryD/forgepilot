@@ -372,6 +372,44 @@ async function main() {
     await page.locator("#tabs .tab").first().click();
     await visible("#rows .pr_open");
     console.log("Review, rejection, retry, draft, archive and restore verified");
+    await page.waitForFunction(()=>document.querySelector("#inbox-count")?.textContent==="3");
+    await page.waitForFunction(()=>eventStream?.active);
+    const pauseOutsidePage=async paused=>{
+      const result=await fetch(url+"/api/v1/pause",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify({paused})});
+      assert.equal(result.status,200);
+      await page.waitForFunction(n=>document.querySelector("#inbox-count")?.textContent===n,paused?"4":"3",{timeout:5000});
+    };
+    await pauseOutsidePage(true);
+    await pauseOutsidePage(false);
+    const [cached]=await Promise.all([page.waitForResponse(r=>r.url()===url+"/api/state" && r.status()===304),click("#refresh")]);
+    assert.ok(cached.headers().etag);
+    await click("#inbox-open");
+    await visible("#inbox-list [data-inbox-task]");
+    await snap("inbox");
+    await click("#inbox-read-all");
+    await gone("#inbox-count");
+    await click("#inbox-unread");
+    await visible("#inbox-empty");
+    await click("#inbox-subscriptions");
+    const prSubscription='[data-inbox-kind="pr_open"]';
+    const [muted]=await Promise.all([page.waitForResponse(r=>r.url()===url+"/api/inbox" && r.request().method()==="POST"),click(prSubscription)]);
+    assert.ok((await muted.json()).muted.includes("pr_open"));
+    await page.setViewportSize({width:375,height:800});
+    await layout("#inbox-dialog");
+    await snap("mobile-subscriptions");
+    await click("#inbox-close");
+    await page.reload();
+    await click("#inbox-open");
+    await page.waitForFunction(()=>document.querySelector("#inbox-summary").textContent==="0 条未读");
+    assert.equal(await page.locator("#inbox-list [data-inbox-task]").count(),2);
+    await layout("#inbox-dialog");
+    await snap("mobile-inbox");
+    await page.locator("#inbox-list [data-inbox-task]").first().click();
+    await visible("#detail[open]");
+    await click("#detail [data-close]");
+    await page.setViewportSize({width:1360,height:880});
+    await visible("#rows .pr_open");
+    console.log("SSE, conditional GET, notification preferences and detail navigation verified");
     await snap("dashboard");
     await click("#nav-theme");
     await contrast(["#scan","#toggle-batch","#toggle-filters",'#nav-panel [data-nav="goals"]']);
@@ -571,6 +609,7 @@ async function main() {
       await viewer.fill("#token",viewerToken);
       await viewer.click("#login-form .primary");
       await viewer.locator("#login").waitFor({state:"hidden"});
+      await viewer.waitForFunction(()=>eventStream?.active);
       for(const id of ["#new","#scan","#pause","#settings-open","#toggle-batch","#knowledge-open","#schedules-open",'[data-nav="schedules"]'])
         assert.equal(await viewer.locator(id).isVisible(),false,id);
       await viewer.click("#goals-open");
@@ -588,6 +627,7 @@ async function main() {
       await click("#access-confirm");
       assert.equal((await revoked).status(),200);
       assert.equal((await fetch(url+"/api/state",{headers})).status,401);
+      await viewer.locator("#login[open]").waitFor({timeout:5000});
       await viewer.reload();
       await viewer.locator("#login[open]").waitFor();
     } finally { await viewer.close(); }

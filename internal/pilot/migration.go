@@ -93,6 +93,9 @@ func (e *Engine) validateState() error {
 	if err := s.Access.validate(); err != nil {
 		return err
 	}
+	if err := s.validateInbox(); err != nil {
+		return err
+	}
 	if err := validateKnowledge(s.Knowledge); err != nil {
 		return err
 	}

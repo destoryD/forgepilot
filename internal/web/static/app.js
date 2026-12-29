@@ -129,6 +129,7 @@ function lock() {
   renderSystem();
   if (!$("login").open) $("login").showModal();
   window.ForgeNavigation?.refresh({state,role:accessRole});
+  window.ForgeInbox?.refresh(state);
 }
 
 async function api(path, body) {
@@ -189,6 +190,7 @@ function updateButtons() {
   $("environment").title = token ? "运行环境与退出登录" : "查看运行环境";
   $("refresh").disabled = mutating;
   window.ForgeNavigation?.refresh({state,role:accessRole});
+  window.ForgeInbox?.refresh(state);
 }
 
 // The runner check has a separate lifecycle. A slow probe must not hold up

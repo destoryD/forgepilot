@@ -12,6 +12,7 @@
   };
   const shapes = {
     menu:"M3 5h18M3 12h18M3 19h18",
+    bell:"M5 10a7 7 0 0 1 14 0v3l2 4H3l2-4ZM10 20a2.5 2.5 0 0 0 4 0",
     sidebar:"M3 4h18v16H3zM9 4v16",
     grid:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
     goals:"M5 21V4m0 1c5-5 9 4 15-1v11c-6 4-10-5-15 0",
@@ -46,6 +47,7 @@
     {id:"access",title:"权限与审计",icon:"user",trigger:"access-open",modal:"access",privilege:"admin",keywords:"用户 令牌 RBAC"},
     {id:"system",title:"运行环境",icon:"cpu",trigger:"environment",modal:"system",keywords:"执行器 退出 账号"},
     {id:"archive",title:"已归档任务",icon:"box",tab:"归档",launcher:true},
+    {id:"inbox",title:"站内通知",icon:"bell",trigger:"inbox-open",modal:"inbox-dialog",keywords:"订阅 消息 未读",launcher:true},
     {id:"queue",title:"排队中",icon:"tasks",tab:"排队中",launcher:true},
     {id:"running",title:"执行中",icon:"play",tab:"执行中",launcher:true},
     {id:"ended",title:"已结束任务",icon:"tasks",tab:"已结束",launcher:true},

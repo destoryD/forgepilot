@@ -15,6 +15,9 @@ type actorContext struct{}
 // Exact paths and verbs intentionally default to administrator-only. Future
 // endpoints must be explicitly reviewed before they are delegated.
 func accessPolicy(r *http.Request) (scope, action string) {
+	if r.URL.Path == "/api/inbox" && (r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodPost) {
+		return "read", ""
+	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		switch r.URL.Path {
 		case "/api/access/me", "/api/state", "/api/events", "/api/goals", "/api/metrics":

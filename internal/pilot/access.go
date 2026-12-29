@@ -151,10 +151,11 @@ func (e *Engine) saveAccess(a *AccessState, actor AccessEntry, action, target st
 	if err := a.validate(); err != nil {
 		return err
 	}
-	old := e.db.Access
+	old, oldInbox := e.db.Access, e.db.Inbox
 	e.db.Access = a
+	e.pruneInboxLocked()
 	if e.save() != nil {
-		e.db.Access = old
+		e.db.Access, e.db.Inbox = old, oldInbox
 		return accessWriteError
 	}
 	return nil

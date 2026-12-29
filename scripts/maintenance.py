@@ -191,13 +191,22 @@ class Deployment:
         state["paused"] = True
         # Revocations after a backup are unknowable. Never grant access based
         # on a historical token registry, even for a previously trusted volume.
-        require(all(k == "access" or k.lower() != "access" for k in state), "Ambiguous access registry")
+        protected = {"access", "inbox", "inbox_paused_at"}
+        require(all(k in protected or k.casefold() not in protected for k in state), "Ambiguous access registry")
         access = state.get("access")
         if access is not None:
-            require(isinstance(access, dict) and all(k == "tokens" or k.lower() != "tokens"
+            require(isinstance(access, dict) and all(k == "tokens" or k.casefold() != "tokens"
                                                    for k in access), "Invalid access registry")
             access["tokens"] = []
             print("Delegated tokens cleared. Reissue credentials after verifying restored state.")
+        # Keep only the built-in administrator's preferences. The restored
+        # pause is a new notification even if the snapshot was already paused.
+        inbox = state.pop("inbox", None)
+        if inbox is not None:
+            require(isinstance(inbox, dict), "Invalid inbox ownership")
+            if "root" in inbox:
+                state["inbox"] = {"root": inbox["root"]}
+        state.pop("inbox_paused_at", None)
         raw = (json.dumps(state, ensure_ascii=False, allow_nan=False) + "\n").encode()
         previous = f"{self.mode}.json.before-restore-{secrets.token_hex(6)}"
         run(*self.offline(writable=True), RESTORE, "restore", self.mode, digest(raw), previous,

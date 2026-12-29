@@ -32,6 +32,8 @@
   <script src="/schedules.js" defer></script>
   <link rel="stylesheet" href="/attempts.css">
   <script src="/attempts.js" defer></script>
+  <link rel="stylesheet" href="/inbox.css">
+  <script src="/inbox.js" defer></script>
   <link rel="stylesheet" href="/navigation.css">
   <script src="/navigation.js" defer></script>
 </head>
@@ -44,6 +46,7 @@
       </button>
       <div class="heartbeat" id="heartbeat"><span class="dot"></span><span id="connection">连接中</span></div>
       <button class="plain square" id="refresh" title="立即刷新" aria-label="立即刷新"><i data-icon="refresh"></i></button>
+      <button id="inbox-open" class="plain" type="button" hidden aria-label="站内通知" aria-haspopup="dialog"></button>
       <button id="pause" class="plain" disabled><i data-icon="pause"></i><span id="pause-label">暂停调度</span></button>
       <button class="plain" id="settings-open" disabled aria-label="系统设置" aria-haspopup="dialog" title="系统设置"><i data-icon="settings"></i><span>系统设置</span></button>
     </div>

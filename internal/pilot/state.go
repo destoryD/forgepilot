@@ -62,25 +62,27 @@ type Task struct {
 	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
-	History   map[string][]AttemptRecord   `json:"history,omitempty"`
-	Webhooks  []WebhookDelivery            `json:"webhooks,omitempty"`
-	Schedules []Schedule                   `json:"schedules,omitempty"`
-	RoleSpend map[string]float64           `json:"role_spend_usd,omitempty"`
-	RepoSpend map[string]float64           `json:"repo_spend,omitempty"`
-	Knowledge map[string]RepoIndex         `json:"knowledge,omitempty"`
-	Access    *AccessState                 `json:"access,omitempty"`
-	Goals     []Goal                       `json:"goals,omitempty"`
-	Schema    int                          `json:"schema_version"`
-	Settings  *preferences                 `json:"settings,omitempty"`
-	Pending   map[string]forge.Publication `json:"pending,omitempty"`
-	Mode      string                       `json:"mode"`
-	Paused    bool                         `json:"paused"`
-	Day       string                       `json:"day"`
-	Today     int                          `json:"today_tasks"`
-	PRs       int                          `json:"today_prs"`
-	Spent     float64                      `json:"spent_usd"`
-	Tasks     []*Task                      `json:"tasks"`
-	Scan      string                       `json:"last_scan"`
+	Inbox         map[string]InboxPreference   `json:"inbox,omitempty"`
+	InboxPausedAt time.Time                    `json:"inbox_paused_at,omitzero"`
+	History       map[string][]AttemptRecord   `json:"history,omitempty"`
+	Webhooks      []WebhookDelivery            `json:"webhooks,omitempty"`
+	Schedules     []Schedule                   `json:"schedules,omitempty"`
+	RoleSpend     map[string]float64           `json:"role_spend_usd,omitempty"`
+	RepoSpend     map[string]float64           `json:"repo_spend,omitempty"`
+	Knowledge     map[string]RepoIndex         `json:"knowledge,omitempty"`
+	Access        *AccessState                 `json:"access,omitempty"`
+	Goals         []Goal                       `json:"goals,omitempty"`
+	Schema        int                          `json:"schema_version"`
+	Settings      *preferences                 `json:"settings,omitempty"`
+	Pending       map[string]forge.Publication `json:"pending,omitempty"`
+	Mode          string                       `json:"mode"`
+	Paused        bool                         `json:"paused"`
+	Day           string                       `json:"day"`
+	Today         int                          `json:"today_tasks"`
+	PRs           int                          `json:"today_prs"`
+	Spent         float64                      `json:"spent_usd"`
+	Tasks         []*Task                      `json:"tasks"`
+	Scan          string                       `json:"last_scan"`
 }
 type Forge interface {
 	BaseFailure(context.Context, string, string) (string, string, error)
@@ -211,6 +213,7 @@ func (e *Engine) save() error {
 	if e.fault != nil {
 		return e.fault
 	}
+	e.refreshPauseLocked()
 	err := replace(e.path, e.db)
 	if err != nil {
 		log.Printf("state write failed: %v", err)
@@ -258,6 +261,7 @@ func (e *Engine) viewLocked() ([]byte, error) {
 	}
 	public := e.db
 	public.History = nil
+	public.Inbox = nil
 	public.Settings = nil
 	public.RepoSpend = nil
 	public.Access = nil
@@ -289,7 +293,8 @@ func (e *Engine) viewLocked() ([]byte, error) {
 		Scanners     []string            `json:"scanners"`
 		Approval     bool                `json:"require_approval"`
 		Actions      map[string][]string `json:"actions"`
-	}{public, e.currentRepoLoad(), e.cfg.Workers, len(e.active), e.cfg.Daily, e.cfg.PRs, e.cfg.Budget, repos, e.fault != nil, e.reserved, e.cfg.reservation(), e.cfg.Scanners, e.cfg.Approval, actions})
+		InboxEvents  []InboxEvent        `json:"inbox_events"`
+	}{public, e.currentRepoLoad(), e.cfg.Workers, len(e.active), e.cfg.Daily, e.cfg.PRs, e.cfg.Budget, repos, e.fault != nil, e.reserved, e.cfg.reservation(), e.cfg.Scanners, e.cfg.Approval, actions, e.inboxEventsLocked()})
 }
 func (t *Task) move(s, msg string) {
 	t.Updated = now()

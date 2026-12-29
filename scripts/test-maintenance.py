@@ -69,7 +69,9 @@ class Snapshots(unittest.TestCase):
 
     def test_restore_cannot_revive_pre_revocation_tokens(self):
         access = {"tokens": [{"id": "old", "digest": "sensitive"}], "audit": [{"action": "token.create"}]}
-        path = ops.backup(json.dumps(dict(STATE, access=access)).encode(), "demo")
+        inbox = {"old": {"muted": ["budget"]}, "root": {"muted": ["pr_open"]}}
+        source = dict(STATE, access=access, inbox=inbox, inbox_paused_at="2025-01-01T00:00:00Z")
+        path = ops.backup(json.dumps(source).encode(), "demo")
         deployment = object.__new__(ops.Deployment)
         deployment.mode = "demo"
         deployment.offline = Mock(return_value=["mock"])
@@ -79,7 +81,14 @@ class Snapshots(unittest.TestCase):
             deployment.restore(path)
             restored = json.loads(run.call_args.kwargs["data"])
             self.assertEqual(restored["access"], {"tokens": [], "audit": access["audit"]})
-            self.assertEqual(ops.verify(path, "demo")["access"], access)
+            self.assertEqual(restored["inbox"], {"root": inbox["root"]})
+            self.assertNotIn("inbox_paused_at", restored)
+            self.assertEqual(ops.verify(path, "demo"), source)
+            for invalid in [{"Inbox": inbox}, {"acceſſ": access}, {"inbox": []}]:
+                malformed = ops.backup(json.dumps(dict(STATE, **invalid)).encode(), "demo")
+                with self.assertRaises(ValueError):
+                    deployment.restore(malformed)
+            self.assertEqual(run.call_count, 1)
 
     def test_unsafe_rollback(self):
         deployment = object.__new__(ops.Deployment)
