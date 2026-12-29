@@ -212,6 +212,7 @@ func TestActionsProtectPublishJournal(t *testing.T) {
 		t.Fatal("archived open live PR")
 	}
 	f.status.State = "merged"
+	f.status.RepoID, f.status.PRID = 17, 123
 	f.status.HeadSHA, f.status.HeadRef, f.status.BaseRef = task.Head, task.Branch, task.Base
 	e.poll(t.Context())
 	if task.Status != "merged" || e.Action(task.ID, "archive") != nil || !task.Archived || task.PR == "" || task.Number != 9 {

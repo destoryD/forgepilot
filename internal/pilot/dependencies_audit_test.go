@@ -27,6 +27,7 @@ func TestAuditRetargetedPRKeepsDependenciesBlocked(t *testing.T) {
 		t.Fatal("prerequisite not established")
 	}
 	root.Head = strings.Repeat("a", 40)
+	e.db.Bindings[root.ID] = PullIdentity{25, 129}
 	saved := http.DefaultTransport
 	defer func() { http.DefaultTransport = saved }()
 	http.DefaultTransport = settingsTransport(func(r *http.Request) (*http.Response, error) {
@@ -57,7 +58,7 @@ func TestAuditMergeIdentity(t *testing.T) {
 				t.Fatal("no PR")
 			}
 			job := e.db.Tasks[0]
-			result := forge.Status{State: "merged", BaseRef: job.Base, HeadRef: job.Branch, HeadSHA: job.Head}
+			result := forge.Status{RepoID: 17, PRID: 123, State: "merged", BaseRef: job.Base, HeadRef: job.Branch, HeadSHA: job.Head}
 			switch field {
 			case "head":
 				result.HeadSHA = "other"

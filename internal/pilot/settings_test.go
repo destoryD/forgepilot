@@ -160,6 +160,7 @@ func TestDisabledRepositoryBlocksDispatchAndSync(t *testing.T) {
 	}
 	task := e.db.Tasks[0]
 	f.status.State = "merged"
+	f.status.RepoID, f.status.PRID = 17, 123
 	f.status.HeadSHA, f.status.HeadRef, f.status.BaseRef = task.Head, task.Branch, task.Base
 	applyPolicy(t, e, disable)
 	if e.SyncPRs(t.Context(), task.ID) == nil || task.Status != "pr_open" {

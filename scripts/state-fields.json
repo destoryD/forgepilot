@@ -43,6 +43,8 @@
     "Changes": "*",
     "ExpectedHead": "",
     "ExpectedPR": "",
+    "ExpectedPRID": "",
+    "ExpectedRepoID": "",
     "Original": "*",
     "PreparedAt": "",
     "Repo": "",
@@ -237,6 +239,10 @@
     "id": "",
     "name": ""
   },
+  "pilot.PullIdentity": {
+    "pr_id": "",
+    "repo_id": ""
+  },
   "pilot.RepoIndex": {
     "files": "[]pilot.IndexFile",
     "indexed_at": "",
@@ -321,6 +327,7 @@
     "mode": "",
     "paused": "",
     "pending": "*forge.Publication",
+    "pr_bindings": "*pilot.PullIdentity",
     "publication_proofs": "*forge.PublicationProof",
     "repo_spend": "*",
     "restore_review": "pilot.RestoreReview",

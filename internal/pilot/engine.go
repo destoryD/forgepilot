@@ -155,7 +155,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 	checked := goalVisibility{}
 	for i := len(e.db.Tasks) - 1; i >= 0; i-- {
 		t := e.db.Tasks[i]
-		if t.Status != "queued" || t.Paused || e.disabled(t.Repo) || e.active[t.ID] != nil || t.Next.After(now()) || !e.dependenciesMet(t) || e.busy(t, t.Files) {
+		if t.Status != "queued" || t.Paused || e.unbound(t) || e.disabled(t.Repo) || e.active[t.ID] != nil || t.Next.After(now()) || !e.dependenciesMet(t) || e.busy(t, t.Files) {
 			continue
 		}
 		if e.hiddenGoal(t.GoalID, checked) {
@@ -212,6 +212,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			return nil, Task{}, false
 		}
 		job := *t
+		job.binding = e.db.Bindings[t.ID]
 		job.ManualRepair = manualRepair
 		job.dispatch = &cfg
 		job.routeCap = choice.MaxAttemptUSD
@@ -305,6 +306,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		current.Number = res.pr.Number
 		current.PR = res.pr.URL
 		current.Head = res.pr.HeadSHA
+		if e.db.Mode == "live" {
+			e.db.Bindings[t.ID] = PullIdentity{res.pr.RepoID, res.pr.PRID}
+		}
 		if current.Number > 0 {
 			current.PathInfo.Published = slices.Clone(current.Files)
 		}
@@ -539,6 +543,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	}
 	body += cfg.Workflow.suffix()
 	pub := forge.Publication{Repo: r.Name, Base: r.Base, BaseSHA: snap.SHA, Branch: t.Branch, Title: clip(strings.ReplaceAll(cfg.Workflow.prefix()+strings.ReplaceAll(t.Title, "\n", " "), "@", "＠"), 200), Body: strings.ReplaceAll(body, "@", "＠"), Changes: p.Changes, Original: map[string]string{}, ExpectedHead: t.Head, ExpectedPR: t.Number, PreparedAt: now()}
+	pub.ExpectedRepoID, pub.ExpectedPRID = t.binding.RepoID, t.binding.PRID
 	for path := range pub.Changes {
 		if original, ok := snap.Files[path]; ok {
 			pub.Original[path] = original
@@ -609,19 +614,28 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 	cfg := e.cfg
 	timeout := time.Duration(cfg.Workflow.effective().PollTimeout) * time.Second
 	var list []Task
+	var problem error
 	checked := goalVisibility{}
 	for _, t := range e.db.Tasks {
 		if (id == "" || t.ID == id) && t.Number > 0 && !e.disabled(t.Repo) && (t.Status == "pr_open" || e.watchCancelledPR(t, checked)) {
 			if _, ok := e.cfg.repo(t.Repo); ok {
-				list = append(list, *t)
+				if e.unbound(t) {
+					problem = errPRBinding
+					continue
+				}
+				task := *t
+				task.binding = e.db.Bindings[t.ID]
+				list = append(list, task)
 			}
 		}
 	}
 	e.mu.Unlock()
 	if id != "" && len(list) == 0 {
+		if problem != nil {
+			return problem
+		}
 		return errors.New("任务没有可同步的 PR")
 	}
-	var problem error
 	for _, t := range list {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -648,6 +662,12 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 		cur := e.find(t.ID)
 		if cur != nil && cur.Status == t.Status && cur.Head == t.Head && cur.Number == t.Number &&
 			cur.Repo == t.Repo && cur.Branch == t.Branch && cur.Base == t.Base && cur.Updated.Equal(t.Updated) {
+			if cfg.Mode == "live" && (e.db.Bindings[t.ID] != t.binding || !t.binding.matches(s)) {
+				problem = errPRReplaced
+				observability.Record(observability.SyncFailed)
+				e.mu.Unlock()
+				continue
+			}
 			if r, ok := e.cfg.repo(t.Repo); !ok || r.Base != t.Base || e.disabled(t.Repo) {
 				problem = errors.New("仓库已停用或目标分支已变更，本次同步未写入")
 				e.mu.Unlock()

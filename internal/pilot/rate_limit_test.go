@@ -109,6 +109,7 @@ func TestRateLimitDefersWebhookWithoutSpendingRetry(t *testing.T) {
 			if kind == "pr" {
 				s.Kind = "pr"
 				s.Number = 9
+				f.status = taskSignal(e.db.Tasks[0], "open", "")
 			}
 			if kind == "active" {
 				gh.active = limit

@@ -121,7 +121,7 @@ func TestGoalLiveRequiresMergedPR(t *testing.T) {
 			if outcome == "failed" {
 				root.Max = root.Attempt
 			}
-			f.status = forge.Status{State: outcome, HeadSHA: root.Head, Feedback: "check", BaseRef: root.Base, HeadRef: root.Branch}
+			f.status = forge.Status{RepoID: 17, PRID: 123, State: outcome, HeadSHA: root.Head, Feedback: "check", BaseRef: root.Base, HeadRef: root.Branch}
 			e.poll(t.Context())
 			g := e.GoalBoard().Goals[0]
 			if outcome == "merged" {

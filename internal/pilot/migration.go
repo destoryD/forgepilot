@@ -18,7 +18,8 @@ import (
 // from a verified patch which has not been sent yet.
 // Pre-v7 servers cannot enforce the separate administrator review after a
 // live restore. Preserve a marker attached to an older snapshot on upgrade.
-const stateSchema = 7
+// Pre-v8 servers discard persistent remote identities after publication.
+const stateSchema = 8
 
 // CheckState shares startup validation with the offline volume restore path.
 func CheckState(mode string, input io.Reader) error {
@@ -124,6 +125,9 @@ func (e *Engine) validateState() error {
 		}
 	}
 	if err := s.validatePublicationProofs(); err != nil {
+		return err
+	}
+	if err := s.validateBindings(); err != nil {
 		return err
 	}
 	if err := validateRoleSpend(s.RoleSpend); err != nil {

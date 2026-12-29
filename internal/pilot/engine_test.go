@@ -181,14 +181,14 @@ func (f *recorder) Issues(context.Context, string, string) ([]forge.Issue, error
 }
 func (f *recorder) Status(context.Context, string, int) (forge.Status, error) { return f.status, nil }
 func taskSignal(t *Task, state, feedback string) forge.Status {
-	return forge.Status{State: state, Feedback: feedback, HeadSHA: t.Head, HeadRef: t.Branch, BaseRef: t.Base, BaseSHA: "base"}
+	return forge.Status{RepoID: 17, PRID: 123, State: state, Feedback: feedback, HeadSHA: t.Head, HeadRef: t.Branch, BaseRef: t.Base, BaseSHA: "base"}
 }
 func (f *recorder) PublishTracked(_ context.Context, p forge.Publication, _ forge.PublicationProof, _ func(forge.PublicationProof) error) (forge.Pull, error) {
 	f.publications = append(f.publications, p)
 	if f.loseResponse {
 		return forge.Pull{}, errors.New("transport interrupted")
 	}
-	return forge.Pull{URL: "https://github.com/demo/checkout/pull/9", Number: 9, HeadSHA: "head"}, nil
+	return forge.Pull{RepoID: 17, PRID: 123, URL: "https://github.com/demo/checkout/pull/9", Number: 9, HeadSHA: "head"}, nil
 }
 func (f *recorder) Propose(ctx context.Context, x agent.Task) (agent.Proposal, error) {
 	f.requested = append(f.requested, x)
@@ -244,7 +244,7 @@ func TestReviewAndFeedback(t *testing.T) {
 	if !strings.Contains(f.requested[2].Feedback, "CI broke") || f.publications[1].ExpectedHead != "head" || f.publications[0].Branch != f.publications[1].Branch || e.db.PRs != 1 {
 		t.Fatal("unstable PR")
 	}
-	f.status = forge.Status{State: "merged", HeadSHA: job.Head, BaseRef: job.Base, HeadRef: job.Branch}
+	f.status = forge.Status{RepoID: 17, PRID: 123, State: "merged", HeadSHA: job.Head, BaseRef: job.Base, HeadRef: job.Branch}
 	e.poll(ctx)
 	if job.Status != "merged" {
 		t.Fatal(job)

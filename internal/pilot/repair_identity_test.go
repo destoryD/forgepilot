@@ -44,9 +44,9 @@ func TestPublishedPRIdentityAndDependentAdmission(t *testing.T) {
 			root.Head = sha
 			const at = "2026-01-02T10:00:00Z"
 			type dict = map[string]any
-			repo := dict{"id": 12, "full_name": root.Repo}
+			repo := dict{"id": 17, "full_name": root.Repo}
 			head := dict{"ref": root.Branch, "sha": sha, "repo": repo}
-			pr := dict{"id": 57, "number": 9, "html_url": root.PR, "state": "open", "merged": false, "mergeable": true, "merged_at": nil, "head": head, "base": dict{"ref": root.Base, "repo": repo, "sha": other}}
+			pr := dict{"id": 123, "number": 9, "html_url": root.PR, "state": "open", "merged": false, "mergeable": true, "merged_at": nil, "head": head, "base": dict{"ref": root.Base, "repo": repo, "sha": other}}
 			run := dict{"id": 21, "name": "unit", "head_sha": sha, "status": "completed", "conclusion": "success"}
 			status := dict{"sha": sha, "repository": repo, "state": "success", "statuses": []dict{}}
 			merge := func() {

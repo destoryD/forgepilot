@@ -123,7 +123,7 @@ func (e *Engine) savePublication(ctx context.Context, job Task, before, next for
 	if prev.Stage == "ready" {
 		prev = forge.PublicationProof{}
 	}
-	if !prev.CanAdvance(next) || e.disabled(t.Repo) {
+	if !prev.CanAdvance(next) || e.disabled(t.Repo) || e.db.Bindings[t.ID] != job.binding || !job.binding.admits(pub, next) {
 		return forge.ErrPublicationConflict
 	}
 	r, ok := e.cfg.repo(t.Repo)
@@ -144,7 +144,12 @@ func (e *Engine) savePublication(ctx context.Context, job Task, before, next for
 func (e *Engine) publish(ctx context.Context, t Task, pub forge.Publication, res *result) error {
 	e.mu.Lock()
 	stored := e.db.Proofs[t.ID]
+	valid := e.db.Bindings[t.ID] == t.binding && t.binding.admits(pub, stored)
 	e.mu.Unlock()
+	if !valid {
+		res.permanent = true
+		return errPRReplaced
+	}
 	checkpoint := stored
 	if stored.Stage == "ready" && stored == (forge.PublicationProof{Stage: "ready", Digest: digest(pub)}) {
 		checkpoint = forge.PublicationProof{}
@@ -170,7 +175,9 @@ func (e *Engine) publish(ctx context.Context, t Task, pub forge.Publication, res
 	if err != nil {
 		return fmt.Errorf("发布失败: %w", err)
 	}
-	if pr.Number <= 0 || pr.URL == "" || pr.HeadSHA == "" || stored.HeadSHA != "" && pr.HeadSHA != stored.HeadSHA ||
+	if pr.RepoID <= 0 || pr.PRID <= 0 || stored.RepoID > 0 && stored.RepoID != pr.RepoID || stored.PRID > 0 && stored.PRID != pr.PRID ||
+		pub.ExpectedPR > 0 && (t.binding.PRID != pr.PRID || t.binding.RepoID != pr.RepoID) ||
+		pr.Number <= 0 || pr.URL == "" || pr.HeadSHA == "" || stored.HeadSHA != "" && pr.HeadSHA != stored.HeadSHA ||
 		pub.ExpectedPR != 0 && pr.Number != pub.ExpectedPR ||
 		pr.Terminal != "" && (pr.Terminal != "closed" && pr.Terminal != "merged" || stored.Stage == "ready" || stored.Stage == "ref" && pub.ExpectedPR == 0) {
 		res.permanent = true

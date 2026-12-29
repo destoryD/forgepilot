@@ -19,7 +19,7 @@ func cancelRepair(t *testing.T, e *Engine, f *recorder, task *Task) {
 	if !e.step(t.Context()) || task.Status != "pr_open" || task.Number == 0 {
 		t.Fatal("missing published draft")
 	}
-	f.status = forge.Status{State: "failed", HeadSHA: task.Head, BaseRef: task.Base, HeadRef: task.Branch, Feedback: "CI failure"}
+	f.status = forge.Status{RepoID: 17, PRID: 123, State: "failed", HeadSHA: task.Head, BaseRef: task.Base, HeadRef: task.Branch, Feedback: "CI failure"}
 	if err := e.SyncPRs(t.Context(), task.ID); err != nil || task.Status != "queued" {
 		t.Fatal("expected queued correction", err)
 	}

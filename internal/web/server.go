@@ -225,6 +225,23 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 			return "还原记录已核对，调度仍暂停", e.ConfirmRestore(input)
 		}
 	})
+	mux.HandleFunc("POST /api/tasks/{id}/identity/preview", func(w http.ResponseWriter, r *http.Request) {
+		if !decode(w, r, &struct{}{}) {
+			return
+		}
+		info, err := e.PreviewPullIdentity(r.Context(), r.PathValue("id"))
+		if err != nil {
+			reply(w, 409, "error", err.Error())
+			return
+		}
+		send(w, info)
+	})
+	bind("tasks/{id}/identity", func() (any, func(*http.Request) (string, error)) {
+		var input pilot.IdentityConfirmation
+		return &input, func(r *http.Request) (string, error) {
+			return "已记录原 PR 数字身份", e.ConfirmPullIdentity(r.Context(), r.PathValue("id"), input)
+		}
+	})
 	bind("pause", func() (any, func(*http.Request) (string, error)) {
 		var p struct{ Paused *bool }
 		return &p, func(*http.Request) (string, error) {

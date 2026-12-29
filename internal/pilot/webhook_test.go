@@ -240,11 +240,15 @@ func TestWebhookCancellationRetriesAndIdempotency(t *testing.T) {
 func TestWebhookStorageAndBounds(t *testing.T) {
 	e, _ := liveHarness(t)
 	e.EnableWebhooks()
-	e.db.Tasks[0].Status = "pr_open"
 	for i := 1; i <= maxWebhookQueue+1; i++ {
 		task := *e.db.Tasks[0]
 		task.ID = fmt.Sprintf("%016x", i)
 		task.Number = i
+		task.Status = "pr_open"
+		task.Branch = "forgepilot/" + task.ID
+		task.PR = fmt.Sprintf("https://github.com/%s/pull/%d", task.Repo, i)
+		task.Head = fmt.Sprintf("%040x", i)
+		e.db.Bindings[task.ID] = PullIdentity{17, int64(i)}
 		e.db.Tasks = append(e.db.Tasks, &task)
 		s := webhook(i, "pr")
 		s.Number = i
@@ -266,7 +270,10 @@ func TestWebhookStorageAndBounds(t *testing.T) {
 		t.Fatal("evicted pending work")
 	}
 	b, err := json.Marshal(e.db)
-	if err != nil || CheckState("live", bytes.NewReader(b)) != nil {
+	if err == nil {
+		err = CheckState("live", bytes.NewReader(b))
+	}
+	if err != nil {
 		t.Fatal("valid webhook state rejected", err)
 	}
 	e.db.Webhooks[0].Status = "running"

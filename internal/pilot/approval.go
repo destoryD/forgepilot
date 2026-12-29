@@ -24,6 +24,14 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 	if t == nil || t.Status != "awaiting_approval" || approvalID == "" || approvalID != t.ApprovalID || !exists || e.active[id] != nil {
 		return errors.New("审批已处理或补丁已更新，请刷新后审阅")
 	}
+	// Rejecting an unsent proposal is safe even when a legacy PR has
+	// disappeared or can no longer prove its identity.
+	if decision == "approve" && e.unbound(t) {
+		return errPRBinding
+	}
+	if decision == "approve" && e.db.Mode == "live" && !e.db.Bindings[id].admits(pub, e.db.Proofs[id]) {
+		return errPRReplaced
+	}
 	feedback = strings.TrimSpace(feedback)
 	if utf8.RuneCountInString(feedback) > 1000 {
 		return errors.New("审批意见不能超过 1000 个字符")

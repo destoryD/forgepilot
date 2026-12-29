@@ -25,6 +25,7 @@ type Event struct {
 	Message string    `json:"message"`
 }
 type Task struct {
+	binding       PullIdentity       // frozen at dispatch or sync, never in the task JSON
 	ManualRepair  bool               `json:"manual_repair,omitempty"`
 	repairCheck   *repairObservation // worker-local only, never used on journal replay
 	Repetition    repeatState        `json:"repeat_failure,omitzero"`
@@ -69,6 +70,7 @@ type Task struct {
 	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
+	Bindings      pullBindings                 `json:"pr_bindings,omitempty"`
 	RestoreSource restoreSchema                `json:"restore_source_schema,omitempty"`
 	RestoreReview RestoreReview                `json:"restore_review,omitzero"`
 	Proofs        publicationProofs            `json:"publication_proofs,omitempty"`
@@ -207,6 +209,7 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 	}
 	e.recoverAttempts()
 	e.initializePublicationProofs()
+	e.db.initializeBindings()
 	e.quarantineRestoredWork()
 	if e.db.Schema < stateSchema && len(b) > 0 {
 		backupPath := e.path
@@ -310,6 +313,7 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 		repos = append(repos, r.Name)
 	}
 	public := e.db
+	public.Bindings = nil
 	public.RestoreReview = RestoreReview{}
 	public.Inflight = nil
 	public.Plans = nil

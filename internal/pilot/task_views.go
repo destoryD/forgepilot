@@ -232,6 +232,7 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	}
 	task := *e.visibleTaskPaths([]*Task{t})[0]
 	stage := e.db.Proofs[t.ID].Stage
+	identity := e.identityStage(&task)
 	if task.JournalDigest == "" || stage == "ready" {
 		stage = ""
 	}
@@ -240,8 +241,9 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	publicTextCache{}.task(&task)
 	body, err := json.Marshal(struct {
 		Task
-		Stage string `json:"publication_stage,omitempty"`
-	}{task, stage})
+		Stage    string `json:"publication_stage,omitempty"`
+		Identity string `json:"pr_identity,omitempty"`
+	}{task, stage, identity})
 	if err != nil {
 		return TaskView{}, err
 	}

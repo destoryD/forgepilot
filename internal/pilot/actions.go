@@ -139,6 +139,9 @@ func (e *Engine) checkAction(t *Task, action string, checked goalVisibility) err
 	if (action == "retry" || action == "resume") && e.db.needsReview() {
 		return ErrRestoreRequired
 	}
+	if (action == "resume" || action == "retry" || action == "prioritize") && e.unbound(t) {
+		return errPRBinding
+	}
 	_, active := e.active[t.ID]
 	_, pending := e.db.Pending[t.ID]
 	if t.Archived && action != "restore" {

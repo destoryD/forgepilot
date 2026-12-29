@@ -88,6 +88,10 @@ func (e *Engine) recheckRepair(ctx context.Context, t *Task, r Repo, baseSHA str
 		res.permanent = true
 		return errors.New("返修前发现原 PR 或分支已更改，未调用模型，请人工核对")
 	}
+	if e.db.Bindings[t.ID] != t.binding || !t.binding.matches(s) {
+		res.permanent = true
+		return errPRReplaced
+	}
 	switch s.State {
 	case "merged", "closed":
 		res.observed = s.State

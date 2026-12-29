@@ -38,7 +38,7 @@ func (s *State) unwrapRestore() bool {
 	if s.RestoreSource == 0 {
 		return !s.needsReview() || s.Schema >= 7
 	}
-	if !s.needsReview() || s.Schema != stateSchema {
+	if !s.needsReview() || s.Schema < 7 || s.Schema > stateSchema || int(s.RestoreSource)-1 > s.Schema {
 		return false
 	}
 	s.Schema = int(s.RestoreSource) - 1
@@ -162,7 +162,7 @@ func (e *Engine) restoreStatusLocked() RestoreInfo {
 		}
 		queue = append(queue, entry{t.ID, t.Status, t.JournalDigest, t.ApprovalID, t.Paused, t.Prioritized, t.Updated})
 	}
-	r.ID = digest([]any{r, e.revision(), queue, e.db.Proofs, e.db.Schedules})[:32]
+	r.ID = digest([]any{r, e.revision(), queue, e.db.Proofs, e.db.Bindings, e.db.Schedules})[:32]
 	return info
 }
 

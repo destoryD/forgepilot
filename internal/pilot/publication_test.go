@@ -79,6 +79,7 @@ func TestPublicationProofRecovery(t *testing.T) {
 				e, f := liveHarness(t)
 				task := e.db.Tasks[0]
 				if stage == "patch" {
+					e.db.Bindings[task.ID] = PullIdentity{17, 123}
 					task.Number, task.Head, task.PR = 9, strings.Repeat("b", 40), "https://github.com/demo/checkout/pull/9"
 					task.Feedback = "failed: CI"
 					f.status = taskSignal(task, "failed", "CI")
@@ -133,7 +134,7 @@ func TestPublicationProofRecovery(t *testing.T) {
 					if terminal == "pr_open" {
 						terminal = ""
 					}
-					return forge.Pull{Number: 9, URL: "https://github.com/demo/checkout/pull/9", HeadSHA: sent.HeadSHA, Terminal: terminal}, nil
+					return forge.Pull{RepoID: 17, PRID: 123, Number: 9, URL: "https://github.com/demo/checkout/pull/9", HeadSHA: sent.HeadSHA, Terminal: terminal}, nil
 				}
 				if !e.step(t.Context()) || task.Status != "queued" || count != 1 {
 					t.Fatalf("first call: %s %s", task.Status, task.Error)
@@ -223,7 +224,7 @@ func TestPublicationProofFailClosed(t *testing.T) {
 				case "late-obsolete":
 					return forge.Pull{}, forge.ErrBaseChanged
 				case "unproven-terminal":
-					return forge.Pull{Number: 9, URL: "https://github.com/demo/checkout/pull/9", HeadSHA: ref.HeadSHA, Terminal: "merged"}, nil
+					return forge.Pull{RepoID: 17, PRID: 123, Number: 9, URL: "https://github.com/demo/checkout/pull/9", HeadSHA: ref.HeadSHA, Terminal: "merged"}, nil
 				}
 				err := save(next)
 				if err == nil {
