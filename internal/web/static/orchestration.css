@@ -1,0 +1,18 @@
+.ag-card .orch-box {display:grid;gap:9px;padding:12px;border-radius:9px;background:var(--subtle);border:1px solid var(--line)}
+.ag-card .orch-box .ag-pair {align-items:end}
+.ag-card .orch-box label.orch-check {display:flex;gap:7px;min-height:36px;align-items:center;overflow-wrap:anywhere;cursor:pointer}
+.ag-card .orch-box .orch-check input[type=checkbox],#setup-wizard .ag-card .orch-box .orch-check input[type=checkbox] {
+  display:block;flex:none;width:16px;height:16px;min-height:0;margin:0;padding:0;accent-color:var(--brand);cursor:pointer
+}
+.ag-card .orch-box fieldset {padding:0;border:0;margin:0;min-width:0}
+.ag-card .orch-box legend {font-size:12px;font-weight:600;padding:0}
+.ag-card .orch-options {display:flex;gap:3px 15px;flex-wrap:wrap}
+.ag-card .orch-options .orch-warning {color:#ad412a}
+.ag-route .orch-route {font-size:13px;line-height:2;font-weight:500;overflow-wrap:anywhere}
+.ag-route .orch-route + .orch-route {margin-top:4px}
+.ag-route .orch-route span {display:inline-block;padding-right:10px;color:#c3d0e4;font-size:12px}
+.ag-route .orch-parallel {color:#fff;background:#415b7c;padding:3px 6px;border-radius:5px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+@container (max-width:470px) {
+  .ag-card .orch-box {padding:10px}
+  .ag-card .orch-box .ag-pair {gap:5px}
+}

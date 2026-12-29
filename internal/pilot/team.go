@@ -27,6 +27,9 @@ type OptionalAgent struct {
 	Enabled bool `json:"enabled"`
 }
 type Specialist struct {
+	When      string   `json:"when,omitempty"`
+	Parallel  bool     `json:"parallel,omitempty"`
+	DependsOn []string `json:"depends_on,omitempty"`
 	OptionalAgent
 	Name  string `json:"name"`
 	Stage string `json:"stage"`
@@ -122,6 +125,9 @@ func (c Config) validateAgents() error {
 		if err := check(s.Name, s.Profile); err != nil {
 			return err
 		}
+	}
+	if err := validateOrchestration(team); err != nil {
+		return err
 	}
 	// Check IDs after model inheritance, including cross-protocol roles.
 	path := c.route(false)
@@ -378,24 +384,8 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 }
 
 func (e *Engine) draft(ctx context.Context, t Task, path route, req *agent.Task) (agent.Proposal, error) {
-	for i, r := range path.before {
-		err := e.invoke(ctx, t, r, func(client Models) (agent.Usage, error) {
-			a, ok := client.(planner)
-			if !ok {
-				return agent.Usage{}, errors.New("当前适配器不支持规划")
-			}
-			plan, err := a.Plan(ctx, *req)
-			if err == nil {
-				// Reserve room for each advisor, including those later in the chain.
-				allowed := (16384 - len(req.Advice)) / (len(path.before) - i)
-				line := "[" + r.name + "] " + plan.Advice
-				req.Advice += clip(line, allowed-5) + "\n"
-			}
-			return plan.Usage, err
-		})
-		if err != nil {
-			return agent.Proposal{}, err
-		}
+	if err := e.runAdvisors(ctx, t, path.before, req); err != nil {
+		return agent.Proposal{}, err
 	}
 	var proposal agent.Proposal
 	err := e.invoke(ctx, t, path.writer, func(client Models) (agent.Usage, error) {
@@ -410,25 +400,5 @@ func (e *Engine) draft(ctx context.Context, t Task, path route, req *agent.Task)
 }
 
 func (e *Engine) inspect(ctx context.Context, t Task, path route, req agent.Task, p agent.Proposal) (string, error) {
-	var verdicts []string
-	for _, r := range path.after {
-		err := e.invoke(ctx, t, r, func(client Models) (agent.Usage, error) {
-			rev, err := client.Review(ctx, req, p)
-			if err != nil {
-				return rev.Usage, fmt.Errorf("审查失败: %w", err)
-			}
-			if !rev.Approved {
-				return rev.Usage, errors.New("审查要求修改: " + rev.Feedback)
-			}
-			verdicts = append(verdicts, r.name+"通过 · "+clip(rev.Feedback, 350))
-			return rev.Usage, nil
-		})
-		if err != nil {
-			return "", err
-		}
-	}
-	if t.dispatch.Mode == "demo" {
-		return "演示审查通过", nil
-	}
-	return strings.Join(verdicts, " / "), nil
+	return e.runReviewers(ctx, t, path.after, req, p)
 }

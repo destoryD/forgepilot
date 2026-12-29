@@ -7,7 +7,7 @@
     reviewer:["审查 Agent","独立审查补丁，给出通过或返修建议。","M12 2 4 5v6q0 7 8 11 8-4 8-11V5ZM8 12l3 3 5-6"],
     planner:["规划 Agent","编码前分解需求，提出修改方案。","M5 4h14v16H5zM9 9h6m-6 4h6m-6 4h3"],
     repair:["返修 Agent","收到反馈时替代主 Agent 编写修复。","M3 11a9 9 0 1 1 3 8M3 5v6h6"],
-    specialist:["自定义子 Agent","同阶段按列表顺序执行。","M12 3v18M3 12h18M6 6l12 12M6 18 18 6"]
+    specialist:["自定义子 Agent","默认按列表顺序执行，可设置并行和前置依赖。","M12 3v18M3 12h18M6 6l12 12M6 18 18 6"]
   };
   const numeric = {
     max_tokens:["输出上限（Token）",65536,true],
@@ -136,6 +136,7 @@
       const val=profile.fallback?.[el.dataset.fb] ?? "";
       if (el.dataset.fb==="provider") el.add(new Option(val,val)); else el.value=val;
     }
+    if(specialist(role)) window.ForgeOrchestration.mount(card,profile);
     return card;
   }
 
@@ -157,6 +158,7 @@
       } else fallback[el.dataset.fb]=el.value;
     }
     if (fallback.model || fallback.provider || Object.keys(fallback).length>2) data.fallback=fallback;
+    if(specialist(card.dataset.role)) window.ForgeOrchestration.read(card,data);
     return data;
   }
 
@@ -250,6 +252,7 @@
           }
         }
         const cfg=config(), p=readCard(card), f=p.fallback;
+        if(specialist(role)) window.ForgeOrchestration.validate(card,p,problem);
         for (const el of find(card,"[data-fb]")) {
           el.removeAttribute("aria-invalid");
           if (el.type==="number" && !el.validity.valid) problem(el,"请检查备用单价。");
@@ -334,6 +337,7 @@
       const a = cfg.agents;
       const steps = [...(a.planner.enabled ? ["规划"] : []),...route.plan,a.repair.enabled ? "编码或返修" : "编码","审查",...route.review];
       root.querySelector(".ag-route").textContent = steps.join(" → ");
+      window.ForgeOrchestration.refresh(root,a);
       root.querySelector(".ag-total").textContent = priced ? money(reservation(cfg))+" / 次" : "单价未配置";
       root.querySelector('[data-action="add"]').disabled = custom.length>=6;
       root.querySelector(".ag-count").textContent = custom.length + " / 6";
@@ -349,7 +353,7 @@
         <div class="ag-fixed"></div>
         <div class="ag-extra-head"><b>自定义子 Agent</b><span class="ag-count"></span>
           <button type="button" class="btn" data-action="add">＋ 添加子 Agent</button></div>
-        <p>可在编码前分析，或在审查阶段复审。同一阶段按列表顺序执行。</p>
+        <p>可在编码前分析，或在审查阶段复审。默认按列表顺序执行，可设置并行和前置依赖。</p>
         <div class="ag-custom"></div></div>`;
       for (const role of Object.keys(roles).filter(r=>!specialist(r))) {
         root.querySelector(".ag-fixed").append(cardFor(role,value[role] || {},allowModels));

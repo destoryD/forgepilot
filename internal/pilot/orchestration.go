@@ -1,0 +1,183 @@
+package pilot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"forgepilot/internal/agent"
+)
+
+// Requiring every edge to point to a previous node makes cycles impossible.
+// A condition on an upstream node must cover every run of its dependent.
+func validateOrchestration(team AgentTeam) error {
+	previous := map[string]Specialist{
+		"规划": {Stage: "plan", OptionalAgent: team.Planner},
+		"审查": {Stage: "review", OptionalAgent: OptionalAgent{Enabled: true}},
+	}
+	for _, s := range team.Specialists {
+		if s.When != "" && s.When != "first" && s.When != "repair" {
+			return fmt.Errorf("%s 的执行条件必须为首次或返修", s.Name)
+		}
+		if !s.Parallel && len(s.DependsOn) > 0 {
+			return fmt.Errorf("%s 按顺序执行时不能指定额外依赖", s.Name)
+		}
+		seen := map[string]bool{}
+		for _, name := range s.DependsOn {
+			parent, ok := previous[name]
+			if !ok || parent.Stage != s.Stage || seen[name] {
+				return fmt.Errorf("%s 的前置依赖必须是同阶段、不重复且排在前面的角色", s.Name)
+			}
+			if s.Enabled && !parent.Enabled || parent.When != "" && parent.When != s.When {
+				return fmt.Errorf("%s 的前置角色 %s 未启用或执行条件不匹配", s.Name, name)
+			}
+			seen[name] = true
+		}
+		previous[s.Name] = s
+	}
+	return nil
+}
+
+// A serial node waits for every earlier eligible node. A parallel node runs
+// in the earliest wave following all its explicit dependencies. Each wave
+// finishes before any later wave starts, even when one invocation fails.
+func roleWaves(t Task, roles []role) ([][]role, error) {
+	custom := map[string]Specialist{}
+	for _, s := range t.dispatch.team().Specialists {
+		custom[s.Name] = s
+	}
+	repair := t.Feedback != ""
+	var waves [][]role
+	position := map[string]int{}
+	for _, r := range roles {
+		s := custom[r.name]
+		if s.When == "first" && repair || s.When == "repair" && !repair {
+			continue
+		}
+		n := len(waves)
+		if s.Parallel {
+			n = 0
+			for _, name := range s.DependsOn {
+				prev, ok := position[name]
+				if !ok {
+					return nil, fmt.Errorf("%s 缺少前置角色 %s", r.name, name)
+				}
+				n = max(n, prev+1)
+			}
+		}
+		if n == len(waves) {
+			waves = append(waves, nil)
+		}
+		waves[n] = append(waves[n], r)
+		position[r.name] = n
+	}
+	return waves, nil
+}
+
+func runWave(ctx context.Context, wave []role, fn func(role) (string, error)) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	results := make([]string, len(wave))
+	errs := make([]error, len(wave))
+	if len(wave) == 1 {
+		results[0], errs[0] = fn(wave[0])
+	} else {
+		// Bounded by the deployment's specialist count. Writing distinct
+		// elements keeps feedback deterministic even for reversed completions.
+		var wg sync.WaitGroup
+		for i, r := range wave {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				results[i], errs[i] = fn(r)
+			}()
+		}
+		wg.Wait()
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return results, ctx.Err()
+}
+
+func (e *Engine) runAdvisors(ctx context.Context, t Task, roles []role, req *agent.Task) error {
+	waves, err := roleWaves(t, roles)
+	if err != nil {
+		return err
+	}
+	remaining := 0
+	for _, wave := range waves {
+		remaining += len(wave)
+	}
+	for _, wave := range waves {
+		input := *req
+		advice, err := runWave(ctx, wave, func(r role) (string, error) {
+			var output string
+			err := e.invoke(ctx, t, r, func(client Models) (agent.Usage, error) {
+				a, ok := client.(planner)
+				if !ok {
+					return agent.Usage{}, errors.New("当前适配器不支持规划")
+				}
+				plan, err := a.Plan(ctx, input)
+				if err == nil {
+					output = "[" + r.name + "] " + plan.Advice
+				}
+				return plan.Usage, err
+			})
+			return output, err
+		})
+		if err != nil {
+			return err
+		}
+		for _, line := range advice {
+			if line != "" {
+				limit := (16384 - len(req.Advice)) / remaining
+				if limit < 5 {
+					return errors.New("规划上下文已满")
+				}
+				req.Advice += clip(line, limit-5) + "\n"
+			}
+			remaining--
+		}
+	}
+	return nil
+}
+
+func (e *Engine) runReviewers(ctx context.Context, t Task, roles []role, req agent.Task, p agent.Proposal) (string, error) {
+	if len(roles) == 0 || roles[0].name != "审查" || roles[0].stage != "review" {
+		return "", errors.New("缺少独立审查角色")
+	}
+	waves, err := roleWaves(t, roles)
+	if err != nil {
+		return "", err
+	}
+	var verdicts []string
+	for _, wave := range waves {
+		results, err := runWave(ctx, wave, func(r role) (string, error) {
+			var verdict string
+			err := e.invoke(ctx, t, r, func(client Models) (agent.Usage, error) {
+				rev, err := client.Review(ctx, req, p)
+				if err != nil {
+					return rev.Usage, fmt.Errorf("审查失败: %w", err)
+				}
+				if !rev.Approved {
+					return rev.Usage, errors.New("审查要求修改: " + rev.Feedback)
+				}
+				verdict = r.name + "通过 · " + clip(rev.Feedback, 350)
+				return rev.Usage, nil
+			})
+			return verdict, err
+		})
+		if err != nil {
+			return "", err
+		}
+		verdicts = append(verdicts, results...)
+	}
+	if t.dispatch.Mode == "demo" {
+		return "演示审查通过", nil
+	}
+	return strings.Join(verdicts, " / "), nil
+}

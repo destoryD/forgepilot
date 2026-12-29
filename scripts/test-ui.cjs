@@ -341,9 +341,18 @@ async function main() {
     await snap("mobile-roles");
     await click(roleAction("apply"));
     assert.equal(await page.inputValue(field("specialist","stage")),"review");
+    const orchestration = key=>card("specialist")+' [data-orch="'+key+'"]';
+    await page.selectOption(orchestration("when"),"first");
+    await page.locator(orchestration("parallel")).check();
+    await visible("#pref-agents .orch-parallel");
+    await page.locator(orchestration("depends")+'[value="审查"]').check();
+    await layout("#pref-agents");
+    await snap("mobile-orchestration");
     await page.setViewportSize({width:1360,height:880});
     await page.locator(roleAction("preset")).scrollIntoViewIfNeeded();
     await snap("roles");
+    await page.locator(orchestration("when")).scrollIntoViewIfNeeded();
+    await snap("orchestration");
     page.once("dialog",dialog=>dialog.accept());
     const exported=page.waitForEvent("download",{timeout:6000});
     await click(roleAction("export"));
@@ -362,6 +371,9 @@ async function main() {
     await saved();
     const currentSettings=await (await fetch(url+"/api/settings",{headers:{Authorization:"Bearer "+token}})).json();
     assert.equal(currentSettings.config.agents.specialists[0].name,"安全合规审查");
+    assert.equal(currentSettings.config.agents.specialists[0].when,"first");
+    assert.equal(currentSettings.config.agents.specialists[0].parallel,true);
+    assert.deepEqual(currentSettings.config.agents.specialists[0].depends_on,["审查"]);
     for (const key of ["fixme","missing_doc"]) assert.ok(currentSettings.config.scanners.includes(key));
     await click("#pref-close");
     await page.setViewportSize({width:375,height:800});
