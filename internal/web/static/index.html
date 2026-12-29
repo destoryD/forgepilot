@@ -21,6 +21,8 @@
   <script src="/bulk.js" defer></script>
   <link rel="stylesheet" href="/accounts.css">
   <script src="/accounts.js" defer></script>
+  <link rel="stylesheet" href="/restore-review.css">
+  <script src="/restore-review.js" defer></script>
   <script src="/app.js" defer></script>
   <link rel="stylesheet" href="/prompts.css">
   <script src="/prompts.js" defer></script>
@@ -89,6 +91,13 @@
         <button class="btn" id="scan" disabled><i data-icon="scan"></i>扫描仓库</button>
         <button class="btn primary" id="new" disabled><i data-icon="plus"></i>新建任务</button>
       </div>
+    </section>
+    <section class="banner" id="restore-notice" aria-labelledby="restore-heading" hidden>
+      <div role="status">
+        <h2 id="restore-heading">备份已还原，调度已暂停</h2>
+        <p>备份可能缺少最新的 GitHub 变更和模型费用。管理员完成核对前，无法恢复调度、扫描仓库、审批补丁、重试任务、同步 PR 或调用模型。</p>
+      </div>
+      <button class="btn" id="restore-open" type="button" aria-haspopup="dialog" hidden>核对还原记录</button>
     </section>
     <div class="banner" role="status" id="pause-info" hidden></div>
     <div class="banner review-notice" id="review-notice" hidden><span id="review-count"></span><button class="plain" id="review-filter">查看待审批</button></div>
@@ -170,6 +179,49 @@
     </section>
     <p class="footnote" id="footnote"></p>
   </main>
+  <dialog id="restore-review" aria-labelledby="restore-title">
+    <form id="restore-form" autocomplete="off">
+      <header class="dialog-title">
+        <h2 id="restore-title">核对还原记录</h2>
+        <button class="plain square" type="button" id="restore-close" data-close aria-label="关闭还原核对"><i data-icon="close"></i></button>
+      </header>
+      <div class="body">
+        <p id="restore-status" role="status" hidden></p>
+        <div id="restore-record" hidden>
+          <div class="restore-source">
+            <span>还原时间 <time id="restore-time"></time></span>
+            <span>备份 SHA-256 <code id="restore-source"></code></span>
+          </div>
+          <dl aria-label="还原记录摘要">
+            <div><dt>排队任务</dt><dd id="restore-queued"></dd></div>
+            <div><dt>待审批补丁</dt><dd id="restore-approvals"></dd></div>
+            <div><dt>发布记录</dt><dd id="restore-publications"></dd></div>
+            <div><dt>已隔离的旧事件</dt><dd id="restore-webhooks"></dd></div>
+            <div><dt>中断调用</dt><dd id="restore-interrupted_calls"></dd></div>
+            <div><dt>快照当日已记账</dt><dd id="restore-spent"></dd></div>
+          </dl>
+          <fieldset id="restore-checks" disabled>
+            <legend>请逐项核对后勾选</legend>
+            <label><input id="restore-github" type="checkbox" required>
+              <span><b>GitHub 发布</b>已检查任务分支、最新提交和 PR 状态，确认哪些变更已发布，避免重复提交。</span>
+            </label>
+            <label><input id="restore-billing" type="checkbox" required>
+              <span><b>模型账单</b>已对照服务商账单核实中断调用。快照按 UTC 日记账，可能含估算或遗漏备份后的费用。</span>
+            </label>
+            <label><input id="restore-queue" type="checkbox" required>
+              <span><b>任务队列</b>已检查排队任务、待审批补丁与隔离事件，确认哪些任务仍需执行。</span>
+            </label>
+          </fieldset>
+          <p id="restore-help" class="muted">提交后调度仍会暂停。已有执行记录的排队任务也会单独暂停，请核对后按需恢复排队。准备好后，在看板点击「恢复调度」。</p>
+        </div>
+      </div>
+      <footer>
+        <button class="btn" type="button" id="restore-back" data-close>返回</button>
+        <button class="btn" type="button" id="restore-reload" hidden>重新读取</button>
+        <button class="btn primary" type="submit" id="restore-confirm" aria-describedby="restore-help" disabled>确认已核对</button>
+      </footer>
+    </form>
+  </dialog>
   <dialog id="settings" aria-label="系统设置"></dialog>
   <dialog id="create" aria-labelledby="new-title">
     <form id="create-form">

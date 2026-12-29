@@ -1,14 +1,79 @@
 "use strict";
 const fs=require("node:fs");
 const assert=require("node:assert/strict");
-const {createHash}=require("node:crypto");
+const {createHash,randomBytes}=require("node:crypto");
 const digest=value=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+// Exercise the actual restore barrier before any publication retry. Do not
+// resume scheduling after confirmation; the remaining fixture must stay idle.
+async function reviewRestore({page,url,headers,snap,source,body}) {
+  const endpoint=url+"/api/restore-review";
+  const get=async path=>{
+    const response=await fetch(path,{headers,redirect:"error"});
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  const post=(path,data)=>fetch(path,{method:"POST",headers:{...headers,"Content-Type":"application/json"},
+    body:JSON.stringify(data),redirect:"error"});
+  const review=await get(endpoint);
+  assert.equal(review.required,true);
+  assert.match(review.id,/^[0-9a-f]{32}$/);
+  assert.equal(review.source_sha256,source.source_sha256);
+  assert.equal(review.restored_at,source.restored_at);
+  assert.equal(review.queued,body.tasks.filter(t=>t.status==="queued").length);
+  assert.equal(review.approvals,body.tasks.filter(t=>t.status==="awaiting_approval").length);
+  assert.equal(review.publications,4);
+  for (const field of ["webhooks","interrupted_calls","spent_usd"]) assert.equal(review[field],0);
+  const checks={github_checked:true,billing_checked:true,queue_checked:true};
+  const stale=(review.id[0]==="0"?"1":"0")+review.id.slice(1);
+  assert.equal((await post(endpoint,{id:stale,...checks})).status,409);
+  assert.equal((await post(url+"/api/pause",{paused:false})).status,409);
+  const summary=await get(url+"/api/state?view=summary");
+  for (const view of [body,summary]) {
+    assert.ok(view.paused && view.restore_required===true && !view.restore_review);
+    assert.ok(!JSON.stringify(view).includes(source.source_sha256));
+  }
+  await page.waitForSelector("#restore-open");
+  assert.ok(await page.isDisabled("#pause") && await page.isDisabled("#scan"));
+  const read=page.waitForResponse(r=>r.url()===endpoint && r.request().method()==="GET");
+  await page.click("#restore-open");
+  const loaded=await (await read).json();
+  assert.equal(loaded.id,review.id);
+  await page.waitForSelector("#restore-record");
+  assert.equal(await page.innerText("#restore-source"),review.source_sha256);
+  assert.equal(await page.innerText("#restore-publications"),String(review.publications));
+  await snap("restore-volume");
+  for (const key of ["github","billing","queue"]) {
+    assert.ok(await page.isDisabled("#restore-confirm"));
+    assert.ok(!await page.isChecked("#restore-"+key));
+    await page.check("#restore-"+key);
+  }
+  const sent=page.waitForResponse(r=>r.url()===endpoint && r.request().method()==="POST");
+  await page.click("#restore-confirm");
+  const accepted=await sent;
+  assert.deepEqual(accepted.request().postDataJSON(),{id:loaded.id,...checks});
+  assert.equal(accepted.status(),200);
+  await page.waitForSelector("#restore-review[open]",{state:"detached"});
+  await page.waitForSelector("#restore-notice",{state:"hidden"});
+  await page.waitForSelector("#pause:not(:disabled)");
+  assert.equal(await page.innerText("#pause-label"),"恢复调度");
+  assert.equal((await get(endpoint)).required,false);
+  const after=await get(url+"/api/state");
+  assert.ok(after.paused && !after.restore_required && !after.restore_review);
+  await page.click('[data-nav="access"]');
+  await page.click("#access-audit-tab");
+  await page.waitForFunction(()=>document.querySelector("#access-audit").textContent.includes("确认实仓还原记录"));
+  await page.click("#access-close");
+  await page.waitForSelector("#access[open]",{state:"detached"});
+  console.log("Persisted restore review, stale ID rejection and independent scheduler pause verified");
+}
 
 // An isolated paused state file, consumed by the real controller. The control
 // service and browser never receive a fake GET response in this exercise.
 module.exports=async function publicationVolume({page,url,repo,volume,headers,snap,startControl}) {
+  assert.equal(new URL(url).hostname,"127.0.0.1");
   const state=JSON.parse(fs.readFileSync(volume,"utf8"));
-  assert.ok(state.paused && state.mode==="live" && state.schema_version===6);
+  assert.ok(state.paused && state.mode==="live" && state.schema_version===7 && !state.restore_review);
   assert.ok(!state.pending && !state.publication_proofs);
   const when=new Date().toISOString().replace(/\.\d{3}Z$/,"Z");
   const scope=digest([repo.name,repo.base,repo.paths,repo.exclude_paths]);
@@ -43,14 +108,20 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
     pr_number:18,head:"9".repeat(40),pr_url:"https://github.com/"+repo.name+"/pull/18",
     status:"failed",attempt:2,max_attempts:3,error:"工作流设置要求人工处理",created_at:when,updated_at:when});
   state.history[recheck]=[{attempt:2,started_at:when,finished_at:when,status:"pr_open",pr_number:18,pr_rechecked:true,cost_usd:0,calls:0}];
+  state.restore_review={id:randomBytes(16).toString("hex"),source_sha256:digest(state),restored_at:when,
+    webhooks:0,interrupted_calls:0,spent_usd:0};
+  state.restore_source_schema=6;
   fs.writeFileSync(volume,JSON.stringify(state));
   await startControl();
+  const migrated=JSON.parse(fs.readFileSync(volume,"utf8"));
+  assert.ok(migrated.schema_version===7 && !Object.hasOwn(migrated,"restore_source_schema") && migrated.restore_review);
   const response=await fetch(url+"/api/state",{headers});
   assert.equal(response.status,200);
   const body=await response.json();
   assert.ok(!body.pending && !body.publication_proofs && body.paused);
   await page.goto(url);
   await page.waitForSelector("#rows .task-link");
+  await reviewRestore({page,url,headers,snap,source:state.restore_review,body});
   for(const [i,id] of ids.entries()){
     const stage=stages[i];
     const detail=await (await fetch(url+"/api/tasks/"+id,{headers})).json();

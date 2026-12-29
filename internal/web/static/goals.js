@@ -53,6 +53,7 @@
                 <div><dt>今日可入队</dt><dd id="goal-plan-slots"></dd></div>
               </dl>
               <p id="goal-plan-consent">确认后将调用模型生成任务草稿，不会自动排队。实际费用可能不同，超时仍可能计费，无法保证退款。系统不会自动重试。</p>
+              <p class="goal-warning" id="goal-plan-restore" hidden>请先由管理员核对还原记录，再调用模型。估价和找回草稿仍可使用。</p>
               <button type="button" class="btn primary" id="goal-plan-confirm" aria-describedby="goal-plan-consent">确认调用模型</button>
             </div>
             <p id="goal-plan-status" role="status" hidden></p>
@@ -164,9 +165,12 @@
   }
   function planBusy(active) {
     ai().setAttribute("aria-busy",String(active));
-    ai("preview").disabled=ai("lookup").disabled=ai("confirm").disabled=active;
+    ai("preview").disabled=ai("lookup").disabled=active;
+    ai("confirm").disabled=active || !!state?.restore_required;
+    ai("restore").hidden=!state?.restore_required;
     byId("goal-submit").disabled=saving || active;
   }
+  window.addEventListener("forgepilot:restore",()=>planBusy(!!planning));
   function clearPlan() {
     planning?.controller.abort();
     planning=quote=suggestion=undefined;

@@ -143,6 +143,12 @@ function lock(message="",bad=false) {
 // Keep representation validators separate from the SSE change token. A
 // summary and a detail can describe the same revision with different bytes.
 async function resource(path, body, signal, cache) {
+  // Recheck at submission in case a confirmation or estimate outlived the
+  // summary it was opened from. The server enforces the same restrictions.
+  if (state?.restore_required && body && (["scan","sync","decide","goals/plan"].includes(path) ||
+    path==="pause" && !body.paused || path==="batch" && ["retry","resume"].includes(body.action))) {
+    throw Object.assign(new Error("请先由管理员在看板核对还原记录。"),{status:409});
+  }
   const session = sessionID;
   const headers = {Accept: "application/json"};
   if(cache?.etag && cache.data) headers["If-None-Match"]=cache.etag;
@@ -190,6 +196,8 @@ window.pilotIsAdmin = () => accessRole==="admin";
 
 function updateButtons() {
   const offline = !state || state.storage_fault || !$("network").hidden;
+  const review=!!state?.restore_required;
+  window.ForgeRestoreReview.update(state,offline || mutating);
   for (const id of ["new","scan","pause","submit"]) $(id).disabled = offline || mutating;
   const noRepos = !state?.repositories.length;
   const operate=window.pilotCanOperate();
@@ -203,10 +211,14 @@ function updateButtons() {
   $("knowledge-open").hidden=!operate || !state;
   $("knowledge-open").disabled=noRepos;
   $("new").disabled ||= noRepos;
-  $("scan").disabled ||= noRepos || !scanOptions().length;
-  $("scan").title = noRepos || !scanOptions().length ? "请先在系统设置中启用仓库和扫描来源" : "";
+  $("scan").disabled ||= review || noRepos || !scanOptions().length;
+  $("pause").disabled ||= review;
+  $("pause").title=review?"请先由管理员核对还原记录":"";
+  $("scan").title = review ? $("pause").title : noRepos || !scanOptions().length ? "请先在系统设置中启用仓库和扫描来源" : "";
   for (const button of document.querySelectorAll("#detail-actions [data-mutate],#batch-actions button")) {
-    button.disabled = offline || mutating || Boolean(button.closest("#detail-actions") && !detailReady());
+    const guarded=review && (!button.dataset.action || ["retry","resume"].includes(button.dataset.action));
+    button.disabled = guarded || offline || mutating || Boolean(button.closest("#detail-actions") && !detailReady());
+    button.title=guarded ? $("pause").title : "";
   }
   window.ForgeTasks.update(offline || mutating);
   window.ForgeBulk.update(state,offline || mutating);
@@ -247,7 +259,7 @@ function updateHealth() {
   $("environment").classList.toggle("unhealthy", unavailable);
   $("heartbeat").classList.toggle("unhealthy", Boolean(connected && unavailable));
   if (state) {
-    $("dispatch").textContent = !connected ? "等待同步" : unavailable ? "环境未就绪" :
+    $("dispatch").textContent = !connected ? "等待同步" : state.restore_required ? "等待还原核对" : unavailable ? "环境未就绪" :
       state.paused ? "调度已暂停" : state.running ? "正在执行任务" : "空闲待命";
   }
   if (state && $("detail").open) showDetail();
@@ -275,6 +287,7 @@ async function refresh(login = false) {
     stateTag=tag;
     summaryTag=etag;
     if(data!==state){
+      if (data.restore_required && !state?.restore_required && $("confirm").open) $("confirm").close();
       state = {...data, tasks:data.tasks || [], repositories:data.repositories || []};
     }
     render();
@@ -355,12 +368,12 @@ function render() {
   if (approvalMode==="mixed") $("footnote").textContent += " 部分仓库启用了发布前人工审批。";
   const awaiting = tasks.filter(t => t.status === "awaiting_approval").length;
   $("review-notice").hidden = !awaiting;
-  $("review-count").textContent = awaiting + " 个补丁等待审批，通过后才能发布。";
+  $("review-count").textContent = awaiting + (state.restore_required ? " 个补丁等待审批，请先核对还原记录。" : " 个补丁等待审批，通过后才能发布。");
   if (!repositories.length) $("scope").textContent = "没有启用的仓库，请打开系统设置";
   $("pause-label").textContent = paused ? "恢复调度" : "暂停调度";
   $("pause").firstElementChild.outerHTML = icon(paused ? "play" : "pause");
   $("pause").classList.toggle("active", paused);
-  $("pause-info").hidden = !paused && !state.storage_fault;
+  $("pause-info").hidden = (!paused || !!state.restore_required) && !state.storage_fault;
   $("pause-info").textContent = state.storage_fault
     ? "任务记录写入失败。请检查服务日志和磁盘状态，修复后重启服务。"
     : "已暂停调度。正在执行的任务会继续运行，新任务将在恢复后开始。";
@@ -469,11 +482,12 @@ function list() {
     <th class="c-tries">尝试次数</th><th class="c-pr">PR</th><th>更新时间</th><th class="c-go"></th></tr></thead>
     <tbody>${shown.map(row).join("")}</tbody>
   </table>` : `<div class="empty"><span>${icon(hasTasks ? "search" : "scan")}</span>
-    <h3>${onlyArchive ? "全部任务已归档" : hasTasks ? "没有匹配的任务" : "从第一次扫描开始"}</h3>
+    <h3>${onlyArchive ? "全部任务已归档" : hasTasks ? "没有匹配的任务" : state.restore_required ? "暂无任务" : "从第一次扫描开始"}</h3>
     <p class="muted">${onlyArchive ? "你可以恢复已归档的任务，或添加新任务。" : hasTasks ? "尝试更换关键词或调整筛选条件。" :
+      state.restore_required ? "管理员完成还原核对后，才可扫描仓库。" :
       state.mode === "demo" ? "扫描样例仓库，查看任务从排队、验证到生成模拟 PR 的过程。" :
       "扫描已连接的仓库，或手动添加一个具体的修复任务。"}</p>
-    <button class="btn" id="empty-action" ${!hasTasks && (!window.pilotCanOperate() || !window.pilotIsAdmin() && (!state.repositories.length || !scanOptions().length)) ? "hidden":""}>${onlyArchive ? "查看归档" : hasTasks ? "清除筛选" : !state.repositories.length || !scanOptions().length ? "打开系统设置" : "扫描仓库"}</button></div>`;
+    <button class="btn" id="empty-action" ${!hasTasks && (state.restore_required || !window.pilotCanOperate() || !window.pilotIsAdmin() && (!state.repositories.length || !scanOptions().length)) ? "hidden":""}>${onlyArchive ? "查看归档" : hasTasks ? "清除筛选" : !state.repositories.length || !scanOptions().length ? "打开系统设置" : "扫描仓库"}</button></div>`;
   if (lastRows !== markup) {
     lastRows = markup;
     const focusPick = document.activeElement.matches(".pick");
@@ -517,6 +531,10 @@ function updateBatch(shown) {
     b.textContent=actionNames[a];
     b.dataset.action=a;
     b.className="btn"+(a==="cancel"?" danger":"");
+    if (state.restore_required && ["retry","resume"].includes(a)) {
+      b.disabled=true;
+      b.title="请先由管理员核对还原记录";
+    }
     b.onclick=()=>actOn(ids,a);
     actions.append(b);
   }
@@ -719,6 +737,7 @@ function paintDetail(task) {
   const attemptUSD=estimate?.attempt_usd ?? state.attempt_usd;
   const pendingParents=(task.depends_on||[]).map(id=>state.tasks.find(t=>t.id===id)).filter(t=>t && t.status!=="merged" && !(state.mode==="demo" && t.status==="pr_open"));
   const waiting = task.status === "queued" ? state.storage_fault ? "任务记录写入失败" :
+    state.restore_required ? "等待管理员核对还原记录并恢复调度" :
     task.paused ? "此任务已单独暂停。恢复排队后才会参与调度。" :
     !state.repositories.includes(task.repo) ? "仓库已停用或移除" :
     readiness === "unavailable" ? "等待执行环境恢复" :
@@ -731,7 +750,7 @@ function paintDetail(task) {
     !task.pr_number && !task.reserved_pr && state.today_prs >= state.pr_limit ? "今日新 PR 名额已用完，等待 UTC 零点重置" :
     !hasJournal && state.spent_usd + state.reserved_usd + attemptUSD > state.budget_usd ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
     "等待执行器或相关文件空闲" : "";
-  const key = JSON.stringify([task,waiting,state.actions[task.id],state.repositories,estimate]);
+  const key = JSON.stringify([task,waiting,state.actions[task.id],state.repositories,estimate,state.restore_required]);
   if (key === lastDetail) return;
   lastDetail = key;
   const t = task;
@@ -747,6 +766,7 @@ function paintDetail(task) {
     <div>${statusBadge(t)}<div class="ref code">${esc(t.id)}</div></div>
     <h3>${esc(t.title)}</h3>
     ${window.ForgeTasks.chips(t.labels)}
+    ${state.restore_required && t.status!=="queued" ? '<p class="banner">等待管理员核对还原记录，暂不可审批、重新执行或同步 PR。</p>' : ""}
     ${publication ? `<section id="publication-note" class="banner" aria-labelledby="publication-title">
       <h4 id="publication-title">${icon("pr")}GitHub 发布待核对</h4>
       <p>${publication.detail}${publication.retry}</p>

@@ -1,0 +1,33 @@
+#restore-notice {display:flex;gap:10px 20px;align-items:center;justify-content:space-between;padding:14px 16px}
+#restore-heading {font-size:15px;margin-bottom:3px}
+#restore-open {height:36px;font-size:13px;flex:none}
+#restore-review {width:min(630px,94vw);max-height:92dvh;overflow:hidden}
+#restore-form {display:flex;flex-direction:column;max-height:calc(92dvh - 2px)}
+#restore-review .body {overflow:auto;overscroll-behavior:contain;gap:12px;font-size:13px}
+#restore-record {display:grid;grid-template-columns:minmax(0,1fr);gap:15px}
+.restore-source {display:grid;gap:4px;color:var(--muted)}
+.restore-source :is(time,code) {color:var(--ink);font-size:12px}
+#restore-source {font-family:var(--mono);word-break:break-all}
+#restore-record dl {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:14px;gap:12px;margin:0;background:var(--subtle);border-radius:10px}
+#restore-record dt {font-size:12px;color:var(--muted)}
+#restore-record dd {margin:2px 0 0;font-size:16px;font-weight:650}
+#restore-checks {border:0;min-inline-size:0;padding:0;margin:0}
+#restore-checks legend {padding:0;font-size:14px;font-weight:650}
+#restore-checks label {display:flex;align-items:start;gap:10px;margin-top:10px;cursor:pointer;font-weight:400}
+#restore-checks input {margin:3px 0 0;flex:none;width:16px;height:16px;accent-color:var(--brand)}
+#restore-checks b {display:block;font-weight:620;color:var(--ink)}
+#restore-checks span {color:var(--nav-text)}
+#restore-help {border-top:1px solid var(--line);padding-top:12px}
+@media(max-width:620px) {
+  #restore-notice {flex-direction:column;align-items:stretch;padding:12px}
+  #restore-open {align-self:start}
+  #restore-source {display:block}
+  #restore-record dl {grid-template-columns:repeat(2,minmax(0,1fr));padding:12px}
+  #restore-review .body {padding:14px 16px}
+  #restore-review footer {padding:12px 14px;flex-wrap:wrap}
+  #restore-review .btn {font-size:13px}
+}
+@media(max-height:370px) {
+  #restore-review {overflow:auto}
+  #restore-form {display:block;max-height:none}
+}
