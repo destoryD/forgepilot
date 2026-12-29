@@ -18,12 +18,16 @@
 | GET /api/inbox | 当前登录身份的订阅和已读偏好，返回 muted 与 read 数组。事件引用由 state.inbox_events 提供 |
 | POST /api/inbox | `{"action":"read","ids":["事件ID"]}` 或 unread，`{"action":"mute","kind":"pr_open"}` 或 unmute，`{"action":"reset"}` 恢复默认。仅操作本人偏好 |
 | GET /api/settings | 有效设置、部署默认值、revision、覆盖字段、变更历史和运行状态 |
+| GET /api/workflows/templates | 管理员读取内置 templates 列表与可试算的来源 sources |
+| POST /api/workflows/preview | 管理员提交 `{"revision":"当前版本","template":"tests","repo":"demo/checkout","source":"manual","values":{}}`。返回 agents、changes、warnings、first、repair、route、test、require_approval。template 留空检查当前草稿，不修改设置。见[模板和试算](workflow-templates.md) |
 | POST /api/settings | `{"revision":"当前版本","values":{"workers":3}}` 或 `{"revision":"当前版本","reset":true}` |
 | POST /api/diagnostics | `{}` 返回 checks 数组，实仓会查询分支与模型目录 |
 | POST /api/models | `{"provider":""}` 查询默认目录，也可填部署服务商 ID。返回 models 数组。演示不对外连接 |
 | POST /api/config/validate | 实仓 config.json 对象，只验证配置，不写入 |
 | POST /api/scan | `{}` 扫描全部已启用来源，或 `{"source":"issue","repo":"owner/name"}` 指定来源和仓库，两个字段均可选 |
 | POST /api/tasks | `{"repo":"demo/checkout","title":"修正收据","description":"验收条件"}` |
+| POST /api/tasks/bulk/preview | `{"items":[{"repo":"demo/checkout","title":"补充退款测试","priority":true,"labels":["QA"]}]}`，返回逐行查重、每日余量、首轮费用和 preview_id。提交前检查 ready 是否为 true |
+| POST /api/tasks/bulk | 提交同一 items、必填随机 idempotency_key 和可选 preview_id。跨仓库整批入队，最多 100 行。默认阻止重复，可显式传 skip_duplicates。最近 256 个成功批次支持幂等核对，详见[批量创建](bulk-tasks.md) |
 | POST /api/pause | `{"paused":true}` 暂停，传 false 恢复 |
 | GET /api/schedules | 管理员列出 [UTC 定时计划](schedules.md)、启用的仓库和扫描器、最近结果和下次运行时间 |
 | POST /api/schedules | `{"action":"create","repo":"demo/checkout","source":"duplicate","cron":"0 9 * * 1-5","enabled":true}`，或 `{"action":"disable","id":"计划 ID"}`。支持 enable、disable、remove。实仓创建及启用另传 confirm_live 为 true。返回 id |
