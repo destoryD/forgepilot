@@ -162,8 +162,6 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 }
 
 type result struct {
-	calls     []CallRecord
-	cost      float64
 	pr        forge.Pull
 	permanent bool
 	waiting   *forge.Publication
@@ -186,13 +184,11 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	e.day()
 	e.active[t.ID]()
 	delete(e.active, t.ID)
-	e.reserved = max(0, e.reserved-t.reservation)
 	current := e.find(t.ID)
-	e.db.Spent += res.cost
-	current.Cost += res.cost
-	current.Calls = append(current.Calls, res.calls...)
-	if len(current.Calls) > 100 {
-		current.Calls = current.Calls[len(current.Calls)-100:]
+	e.reserved = max(0, e.reserved-current.reservation)
+	current.reservation = 0
+	if len(e.active) == 0 {
+		e.reserved = 0
 	}
 	switch {
 	case current.Status == "cancelled":
@@ -273,9 +269,14 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 			res.permanent = true
 			return errors.New("发布记录与任务不匹配")
 		}
-		if _, err := checkPatch(cfg, r, pending.Original, pending.Changes); err != nil {
+		diff, err := checkPatch(cfg, r, pending.Original, pending.Changes)
+		if err != nil {
 			res.permanent = true
 			return err
+		}
+		if diff != t.Diff {
+			res.permanent = true
+			return errors.New("待发布补丁与审查记录不匹配，已停止发布")
 		}
 		if err := e.stage(ctx, t.ID, "publishing", "恢复已验证的草稿发布", nil, ""); err != nil {
 			return err
@@ -311,7 +312,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	}
 	req := agent.Task{Title: t.Title, Description: t.Description, Feedback: feedback, Files: snap.Files, Paths: t.Files, Allowed: r.Paths}
 	path := cfg.route(t.Feedback != "")
-	p, err := e.draft(ctx, t, path, &req, res)
+	p, err := e.draft(ctx, t, path, &req)
 	if err != nil {
 		return fmt.Errorf("生成补丁失败: %w", err)
 	}
@@ -347,7 +348,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	if err = wait(); err != nil {
 		return err
 	}
-	verdict, err := e.inspect(ctx, t, path, req, p, res)
+	verdict, err := e.inspect(ctx, t, path, req, p)
 	if err != nil {
 		return err
 	}

@@ -57,6 +57,7 @@ type Task struct {
 	ReservedPR  bool      `json:"reserved_pr"`
 }
 type State struct {
+	Schema   int                          `json:"schema_version"`
 	Settings *preferences                 `json:"settings,omitempty"`
 	Pending  map[string]forge.Publication `json:"pending,omitempty"`
 	Mode     string                       `json:"mode"`
@@ -127,6 +128,10 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 		guard.Close()
 		return nil, errors.New("unreadable or invalid state: " + e.path)
 	}
+	if err := e.validateState(); err != nil {
+		guard.Close()
+		return nil, err
+	}
 	if e.db.Pending == nil {
 		e.db.Pending = map[string]forge.Publication{}
 	}
@@ -135,10 +140,6 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 		return nil, err
 	}
 	for _, t := range e.db.Tasks {
-		if t == nil || t.ID == "" {
-			guard.Close()
-			return nil, errors.New("invalid task record")
-		}
 		switch t.Status {
 		case "running", "testing", "reviewing", "publishing":
 			if t.Attempt >= t.Max {
@@ -148,6 +149,13 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 			}
 		}
 	}
+	if e.db.Schema == 0 && len(b) > 0 {
+		if err = backupLegacy(e.path, b); err != nil {
+			guard.Close()
+			return nil, fmt.Errorf("legacy state backup: %w", err)
+		}
+	}
+	e.db.Schema = stateSchema
 	e.day()
 	if err = e.save(); err != nil {
 		guard.Close()
@@ -202,7 +210,10 @@ func replace(path string, db State) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	if err = os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	return syncParent(path)
 }
 func (e *Engine) View() ([]byte, error) {
 	e.mu.Lock()
@@ -314,5 +325,10 @@ func (e *Engine) enqueue(x candidate) error {
 	t.move("queued", "任务已加入队列")
 	e.db.Tasks = append([]*Task{t}, e.db.Tasks...)
 	e.db.Today++
-	return e.save()
+	if err := e.save(); err != nil {
+		e.db.Tasks = e.db.Tasks[1:]
+		e.db.Today--
+		return errors.New("任务写入失败，调度已暂停")
+	}
+	return nil
 }

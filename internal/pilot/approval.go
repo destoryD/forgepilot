@@ -2,6 +2,7 @@ package pilot
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -24,6 +25,8 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 	if utf8.RuneCountInString(feedback) > 1000 {
 		return errors.New("审批意见不能超过 1000 个字符")
 	}
+	before := *t
+	before.Logs = slices.Clone(t.Logs)
 	switch decision {
 	case "approve":
 		repo, ok := e.cfg.repo(t.Repo)
@@ -48,5 +51,10 @@ func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
 		return errors.New("请选择批准或退回")
 	}
 	t.ApprovalID = ""
-	return e.save()
+	if err := e.save(); err != nil {
+		*t = before
+		e.db.Pending[id] = pub
+		return errors.New("审批写入失败，调度已暂停")
+	}
+	return nil
 }

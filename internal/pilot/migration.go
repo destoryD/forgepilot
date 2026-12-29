@@ -1,0 +1,91 @@
+package pilot
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+)
+
+const stateSchema = 1
+
+// Refuse newer or internally inconsistent state before touching the source.
+// A pending journal entry has authority to publish a patch without a new
+// model run. It must never be attached to a different task or orphaned.
+func (e *Engine) validateState() error {
+	s := &e.db
+	if s.Schema < 0 || s.Schema > stateSchema {
+		return fmt.Errorf("unsupported state schema %d, expected 0..%d", s.Schema, stateSchema)
+	}
+	if s.Today < 0 || s.PRs < 0 || s.Spent < 0 {
+		return errors.New("invalid daily counters")
+	}
+	seen := make(map[string]bool, len(s.Tasks))
+	for _, t := range s.Tasks {
+		if t == nil || t.ID == "" || seen[t.ID] || t.Repo == "" || t.Base == "" || t.Branch == "" || t.Attempt < 0 || t.Max < 1 || t.Cost < 0 {
+			return errors.New("invalid or duplicate task record")
+		}
+		seen[t.ID] = true
+		switch t.Status {
+		case "queued", "running", "testing", "reviewing", "publishing", "awaiting_approval", "pr_open", "failed", "cancelled", "closed", "merged":
+		default:
+			return errors.New("unknown task status")
+		}
+		p, exists := s.Pending[t.ID]
+		if (t.Status == "awaiting_approval") != (t.ApprovalID != "") || !exists && (t.Status == "awaiting_approval" || t.Status == "publishing" && s.Mode == "live") {
+			return errors.New("missing approval or publication journal")
+		}
+		if exists && (!slices.Contains([]string{"queued", "running", "publishing", "awaiting_approval", "failed"}, t.Status) || t.Archived ||
+			p.Base != t.Base || p.Repo != t.Repo || p.Branch != t.Branch || p.ExpectedHead != t.Head || len(p.Changes) == 0) {
+			return errors.New("inconsistent publication journal")
+		}
+	}
+	for id := range s.Pending {
+		if !seen[id] {
+			return errors.New("orphaned publication journal")
+		}
+	}
+	return nil
+}
+
+// Preserve exact bytes before the first replacement. Never overwrite a
+// previous backup, even on retry after an interrupted migration.
+func backupLegacy(path string, raw []byte) error {
+	backup := path + ".v0.bak"
+	f, err := os.OpenFile(backup, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		b, readErr := os.ReadFile(backup)
+		if readErr == nil && bytes.Equal(raw, b) {
+			return syncParent(path)
+		}
+		return errors.New("existing .v0.bak differs, preserve it separately before retrying")
+	}
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(raw); err == nil {
+		err = f.Sync()
+	}
+	if closed := f.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		return err
+	}
+	return syncParent(path)
+}
+
+func syncParent(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}

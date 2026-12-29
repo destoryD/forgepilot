@@ -221,6 +221,7 @@ func (e *Engine) clientFor(cfg Config, p agent.Profile) (Models, error) {
 }
 
 type CallRecord struct {
+	Time     time.Time   `json:"time"`
 	Attempt  int         `json:"attempt"`
 	Name     string      `json:"name"`
 	Stage    string      `json:"stage"`
@@ -231,13 +232,37 @@ type CallRecord struct {
 	Duration int64       `json:"duration_ms"`
 	Status   string      `json:"status"`
 }
+
+// Settle before entering another stage. A lost worker can no longer erase
+// charges from earlier calls. Never release another worker's reservation.
+func (e *Engine) recordCall(id string, rec CallRecord, estimate float64) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.day()
+	t := e.find(id)
+	rec.Time = now()
+	t.Calls = append(t.Calls, rec)
+	if len(t.Calls) > 100 {
+		t.Calls = t.Calls[len(t.Calls)-100:]
+	}
+	release := min(estimate, t.reservation)
+	t.reservation -= release
+	e.reserved = max(0, e.reserved-release)
+	t.Cost += rec.Cost
+	e.db.Spent += rec.Cost
+	if e.save() != nil {
+		return errors.New("模型用量未能写入，调度已暂停")
+	}
+	return nil
+}
+
 type planner interface {
 	Plan(context.Context, agent.Task) (agent.Plan, error)
 }
 
 // Every call is bound to the immutable dispatch snapshot. Approval replays
 // bypass this path entirely. Never expose prompts, source or keys in the trace.
-func (e *Engine) invoke(ctx context.Context, t Task, r role, res *result, fn func(Models) (agent.Usage, error)) error {
+func (e *Engine) invoke(ctx context.Context, t Task, r role, fn func(Models) (agent.Usage, error)) error {
 	cfg := *t.dispatch
 	status := "running"
 	if r.stage == "review" {
@@ -260,8 +285,7 @@ func (e *Engine) invoke(ctx context.Context, t Task, r role, res *result, fn fun
 	}
 	rec := CallRecord{Attempt: t.Attempt, Name: r.name, Stage: r.stage, Provider: provider, Model: model, Status: "simulated"}
 	if cfg.Mode == "demo" {
-		res.calls = append(res.calls, rec)
-		return nil
+		return e.recordCall(t.ID, rec, 0)
 	}
 	client, err := e.clientFor(cfg, r.profile)
 	if err != nil {
@@ -272,21 +296,22 @@ func (e *Engine) invoke(ctx context.Context, t Task, r role, res *result, fn fun
 	rec.Duration = time.Since(start).Milliseconds()
 	rec.Usage = usage
 	rec.Cost = r.cost(usage)
-	res.cost += rec.Cost
 	rec.Status = "ok"
 	if err != nil {
 		rec.Status = "failed"
 	}
-	res.calls = append(res.calls, rec)
+	if saveErr := e.recordCall(t.ID, rec, r.estimate()); saveErr != nil {
+		return saveErr
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", r.name, err)
 	}
 	return nil
 }
 
-func (e *Engine) draft(ctx context.Context, t Task, path route, req *agent.Task, res *result) (agent.Proposal, error) {
+func (e *Engine) draft(ctx context.Context, t Task, path route, req *agent.Task) (agent.Proposal, error) {
 	for i, r := range path.before {
-		err := e.invoke(ctx, t, r, res, func(client Models) (agent.Usage, error) {
+		err := e.invoke(ctx, t, r, func(client Models) (agent.Usage, error) {
 			a, ok := client.(planner)
 			if !ok {
 				return agent.Usage{}, errors.New("当前适配器不支持规划")
@@ -305,7 +330,7 @@ func (e *Engine) draft(ctx context.Context, t Task, path route, req *agent.Task,
 		}
 	}
 	var proposal agent.Proposal
-	err := e.invoke(ctx, t, path.writer, res, func(client Models) (agent.Usage, error) {
+	err := e.invoke(ctx, t, path.writer, func(client Models) (agent.Usage, error) {
 		var err error
 		proposal, err = client.Propose(ctx, *req)
 		return proposal.Usage, err
@@ -316,10 +341,10 @@ func (e *Engine) draft(ctx context.Context, t Task, path route, req *agent.Task,
 	return proposal, err
 }
 
-func (e *Engine) inspect(ctx context.Context, t Task, path route, req agent.Task, p agent.Proposal, res *result) (string, error) {
+func (e *Engine) inspect(ctx context.Context, t Task, path route, req agent.Task, p agent.Proposal) (string, error) {
 	var verdicts []string
 	for _, r := range path.after {
-		err := e.invoke(ctx, t, r, res, func(client Models) (agent.Usage, error) {
+		err := e.invoke(ctx, t, r, func(client Models) (agent.Usage, error) {
 			rev, err := client.Review(ctx, req, p)
 			if err != nil {
 				return rev.Usage, fmt.Errorf("审查失败: %w", err)
