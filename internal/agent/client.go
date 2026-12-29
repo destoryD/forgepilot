@@ -196,6 +196,12 @@ func (c *Client) chat(ctx context.Context, model string, spec promptSpec, input 
 		return requestErr
 	})
 	if err != nil {
+		if UncertainResult(err) && len(b) != 0 {
+			// The envelope can arrive before a trailing I/O failure.
+			// Keep actual counters only, leaving missing usage to pilot.
+			_, u, _ = wire.answer(b)
+			u = u.Normalized()
+		}
 		return u, err
 	}
 	content, u, err := wire.answer(b)

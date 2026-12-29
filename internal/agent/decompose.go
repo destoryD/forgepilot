@@ -123,9 +123,9 @@ func (c *Client) Decompose(ctx context.Context, req GoalBrief) (GoalDraft, error
 	}
 	ctx, cancel := context.WithTimeout(ctx, spec.timeout)
 	defer cancel()
-	raw, err := c.send(ctx, wire, path, nil, body, maxResponse, c.APIKey)
-	if err != nil {
-		return draft, err
+	raw, sendErr := c.send(ctx, wire, path, nil, body, maxResponse, c.APIKey)
+	if sendErr != nil && (!UncertainResult(sendErr) || !json.Valid(raw)) {
+		return draft, sendErr
 	}
 
 	content, u, err := wire.answer(raw)
@@ -159,6 +159,11 @@ func (c *Client) Decompose(ctx context.Context, req GoalBrief) (GoalDraft, error
 	if missingOutput {
 		draft.Usage.Output = max(draft.Usage.Output, spec.maxTokens)
 		draft.Estimated = true
+	}
+	if sendErr != nil {
+		// An intact envelope can supply counters after an I/O failure.
+		// Never turn it into an accepted draft or a retryable provider error.
+		return draft, sendErr
 	}
 	if err != nil {
 		return draft, err

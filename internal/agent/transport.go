@@ -8,8 +8,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 )
 
 // The host and API version come only from deployment. A protocol can append a
@@ -35,9 +37,28 @@ var (
 	errTooLarge  = errors.New("model response exceeds size limit")
 )
 
+// A generation may have been billed even though no usable reply arrived.
+// Retain only a sanitized cause for errors.Is, never the URL or I/O detail.
+type uncertainResultError struct{ cause error }
+
+func (e *uncertainResultError) Error() string {
+	return "model request sent, result unknown (" + e.cause.Error() + ")"
+}
+func (e *uncertainResultError) Unwrap() error { return e.cause }
+
+// UncertainResult also recognizes wrapped and joined advisor errors. A
+// completed request write is evidence of potential billing, not proof of it.
+func UncertainResult(err error) bool {
+	var unknown *uncertainResultError
+	return errors.As(err, &unknown)
+}
+
 // IsTransient helps the caller apply its own retry budget without retrying
 // invalid prompts, model refusals or caller cancellations.
 func IsTransient(err error) bool {
+	if UncertainResult(err) {
+		return false
+	}
 	var status statusError
 	if errors.As(err, &status) {
 		return status == 408 || status == 429 || status >= 500 && status < 600
@@ -85,9 +106,19 @@ func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, qu
 	target.RawQuery = query.Encode()
 	method := http.MethodGet
 	var data io.Reader
+	// Scope the trace to this HTTP attempt. In particular, an explicit
+	// rejected credential must not mark a later failed dial as sent.
+	var wrote atomic.Bool
 	if body != nil {
 		method = http.MethodPost
 		data = bytes.NewReader(body)
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			WroteRequest: func(info httptrace.WroteRequestInfo) {
+				if info.Err == nil {
+					wrote.Store(true)
+				}
+			},
+		})
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target.String(), data)
 	if err != nil {
@@ -105,18 +136,32 @@ func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, qu
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, transportError(ctx, err)
+		cause := transportError(ctx, err)
+		if wrote.Load() {
+			return nil, &uncertainResultError{cause}
+		}
+		return nil, cause
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return nil, statusError(resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, transportError(ctx, err)
-	}
-	if int64(len(b)) > limit {
-		return nil, errTooLarge
+	if err != nil || int64(len(b)) > limit {
+		cause := errTooLarge
+		if err != nil {
+			cause = transportError(ctx, err)
+		}
+		if body == nil {
+			return nil, cause
+		}
+		// A 200 response is sufficient evidence of dispatch even for
+		// transports without trace support. Return bounded bytes only so
+		// callers can retain usage, never to act on generation output.
+		if int64(len(b)) > limit {
+			b = nil
+		}
+		return b, &uncertainResultError{cause}
 	}
 	return b, nil
 }

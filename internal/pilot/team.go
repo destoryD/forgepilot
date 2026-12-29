@@ -375,6 +375,7 @@ type planner interface {
 }
 
 var errAdapterPanic = errors.New("模型适配器异常")
+var errModelReplyLost = errors.New("模型请求已发送但未能完整接收响应")
 
 // Restrict recovery to the adapter callback, including parallel role calls.
 // Never format the panic value or intercept engine, accounting or storage faults.
@@ -458,6 +459,9 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 	rec.Status = "ok"
 	if err != nil {
 		rec.Status = "failed"
+	}
+	if agent.UncertainResult(err) {
+		return e.holdLostResponse(intent, rec)
 	}
 	if saveErr := e.completeCall(intent, rec); saveErr != nil {
 		return saveErr

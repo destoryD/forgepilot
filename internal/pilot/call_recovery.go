@@ -17,10 +17,12 @@ const maxInflightCalls = 64 * 7
 
 const interruptedCallPrefix = "进程中断，"
 const adapterPanicPrefix = "模型适配器异常，"
+const lostResponsePrefix = "模型请求已发送但未能完整接收响应，"
 
 func (t *Task) interruptedCall() bool {
-	return len(t.Calls) > 0 && t.Calls[len(t.Calls)-1].Estimated &&
-		(strings.HasPrefix(t.Error, interruptedCallPrefix) || strings.HasPrefix(t.Error, adapterPanicPrefix))
+	return len(t.Calls) > 0 && (strings.HasPrefix(t.Error, lostResponsePrefix) ||
+		t.Calls[len(t.Calls)-1].Estimated &&
+			(strings.HasPrefix(t.Error, interruptedCallPrefix) || strings.HasPrefix(t.Error, adapterPanicPrefix)))
 }
 
 // A receipt authorizes no external action. It records one potentially billed
@@ -39,6 +41,10 @@ type callIntent struct {
 	Model          string    `json:"model"`
 	Fallback       bool      `json:"fallback,omitempty"`
 	Estimate       float64   `json:"estimate_usd"`
+	// A complete usage envelope may arrive before a trailing read error.
+	// Hold only counters and cost until all parallel siblings have drained.
+	// A crash before that barrier leaves the original durable intent.
+	incomplete *CallRecord
 }
 
 func (c callIntent) validRole() bool {
@@ -112,6 +118,11 @@ func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec 
 	if e.exceedsRouteCap(t) {
 		return empty, errRouteCap
 	}
+	for _, other := range e.db.Inflight {
+		if other.TaskID == t.ID && other.incomplete != nil {
+			return empty, errModelReplyLost
+		}
+	}
 	intent := callIntent{TaskID: t.ID, Repo: t.Repo, Attempt: rec.Attempt, AttemptStarted: a.Started, Started: now(),
 		Name: rec.Name, Slot: hold.slot, Stage: rec.Stage, Provider: rec.Provider, Model: rec.Model, Fallback: rec.Fallback, Estimate: estimate}
 	if !intent.belongsTo(current, a) || intent.conflicts(e.db.Inflight) {
@@ -126,6 +137,24 @@ func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec 
 		return empty, err
 	}
 	return intent, nil
+}
+
+// Keep uncertain responses registered until the worker can stop the attempt
+// and settle all interrupted calls in the same durable write.
+func (e *Engine) holdLostResponse(intent callIntent, rec CallRecord) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	i := slices.Index(e.db.Inflight, intent)
+	if i < 0 {
+		return errors.New("找不到待结算的模型调用")
+	}
+	if rec.Usage.Input == 0 || rec.Usage.Output == 0 {
+		rec.Estimated = true
+		rec.Cost = max(rec.Cost, intent.Estimate)
+	}
+	rec.Time = intent.Started
+	e.db.Inflight[i].incomplete = &rec
+	return errModelReplyLost
 }
 
 // Delete only this exact registration and record the settlement in the same
@@ -173,18 +202,18 @@ func (e *Engine) validateInflight() error {
 // save: the next atomic replacement contains every charge and no intents.
 // If startup fails before it commits, the old snapshot is recovered afresh.
 func (e *Engine) recoverCalls() {
-	e.settleInterruptedCalls(nil)
+	e.settleInterruptedCalls(nil, interruptedCallPrefix)
 }
 
 // Startup owns the whole registry. A live worker holds e.mu and owns only
 // its task, after the wave has drained and released its reservations.
-func (e *Engine) settleInterruptedCalls(worker *Task) bool {
+func (e *Engine) settleInterruptedCalls(worker *Task, prefix string) bool {
 	if len(e.db.Inflight) == 0 {
 		return false
 	}
-	tasks, prefix := e.db.Tasks, interruptedCallPrefix
+	tasks := e.db.Tasks
 	if worker != nil {
-		tasks, prefix = []*Task{worker}, adapterPanicPrefix
+		tasks = []*Task{worker}
 	}
 	groups := make(map[string][]callIntent)
 	e.db.Inflight = slices.DeleteFunc(e.db.Inflight, func(c callIntent) bool {
@@ -200,21 +229,31 @@ func (e *Engine) settleInterruptedCalls(worker *Task) bool {
 			continue
 		}
 		var total float64
+		estimated := false
 		for _, c := range items {
 			rec := CallRecord{Estimated: true, Fallback: c.Fallback, Time: c.Started, Attempt: c.Attempt, Name: c.Name,
 				Stage: c.Stage, Provider: c.Provider, Model: c.Model, Cost: c.Estimate, Status: "failed"}
+			if c.incomplete != nil {
+				rec = *c.incomplete
+			}
+			estimated = estimated || rec.Estimated
 			e.appendCall(t, rec)
-			total += c.Estimate
+			total += rec.Cost
 			if c.Started.UTC().Format(time.DateOnly) == e.db.Day {
-				e.db.Spent += c.Estimate
-				e.trackRepoSpend(c.Repo, c.Estimate)
+				e.db.Spent += rec.Cost
+				e.trackRepoSpend(c.Repo, rec.Cost)
 				if e.db.RoleSpend == nil {
 					e.db.RoleSpend = make(map[string]float64)
 				}
-				e.db.RoleSpend[c.Slot] += c.Estimate
+				e.db.RoleSpend[c.Slot] += rec.Cost
 			}
 		}
 		msg := fmt.Sprintf("%s%d 次模型调用的实际费用未知，按 $%.6f 估算。", prefix, len(items), total)
+		failure := "模型调用结算前中断，费用按估算记录"
+		if !estimated {
+			msg = fmt.Sprintf("%s按已收到的用量计入 $%.6f。", prefix, total)
+			failure = "模型响应中断，已保留返回的用量"
+		}
 		if t.Status == "cancelled" {
 			t.move("cancelled", msg+"任务保持取消，请核对服务商账单。")
 		} else {
@@ -222,7 +261,7 @@ func (e *Engine) settleInterruptedCalls(worker *Task) bool {
 		}
 		a := e.openAttempt(t.ID)
 		e.finishAttempt(t, nil, true)
-		a.Failure = "模型调用结算前中断，费用按估算记录"
+		a.Failure = failure
 	}
 	return len(groups) != 0
 }

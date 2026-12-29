@@ -55,6 +55,10 @@ jobs:
           files="$(gofmt -l .)"
           if [ -n "$files" ]; then echo "$files"; exit 1; fi
       - run: go vet ./...
+      - name: Verify interrupted model POSTs over loopback TCP
+        env:
+          FORGEPILOT_TEST_LOOPBACK: "1"
+        run: go test -count=2 -run 'TestUncertainResult|TestLostResponse' ./internal/agent ./internal/pilot
       - name: Run cross-platform tests
         if: runner.os == 'Windows'
         run: go test ./...

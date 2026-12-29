@@ -6,13 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
+
+	"forgepilot/internal/testhttp"
 )
 
 const fixtureKey = "fixture-account-key"
@@ -40,51 +39,9 @@ func checkHeaders(t *testing.T, r *http.Request, protocol string) {
 	}
 }
 
-// Run both sides of net/http over in-memory connections even on Go 1.24,
-// where httptest.Server would require a loopback network exception.
-type providerListener struct {
-	pending chan net.Conn
-	done    chan struct{}
-	once    sync.Once
-}
-
-func (l *providerListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
-func (l *providerListener) Close() error   { l.once.Do(func() { close(l.done) }); return nil }
-func (l *providerListener) Accept() (net.Conn, error) {
-	select {
-	case c := <-l.pending:
-		return c, nil
-	case <-l.done:
-		return nil, net.ErrClosed
-	}
-}
-
 func providerHTTP(t *testing.T, h http.HandlerFunc) *http.Client {
 	t.Helper()
-	l := &providerListener{pending: make(chan net.Conn), done: make(chan struct{})}
-	s := &http.Server{Handler: h}
-	stopped := make(chan error, 1)
-	go func() { stopped <- s.Serve(l) }()
-	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		left, right := net.Pipe()
-		select {
-		case l.pending <- left:
-			return right, nil
-		case <-ctx.Done():
-		case <-l.done:
-		}
-		left.Close()
-		right.Close()
-		return nil, net.ErrClosed
-	}}
-	t.Cleanup(func() {
-		tr.CloseIdleConnections()
-		s.Close()
-		if err := <-stopped; !errors.Is(err, http.ErrServerClosed) {
-			t.Error(err)
-		}
-	})
-	return &http.Client{Transport: tr, Timeout: 5 * time.Second}
+	return testhttp.Pipe(t, h).Client
 }
 
 // Use real local HTTP and each provider's wire shape, with no external key,

@@ -224,9 +224,17 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	}
 	// All parallel roles have now returned. Settle only this task's remaining
 	// intents, even if the worker's context was cancelled during the request.
-	if len(e.db.Inflight) > 0 && errors.Is(err, errAdapterPanic) && e.settleInterruptedCalls(current) {
-		e.save()
-		return
+	if len(e.db.Inflight) > 0 {
+		prefix := ""
+		if errors.Is(err, errAdapterPanic) {
+			prefix = adapterPanicPrefix
+		} else if errors.Is(err, errModelReplyLost) {
+			prefix = lostResponsePrefix
+		}
+		if prefix != "" && e.settleInterruptedCalls(current, prefix) {
+			e.save()
+			return
+		}
 	}
 	interrupted := false
 	// Clear invalidated patches only while moving out of publishing. A save
