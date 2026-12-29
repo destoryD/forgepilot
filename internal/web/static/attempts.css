@@ -13,6 +13,9 @@
 .attempt-top small,.attempt-card .muted {font-size:12px;color:var(--muted)}
 .attempt-status {background:var(--subtle);color:var(--nav-text);border-radius:6px;padding:2px 8px;font-size:12px;font-weight:580}
 .attempt-status:is([data-outcome=approve],[data-outcome=pr_open]) {background:#dcf7ea;color:#106149}
+.attempt-status[data-outcome=merged] {background:#f0eafd;color:#7149a8}
+.attempt-status[data-outcome=closed] {background:var(--subtle);color:var(--muted)}
+[data-theme=dark] .attempt-status[data-outcome=merged] {background:#3e305b;color:#d6bfff}
 .attempt-status:is([data-outcome=failed],[data-outcome=reject]) {background:#fde8e6;color:#9c2e22}
 .attempt-status:is([data-outcome=retry],[data-outcome=interrupted],[data-outcome=awaiting_approval]) {background:#fff1d9;color:#905200}
 .attempt-metrics {font-variant-numeric:tabular-nums;line-height:1.2;gap:7px 12px}

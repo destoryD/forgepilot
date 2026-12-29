@@ -16,6 +16,10 @@
 #rows .task-chips {margin-top:6px}
 #rows .task-label {max-width:38%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #detail .task-chips {margin-top:-7px}
+#publication-note {display:grid;gap:6px;margin:0;line-height:1.65}
+#detail-body #publication-title {display:flex;align-items:center;gap:7px;margin:0;font-size:14px}
+#publication-note p {margin:0}
+#publication-note p+p {border-top:1px solid;border-color:inherit;padding-top:6px}
 #detail #toast {top:10px;right:64px;bottom:auto;left:auto;transform:none;max-width:51%;pointer-events:none}
 .task-tools {gap:9px}
 .task-tools .btn {height:35px;font-size:13px;padding-inline:13px}
@@ -45,6 +49,7 @@
   .task-tools .btn {flex:auto}
 }
 @media(max-width:410px) {
+  #publication-note {padding:10px 12px}
   #detail #toast {padding:8px 10px;font-size:12px;top:13px;right:56px}
   .task-tools {gap:6px}
   .task-tools .btn {padding:0 8px;font-size:12px}

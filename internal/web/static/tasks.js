@@ -73,9 +73,11 @@
   function bind(t) {
     const copy = by("task-copy"), labels = by("task-labels-edit");
     if (copy) {
-      copy.disabled = blocked || !state.repositories.length;
+      const uncertain = Boolean(by("publication-note"));
+      copy.disabled = blocked || uncertain || !state.repositories.length;
+      if (uncertain) copy.title = "请先核对原 PR 的发布结果";
       copy.onclick = () => {
-        if (blocked || !window.pilotCanOperate()) return;
+        if (blocked || uncertain || !window.pilotCanOperate()) return;
         by("detail").close();
         openCreateForm(t);
       };
@@ -118,7 +120,7 @@
 
   function update(disabled) {
     blocked = disabled || !window.pilotCanOperate();
-    if (by("task-copy")) by("task-copy").disabled = blocked || !state?.repositories.length;
+    if (by("task-copy")) by("task-copy").disabled = blocked || !!by("publication-note") || !state?.repositories.length;
     if (by("task-labels-edit")) by("task-labels-edit").disabled = blocked;
     validateLabels();
     validateCopy();

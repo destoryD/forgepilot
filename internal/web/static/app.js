@@ -521,9 +521,29 @@ function updateBatch(shown) {
     actions.append(b);
   }
 }
-function actOn(ids,action) {
+// Only the current detail response can describe an unfinished publication.
+// Keep action availability entirely under the server's control.
+const publicationNotes=new Map([
+  ["ref",{
+    detail:"本次提交已固定，任务分支和 PR 的写入结果尚未确认。",
+    retry:"重新执行会先核对 GitHub，仍可能推送任务分支、创建或更新 PR。"
+  }],
+  ["create",{
+    detail:"创建 PR 的请求可能已经发出，结果尚未确认。",
+    retry:"重新执行只会查询 GitHub 上的 PR 状态，不会重发创建请求。"
+  }],
+  ["patch",{
+    detail:"更新 PR 的请求可能已经发出，结果尚未确认。",
+    retry:"重新执行只会查询 GitHub 上的 PR 状态，不会重发更新请求。"
+  }],
+  ["legacy",{
+    detail:"旧版记录无法确认发布到了哪一步。",
+    retry:"自动重放已锁定，请人工核对 GitHub 上的实际状态。"
+  }]
+]);
+function actOn(ids,action,publication) {
   const note={archive:"归档后仍保留历史、费用和去重记录。",restore:"仅恢复显示，不会重新执行。",
-    retry:"任务将重新排队，实仓可能产生新的模型费用。",cancel:"将停止执行和自动返修，保留已有费用与 PR。如需继续，请在原任务中重新执行。",
+    retry:publication?.retry || "任务将重新排队，实仓可能产生新的模型费用。",cancel:"将停止执行和自动返修，保留已有费用与 PR。如需继续，请在原任务中重新执行。",
     pause:"仅暂停所选任务的调度。保留队列顺序和重试间隔，其他任务照常处理。",
     resume:"重新允许调度所选任务。仍需满足全局调度、仓库、依赖、限额与重试条件。",
     prioritize:"将选中的任务移至队首，仍受限额和重试间隔约束。"};
@@ -691,6 +711,8 @@ async function loadDetail() {
 }
 function paintDetail(task) {
   const repoLimits=state.repo_limits?.[task.repo];
+  const publication=publicationNotes.get(task.publication_stage);
+  const hasJournal=Boolean(publication || task.journal_digest);
   const estimate=state.task_estimates?.[task.id];
   const attemptUSD=estimate?.attempt_usd ?? state.attempt_usd;
   const pendingParents=(task.depends_on||[]).map(id=>state.tasks.find(t=>t.id===id)).filter(t=>t && t.status!=="merged" && !(state.mode==="demo" && t.status==="pr_open"));
@@ -702,10 +724,10 @@ function paintDetail(task) {
     pendingParents.length ? "等待前置任务完成 · "+pendingParents.map(t=>t.title).join("、") :
     estimate?.blocked ? "本轮所需费用超过路由上限，请管理员核对模型路由和角色设置。" :
     repoLimits && repoLimits.running>=repoLimits.workers ? "仓库执行器已占满" :
-    repoLimits && !task.journal_digest && repoLimits.spent_usd+repoLimits.reserved_usd+attemptUSD>repoLimits.daily_usd ? "仓库可用预算不足" :
+    repoLimits && !hasJournal && repoLimits.spent_usd+repoLimits.reserved_usd+attemptUSD>repoLimits.daily_usd ? "仓库可用预算不足" :
     new Date(task.next_run) > new Date() ? "下次尝试 " + timestamp(task.next_run) :
     !task.pr_number && !task.reserved_pr && state.today_prs >= state.pr_limit ? "今日新 PR 名额已用完，等待 UTC 零点重置" :
-    !task.journal_digest && state.spent_usd + state.reserved_usd + attemptUSD > state.budget_usd ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
+    !hasJournal && state.spent_usd + state.reserved_usd + attemptUSD > state.budget_usd ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
     "等待执行器或相关文件空闲" : "";
   const key = JSON.stringify([task,waiting,state.actions[task.id],state.repositories,estimate]);
   if (key === lastDetail) return;
@@ -723,6 +745,11 @@ function paintDetail(task) {
     <div>${statusBadge(t)}<div class="ref code">${esc(t.id)}</div></div>
     <h3>${esc(t.title)}</h3>
     ${window.ForgeTasks.chips(t.labels)}
+    ${publication ? `<section id="publication-note" class="banner" aria-labelledby="publication-title">
+      <h4 id="publication-title">${icon("pr")}GitHub 发布待核对</h4>
+      <p>${publication.detail}${publication.retry}</p>
+      <p>请在 GitHub 按任务分支查找 PR（包括已关闭或已合并的 PR），核对目标分支、最新提交和代码变更。确认前请勿复制任务或手动重复提交。</p>
+    </section>` : ""}
     ${t.error ? `<p class="error">${esc(t.error)}</p>` : ""}
     <dl class="meta">
       <dt>目标仓库</dt><dd class="code">${esc(t.repo)}</dd>
@@ -736,7 +763,7 @@ function paintDetail(task) {
       <dt>合并请求</dt><dd>${pull(t,true)}</dd>
     </dl>
     ${section("排队原因",waiting)}
-    ${estimate ? section("模型路由与预留",task.journal_digest ? "按已有发布记录重试，不调用模型" :
+    ${estimate ? section("模型路由与预留",hasJournal ? "已有发布记录，无需重新调用模型" :
       window.ForgeAgents.describeRoute(estimate,preciseMoney)+(estimate.blocked?" · 默认角色需 ":" · 预计预留 ")+preciseMoney(attemptUSD)) : ""}
     ${window.pilotCanOperate() ? `<div class="task-tools">
       <button class="btn" id="attempts-open" type="button" aria-haspopup="dialog">执行历史</button>
@@ -773,7 +800,7 @@ function paintDetail(task) {
     return b;
   }
   for (const action of window.pilotCanOperate() ? state.actions[t.id] || [] : []) {
-    control(actionNames[action],()=>actOn([t.id],action),action==="cancel"?"danger":action==="retry"?"primary":"").dataset.action=action;
+    control(actionNames[action],()=>actOn([t.id],action,publication),action==="cancel"?"danger":action==="retry"?"primary":"").dataset.action=action;
   }
   const canWatch=t.status==="cancelled" && t.pr_url && t.head && state.actions[t.id]?.includes("retry");
   if (window.pilotCanOperate() && (t.status==="pr_open" || canWatch) && t.pr_number && state.repositories.includes(t.repo)) {

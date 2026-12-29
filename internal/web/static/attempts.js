@@ -3,7 +3,7 @@
   const status = {
     running:"执行中", testing:"验证中", reviewing:"审查中", publishing:"发布中",
     retry:"已安排重试", failed:"失败", interrupted:"执行中断", cancelled:"已取消",
-    awaiting_approval:"等待审批", pr_open:"草稿已就绪"
+    awaiting_approval:"等待审批", pr_open:"草稿已就绪", closed:"已关闭", merged:"已合并"
   };
   const stamp = new Intl.DateTimeFormat("zh-CN", {
     year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23"
@@ -43,7 +43,8 @@
     const badge = node("span", outcome, "attempt-status");
     badge.dataset.outcome = a.decision || a.status;
     top.append(node("h3", "第 " + a.attempt + " 次执行"), badge);
-    if (a.replay) top.append(node("small", "重放发布"));
+    const resolved=a.status==="closed" || a.status==="merged";
+    if (a.replay) top.append(node("small", resolved ? "核对发布" : "重放发布"));
     if (a.pr_number) top.append(node("small", "PR #" + a.pr_number));
     const metrics = node("p", "", "attempt-metrics");
     metrics.append(node("span", (a.simulated ? "模拟调用 " : "模型调用 ") + a.calls + " 次"), node("span", (a.estimated?"含估算 ":"")+money.format(a.cost_usd)));
@@ -68,7 +69,7 @@
     }
     if (info.children.length) box.append(info);
     if (a.hidden) box.append(node("p","部分内容可能含敏感信息或超出保存上限，未保存变更预览。","muted"));
-    if (a.replay) box.append(node("p","本轮仅恢复发布。变更记录保留在生成补丁的轮次。","muted"));
+    if (a.replay) box.append(node("p",(resolved ? "本轮核对时发现 PR "+status[a.status]+"。" : "本轮仅恢复发布。")+"变更记录保留在生成补丁的轮次。","muted"));
     if (a.diff) box.append(changes(a));
     return box;
   }

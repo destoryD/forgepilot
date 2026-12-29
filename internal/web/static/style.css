@@ -162,7 +162,7 @@ textarea {resize:vertical}
 .error {padding:10px 12px;border-radius:8px;font-size:13px;white-space:pre-wrap;max-height:200px;overflow:auto}
 #detail {width:min(750px,95%);position:fixed;right:0;left:auto;top:0;bottom:auto;margin:0;border-radius:0;height:100dvh;max-height:100dvh}
 #detail[open] {display:flex;flex-direction:column}
-#detail-body {overflow:auto;align-content:start;flex:1}
+#detail-body {overflow:auto;align-content:start;grid-auto-rows:max-content;flex:1}
 #detail-body .detail-skeleton {
   height:200px;border-radius:6px;
   background:linear-gradient(var(--subtle),var(--subtle)) left top / 63% 24px no-repeat,
