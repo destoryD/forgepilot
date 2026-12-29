@@ -2,62 +2,61 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
+	"errors"
 	"net/http"
-	"net/url"
 	"slices"
+	"time"
 )
 
 // ProbeModels is an optional catalog lookup. It never sends a chat prompt,
 // follows redirects or includes provider response bodies in diagnostics.
 func (c *Client) ProbeModels(ctx context.Context) (bool, error) {
 	ids, err := c.Catalog(ctx)
-	return slices.Contains(ids, c.Model) && (c.ReviewModel == "" || slices.Contains(ids, c.ReviewModel)), err
+	return slices.Contains(ids, ModelID(c.Protocol, c.Model)) &&
+		(c.ReviewModel == "" || slices.Contains(ids, ModelID(c.Protocol, c.ReviewModel))), err
 }
 
+// Catalog bounds the complete lookup, including opaque pagination cursors.
+// A missing or malformed catalog can still be used with manual model IDs.
 func (c *Client) Catalog(ctx context.Context) ([]string, error) {
-	if _, err := endpoint(c.BaseURL); err != nil {
-		return nil, err
-	}
-	u, err := url.JoinPath(c.BaseURL, "models")
+	wire, err := adapter(c.Protocol)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	if c.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	}
-	client := http.Client{}
-	if c.HTTPClient != nil {
-		client = *c.HTTPClient
-	}
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == 404 || resp.StatusCode == 405 {
-		return nil, nil
-	}
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	var items struct{ Data []struct{ ID string } }
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&items); err != nil {
-		return nil, nil
-	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
 	ids := []string{}
-	for _, item := range items.Data {
-		if item.ID != "" && validName(item.ID) && item.ID != c.APIKey {
-			ids = append(ids, item.ID)
+	cursor := ""
+	visited := map[string]bool{}
+	for page := 0; page < 8; page++ {
+		b, err := c.send(ctx, wire, "models", wire.catalogQuery(cursor), nil, 2<<20)
+		if errors.Is(err, statusError(http.StatusNotFound)) || errors.Is(err, statusError(http.StatusMethodNotAllowed)) || errors.Is(err, errTooLarge) {
+			return nil, nil
 		}
+		if err != nil {
+			return nil, err
+		}
+		items, next, ok := wire.catalogPage(b)
+		if !ok {
+			return nil, nil
+		}
+		for _, id := range items {
+			if id != "" && validName(id) && !c.containsKey(id) {
+				ids = append(ids, id)
+				if len(ids) > 4096 {
+					return nil, errors.New("model catalog too large")
+				}
+			}
+		}
+		if next == "" {
+			slices.Sort(ids)
+			return slices.Compact(ids), nil
+		}
+		if len(next) > 4096 || visited[next] || c.containsKey(next) {
+			return nil, errors.New("invalid model catalog cursor")
+		}
+		visited[next] = true
+		cursor = next
 	}
-	slices.Sort(ids)
-	return slices.Compact(ids), nil
+	return nil, errors.New("model catalog page limit exceeded")
 }

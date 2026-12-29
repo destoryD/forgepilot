@@ -2,28 +2,41 @@ package agent
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
+// Fallback names an explicit second route. An empty provider selects the
+// default deployment. Runtime authorization and cost reservation belong to pilot.
+type Fallback struct {
+	Provider    string  `json:"provider"`
+	Model       string  `json:"model"`
+	InputPrice  float64 `json:"input_per_million_usd,omitempty"`
+	OutputPrice float64 `json:"output_per_million_usd,omitempty"`
+}
+
+var fallbackProviderID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
 // Profile is a per-role override. Routing and billing belong to the caller;
 // Client uses only the generation, timeout, context and prompt settings.
 type Profile struct {
-	Model          string   `json:"model,omitempty"`
-	Provider       string   `json:"provider,omitempty"`
-	Prompt         string   `json:"prompt,omitempty"`
-	MaxTokens      int      `json:"max_tokens,omitempty"`
-	ContextKiB     int      `json:"context_kib,omitempty"`
-	Timeout        int      `json:"timeout_seconds,omitempty"`
-	Temperature    *float64 `json:"temperature,omitempty"`
-	TopP           *float64 `json:"top_p,omitempty"`
-	Reasoning      string   `json:"reasoning_effort,omitempty"`
-	TokenField     string   `json:"token_field,omitempty"`
-	ResponseFormat string   `json:"response_format,omitempty"`
-	InputPrice     float64  `json:"input_per_million_usd,omitempty"`
-	OutputPrice    float64  `json:"output_per_million_usd,omitempty"`
+	Model          string    `json:"model,omitempty"`
+	Provider       string    `json:"provider,omitempty"`
+	Fallback       *Fallback `json:"fallback,omitempty"`
+	Prompt         string    `json:"prompt,omitempty"`
+	MaxTokens      int       `json:"max_tokens,omitempty"`
+	ContextKiB     int       `json:"context_kib,omitempty"`
+	Timeout        int       `json:"timeout_seconds,omitempty"`
+	Temperature    *float64  `json:"temperature,omitempty"`
+	TopP           *float64  `json:"top_p,omitempty"`
+	Reasoning      string    `json:"reasoning_effort,omitempty"`
+	TokenField     string    `json:"token_field,omitempty"`
+	ResponseFormat string    `json:"response_format,omitempty"`
+	InputPrice     float64   `json:"input_per_million_usd,omitempty"`
+	OutputPrice    float64   `json:"output_per_million_usd,omitempty"`
 }
 
 func validName(s string) bool {
@@ -55,6 +68,17 @@ func (p Profile) Validate() error {
 	}
 	if !inRange(p.InputPrice, 1e9) || !inRange(p.OutputPrice, 1e9) {
 		return errors.New("prices must be between 0 and 1e9 USD per million tokens")
+	}
+	if f := p.Fallback; f != nil {
+		if f.Model == "" || !validName(f.Model) {
+			return errors.New("fallback requires a nonempty, single-line model ID up to 256 bytes without surrounding spaces")
+		}
+		if f.Provider != "" && (f.Provider == "default" || !fallbackProviderID.MatchString(f.Provider)) {
+			return errors.New("fallback provider must be empty or a valid provider ID")
+		}
+		if !inRange(f.InputPrice, 1e9) || !inRange(f.OutputPrice, 1e9) {
+			return errors.New("fallback prices must be between 0 and 1e9 USD per million tokens")
+		}
 	}
 	switch p.Reasoning {
 	case "", "minimal", "low", "medium", "high", "xhigh":

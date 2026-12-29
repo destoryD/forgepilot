@@ -1,0 +1,65 @@
+# 模型服务商与协议
+
+## 选择服务地址
+
+把完整 API 基础地址填入 `model_endpoint`，把对应协议填入 `model_protocol`。额外服务商分别使用 `model_providers[].endpoint` 与 `model_providers[].protocol`。省略协议时沿用 OpenAI Chat Completions。地址中应保留 API 版本号或网关前缀，由 ForgePilot 自动追加生成路径或 `/models`。
+
+| 服务及协议参考 | 协议值 | API 基础地址示例 | 鉴权 |
+|---|---|---|---|
+| [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat) | `openai` | `https://api.openai.com/v1` | Bearer |
+| [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | `anthropic` | `https://api.anthropic.com/v1` | `x-api-key` |
+| [Google Gemini generateContent](https://ai.google.dev/api/generate-content) | `gemini` | `https://generativelanguage.googleapis.com/v1beta` | `x-goog-api-key` |
+| [DeepSeek](https://api-docs.deepseek.com/) | `openai` | `https://api.deepseek.com` | Bearer |
+| [OpenRouter](https://openrouter.ai/docs/api_reference/overview) | `openai` | `https://openrouter.ai/api/v1` | Bearer |
+| [Ollama](https://docs.ollama.com/api/openai-compatibility) | `openai` | `http://127.0.0.1:11434/v1` | 可使用匿名额外服务商 |
+| [vLLM](https://docs.vllm.ai/en/stable/serving/online_serving/openai_compatible_server/) | `openai` | `http://127.0.0.1:8000/v1` | 由部署决定 |
+| 自建 Chat Completions 网关 | `openai` | `https://gateway.example.org/v1` | Bearer |
+
+最后三行需以实际部署为准。本机示例要求 ForgePilot 与模型进程能通过同一回环地址通信。在 Docker 中，`127.0.0.1` 指控制面容器本身。其他主机或容器上的服务应使用有可信证书的 HTTPS 地址，避免将模型推理端口暴露到公网。模型地址不允许内嵌用户名、密码、查询参数或片段。客户端拒绝重定向。
+
+## 接入两个原生协议
+
+把下面的字段合并到 [实仓配置样例](../config.example.json)。用账户已授权的真实模型 ID 替换示例值，并按服务商账单填写全局和角色级输入输出单价。切换服务商后要核对每个角色实际使用的模型、参数及授权范围。
+
+```json
+{
+  "model_protocol": "anthropic",
+  "model_endpoint": "https://api.anthropic.com/v1",
+  "model": "claude-sonnet-4-6",
+  "model_providers": [
+    {
+      "id": "quality",
+      "protocol": "gemini",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta"
+    }
+  ],
+  "agents": {
+    "main": {},
+    "reviewer": {
+      "provider": "quality",
+      "model": "gemini-2.5-flash"
+    }
+  }
+}
+```
+
+1. 按 [独立密钥配置](agents.md#多服务商和独立密钥) 设置默认密钥和 `quality` 的独立密钥。额外服务商不会自动使用默认密钥。仅将代码和反馈发送到已获授权的服务商，包含启用的备用服务。不要将任何密钥写入配置、Prompt、代码仓库或任务描述。
+2. 运行 `forgepilot -config config.json -check` 检查配置，按 [Docker 实仓部署](docker.md) 应用地址、协议与凭据。通过在线设置调整模型 ID 时，确认服务商与协议仍匹配。
+3. 在实仓模式使用 **读取模型目录**。该操作只向指定地址发出 GET 请求，不包含代码和 Prompt。目录查询最多 8 秒，原生协议按每页 100 个模型请求，最多 8 页。服务商可能关闭目录或省略模型别名，可手动填写模型 ID。Google 目录若声明支持的 API，界面只列出可用 `generateContent` 的项目。
+4. 目录读取成功仅表明服务返回了模型列表。需要验证实际生成时，请先确认费用、代码披露和 GitHub 写入授权，启用人工审批，再使用隔离的测试仓库创建小任务。在任务详情核对调用角色、模型、状态和用量。
+
+## 参数与调用记录
+
+| 协议 | 请求 | 参数限制与用量 |
+|---|---|---|
+| `openai` | `POST /chat/completions` | 默认发送 `max_tokens` 与 JSON 对象格式。可按模型改为 `max_completion_tokens`，或选择 `text` 省略格式声明。按 `prompt_tokens` 和 `completion_tokens` 记录 |
+| `anthropic` | `POST /messages` | 使用 [2023-06-01 版本](https://platform.claude.com/docs/en/api/versioning) 兼容既有模型。温度 0–1，不能与 Top P 同发。部分型号[只接受默认采样设置](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration)，建议留空。`response_format` 留空或选 `text`，依靠固定指令和本地校验约束 JSON。输入包含缓存读写 Token，输出采用 `output_tokens` |
+| `gemini` | `POST /models/{id}:generateContent` | 允许短 ID 或 `models/ID`，ID 以字母或数字开头，可含点、下划线、连字符。默认声明 JSON MIME，`text` 会省略。输入采用 `promptTokenCount`，输出合计候选文本及思考 Token |
+
+原生协议均使用角色的 `max_tokens` 配置生成上限，`token_field` 和 `reasoning_effort` 保持空白。不同模型支持的输出规模可能更小。所有模式仍要求返回唯一、完整的角色 JSON 结果。带未知字段或重复字段的答案、截断输出和未完成的工具请求会被拒绝。模型返回的思考块不进入角色结果。
+
+用量缺失时使用字节估算。缓存读写按统一输入单价估算，未单独计算分级定价或网关附加费。遇到 HTTP 401 或 403 请先核对凭据及模型授权。遇到 429 请核对限额与请求频率。错误信息不会包含上游错误正文。
+
+## 验证边界
+
+运行 `go test -count=1 ./internal/agent`。测试覆盖本地模拟 HTTP 的三阶段调用、鉴权头、生成参数、模型分页与过滤、Token 计量、失败分类、拒绝重定向、密钥回显检测和异常 JSON。测试不需要真实密钥。不同厂商的账户权限、实时可用模型、价格与第三方兼容差异仍需按实际部署核对。

@@ -7,14 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
 )
 
 type Client struct {
 	BaseURL, APIKey, Model, ReviewModel string
+	Protocol                            string
 	HTTPClient                          *http.Client
 	Options                             Profile
 }
@@ -122,7 +121,7 @@ func (c *Client) Propose(ctx context.Context, t Task) (Proposal, error) {
 		return p, err
 	}
 	p.Summary = strings.TrimSpace(reply.Summary)
-	if p.Summary == "" || len(p.Summary) > 2048 {
+	if p.Summary == "" || len(p.Summary) > 2048 || !text(p.Summary) {
 		return p, fmt.Errorf("proposal requires a short nonempty summary")
 	}
 	p.Changes, err = apply(t.Files, data.Files, reply.Edits)
@@ -152,34 +151,22 @@ func (c *Client) Review(ctx context.Context, t Task, p Proposal) (Review, error)
 		return r, err
 	}
 	r.Feedback = strings.TrimSpace(reply.Feedback)
-	if reply.Approved == nil || (!*reply.Approved && r.Feedback == "") || len(r.Feedback) > 4096 {
+	if reply.Approved == nil || (!*reply.Approved && r.Feedback == "") || len(r.Feedback) > 4096 || !text(r.Feedback) {
 		return r, fmt.Errorf("invalid reviewer verdict or feedback")
 	}
 	r.Approved = *reply.Approved
 	return r, nil
 }
 
-// Allow plaintext only for an explicitly local model endpoint.
-func endpoint(base string) (string, error) {
-	u, err := url.Parse(base)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("invalid model base URL")
-	}
-	local := net.ParseIP(u.Hostname()).IsLoopback() || u.Hostname() == "localhost"
-	if u.Scheme != "https" && !(local && u.Scheme == "http") {
-		return "", fmt.Errorf("model endpoint requires HTTPS outside loopback")
-	}
-	return u.JoinPath("chat/completions").String(), nil
-}
-
 func (c *Client) chat(ctx context.Context, model string, spec promptSpec, input request, result any) (Usage, error) {
 	var u Usage
-	target, err := endpoint(c.BaseURL)
-	if err != nil {
-		return u, err
-	}
-	if model == "" || !validName(model) {
+	p := c.Options
+	p.Model = model
+	if model == "" {
 		return u, fmt.Errorf("valid model name is required")
+	}
+	if err := p.ValidateFor(c.Protocol); err != nil {
+		return u, err
 	}
 	user, err := json.Marshal(input)
 	if err != nil {
@@ -188,71 +175,31 @@ func (c *Client) chat(ctx context.Context, model string, spec promptSpec, input 
 	if len(user) > spec.userBytes {
 		return u, fmt.Errorf("input exceeds model context budget")
 	}
-	payload := c.Options.generation(spec.maxTokens)
-	payload["model"] = model
-	payload["messages"] = []map[string]string{
-		{"role": "system", "content": spec.system},
-		{"role": "user", "content": string(user)},
-	}
+	wire, _ := adapter(c.Protocol) // validated by ValidateFor
+	path, payload := wire.generate(p, spec, string(user))
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return u, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, spec.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(string(body)))
+	b, err := c.send(ctx, wire, path, nil, body, maxResponse)
 	if err != nil {
 		return u, err
 	}
-	if c.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	client := http.Client{}
-	if c.HTTPClient != nil {
-		client = *c.HTTPClient
-	}
-	// A redirect can leak private source code even if auth headers are stripped.
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
-	if err != nil {
-		return u, fmt.Errorf("model request: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return u, fmt.Errorf("model returned HTTP %d", resp.StatusCode)
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
-	if err != nil {
-		return u, fmt.Errorf("model response: %w", err)
-	}
-	if len(b) > maxResponse {
-		return u, fmt.Errorf("model response exceeds %d bytes", maxResponse)
-	}
-	var wire struct {
-		Usage   Usage `json:"usage"`
-		Choices []struct {
-			Finish  string `json:"finish_reason"`
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if json.Unmarshal(b, &wire) != nil || len(wire.Choices) != 1 {
-		return u, fmt.Errorf("expected one chat completion")
-	}
-	choice := wire.Choices[0]
-	content := choice.Message.Content
-	u = wire.Usage
-	// Some compatible local endpoints omit usage. Estimate for tracking.
+	content, u, err := wire.answer(b)
+	// Preserve reported usage even on truncated or malformed completions.
 	if u.Input <= 0 {
 		u.Input = (len(spec.system) + len(user) + 2) / 3
 	}
 	if u.Output <= 0 {
 		u.Output = (len(content) + 2) / 3
 	}
-	if choice.Finish != "" && choice.Finish != "stop" {
-		return u, fmt.Errorf("model did not return a complete answer")
+	if err != nil {
+		return u, err
+	}
+	if !c.validAnswer(json.NewDecoder(strings.NewReader(content)), 0) {
+		return u, fmt.Errorf("unsafe or ambiguous JSON answer from model")
 	}
 	dec := json.NewDecoder(strings.NewReader(content))
 	dec.DisallowUnknownFields()
@@ -260,4 +207,40 @@ func (c *Client) chat(ctx context.Context, model string, spec promptSpec, input 
 		return u, fmt.Errorf("invalid JSON answer from model")
 	}
 	return u, nil
+}
+
+// encoding/json accepts duplicate object keys, including different spellings
+// of the same struct field. A later value must never reverse a rejection or
+// silently change an edit. Check decoded strings so escapes cannot conceal a
+// reflected API key, and bound nesting to the current edit contract.
+func (c *Client) validAnswer(d *json.Decoder, depth int) bool {
+	if depth > 3 {
+		return false
+	}
+	token, err := d.Token()
+	if err != nil {
+		return false
+	}
+	switch v := token.(type) {
+	case string:
+		return !c.containsKey(v)
+	case json.Delim:
+		seen := map[string]bool{}
+		for d.More() {
+			if v == '{' {
+				key, err := d.Token()
+				s, ok := key.(string)
+				if err != nil || !ok || strings.IndexFunc(s, func(r rune) bool { return r < 'a' || r > 'z' }) >= 0 || seen[s] {
+					return false
+				}
+				seen[s] = true
+			}
+			if !c.validAnswer(d, depth+1) {
+				return false
+			}
+		}
+		_, err := d.Token()
+		return err == nil
+	}
+	return true
 }
