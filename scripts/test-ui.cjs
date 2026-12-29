@@ -561,9 +561,11 @@ async function liveCatalog(page,config,data,token,snap) {
       await require("./test-rate-limit-retries.cjs")({page,url,id:task.id,snap});
       await require("./test-review-retry.cjs")({page,url,id:task.id,snap});
       await require("./test-goal-context.cjs").detail({page,url,id:task.id,snap});
+      await require("./test-publication-overlap.cjs")({page,url,id:task.id,token,snap});
       await page.goto("about:blank");
       await stop(live);
       await require("./test-review-volume.cjs")({page,url,repo:config.repositories[0],data,headers,snap,startControl,stopControl:()=>stop(live)});
+      await require("./test-overlap-volume.cjs")({page,url,repo:config.repositories[0],data,headers,snap,startControl,stopControl:()=>stop(live)});
       await require("./test-publication-volume.cjs")({page,url,repo:config.repositories[0],volume:path.join(data,"live.json"),headers,snap,startControl});
       assert.equal(plans.length,1);
       assert.deepEqual(requests,Array(4).fill(catalogPath));

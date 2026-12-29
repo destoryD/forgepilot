@@ -27,6 +27,8 @@
   <script src="/pr-identity.js" defer></script>
   <link rel="stylesheet" href="/review-retry.css">
   <script src="/review-retry.js" defer></script>
+  <link rel="stylesheet" href="/publication-overlap.css">
+  <script src="/publication-overlap.js" defer></script>
   <script src="/app.js" defer></script>
   <link rel="stylesheet" href="/prompts.css">
   <script src="/prompts.js" defer></script>
@@ -355,6 +357,10 @@
     <header class="dialog-title"><h2 id="confirm-title"></h2><button class="plain square" data-close aria-label="关闭"><i data-icon="close"></i></button></header>
     <div class="body">
       <p id="confirm-copy"></p>
+      <div id="overlap-ack" hidden>
+        <div id="overlap-check-list"></div>
+        <label><input id="overlap-checked" type="checkbox" autocomplete="off" disabled>我已核对文件重叠和相关改动，确认仍要发布</label>
+      </div>
       <label id="scan-repos" hidden>扫描范围<select id="scan-repo"></select></label>
       <label id="scan-choices" hidden>扫描来源<select id="scan-source"></select></label>
       <label id="reject-reason" hidden>修改意见<textarea rows="4" maxlength="1000" id="feedback" placeholder="说明补丁需要改进的地方"></textarea></label>

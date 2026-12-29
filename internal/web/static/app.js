@@ -201,6 +201,7 @@ function updateButtons() {
   window.ForgeRestoreReview.update(state,offline || mutating);
   window.ForgePRIdentity.update();
   window.ForgeReviewRetry.update();
+  window.ForgePublicationOverlap.update();
   for (const id of ["new","scan","pause","submit"]) $(id).disabled = offline || mutating;
   const noRepos = !state?.repositories.length;
   const operate=window.pilotCanOperate();
@@ -582,20 +583,6 @@ function actOn(ids,action,publication) {
       if(["archive","restore"].includes(action)) $("detail").close();
     }));
 }
-function decide(t,approve) {
-  const title=approve?"批准发布":"退回修改";
-  const text=approve?(state.mode==="demo"?"将生成模拟草稿，不会联系 GitHub。":"将把当前审阅的补丁提交到 "+t.repo+" 的任务分支，创建或更新草稿 PR。")
-    :"退回后任务标记为失败。重新执行时会附上以下意见。";
-  ask(title,"确认"+title,text,()=>post("decide",{
-    id:t.id,approval_id:t.approval_id,decision:approve?"approve":"reject",feedback:$("feedback").value.trim()
-  },"审批已记录"));
-  if(!approve) {
-    $("reject-reason").hidden=false;
-    $("confirm-action").disabled=true;
-    $("feedback").oninput=()=>{$("confirm-action").disabled=!$("feedback").value.trim()};
-    $("feedback").focus();
-  }
-}
 $("toggle-batch").onclick=()=>{
   batching=!batching;
   batchIDs.clear();
@@ -786,6 +773,7 @@ function paintDetail(task) {
   const repoLimits=state.repo_limits?.[task.repo];
   const identity=window.ForgePRIdentity.summary(task);
   const reviewRetry=window.ForgeReviewRetry.panel(task);
+  const overlap=window.ForgePublicationOverlap.summary(task);
   const publication=publicationNotes.get(task.publication_stage);
   const hasJournal=Boolean(publication || task.journal_digest);
   const estimate=state.task_estimates?.[task.id];
@@ -842,6 +830,7 @@ function paintDetail(task) {
       <dt>更新时间</dt><dd>${timestamp(t.updated_at)}</dd>
       <dt>合并请求</dt><dd>${pull(t,true)}${identity.badge || ""}</dd>
     </dl>
+    ${overlap.note || ""}
     ${section("排队原因",waiting)}
     ${t.manual_repair ? section("手动返修","本次派发会先核对原 PR。即使失败信号已消失，仍可按人工要求返修。已关闭、合并或分支变更时停止。") : ""}
     ${estimate ? section("模型路由与预留",hasJournal ? "已有发布记录，无需重新调用模型" :
@@ -891,8 +880,10 @@ function paintDetail(task) {
     control("同步 PR",()=>post("sync",{id:t.id},"已同步"));
   }
   if (t.status==="awaiting_approval" && ["admin","approver"].includes(accessRole)) {
-    control("退回修改",()=>decide(t,false),"danger");
-    if(!identity.legacy && t.approval_id && t.diff && state.repositories.includes(t.repo)) control("批准发布",()=>decide(t,true),"primary");
+    control("退回修改",()=>window.ForgePublicationOverlap.decide(t,false),"danger");
+    if(!identity.legacy && !overlap.blocked && t.approval_id && t.diff && state.repositories.includes(t.repo)) {
+      control("批准发布",()=>window.ForgePublicationOverlap.decide(t,true),"primary");
+    }
   }
   const close = document.createElement("button");
   close.className = "btn";
@@ -910,6 +901,7 @@ function paintDetail(task) {
 }
 
 function ask(title, action, text, confirm, scan = false) {
+  window.ForgePublicationOverlap.reset();
   $("confirm-title").textContent = title;
   $("confirm-copy").textContent = text;
   $("confirm-action").textContent = action;
