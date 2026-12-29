@@ -125,7 +125,7 @@ if mode == "demo" and "scan" in sys.argv:
     assert settings["revision"] != patch["revision"]
 state = request("/api/state", auth=True)
 assert state["mode"] == mode and not state["storage_fault"]
-assert state["schema_version"] == 5 and "inflight_calls" not in state
+assert state["schema_version"] == 6 and "inflight_calls" not in state and "publication_proofs" not in state
 if mode == "live":
     assert not state["tasks"], "demo tasks leaked into live state"
     assert not settings["overrides"] and not settings["changes"], "demo settings leaked into live"
@@ -294,7 +294,7 @@ with tempfile.TemporaryDirectory() as directory:
     source = backup.read_bytes()
     assert not any(v.encode() in source for v in private), "plaintext credentials in backup"
     snapshot = json.loads(source)
-    assert snapshot["schema_version"] == 5 and user in snapshot["inbox"]
+    assert snapshot["schema_version"] == 6 and user in snapshot["inbox"]
     registry = snapshot["access"]
     saved = {u["id"]: u for u in registry["users"]}
     private.extend([saved[user]["salt"], saved[user]["password_digest"], saved[pending]["invite_digest"]])
@@ -313,7 +313,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert backup.read_bytes() == source
     compose("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "120")
     restored = json.loads(compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/demo.json"))
-    assert restored["paused"] and restored["schema_version"] == 5
+    assert restored["paused"] and restored["schema_version"] == 6
     assert restored["access"]["audit"] == registry["audit"] and registry["audit"]
     assert not restored["access"].get("tokens") and not restored["access"].get("users")
     assert restored["inbox"] == {"root": snapshot["inbox"]["root"]}
@@ -330,7 +330,7 @@ check_dashboard demo > "$scratch/after"
 [[ -s "$scratch/before" ]]
 cmp "$scratch/before" "$scratch/after"
 
-echo 'Validating an in-flight billing snapshot through the offline image checker'
+echo 'Validating billing, account and publication snapshots through the offline image checker'
 python3 -I -B - "${dc[@]}" <<'PY'
 import json
 import runpy
@@ -338,12 +338,16 @@ import subprocess
 import sys
 
 fixtures = runpy.run_path("scripts/test-maintenance.py")
+
+def check(data, expected, label):
+    result = subprocess.run([*sys.argv[1:], "exec", "-T", "forgepilot", "forgepilot", "-check-state", data["mode"]],
+                            input=json.dumps(data).encode(), capture_output=True, timeout=30)
+    assert result.returncode == expected, (label, result.returncode)
+
 state = fixtures["inflight_snapshot"]()
-for version, expected in ((5, 0), (4, 0), (3, 1)):
+for version, expected in ((6, 0), (5, 0), (4, 0), (3, 1)):
     state["schema_version"] = version
-    result = subprocess.run([*sys.argv[1:], "exec", "-T", "forgepilot", "forgepilot", "-check-state", "live"],
-                            input=json.dumps(state).encode(), capture_output=True)
-    assert result.returncode == expected, (version, result.returncode)
+    check(state, expected, ("in-flight fixture", version))
 state["schema_version"] = 4
 raw = json.dumps(state).encode()
 for extra in (b'"schema_version":3', b'"INFLIGHT_CALLS":[]', b'"extra":{"id":0,"id":1}'):
@@ -352,11 +356,34 @@ for extra in (b'"schema_version":3', b'"INFLIGHT_CALLS":[]', b'"extra":{"id":0,"
                             input=ambiguous, capture_output=True)
     assert result.returncode == 1, (extra, result.returncode)
 print("Offline checker rejected ambiguous snapshots")
-for index, data in enumerate([fixtures["account_snapshot"](), *fixtures["invalid_account_snapshots"]()]):
-    result = subprocess.run([*sys.argv[1:], "exec", "-T", "forgepilot", "forgepilot", "-check-state", "demo"],
-                            input=json.dumps(data).encode(), capture_output=True)
-    assert result.returncode == (0 if index == 0 else 1), ("account fixture", index)
-print("Offline checker validated schema 5 account fixtures")
+for version in (5, 6):
+    check(dict(fixtures["account_snapshot"](), schema_version=version), 0, ("account fixture", version))
+for index, data in enumerate(fixtures["invalid_account_snapshots"]()):
+    check(data, 1, ("invalid account fixture", index))
+print("Offline checker validated account fixtures")
+
+publication = fixtures["publication_snapshot"]
+for stage in ("legacy", "ready", "ref", "create", "patch", "awaiting_approval"):
+    check(publication(stage), 0, ("publication fixture", stage))
+check(publication("ref", correction=True), 0, "existing PR reference")
+legacy = dict(publication(), schema_version=5)
+del legacy["publication_proofs"]
+check(legacy, 0, "legacy pending publication")
+for index, data in enumerate(fixtures["invalid_publication_snapshots"]()):
+    check(data, 1, ("invalid publication fixture", index))
+# Python checks the stored digests match. The target binary also binds
+# them to the original Go journal payload, even for a ready checkpoint.
+for stage in ("ready", "patch"):
+    changed = publication(stage)
+    changed["pending"]["abc"]["Changes"]["readme.md"] = "different content\n"
+    check(changed, 1, ("modified journal", stage))
+for status in ("closed", "merged"):
+    terminal = fixtures["terminal_snapshot"](status)
+    check(terminal, 0, ("terminal PR", status))
+    check(dict(terminal, schema_version=5), 1, ("legacy attempt", status))
+    terminal["tasks"][0]["pr_number"] += 1
+    check(terminal, 1, ("mismatched PR", status))
+print("Offline checker validated publication proofs and journal digests")
 PY
 
 echo 'Checking read-only file credentials'
