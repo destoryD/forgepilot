@@ -65,6 +65,8 @@ node scripts/test-ui.cjs
 
 补充回归使用 `go test -count=1 -run 'Audit|Webhook|Inbox|Attempt|ModelPool|EventStream|ViewSince' ./...`。检查并发保存与发布结果的顺序、确认超支后的阻断、PR 改投基准、签名和投递去重、站内偏好隔离、执行历史、密钥切换、事件撤权和重启版本失效。浏览器另用独立 API 请求暂停和恢复，检查页面的实时通知和 304 响应。Webhook 始终使用合成请求。
 
+1.6 使用 `go test -count=1 -run 'ModelRoute|PathPolicy|ScopedToken|RepositoryGrant|MigrationPreserves' ./...`。以两个仓库核对权限、混合批次、范围收紧、通知与旧版全局授权，验证主备模型并发、条件费用、配置回滚与审批重放。浏览器测试校验规则预览、向导导出、指定仓库令牌与撤销。Compose 检查备份恢复后旧令牌失效，并用固定的 1.5.0 源码构建旧镜像进行[跨版本演练](upgrade-test.md)。
+
 性能基线使用 `go test -run '^$' -bench BenchmarkDashboard -benchmem -benchtime=150ms ./internal/pilot`，比较 100 和 1000 个归档任务的完整序列化及无变化的条件检查。Windows amd64、i5-12600KF 上一次 1000 任务结果为完整快照约 3.38 毫秒和 5.08 MB 分配，未变化约 65 纳秒和 16 B 分配。数据仅衡量内存内的状态读取，未含 HTTP、磁盘和浏览器开销，未测试多节点。
 
 - 任何失败需保留原断言和日志，按根因修复并重跑。浏览器需检查控制台异常、移动布局、刷新与重登。

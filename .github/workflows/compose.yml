@@ -55,6 +55,9 @@ jobs:
           id="$(api v1/state | python3 -c 'import json,sys; print(json.load(sys.stdin)["tasks"][0]["id"])')"
           api "v1/tasks/$id/labels" -d '{"labels":["upgrade","QA"]}'
           api "v1/tasks/$id/pause" -d '{}'
+          delegated="$(api v1/access/tokens -d '{"name":"smoke","role":"operator","days":1,"repositories":["demo/checkout"]}' |
+            python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+          echo "::add-mask::$delegated"
           sh scripts/deploy.sh demo backup
           python3 - <<'PY'
           import json
@@ -73,10 +76,21 @@ jobs:
           state = json.load(sys.stdin)
           assert state["paused"] and not state["storage_fault"]
           assert len(state["tasks"]) == int(sys.argv[1])
-          assert state["schema_version"] == 2
+          assert state["schema_version"] == 3
           job = next(t for t in state["tasks"] if t["title"] == "Preserve this task")
           assert job["paused"] and job["labels"] == ["upgrade","QA"] and job["attempt"] == 0
           assert any(t["title"] == "Preserve this task" for t in state["tasks"])' "$1"
+            if [ "${2:-}" = restored ]; then
+              test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $delegated" \
+                "http://127.0.0.1:$FORGEPILOT_PORT/api/v1/access/me")" = 401
+              return
+            fi
+            (token="$delegated"; api v1/access/me) | python3 -c '
+          import json,sys
+          actor=json.load(sys.stdin)
+          assert actor["scope"] == "selected" and actor["repositories"] == ["demo/checkout"]'
+            test "$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $delegated" \
+              "http://127.0.0.1:$FORGEPILOT_PORT/api/v1/metrics")" = 403
           }
           check_state 1
           sh scripts/deploy.sh demo upgrade
@@ -89,7 +103,7 @@ jobs:
           sh scripts/deploy.sh demo down
           sh scripts/deploy.sh demo restore "$backup"
           sh scripts/deploy.sh demo up
-          check_state 1
+          check_state 1 restored
           docker compose exec -T forgepilot sh -ec 'test -s /var/lib/forgepilot/demo.json.before-restore-*'
           sh scripts/deploy.sh demo down
           # Import a synthetic v1 fixture without task holds or labels. Never
@@ -99,6 +113,8 @@ jobs:
           from pathlib import Path
           data = json.loads(Path(sys.argv[1]).read_bytes())
           data["schema_version"] = 1
+          data.pop("access", None)
+          data.pop("inbox", None)
           for task in data["tasks"]:
               task.pop("paused",None)
               task.pop("labels",None)
@@ -111,11 +127,19 @@ jobs:
           api v1/state | python3 -c '
           import sys,json
           state = json.load(sys.stdin)
-          assert state["schema_version"] == 2 and state["paused"]
+          assert state["schema_version"] == 3 and state["paused"]
           assert state["tasks"][0]["title"] == "Preserve this task"
           assert not state["tasks"][0].get("paused")'
           docker compose exec -T forgepilot sh -ec 'test -s /var/lib/forgepilot/demo.json.v1.bak'
           sh scripts/deploy.sh demo down
+      - name: Check out the exact 1.5.0 release as an upgrade source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: c0efffa56e334fa7d34ddead93fe463f6f8d1061
+          path: .baseline/1.5
+          persist-credentials: false
+      - name: Upgrade a real 1.5 volume to the current schema
+        run: bash scripts/test-upgrade.sh .baseline/1.5
       - name: Check Linux ARM64 cross-built server and runner binaries
         run: |
           set -euo pipefail

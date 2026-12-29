@@ -12,7 +12,8 @@
 - [x] P0 修复发布结果与日志并发写入、结算超额后继续请求、改投基准后释放依赖的问题。四项 TestAudit 回归通过。
 - [x] P1 接入多密钥、签名事件队列、调用分析、执行历史、实时状态和站内通知。外部通知通道未发送。
 - [x] P1 复制、单项与批量暂停、标签、结构化清单拆分，缓存计价与角色参数按协议联动。
-- [ ] P1 完善工作流模板、模型路由、仓库策略与非结构化需求的自动规划。
+- [x] P1 按仓库和来源选择模型，签发仓库范围令牌，控制排除路径，按实际路线和调用计费。
+- [ ] P1 多仓库批量创建与重试去重、工作流模板、成本与复杂度路由、非结构化需求自动规划。
 - [ ] P2 扩展项目级身份、存储、分页、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
 ### 可复查的构建
@@ -29,7 +30,10 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 状态恢复 | 容器重建 | 已有 | 故障提示 | 单写锁与校验 | 格式 1 备份 | state | 重启 | 整库快照写入 | P0 | 拒绝未知版本并保留原数据 | TestStateUpgradeAndRecovery |
+| 状态恢复 | 容器重建 | 已有 | 故障提示 | 单写锁与校验 | 旧格式分版备份 | state | 重启 | 整库快照写入 | P0 | 拒绝未知版本并保留原数据 | TestStateUpgradeAndRecovery、TestMigrationPreservesLegacyGlobalToken |
+| 模型路由 | 按来源选主模型和审查模型 | 部分 | 匹配预览和导入导出 | 领取时冻结 | 在线覆盖与历史 | settings/state | 协议、并发、浏览器 | 缺少成本和复杂度自动选型 | P1 | 费用与模型对应，不影响已派发任务 | TestModelRouteFrozenDispatchAndProviderFailover、TestModelRouteSharedConcurrency |
+| 仓库路径 | 限制代码上下文 | 已有 | 向导及只读详情 | 过滤、重放复核 | 部署与路径指纹 | config/validate | 跨重启 | GitHub 整仓下载，自由文本可能有间接引用 | P0 | 排除内容不进入模型文件及测试目录 | TestPathPolicySnapshotSandboxAndModels、TestPathPolicyDeploymentNarrowing |
+| 仓库授权 | 多团队分工 | 已有 | 勾选、签发及撤销 | 资源范围校验 | 格式 3 | access、业务接口 | 双仓、迁移、浏览器 | 共享平台总量，无组织隔离 | P0 | 跨仓读写及混合批次全部阻断 | TestScopedTokenCannotCrossRepositories、TestRepositoryGrantPersistence |
 | 设置 | 参数误改 | 已有 | 比较与回滚 | 并发版本 | 20 版 | settings | 重启及浏览器 | 不能跨部署强行回滚 | P0 | 拒绝过期请求 | TestRollbackAndPreview |
 | 预算 | 控制支出 | 部分 | 在线限额 | 四级准入 | 即时结算 | state/settings | 跨日和取消 | 上游未报用量可能有偏差 | P0 | 中断后保留已计费用 | TestCallSurvivesInterruptedAttempt、TestAllowancePaidShutdownConsumesAttempt |
 | 服务商 | 按角色选模型 | 部分 | 向导和目录 | 三协议、主备 | 部署文件 | models | 回环测试 | 成本路由、能力发现、真实权限 | P0 | 协议正确、拒绝串钥 | TestNativePlanProposeAndReview、TestFailoverAndNativeReview |
@@ -40,7 +44,7 @@
 | 缓存计价 | 主备路线按量计费 | 已有 | 角色与报表 | 协议归一化 | 用量与费用 | settings/metrics | 模拟 | 无主动缓存或实账核对 | P0 | 不重复计价 | TestCacheAccountingHistoryAndDiagnostics |
 | 角色管理 | 组织多角色 | 部分 | 复制、模板、导入导出 | 四个固定槽和六个自定义槽 | 配置历史 | settings | 协议、浏览器 | 模板按阶段执行，非独立工具，费用随槽位 | P1 | 调用使用已保存模型及价格 | TestTeamDispatchReviewVetoAndRepair |
 | 工作流 | 独立质量复核 | 部分 | 依赖和路线预览 | 并行、条件、重试 | 配置和调用记录 | settings | 并发 | 子工作流、任意节点恢复及映射 | P1 | 否决阻断、并发可取消 | TestOrchestrationParallelCallsAndVeto |
-| 任务中心 | 批量运维 | 部分 | 标签、复制、暂停和筛选 | 互斥、重试 | 格式 2 | tasks/batch | 浏览器及重启 | 按阶段重试与服务端分页 | P1 | 暂停保留退避与依赖 | TestTaskPauseRespectsDelayPriorityAndRestart、TestTaskPauseAtomicBatchAndDuplicates |
+| 任务中心 | 批量运维 | 部分 | 标签、复制、暂停和筛选 | 互斥、重试 | 格式 3 | tasks/batch | 浏览器及重启 | 按阶段重试与服务端分页 | P1 | 暂停保留退避与依赖 | TestTaskPauseRespectsDelayPriorityAndRestart、TestTaskPauseAtomicBatchAndDuplicates |
 | 定时扫描 | 周期发现 | 已有 | 计划管理 | UTC 五段 Cron | 先记分钟 | schedules | 取消及重启 | 不补跑错过时段 | P1 | 同分钟去重、手动暂停有效 | TestScheduleInterruptedClaimAndBusyScan |
 | 长期目标 | 分阶段交付 | 部分 | 手工与清单拆分 | 依赖图 | 目标与任务 | goals/preview | 并发、重启 | 自由文本规划和跨轮调整 | P1 | 预览不入队，前置 PR 合并再派发 | TestPreviewOutline、TestGoalLiveRequiresMergedPR |
 | 仓库与发现 | Issue、CI、FIXME | 部分 | 多仓向导 | 七类来源 | 仓库限额 | scan | 受控 GitHub | OAuth、自动发现、依赖更新 | P1 | 不重复创建，文档任务不能改实现 | TestDiscoveryDocumentationBoundary、TestCIScanner |
@@ -50,7 +54,7 @@
 | GitHub Webhook | 触发仓库复查 | 已有 | 部署侧配置 | 签名、有界重试 | 最多 256 条 | hooks/github | 模拟 | 无实仓投递验证 | P1 | 重复信号不重排，拒绝伪造 | internal/web/webhook_test.go |
 | 实时刷新 | 多人同步 | 已有 | SSE 与轮询 | 失效提醒 | 版本仅进程内 | events | 浏览器及流测试 | 变更仍取全量快照 | P2 | 撤权断开，未变化返回 304 | TestEventStreamAndConditionalSnapshots |
 | 知识库 | 检索代码与经验 | 部分 | 文件、符号、历史 | 范围约束 | 按仓快照 | knowledge | 过滤、分页 | 反馈学习与上下文压缩 | P1 | 路径收紧后旧索引不可访问 | TestKnowledgeIndexPersistenceScopeAndPrivacy |
-| 身份与权限 | 团队协作 | 部分 | 令牌和审计 | 三种委派角色 | 摘要、授权事件 | access | 撤销、越权 | 账号、组织、仓库隔离、MFA | P2 | 读者不可审批或查看凭证 | TestAccessAuthorization |
+| 身份与权限 | 团队协作 | 部分 | 令牌和审计 | 三种委派角色 | 摘要、授权事件 | access | 撤销、越权 | 账号、组织、项目隔离、MFA | P2 | 读者不可审批或查看凭证 | TestAccessAuthorization |
 | 请求防护 | 旧客户端升级 | 部分 | 提示错误 | 版本、限流 | 进程窗口 | v1 | 严格解码 | 代理共享地址限额 | P2 | 新旧路径权限一致 | TestAPIVersionGuard |
 | 存储与 Worker | 多节点 | 部分 | 就绪 | 进程内 | JSON | readyz | 离线 | SQL 索引、分页、租约及心跳 | P2 | 失联停止派发 | TestReadinessBlocksDispatch |
 | 监控 | 排障 | 部分 | 任务日志 | Prometheus | 日计数 | metrics | 授权、恢复 | 持久告警、主机资源 | P2 | 指标无密钥，反映实际状态 | TestMetricsAuthAndLiveChanges |
