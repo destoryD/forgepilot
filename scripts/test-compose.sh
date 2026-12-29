@@ -103,6 +103,7 @@ if mode == "demo" and "scan" in sys.argv:
     assert settings["revision"] != patch["revision"]
 state = request("/api/state", auth=True)
 assert state["mode"] == mode and not state["storage_fault"]
+assert state["schema_version"] == 4 and "inflight_calls" not in state
 if mode == "live":
     assert not state["tasks"], "demo tasks leaked into live state"
     assert not settings["overrides"] and not settings["changes"], "demo settings leaked into live"
@@ -144,6 +145,21 @@ previous="$("${dc[@]}" ps -q forgepilot)"
 check_dashboard demo > "$scratch/after"
 [[ -s "$scratch/before" ]]
 cmp "$scratch/before" "$scratch/after"
+
+echo 'Validating an in-flight billing snapshot through the offline image checker'
+python3 -I -B - "${dc[@]}" <<'PY'
+import json
+import runpy
+import subprocess
+import sys
+
+state = runpy.run_path("scripts/test-maintenance.py")["inflight_snapshot"]()
+for version, expected in ((4, 0), (3, 1)):
+    state["schema_version"] = version
+    result = subprocess.run([*sys.argv[1:], "exec", "-T", "forgepilot", "forgepilot", "-check-state", "live"],
+                            input=json.dumps(state).encode(), capture_output=True)
+    assert result.returncode == expected, (version, result.returncode)
+PY
 
 echo 'Checking read-only file credentials'
 mkdir -m 0755 "$scratch/secrets"

@@ -2,10 +2,13 @@
 # Exercise the real Linux upgrade without inheriting a deployment's .env or Docker context.
 set -euo pipefail
 umask 077
-baseline=${1:?usage: bash scripts/test-upgrade.sh PATH_TO_1.5_CHECKOUT}
+baseline=${1:?usage: bash scripts/test-upgrade.sh PATH_TO_1.5_OR_1.8_CHECKOUT}
 repo=$(cd "$(dirname "$0")/.." && pwd)
-[[ $(git -C "$baseline" rev-parse HEAD) == c0efffa56e334fa7d34ddead93fe463f6f8d1061 ]] ||
-  { echo 'Expected the pinned ForgePilot 1.5.0 checkout' >&2; exit 1; }
+case "$(git -C "$baseline" rev-parse HEAD)" in
+  c0efffa56e334fa7d34ddead93fe463f6f8d1061) release=1.5.0; schema=2 ;;
+  ffa8fa245238c15bf802dbd6853e00319f89ac25) release=1.8.0; schema=3 ;;
+  *) echo 'Expected the pinned ForgePilot 1.5.0 or 1.8.0 checkout' >&2; exit 1 ;;
+esac
 
 tmp=$(mktemp -d /tmp/forgepilot-upgrade.XXXXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -56,30 +59,38 @@ exercise() {
   local address
   address=$(compose port forgepilot 8080)
   [[ $address =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ ]]
-  isolated python3 -I - "$1" "${address##*:}" <<'PY'
+  isolated python3 -I - "$1" "${address##*:}" "$release" "$schema" <<'PY'
 import http.client
 import json
 from pathlib import Path
 import sys
 
-phase, port = sys.argv[1:]
+phase, port, release, schema = sys.argv[1:]
+schema = int(schema)
 root = dict(line.split("=", 1) for line in Path(".env").read_text().splitlines())["FORGEPILOT_TOKEN"]
 proof = Path("../proof.json")
 
-def api(path, data=None, token=root):
+def api(path, data=None, token=root, expected=200):
     conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=10)
     conn.request("GET" if data is None else "POST", "/api/v1/" + path,
                  None if data is None else json.dumps(data),
                  {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
     response = conn.getresponse()
-    assert response.status == 200, (path, response.status)
-    return json.load(response)
+    assert response.status == expected, (path, response.status)
+    body = response.read()
+    conn.close()
+    if expected == 200:
+        return json.loads(body)
 
 labels = ["upgrade", "QA"]
+if phase in ("seed", "restored"):
+    assert api("settings")["runtime"]["version"] == release
 if phase == "seed":
-    assert api("settings")["runtime"]["version"] == "1.5.0"
     api("pause", {"paused": True})
-    issued = api("access/tokens", {"name": "migration", "role": "operator", "days": 1})
+    grant = {"name": "migration", "role": "operator", "days": 1}
+    if schema == 3:
+        grant["repositories"] = ["demo/checkout"]
+    issued = api("access/tokens", grant)
     key = issued["token"]
     api("tasks", {"repo": "demo/checkout", "title": "Keep this task", "description": "test"}, key)
     task, = api("state", token=key)["tasks"]
@@ -88,14 +99,21 @@ if phase == "seed":
     proof.write_text(json.dumps([key, issued["entry"]["id"], task["id"]]))
 
 key, actor_id, task_id = json.loads(proof.read_text())
-actor = api("access/me", token=key)
-assert actor["id"] == actor_id and actor["role"] == "operator"
-if phase == "seed":
-    assert "scope" not in actor
+if phase in ("restored", "remigrated"):
+    # Explicit restore must never reactivate a possibly revoked token.
+    api("access/me", token=key, expected=401)
+    state = api("state")
 else:
-    assert actor["scope"] == "all" and not actor.get("repositories")
-state = api("state", token=key)
-assert state["schema_version"] == (2 if phase == "seed" else 3)
+    actor = api("access/me", token=key)
+    assert actor["id"] == actor_id and actor["role"] == "operator"
+    if schema == 3:
+        assert actor["scope"] == "selected" and actor["repositories"] == ["demo/checkout"]
+    elif phase == "seed":
+        assert "scope" not in actor
+    else:
+        assert actor["scope"] == "all" and not actor.get("repositories")
+    state = api("state", token=key)
+assert state["schema_version"] == (schema if phase in ("seed", "restored") else 4)
 assert state["mode"] == "demo" and state["paused"] and not state["storage_fault"]
 task, = state["tasks"]
 assert task["id"] == task_id and task["labels"] == labels
@@ -119,9 +137,9 @@ exercise upgraded
 backup=(backups/demo-*.json)
 [[ ${#backup[@]} == 1 ]]
 deploy verify "${backup[0]}"
-compose exec -T forgepilot cat /var/lib/forgepilot/demo.json.v2.bak | cmp - "${backup[0]}"
+compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | cmp - "${backup[0]}"
 
-# Both the deployment guard and the actual old binary must reject schema 3.
+# Both the deployment guard and the actual old binary must reject schema 4.
 if deploy rollback >"$tmp/rollback.log" 2>&1; then exit 1; fi
 grep -Fq 'Schema mismatch.' "$tmp/rollback.log"
 [[ $(image_id) == "$current" ]]
@@ -132,6 +150,25 @@ old_check() {
 }
 old_check <"${backup[0]}"
 compose exec -T forgepilot cat /var/lib/forgepilot/demo.json >"$tmp/upgraded.json"
-if old_check <"$tmp/upgraded.json" >"$tmp/check.log" 2>&1; then exit 1; fi
-grep -Fq 'unsupported state schema 3' "$tmp/check.log"
-echo 'ForgePilot 1.5 upgrade and cross-schema rollback guards passed.'
+# Test the exit code, not version-dependent log text. Exclude Docker launch
+# failures, and use the same image and mode that just accepted its own data.
+if old_check <"$tmp/upgraded.json" >/dev/null 2>&1; then
+  echo 'Old service accepted a newer state schema' >&2
+  exit 1
+else
+  [[ $? == 1 ]]
+fi
+
+# A deliberate offline restore makes the old image usable again. Repeated
+# migration needs a fresh .bak without losing the first pre-upgrade bytes.
+deploy down
+deploy restore "${backup[0]}"
+deploy rollback
+[[ $(image_id) == "$previous" ]]
+exercise restored
+compose exec -T forgepilot sh -ec 'cat /var/lib/forgepilot/demo.json.before-restore-*.v"$1".bak' \
+  check "$schema" | cmp - "${backup[0]}"
+deploy up
+exercise remigrated
+compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | old_check
+echo "ForgePilot $release upgrade, rollback guards and repeat migration passed."

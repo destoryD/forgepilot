@@ -12,6 +12,7 @@ from pathlib import Path
 
 BACKUPS = Path("backups")
 DATA = "/var/lib/forgepilot"
+CURRENT_SCHEMA = 4
 ACTIVE = {"running", "testing", "reviewing", "publishing"}
 SERVICES = {"demo": ("forgepilot",), "live": ("forgepilot", "runner")}
 
@@ -31,12 +32,21 @@ def unique_fields(pairs):
     return result
 
 
+def canonical_fields(obj, fields):
+    # Go also matches JSON fields case-insensitively. A second spelling
+    # must not change the version or hide an active call from the preflight.
+    return all(k in fields or k.casefold() not in fields for k in obj)
+
+
 def snapshot(raw, mode):
     state = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
     require(isinstance(state, dict) and state.get("mode") == mode,
             "Invalid snapshot or mode mismatch")
+    protected = {"schema_version", "mode", "tasks", "paused", "pending", "goal_plans", "inflight_calls"}
+    require(canonical_fields(state, protected),
+            "Ambiguous snapshot fields")
     version = state.get("schema_version", 0)
-    require(type(version) is int and version in (0, 1, 2, 3), "Unsupported snapshot schema")
+    require(type(version) is int and 0 <= version <= CURRENT_SCHEMA, "Unsupported snapshot schema")
     registry = state.get("access", {})
     require(isinstance(registry, dict), "Invalid access registry")
     entries = registry.get("tokens")
@@ -55,31 +65,57 @@ def snapshot(raw, mode):
                     and sorted(set(names)) == names, "Invalid repository grant")
     require(type(state.get("paused")) is bool and "tasks" in state,
             "Missing scheduling state")
-    require(sum(k.lower() == "paused" for k in state) == 1,
-            "Ambiguous paused status")
     tasks = state["tasks"]
     require(tasks is None or isinstance(tasks, list), "Invalid task collection")
-    ids = set()
+    by_id = {}
     for task in tasks or []:
-        require(isinstance(task, dict) and isinstance(task.get("id"), str)
-                and task["id"] and task["id"] not in ids
+        require(isinstance(task, dict) and canonical_fields(task, {"id", "repo", "status", "attempt", "paused"})
+                and isinstance(task.get("id"), str)
+                and task["id"] and task["id"] not in by_id
                 and isinstance(task.get("status"), str) and task["status"],
                 "Invalid or duplicate task")
         if "paused" in task:
             require(type(task["paused"]) is bool and
                     (not task["paused"] or version >= 2 and task["status"] == "queued"),
                     "Invalid task pause state")
-        ids.add(task["id"])
+        by_id[task["id"]] = task
     pending = state.get("pending", {})
-    require(isinstance(pending, dict) and pending.keys() <= ids, "Invalid pending publications")
+    require(isinstance(pending, dict) and pending.keys() <= by_id.keys(), "Invalid pending publications")
+    plans = state.get("goal_plans", [])
+    require(isinstance(plans, list) and len(plans) <= 64 and (not plans or mode == "live" and version >= 3)
+            and all(isinstance(plan, dict) and canonical_fields(plan, {"call"})
+                    and isinstance(plan.get("call"), dict) and canonical_fields(plan["call"], {"status"})
+                    and plan["call"].get("status") in ("running", "ok", "failed", "interrupted")
+                    for plan in plans), "Invalid goal planning receipts")
+    # Lightweight checks for offline verify. The installed binary checks the
+    # full attempt history, role and fallback constraints before replacement.
+    calls = state.get("inflight_calls", [])
+    require(isinstance(calls, list) and len(calls) <= 448 and (not calls or mode == "live" and version >= 4),
+            "Invalid in-flight call registry")
+    seen = set()
+    for call in calls:
+        require(isinstance(call, dict) and all(isinstance(call.get(k), str) and call[k] for k in (
+            "task_id", "repo", "attempt_started_at", "started_at", "name", "slot", "provider", "model")),
+            "Incomplete in-flight call")
+        task = by_id.get(call["task_id"])
+        slot = (call["task_id"], call["slot"])
+        require(task and task["id"] not in pending and task.get("repo") == call["repo"]
+                and type(call.get("attempt")) is int and call["attempt"] == task.get("attempt") and call["attempt"] > 0
+                and task["status"] in ("running", "reviewing", "cancelled") and slot not in seen
+                and call.get("stage") in ("plan", "code", "review") and type(call.get("fallback", False)) is bool
+                and type(call.get("estimate_usd")) in (int, float) and 0 < call["estimate_usd"] <= 1e9,
+                "Invalid or duplicate in-flight call")
+        seen.add(slot)
     # Reject NaN/Infinity including exponents too large to round-trip.
     json.dumps(state, allow_nan=False)
     return state
 
 
 def idle(state):
-    require(state["paused"] and not any(t["status"] in ACTIVE for t in state["tasks"] or []),
-            "Pause scheduling in the dashboard and wait for all active tasks to finish")
+    require(state["paused"] and not any(t["status"] in ACTIVE for t in state["tasks"] or [])
+            and not state.get("inflight_calls")
+            and not any(plan["call"]["status"] == "running" for plan in state.get("goal_plans", [])),
+            "Pause scheduling in the dashboard and wait for active tasks and model calls to finish")
 
 
 def write_private(path, raw):
@@ -152,7 +188,7 @@ if [ -e "$file" ]; then
     ln "$file" "$3"
     echo "Previous snapshot preserved in the volume as $3"
 fi
-if { [ "$4" = 0 ] || [ "$4" = 1 ] || [ "$4" = 2 ]; } && [ -e "$file.v$4.bak" ]; then
+if [ "$4" -lt "$5" ] && [ -e "$file.v$4.bak" ]; then
     # The next legacy migration must get its own exact copy.
     mv "$file.v$4.bak" "$3.v$4.bak"
 fi
@@ -212,11 +248,10 @@ class Deployment:
         # Revocations after a backup are unknowable. Never grant access based
         # on a historical token registry, even for a previously trusted volume.
         protected = {"access", "inbox", "inbox_paused_at"}
-        require(all(k in protected or k.casefold() not in protected for k in state), "Ambiguous access registry")
+        require(canonical_fields(state, protected), "Ambiguous access registry")
         access = state.get("access")
         if access is not None:
-            require(isinstance(access, dict) and all(k == "tokens" or k.casefold() != "tokens"
-                                                   for k in access), "Invalid access registry")
+            require(isinstance(access, dict) and canonical_fields(access, {"tokens"}), "Invalid access registry")
             access["tokens"] = []
             print("Delegated tokens cleared. Reissue credentials after verifying restored state.")
         # Keep only the built-in administrator's preferences. The restored
@@ -230,7 +265,7 @@ class Deployment:
         raw = (json.dumps(state, ensure_ascii=False, allow_nan=False) + "\n").encode()
         previous = f"{self.mode}.json.before-restore-{secrets.token_hex(6)}"
         run(*self.offline(writable=True), RESTORE, "restore", self.mode, digest(raw), previous,
-            str(state.get("schema_version", 0)), data=raw)
+            str(state.get("schema_version", 0)), str(CURRENT_SCHEMA), data=raw)
         require(self.read_offline() == raw, "Restored bytes did not match")
         print("Restored and verified with scheduling paused. Check GitHub before resuming.")
 
@@ -282,7 +317,7 @@ class Deployment:
     def check_rollback(self, raw, release):
         state = snapshot(raw, self.mode)
         idle(state)
-        require(state.get("schema_version", 0) == release["schema"],
+        require(type(release["schema"]) is int and state.get("schema_version", 0) == release["schema"],
                 f"Schema mismatch. Back up current data and explicitly restore {release['backup']} "
                 "before retrying rollback.")
 

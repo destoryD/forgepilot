@@ -16,6 +16,18 @@ STATE = {"schema_version": 1, "mode": "demo", "paused": True,
 RAW = json.dumps(STATE).encode()
 
 
+def inflight_snapshot():
+    """A synthetic live snapshot also used by the image's -check-state test."""
+    started = "2026-01-01T00:00:00Z"
+    task = {"id": "abc", "repo": "test/checkout", "branch": "fp/abc", "base": "main",
+            "status": "running", "attempt": 1, "max_attempts": 3}
+    call = {"task_id": task["id"], "repo": task["repo"], "attempt": 1, "attempt_started_at": started,
+            "started_at": started, "name": "主 Agent", "stage": "code", "slot": "main",
+            "provider": "default", "model": "test", "estimate_usd": 0.25}
+    history = {task["id"]: [{"status": "running", "attempt": 1, "started_at": started}]}
+    return dict(STATE, schema_version=4, mode="live", history=history, tasks=[task], inflight_calls=[call])
+
+
 class Snapshots(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -42,7 +54,9 @@ class Snapshots(unittest.TestCase):
     def test_reject_invalid_backups(self):
         for raw in [b"{", b"{}", b'{"mode":"live","mode":"demo","tasks":null,"paused":true}',
                     *[json.dumps(dict(STATE, **fields)).encode() for fields in [
-                        {"schema_version": 4}, {"schema_version": True}, {"paused": 0},
+                        {"schema_version": 5}, {"schema_version": True}, {"paused": 0},
+                        {"Schema_Version": 4}, {"Inflight_Calls": []}, {"schema_version": -1},
+                        {"tasks": [dict(STATE["tasks"][0], Status="running")]},
                         {"schema_version": 2, "tasks": [{"id":"x","status":"running","paused":True}]},
                         {"schema_version": 1, "tasks": [{"id":"x","status":"queued","paused":True}]},
                         {"tasks": [None]}, {"tasks": STATE["tasks"] * 2},
@@ -94,6 +108,60 @@ class Snapshots(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Checksum"):
                 deployment.restore(path)
             self.assertEqual(run.call_count, 1)
+
+    def test_all_schemas_roundtrip_and_block_cross_schema_rollback(self):
+        deployment = object.__new__(ops.Deployment)
+        deployment.mode = "demo"
+        for version in range(5):
+            state = dict(STATE, schema_version=version)
+            raw = json.dumps(state).encode()
+            with self.subTest(version=version):
+                path = ops.backup(raw, "demo")
+                self.assertEqual(ops.verify(path, "demo"), state)
+                deployment.check_rollback(raw, {"schema": version, "backup": str(path)})
+                with self.assertRaisesRegex(ValueError, "Schema mismatch"):
+                    deployment.check_rollback(raw, {"schema": (version - 1) % 5, "backup": str(path)})
+
+    def test_restore_preserves_inflight_calls_without_allowing_an_upgrade(self):
+        state = inflight_snapshot()
+        # A cancelled task can still have an outstanding billable request.
+        state["tasks"][0]["status"] = "cancelled"
+        raw = json.dumps(state).encode()
+        path = ops.backup(raw, "live")
+        deployment = object.__new__(ops.Deployment)
+        deployment.mode = "live"
+        deployment.current = Mock(return_value=raw)
+        deployment.offline = Mock(return_value=["mock"])
+        deployment.read_offline = Mock()
+        with patch.object(ops, "run") as run:
+            with self.assertRaisesRegex(ValueError, "model calls"):
+                deployment.upgrade()
+            with self.assertRaisesRegex(ValueError, "model calls"):
+                deployment.check_rollback(raw, {"schema": 4, "backup": str(path)})
+            run.assert_not_called()
+            run.side_effect = lambda *args, data: setattr(deployment.read_offline, "return_value", data)
+            deployment.restore(path)
+            self.assertEqual(json.loads(run.call_args.kwargs["data"]), state)
+            self.assertEqual(run.call_args.args[-2:], ("4", "4"))
+
+    def test_inflight_calls_cannot_be_hidden_in_a_legacy_or_mismatched_snapshot(self):
+        state = inflight_snapshot()
+        call, = state["inflight_calls"]
+        for bad in [dict(state, mode="demo"), dict(state, schema_version=3), dict(state, pending={"abc": {}}),
+                    dict(state, inflight_calls=[call, call]), dict(state, inflight_calls={}),
+                    *[dict(state, inflight_calls=[dict(call, **change)]) for change in [
+                        {"task_id": "orphan"}, {"attempt": 2}, {"repo": "test/other"}, {"slot": ""},
+                        {"estimate_usd": True}, {"estimate_usd": 0}, {"fallback": 1}]]]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                ops.snapshot(json.dumps(bad).encode(), bad["mode"])
+
+    def test_wait_for_planning_calls_on_both_live_schemas(self):
+        for version in (3, 4):
+            state = dict(STATE, schema_version=version, mode="live", goal_plans=[{"call": {"status": "running"}}])
+            with self.assertRaisesRegex(ValueError, "model calls"):
+                ops.idle(ops.snapshot(json.dumps(state).encode(), "live"))
+            state["goal_plans"][0]["call"]["status"] = "interrupted"
+            ops.idle(ops.snapshot(json.dumps(state).encode(), "live"))
 
     def test_restore_cannot_revive_pre_revocation_tokens(self):
         access = {"tokens": [{"id": "old", "digest": "sensitive"}], "audit": [{"action": "token.create"}]}

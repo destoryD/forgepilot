@@ -11,7 +11,7 @@ permissions:
 jobs:
   smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,7 +76,7 @@ jobs:
           state = json.load(sys.stdin)
           assert state["paused"] and not state["storage_fault"]
           assert len(state["tasks"]) == int(sys.argv[1])
-          assert state["schema_version"] == 3
+          assert state["schema_version"] == 4
           job = next(t for t in state["tasks"] if t["title"] == "Preserve this task")
           assert job["paused"] and job["labels"] == ["upgrade","QA"] and job["attempt"] == 0
           assert any(t["title"] == "Preserve this task" for t in state["tasks"])' "$1"
@@ -139,32 +139,38 @@ jobs:
           check_state 1 restored
           docker compose exec -T forgepilot sh -ec 'test -s /var/lib/forgepilot/demo.json.before-restore-*'
           sh scripts/deploy.sh demo down
-          # Import a synthetic v1 fixture without task holds or labels. Never
+          # Import synthetic v0/v1 fixtures without task holds or labels. Never
           # mutate the real snapshot or downgrade a production data volume.
           python3 - "$backup" <<'PY'
           import hashlib, json, sys
           from pathlib import Path
           data = json.loads(Path(sys.argv[1]).read_bytes())
-          data["schema_version"] = 1
+          del data["schema_version"]
           data.pop("access", None)
           data.pop("inbox", None)
           for task in data["tasks"]:
               task.pop("paused",None)
               task.pop("labels",None)
-          raw = json.dumps(data).encode()
-          Path("backups/legacy.json").write_bytes(raw)
-          Path("backups/legacy.json.sha256").write_text(hashlib.sha256(raw).hexdigest())
+          for version in (0, 1):
+              if version:
+                  data["schema_version"] = version
+              raw = json.dumps(data).encode()
+              path = Path(f"backups/legacy-{version}.json")
+              path.write_bytes(raw)
+              Path(str(path) + ".sha256").write_text(hashlib.sha256(raw).hexdigest())
           PY
-          sh scripts/deploy.sh demo restore backups/legacy.json
-          sh scripts/deploy.sh demo up
-          api v1/state | python3 -c '
+          for version in 0 1; do
+            sh scripts/deploy.sh demo restore "backups/legacy-$version.json"
+            sh scripts/deploy.sh demo up
+            api v1/state | python3 -c '
           import sys,json
           state = json.load(sys.stdin)
-          assert state["schema_version"] == 3 and state["paused"]
+          assert state["schema_version"] == 4 and state["paused"]
           assert state["tasks"][0]["title"] == "Preserve this task"
           assert not state["tasks"][0].get("paused")'
-          docker compose exec -T forgepilot sh -ec 'test -s /var/lib/forgepilot/demo.json.v1.bak'
-          sh scripts/deploy.sh demo down
+            docker compose exec -T forgepilot sh -ec 'test -s "/var/lib/forgepilot/demo.json.v$1.bak"' check "$version"
+            sh scripts/deploy.sh demo down
+          done
       - name: Check out the exact 1.5.0 release as an upgrade source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,6 +179,14 @@ jobs:
           persist-credentials: false
       - name: Upgrade a real 1.5 volume to the current schema
         run: bash scripts/test-upgrade.sh .baseline/1.5
+      - name: Check out the exact 1.8.0 release as an upgrade source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ffa8fa245238c15bf802dbd6853e00319f89ac25
+          path: .baseline/1.8
+          persist-credentials: false
+      - name: Upgrade a real 1.8 volume and verify schema 4 rollback protection
+        run: bash scripts/test-upgrade.sh .baseline/1.8
       - name: Check Linux ARM64 cross-built server and runner binaries
         run: |
           set -euo pipefail
