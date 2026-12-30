@@ -2,6 +2,20 @@
 
 每次验收都记录提交、系统、测试数据来源与边界。不能将离线模拟、回环 HTTP 协议验证、真实容器执行和生产第三方调用等同。当前版本及缺口见[功能矩阵](../TASKS.md)。工作流入口为 [CI](../.github/workflows/ci.yml) 和 [Compose](../.github/workflows/compose.yml)。
 
+## 版本发布
+
+每次版本更新，核对发布分支与版本号、变更范围、敏感文件、工作树和归档校验值。在本机验收、分模块提交并完成发布提交后，同步到 GitHub 的 `origin/main`，确认远端提交与本地一致。检查该提交触发的 CI 与 Compose 全部作业。失败时按日志重现、修正、重新提交并验证。推送与检查通过分别记录。将待验证或被阻塞的情况明确列出。历史版本随下一版一起推送时，只有实际运行过的提交有对应结果。
+
+## 预构建与独立重审
+
+1.37 通过 Go 全量、vet、竞态、三轮专项、两轮本地回环、108 项维护测试、597 次离线 CLI 校验、两套配置、脚本语法、两架构 ELF 与非特权 Linux 启动检查。Edge 验证桌面端和 320 像素窄屏报告翻页、搜索框 Esc、手机返回焦点、旧模拟记录、乱序选择和快捷搜索不叠层。
+
+在隔离的 Linux Docker 环境中使用可信的已加载镜像执行 `bash scripts/test-prebuilt.sh NEW_SERVER_TAG OLD_SERVER_TAG`。脚本使用随机项目、临时令牌、动态回环端口。检查缺镜像、重复安装、未暂停升级、两次镜像 ID、模拟 PR 的任务摘要与备份校验，结束时只清理本次测试资源。CI 使用新建的两个不同标签镜像，程序内容相同。另在 AMD64 与 ARM64 断网虚拟机实际使用 1.36.0 与 1.37.0 两个不同程序版本通过同一脚本。
+
+虚拟机内使用本地导入镜像，原 Compose 端口和服务网络生效，实际可从虚拟机内的 `127.0.0.1` 访问。还验证了文件令牌模式下双服务预检、启动、同版升级及暂停保留。外网与 IPv4 转发关闭，未测试公网入口或真实第三方账户。虚拟化环境和 Linux 实机需分别记录。
+
+AMD64 上 `FORGEPILOT_TEST_IMAGE=alpine:offline` 实际执行 `TestLiveDockerFlow` 和 `TestReviewRetryDocker`。前者先让测试失败再返修，后者在独立审查不可用后重启，拒绝过期报价，人工确认后重新启动真实隔离容器复测原补丁。两次模拟计费各 0.0002 美元，只调用一次编码，独立审查通过后仍需人工批准。GitHub 和模型使用替身。
+
 ## 费用分析与容器验收
 
 1.36 在 Windows 的 Go 全量测试、vet、竞态检测、三轮专项、两轮回环 HTTP、99 项维护测试、597 次离线 CLI 校验、部署命令测试、配置示例和脚本语法检查均通过。
@@ -11,7 +25,7 @@
 - 两个架构的控制服务与执行器均经 ELF 检查。`scripts/test-linux.sh` 在断网 AMD64 和 ARM64 虚拟机验证非特权启动、状态锁、模拟任务、重启恢复及离线快照检查。
 - 另在 QEMU 内启动 Alpine 3.23.8、Linux 6.18.60、Docker 29.10.2、Compose 5.8.1、Python 3.12.16。AMD64 两个虚拟 CPU、ARM64 一个虚拟 CPU。两次均验证真实沙箱、演示费用快照、容器重建、选择回执重放、1.34 旧镜像拒绝、实仓模式预检、执行器停止恢复、同路径令牌替换、同版本升级回滚和停机还原后的暂停核对。Unix 套接字测试分别返回 200、422 和 403。
 
-这两次容器测试将本地交叉编译产物与 Alpine 根文件系统导入 Docker，在临时 Compose 覆盖文件中去掉构建和宿主端口，禁用外网。凭据均为合成值。虚拟内核提示不支持 swap 限额，沙箱实际检查内存、CPU、进程上限和挂载。未验证 ARM 实机、线上构建、生产网络、真实 GitHub 写入或计费。远端 CI 自 1.17 起尚未同步。
+这两次容器测试将本地交叉编译产物与 Alpine 根文件系统导入 Docker，在临时 Compose 覆盖文件中去掉构建和宿主端口，禁用外网。凭据均为合成值。虚拟内核提示不支持 swap 限额，沙箱实际检查内存、CPU、进程上限和挂载。本地测试未覆盖 ARM 实机、线上构建、生产网络、真实 GitHub 写入或计费。1.17 至 1.36 的本地提交随后一并上传。[远端检查](https://github.com/destoryD/forgepilot/commit/4b108991ad8c10b5091138091a39357fdea8b711/checks) 适用于 1.36.0 的发布提交。
 
 ## 选择入队与镜像兼容
 
@@ -186,7 +200,7 @@ docker pull alpine:3.22
 FORGEPILOT_TEST_IMAGE=alpine:3.22 go test -count=1 -race -v ./...
 ```
 
-没有 FORGEPILOT_TEST_IMAGE 时，真实容器用例会跳过。核对日志中的 TestLinuxSandbox、TestRunnerDocker 和 TestLiveDockerFlow 是否实际运行。Compose 工作流使用临时部署目录和演示卷，包含备份、拒绝在线覆盖、错误模式、升级、回滚、恢复和 ARM64 ELF 架构检查。真实 ARM64 主机运行仍需单独验收。
+没有 FORGEPILOT_TEST_IMAGE 时，真实容器用例会跳过。核对日志中的 TestLinuxSandbox、TestRunnerDocker、TestLiveDockerFlow 和 TestReviewRetryDocker 是否实际运行。Compose 工作流使用临时部署目录和演示卷，包含备份、拒绝在线覆盖、错误模式、升级、回滚、恢复和 ARM64 ELF 架构检查。真实 ARM64 主机运行仍需单独验收。
 
 浏览器测试使用已安装的 Chrome 或 Edge、Node.js 和 playwright-core。临时目录内安装依赖，提供可执行文件路径，勿指向现存服务。可用 UI_SHOTS 指定已创建的本地截图目录，留存前需核对脱敏。
 

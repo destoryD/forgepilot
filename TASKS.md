@@ -67,9 +67,11 @@
 - [x] P1 按调用的记账日分析留存费用，按仓库、服务商、具体模型和角色定位估算与备用成本。
 - [x] P0 统一估算且无输入输出 Token 的调用在监控与报告中的耗时样本口径。
 - [x] P0 在 ARM64 Linux 断网虚拟机实际运行 Docker Compose，验证非特权服务、沙箱和维护恢复。
-- [ ] P0 显式使用本机可信镜像初装和升级，不拉取或构建，不绕过暂停与旧卷校验。
-- [ ] P0 原 PR 合并或关闭后，不把未发布返修当作已发布内容，仍保护历史和日志。
-- [ ] P1 修正搜索框退出、手机返回、报告翻页和目标详情异步切换。
+- [x] P0 显式使用本机可信镜像初装和升级，不拉取或构建，不绕过暂停与旧卷校验。
+- [x] P0 原 PR 合并或关闭后，不把未发布返修当作已发布内容，仍保护历史和日志。
+- [x] P1 修正搜索框退出、手机返回、报告翻页和目标详情异步切换。
+- [ ] P0 缩短一万条任务生成看板摘要时对调度锁的占用，保留权限和脱敏。
+- [ ] P1 允许折叠导航分组，自动定位通过书签或快速查找打开的页面。
 
 ### 可复查的构建
 
@@ -139,7 +141,9 @@
 
 1.35.0 通过全量 Go、vet、竞态、三轮专项、两轮回环、99 项维护测试、597 次离线 CLI 检查、Edge 和 Linux 两架构启动。AMD64 离线容器完成[提交重放与镜像兼容检查](docs/testing.md#选择入队与镜像兼容)。尚未同步远端 CI 或连接真实付费服务。
 
-1.36.0 的[费用分析与容器验收](docs/testing.md#费用分析与容器验收)覆盖估算样本、权限、桌面和手机页面、回环模拟及两架构 Linux。真实第三方权限、实际费用和此提交的远端 CI 未核验。
+1.36.0 的[费用分析与容器验收](docs/testing.md#费用分析与容器验收)覆盖估算样本、权限、桌面和手机页面、回环模拟及两架构 Linux。真实第三方权限与实际费用未核验。[1.36.0 发布提交](https://github.com/destoryD/forgepilot/commit/4b108991ad8c10b5091138091a39357fdea8b711) 已补传此前本地提交。[远端 CI](https://github.com/destoryD/forgepilot/actions/runs/52680646981) 的浏览器、Ubuntu 竞态与沙箱、Windows 回归通过。[Compose](https://github.com/destoryD/forgepilot/actions/runs/52680646952) 的格式 5、6、8、9 升级已通过，综合测试另看该次运行的最终结论。
+
+1.37.0 在断网 AMD64、ARM64 Linux 上完成 [1.36 到 1.37 的预构建升级](docs/testing.md#预构建与独立重审)。AMD64 另实测容器返修和独立审查重试。桌面及手机、命令行、回环、重启和路径授权均有独立测试。
 
 ## 功能矩阵
 
@@ -147,6 +151,9 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 离线安装 | 目标机无法拉取镜像 | 本地已验 | 运维 CLI | 预检、卷与镜像核对、暂停保护 | 复用卷和回退记录 | 无新 HTTP | 双架构容器、CLI、108 项维护 | 需先取得可信镜像 | P0 | 不拉取构建，旧镜像升级后任务和费用一致 | test-prebuilt.sh、test-deploy.sh、test-maintenance.py |
+| 返修结果归属 | 未提交返修时原 PR 合并 | 本地已验 | 原目标和任务页 | 核对发布文件、依赖、日志和授权 | 复用发布路径及历史 | 状态、详情、历史、日志 | 取消、重试、归档、裁剪与重启 | 旧卷来源不明时保守隐藏 | P0 | 只有已核实合并放行，丢弃补丁不冒充已发布内容 | goal_repair_test.go |
+| 导航与阅读位置 | 搜索、翻页、目标详情 | 本地已验 | 保留焦点，过期点击失效 | 原有服务 | 当前页面 | 复用报告与详情 | Edge 键盘、窄屏、延迟响应 | 会话结束不保留位置 | P1 | 旧响应不替换新选择，移动端首次翻页读到首条 | test-pages.cjs、test-page-scroll.cjs、test-report-paging.cjs、test-costs.cjs |
 | 费用分析 | 追溯哪些调用产生费用 | 本地已验 | 独立页面、排名与明细 | 共用授权报表 | 沿用调用和账本 | state?view=report | Edge、HTTP、重启、容器 | 受留存限制，首次读完整快照 | P1 | 已标估算不重复记账，失效筛选不扩大范围，模拟合计为零 | test-costs.cjs、test-report-data.cjs、TestReportCostScopeHTTP |
 | 耗时样本 | 规划未返回用量 | 本地已验 | 报告排除未知耗时 | 汇总前读取回执估算标记 | 读取不改原记录 | metrics、report | 独立规划、任务估算、重启 | 已记录金额仍需与账单核对 | P0 | 仅有效样本进平均值，估算金额仍保留 | metrics.go、report_cost_test.go |
 | ARM64 容器 | 单机隔离与维护 | 虚拟机已验 | 内嵌资源可读 | 控制器与执行器 | 真实卷 | HTTP、Unix socket | 离线 Docker 与 Compose | 无实机、在线构建和外部端口验证 | P0 | 恢复模拟 PR，执行器离线可识别，升级回滚后还原待核对 | [容器验收](docs/testing.md#费用分析与容器验收) |
@@ -207,12 +214,12 @@
 | 发布恢复 | 网络中断或服务重启 | 已有 | 详情提示、重试说明、历史结果 | 分步保存、只读确认、身份和提交校验 | 格式 6 私有进度 | tasks/{id}、retry | 本机 TCP 断线、重启、Edge | 未发送和结果未知均需保守处置，实仓待验 | P0 | 不重复写 PR，拒绝他人 PR，不重复扣费 | TestLostResponseGitHubPublication、TestTrackedTerminalAfterInterruption、TestPublicationProofUpgrade、test-publication-volume.cjs |
 | 发布 | 维护一个 PR | 部分 | 详情 | App/PAT 与重放 | 完整发布日志 | sync | 丢响应 | 签名提交分支和实仓未验 | P0 | 保留人工编辑，复用原 PR | TestPublicationRecovery、TestManagedBodyKeepsHumanEdits |
 | 审批 | 核对差异 | 已有 | 退回和批准 | 独立权限 | 待发布内容 | decide | 模拟与浏览器 | 实仓待验 | P0 | 旧审批失效，批准不重调模型 | TestApprovalReplayAndPRRevision |
-| Linux | 独立服务器 | 部分 | 向导 | 控制面和执行器 | 命名卷 | 就绪 | 离线双架构启动、AMD64 Docker 重建 | ARM64 容器和实机待验 | P0 | 重建与回滚后保留任务 | scripts/test-linux.sh、.github/workflows/compose.yml |
+| Linux | 独立服务器 | 部分 | 向导 | 控制面和执行器 | 命名卷 | 就绪 | 离线双架构启动、Docker 与 Compose | ARM64 实机待验 | P0 | 重建与回滚后保留任务 | scripts/test-linux.sh、scripts/test-prebuilt.sh、.github/workflows/compose.yml |
 | 缓存计价 | 主备路线按量计费 | 已有 | 角色与报表 | 协议归一化 | 用量与费用 | settings/metrics | 模拟 | 无主动缓存或实账核对 | P0 | 不重复计价 | TestCacheAccountingHistoryAndDiagnostics |
 | 角色限流重试 | 审查服务短暂限流 | 已有 | 设置、向导、试算、历史、服务商 | 共用时限、预算、退避后核对 | 格式 8 配置和调用可选字段 | settings、workflows/preview、tasks、logs、providers、metrics | TCP、重启、竞态、Edge、CLI | 等待占用并发名额，第三方拒绝请求计费待验 | P1 | 不重复规划和编码，不对不确定响应重发，限流次数可追溯 | TestRateLimitRetriesNativeProtocols、TestAgentRateLimitReviewDoesNotReplayPlanningOrCoding、TestAgentRateLimitRecheckBeforePaidRequest、test-rate-limit-retries.cjs |
 | 角色管理 | 组织多角色 | 部分 | 复制、模板、导入导出 | 四个固定槽和六个自定义槽 | 配置历史 | settings | 协议、浏览器 | 模板按阶段执行，非独立工具，费用随槽位 | P1 | 调用使用已保存模型及价格 | TestTeamDispatchReviewVetoAndRepair |
 | 工作流 | 独立质量复核 | 部分 | 依赖和路线预览 | 并行、条件、重试 | 配置和调用记录 | settings | 并发 | 子工作流、任意节点恢复及映射 | P1 | 否决阻断、并发可取消 | TestOrchestrationParallelCallsAndVeto |
-| 单次重审 | 独立审查服务不可用 | 已有 | 设置、任务详情、历史与审计 | 单次领取、复测、全组重审与人审 | 格式 9，最多 32 份私有补丁 | tasks/{id}/review-retry | 模拟模型、HTTP、Edge、重启及竞态 | 已发布 PR 和其他阶段不能复用，Docker 待验证 | P1 | 不重复编码，拒绝重复确认，过期、复测失败、收费未知均不能自动发布 | TestReviewRetryRestartsAndRechecksAllReviewers、TestReviewRetryHTTP、TestReviewCandidateCapacityNeverRequeuesPaidWork、test-review-volume.cjs |
+| 单次重审 | 独立审查服务不可用 | 已有 | 设置、任务详情、历史与审计 | 单次领取、复测、全组重审与人审 | 格式 9，最多 32 份私有补丁 | tasks/{id}/review-retry | 模拟模型、HTTP、Edge、重启、竞态与 AMD64 Docker | 已发布 PR 和其他阶段不能复用 | P1 | 不重复编码，拒绝重复确认，过期、复测失败、收费未知均不能自动发布 | TestReviewRetryDocker、TestReviewRetryRestartsAndRechecksAllReviewers、TestReviewRetryHTTP、TestReviewCandidateCapacityNeverRequeuesPaidWork、test-review-volume.cjs |
 | 任务中心 | 批量运维 | 部分 | 标签、复制、暂停和筛选 | 互斥、重试 | 格式 3 | tasks/batch | 浏览器及重启 | 审查以外的阶段重试和看板全量摘要 | P1 | 暂停保留退避与依赖 | TestTaskPauseRespectsDelayPriorityAndRestart、TestTaskPauseAtomicBatchAndDuplicates |
 | 定时扫描 | 每轮限制新任务数 | 已有 | 创建、编辑、继承预览、冲突恢复 | UTC 五段 Cron、扫描后去重计数 | 格式 10 整组分钟和单项上限 | schedules | 并发、取消、重启、Edge、回退 | 不补跑错过时段，限额不控制其他来源 | P1 | 同分钟只扫一次且按最严值，重启、删除与修改不能重复领取 | TestScheduleLimitAtAdmission、TestScheduleLimitCoalescedAndDurable、TestScheduleLimitHTTP、test-schedule-limits.cjs |
 | 目标前置文件 | 子任务选取当前源码 | 已有 | 工作流、向导、详情与调用 | 合并身份校验、同分排序和请求计数 | 格式 9 可选字段 | settings、tasks/{id}、logs | 协议、恢复、权限、Edge | 当前限直接依赖，不能证明模型引用了内容 | P1 | 不传历史正文，优先项不扩大窗口，计数与实际请求一致 | TestGoalContextUsesNewSnapshotAfterDependencyMerge、TestGoalContextWireAndUsage、TestGoalContextHTTP、test-goal-context.cjs |

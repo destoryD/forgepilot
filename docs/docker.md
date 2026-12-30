@@ -1,8 +1,10 @@
 # 在 Linux 上运行 ForgePilot
 
-已有部署升级到 1.20 前先阅读[升级与回退步骤](deployment.md#升级到-120)。同步控制面、执行器和脚本，在首次启动迁移数据卷前备份。新安装沿用现有镜像和容器配置。
+已有服务升级时先读[部署与恢复](deployment.md)。同步控制面、执行器和脚本，在首次启动迁移数据卷前备份。
 
 ## 先选部署方式
+
+能联网构建时，按下文默认方式部署。目标机只有本地镜像时，先看[使用预构建镜像](#使用预构建镜像)。
 
 | 方式 | 容器 | 连接 Docker 守护进程 | 外部调用 |
 |---|---|---|---|
@@ -138,6 +140,46 @@ sh scripts/deploy.sh live logs --secrets
 - 登录后打开 **系统设置 → 状态与诊断**，检查实仓模式、仓库基准分支、执行器和模型目录。只对授权测试仓库的一个小 Issue 加标签，手动扫描。在 **待审批** 中检查补丁，批准后再核对 GitHub 草稿。
 - runner 启动失败时，检查 `docker image inspect 镜像名`、套接字组号、配置可读权限和 0700 的 IPC 目录。确认镜像不需要在运行时下载依赖。禁止为解决权限问题挂载整个宿主机或改用 privileged。
 - 令牌错误时检查是否误把变量名也粘贴进输入框。更换文件密钥或配置后请按下节停止并重新创建容器，单独 restart 不会重新解析 Compose 环境变量。
+
+## 使用预构建镜像
+
+当服务器不能访问镜像仓库时，在可信的同架构 Linux 构建机上用同一发布版准备镜像。构建机需要 BuildKit 及基础镜像访问权限，目标机需要 Docker Engine、支持 `!reset` 与 `up --wait` 的 Compose 插件、Python 3.8 以上、`sh`、`flock`。先核对两机器架构与目标代码版本。将输出放在项目目录以外，保留目标机自己的配置和密钥。
+
+```sh
+set -e
+docker build --target server -t forgepilot-server:1.37.0 .
+docker build --target runner -t forgepilot-runner:1.37.0 .
+docker image save -o ../forgepilot-1.37.0.tar forgepilot-server:1.37.0 forgepilot-runner:1.37.0
+(cd .. && sha256sum forgepilot-1.37.0.tar > forgepilot-1.37.0.tar.sha256)
+```
+
+将镜像归档和对应版本的项目文件传到目标机，独立核实来源及校验值。项目的 Linux 源码压缩包与 `docker image load` 所需的镜像归档格式不同。以下假设镜像与校验文件位于项目上一级目录。**已有部署沿用原项目名**，否则 Compose 会使用不同的数据卷。新环境为演示和实仓各用独立目录及项目名，之后的每次操作保持一致。
+
+```sh
+set -e
+(cd .. && sha256sum -c forgepilot-1.37.0.tar.sha256)
+docker image load -i ../forgepilot-1.37.0.tar
+export COMPOSE_PROJECT_NAME=fp-demo
+docker image tag forgepilot-server:1.37.0 fp-demo-forgepilot:latest
+sh scripts/deploy.sh demo up --prebuilt
+sh scripts/deploy.sh demo status
+```
+
+演示首次启动可自动创建仅属主可读写的 `.env`。从中读取令牌登录。已有容器时会拒绝再次执行 `up --prebuilt`。停过但尚未移除的容器可用原 Compose 项目的 `docker compose start` 启动。正常升级请按[预构建升级流程](deployment.md#预构建升级与回退)操作。
+
+实仓另需在目标机准备所有配置引用的测试镜像与离线依赖，完成前述配置、仓库授权和文件密钥准备后再启动。先导入镜像，示例假定在单独目录中首次部署。演示不连接第三方，实仓启动后按配置访问 GitHub 和模型服务，可能产生费用。
+
+```sh
+set -e
+export COMPOSE_PROJECT_NAME=fp-prod
+docker image tag forgepilot-server:1.37.0 fp-prod-forgepilot:latest
+docker image tag forgepilot-runner:1.37.0 fp-prod-runner:latest
+sh scripts/deploy.sh live doctor --prebuilt --secrets
+sh scripts/deploy.sh live up --prebuilt --secrets
+sh scripts/deploy.sh live status --secrets
+```
+
+单独执行 `doctor` 需要已有管理员令牌。预检会创建临时容器及命名卷。缺少镜像、文件权限不符或 Compose 无法移除构建配置时，命令停止并报告原因。可在各命令中省略 `--secrets` 使用原有环境变量配置。不要向未知来源的镜像提供凭据或 Docker 套接字。
 
 ## 4. 更新、备份、回滚
 
