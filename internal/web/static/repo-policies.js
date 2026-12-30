@@ -6,9 +6,16 @@
     ["max_lines","变更行数",5000,"行"],
     ["test_timeout_seconds","测试超时",900,"秒"]
   ];
+  const ciGates=[
+    ["manual_ci","任一 CI 检查失败"],
+    ["manual_unexplained_ci","CI 失败均无诊断或明确启动失败（超时除外）"]
+  ];
+  const ciHelp="无诊断或启动失败规则仅用于 PR 返修。每项失败都只有检查名称（无输出标题、摘要或状态描述）"+
+    "或明确标为 startup_failure 时，才由人工决定是否花费模型额度重试。"+
+    "只要有一项检查超时（timed_out）或普通失败提供了诊断，就沿用原有返修策略。缺少诊断无法确定故障原因。";
   const gates=[
     ["require_approval","发布前人工审批"],
-    ["manual_ci","CI 检查失败"],
+    ...ciGates,
     ["manual_review","审查要求修改"],
     ["manual_conflict","合并冲突"]
   ];
@@ -37,7 +44,8 @@
     return policy;
   }
   function describe(policy) {
-    const manual=gates.slice(1).filter(([k])=>policy[k]).map(([,label])=>label);
+    const manual=gates.slice(1).filter(([k])=>policy[k] &&
+      !(k==="manual_unexplained_ci" && policy.manual_ci)).map(([,label])=>label);
     const limits=caps.map(([k,label,,unit])=>label+" "+(Number.isInteger(policy[k]) && policy[k]>0 ? policy[k]+" "+unit:"待核对"));
     const refs=templates.filter(([k])=>policy[k]).map(([k,title])=>title+"模板 "+policy[k]);
     return [policy.require_approval?"发布前需人工审批":"通过检查后自动发布草稿",...limits,
@@ -134,6 +142,7 @@
           <h4>发布审批与人工跟进</h4>
           <p>勾选可单独启用，取消勾选仍服从全局要求。指定人工跟进后，对应的 PR 异常会停止自动返修。</p>
           <div class="rpol-flags">${gates.map(gate).join("")}</div>
+          <p id="${prefix}ci-help">${ciHelp}</p>
         </section>
         <section>
           <h4>仓库附加指令</h4>
@@ -148,6 +157,7 @@
         <button type="button" class="btn" id="rp-prompts">预览角色指令</button>
         <button type="button" class="btn" id="rp-workflow">去试算工作流</button>
       </div>`}`;
+    get("manual_unexplained_ci").setAttribute("aria-describedby",prefix+"ci-help");
     let items=[],selected="",issue,version=0;
     const current=()=>items.find(p=>p.repo===selected);
     const getValue=()=>structuredClone(items);
@@ -197,7 +207,11 @@
         get(k).placeholder="继承 "+value;
         get(k+"-hint").textContent="全局 "+value+" · 可填 0–"+max;
       }
-      for (const [k] of gates) get(k+"-hint").textContent=global[k]?"全局已启用":p?.[k]?"仓库启用":"全局未启用";
+      for (const [k] of gates) {
+        const hint=global[k]?"全局已启用，仓库不能关闭":p?.[k]?"仓库启用":"全局未启用";
+        get(k+"-hint").textContent=k==="manual_unexplained_ci" && (global.manual_ci || p?.manual_ci)
+          ? (global.manual_ci?"全局":"仓库")+"已要求任一 CI 失败都人工跟进" : hint;
+      }
       for (const [k,,roles] of templates) {
         const input=get(k);
         window.ForgePrompts.populate(input,cfg.prompt_templates);
@@ -304,5 +318,5 @@
     return {getValue,setValue,validate,focusError,show,checkLibrary:templates=>
       inspect(items,{...config(),prompt_templates:templates})?.message};
   }
-  window.ForgeRepoPolicies={mount,references,describe,needsApproval,approvalMode};
+  window.ForgeRepoPolicies={mount,references,describe,needsApproval,approvalMode,ciGates,ciHelp};
 })();

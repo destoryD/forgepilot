@@ -509,6 +509,8 @@ async function liveCatalog(page,config,data,token,snap) {
       const persisted=await (await fetch(url+"/api/settings",{headers})).json();
       assert.deepEqual(persisted.config.prompt_templates,templates);
       assert.deepEqual(persisted.config.repo_policies,policies);
+      assert.ok(!Object.hasOwn(persisted.config.workflow,"manual_unexplained_ci"));
+      assert.equal(persisted.config.repo_policies[0].manual_unexplained_ci,true);
       assert.equal(persisted.config.agents.main.prompt_template,templates[0].id);
       await page.goto(url);
       await page.waitForSelector("#rows .task-link");
@@ -754,7 +756,19 @@ async function main() {
     const pauseReview='[data-work="pause_review_failure"]';
     assert.equal(await page.isChecked("#pref-workflow "+pauseReview),false);
     await page.check("#pref-workflow "+pauseReview);
+    const unexplained='[data-work="manual_unexplained_ci"]';
+    const allCI='#pref-workflow [data-work="manual_ci"]';
+    assert.equal(await page.isChecked("#pref-workflow "+unexplained),false);
+    assert.match(await page.innerText("#pref-workflow-ci-help"),/PR 返修.*startup_failure.*模型额度/);
+    assert.match(await page.innerText("#pref-workflow-ci-help"),/timed_out.*沿用原有返修策略/);
+    await page.check("#pref-workflow "+unexplained);
+    await page.check(allCI);
+    assert.match(await page.innerText("#pref-workflow .wf-ci-state"),/任一 CI 检查失败/);
+    await page.uncheck(allCI);
+    assert.ok(await page.isChecked("#pref-workflow "+unexplained));
     await snap("workflow");
+    await page.locator("#pref-workflow-ci-help").evaluate(el=>el.closest("section").scrollIntoView({block:"center"}));
+    await snap("manual-ci");
     const contextFiles='[data-work="goal_context_files"]';
     assert.equal(await page.inputValue("#pref-workflow "+contextFiles),"");
     await fill("#pref-workflow "+contextFiles,"4");
@@ -825,6 +839,7 @@ async function main() {
     await visible("#setup-require_approval");
     await click("#setup-workflow-panel > summary");
     assert.ok(await page.isChecked("#setup-workflow "+pauseReview));
+    assert.ok(await page.isChecked("#setup-workflow "+unexplained));
     await page.uncheck("#setup-workflow "+pauseReview);
     await page.check("#setup-workflow "+pauseReview);
     assert.equal(await page.inputValue("#setup-workflow "+contextFiles),"4");
@@ -834,6 +849,11 @@ async function main() {
     assert.match(await page.innerText("#setup-error"),/前置任务文件数上限/);
     await fill("#setup-workflow "+contextFiles,"8");
     await click("#setup-workflow-panel > summary");
+    await click("#setup-policies-panel > summary");
+    assert.ok(!await page.isChecked("#setup-rp-manual_unexplained_ci"));
+    assert.match(await page.innerText("#setup-rp-manual_unexplained_ci-hint"),/全局已启用/);
+    assert.match(await page.innerText("#setup-rp-effective"),/CI 失败均无诊断/);
+    await click("#setup-policies-panel > summary");
     await click("#setup-deployment-panel > summary");
     assert.equal(await page.inputValue("#setup-sandbox-cpu"),"1");
     await fill("#setup-sandbox-cpu","1.5");
@@ -876,6 +896,9 @@ async function main() {
     assert.equal(config.workflow.branch_group,"maintenance");
     assert.equal(config.workflow.repeat_failure_limit,0);
     assert.equal(config.workflow.pause_review_failure,true);
+    assert.equal(config.workflow.manual_unexplained_ci,true);
+    assert.ok(!Object.hasOwn(config.workflow,"manual_ci"));
+    assert.ok(!config.repo_policies?.length);
     assert.equal(config.workflow.goal_context_files,8);
     assert.equal(config.sandbox.cpu,1.5);
     assert.equal(config.sandbox.slots,2);

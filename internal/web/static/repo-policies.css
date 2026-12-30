@@ -22,6 +22,8 @@
 .rpol .rpol-limits,.rpol .rpol-templates,.rpol .rpol-flags {display:grid;gap:12px;margin:12px 0 0;min-width:0}
 .rpol .rpol-limits {grid-template-columns:repeat(3,minmax(0,1fr))}
 .rpol .rpol-flags,.rpol .rpol-templates {grid-template-columns:repeat(2,minmax(0,1fr))}
+.rpol .rpol-flags .rpol-check:first-child {grid-column:1/-1}
+.rpol .rpol-flags+p {margin-top:10px}
 .rpol .rpol-templates {margin-bottom:10px}
 .rpol label {min-width:0;display:grid;align-content:start;gap:5px;font-size:13px;font-weight:550;cursor:pointer}
 .rpol :is(input[type=number],select) {

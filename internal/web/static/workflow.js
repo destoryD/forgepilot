@@ -9,7 +9,7 @@
     ["scan_limit","每轮新增任务上限",0,10000]
   ];
   const manual = [
-    ["manual_ci","CI 检查失败"],
+    ...window.ForgeRepoPolicies.ciGates,
     ["manual_conflict","出现合并冲突"],
     ["manual_review","审查者要求修改"]
   ];
@@ -55,10 +55,13 @@
       <section><h4>需要人工跟进的情况</h4>
         <p>勾选后，遇到对应状态会停止自动返修，并将任务标为失败。你可以核对原因后手动重新执行。</p>
         <div class="wf-checks">${manual.map(([key,title])=>`<label><input type="checkbox" data-work="${key}">${title}</label>`).join("")}</div>
+        <p id="${root.id}-ci-help">${window.ForgeRepoPolicies.ciHelp}</p>
+        <p class="wf-ci-state" role="status"></p>
       </section>
       <p class="wf-error" role="alert" hidden></p>`;
     const fields=Array.from(root.querySelectorAll("[data-work]"));
     const get=k=>fields.find(f=>f.dataset.work===k);
+    get("manual_unexplained_ci").setAttribute("aria-describedby",root.id+"-ci-help");
     let invalid;
     const getValue=()=>{
       const value={};
@@ -78,6 +81,9 @@
         get(key).setAttribute("aria-invalid","true");
       }
       const v=getValue();
+      const ci=root.querySelector(".wf-ci-state");
+      ci.hidden=!v.manual_ci;
+      ci.textContent=v.manual_ci?"任一 CI 检查失败都需人工跟进，包括有诊断的普通失败。":"";
       for(const [key,label,,max] of limits) {
         const min=key==="scan_limit"?0:1;
         if(get(key).validity.badInput || key in v && (!Number.isInteger(v[key]) || v[key]<min || v[key]>max ||

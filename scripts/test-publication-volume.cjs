@@ -1,5 +1,6 @@
 "use strict";
 const fs=require("node:fs");
+const {spawnSync}=require("node:child_process");
 const assert=require("node:assert/strict");
 const {createHash,randomBytes}=require("node:crypto");
 const digest=value=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -75,6 +76,28 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
   const state=JSON.parse(fs.readFileSync(volume,"utf8"));
   assert.ok(state.paused && state.mode==="live" && state.schema_version===10 && !state.restore_review);
   assert.ok(!state.pending && !state.publication_proofs);
+  // The repository editor now persists a workflow override. Its review
+  // and goal fields were introduced in v9, so a v8 source cannot contain
+  // them, even in a previous settings version. Verify both boundaries.
+  const check=(candidate,status,flag="-check-restore-review")=>{
+    const result=spawnSync(process.env.PILOT_BIN,[flag,"live"],{
+      input:JSON.stringify(candidate),windowsHide:true,timeout:20000});
+    assert.ifError(result.error);
+    assert.equal(result.status,status);
+  };
+  check(state,0,"-check-state");
+  const currentWorkflow=structuredClone(state.settings.values.workflow);
+  assert.equal(currentWorkflow.pause_review_failure,true);
+  assert.equal(currentWorkflow.goal_context_files,8);
+  for(const snapshot of [state.settings,...state.settings.history]){
+    const values=snapshot.values;
+    if(values?.workflow){
+      delete values.workflow.pause_review_failure;
+      delete values.workflow.goal_context_files;
+      delete values.workflow.manual_unexplained_ci;
+    }
+    for(const row of values?.repo_policies||[]) delete row.manual_unexplained_ci;
+  }
   const when=new Date().toISOString().replace(/\.\d{3}Z$/,"Z");
   const scope=digest([repo.name,repo.base,repo.paths,repo.exclude_paths]);
   const filename="internal/summary.txt",files=[filename];
@@ -119,6 +142,10 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
   state.restore_review={id:randomBytes(16).toString("hex"),source_sha256:digest(state),restored_at:when,
     webhooks:0,interrupted_calls:0,spent_usd:0};
   state.restore_source_schema=8;
+  const mixed=structuredClone(state);
+  mixed.settings.values.workflow=currentWorkflow;
+  check(mixed,1);
+  check(state,0);
   fs.writeFileSync(volume,JSON.stringify(state));
   await startControl();
   const migrated=JSON.parse(fs.readFileSync(volume,"utf8"));
