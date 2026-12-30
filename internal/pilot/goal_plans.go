@@ -13,12 +13,14 @@ import (
 type PlanInput struct {
 	Repo string `json:"repo"`
 	agent.GoalBrief
+	ContextPaths planPaths `json:"context_paths,omitempty"`
 }
 type PlanRequest struct {
 	PlanInput
-	Revision string `json:"revision"`
-	Key      string `json:"idempotency_key"`
-	Confirm  bool   `json:"confirm"`
+	Revision         string             `json:"revision"`
+	Key              string             `json:"idempotency_key"`
+	Confirm          bool               `json:"confirm"`
+	ContextConfirmed planContextConfirm `json:"context_confirmed,omitempty"`
 }
 type PlanQuote struct {
 	Revision  string  `json:"revision"`
@@ -26,6 +28,7 @@ type PlanQuote struct {
 	Model     string  `json:"model"`
 	Estimate  float64 `json:"estimate_usd"`
 	Remaining int     `json:"remaining"`
+	*PlanIndexPreview
 }
 type PlanResult struct {
 	Steps     []GoalStep `json:"steps"`
@@ -43,6 +46,8 @@ type goalModel interface {
 }
 type planOffer struct {
 	PlanQuote
+	brief  agent.GoalBrief
+	scope  string
 	client goalModel
 	role   role
 	seat   *modelSeat
@@ -58,7 +63,7 @@ func (e *Engine) runningCount() int {
 
 // Use the configured planner's primary model and pricing only. No source,
 // history, free-form instructions or credentials are added to the brief.
-func (e *Engine) offerLocked(input PlanInput) (planOffer, error) {
+func (e *Engine) offerLocked(input planSelection) (planOffer, error) {
 	var offer planOffer
 	if e.db.needsReview() {
 		return offer, ErrRestoreRequired
@@ -85,7 +90,14 @@ func (e *Engine) offerLocked(input PlanInput) (planOffer, error) {
 	if !ok {
 		return offer, errors.New("该适配器不支持目标拆解")
 	}
-	if model.ValidateGoalBrief(input.GoalBrief) != nil {
+	var preview *PlanIndexPreview
+	var sha string
+	if input.scope != "" {
+		preview, sha, err = e.planIndexQuoteLocked(input, model)
+		if err != nil {
+			return offer, err
+		}
+	} else if model.ValidateGoalBrief(input.GoalBrief) != nil {
 		return offer, errors.New("目标名称限 1–120 个字符，说明最多 800 个字符，请移除敏感信息和控制字符")
 	}
 	cost := r.callEstimate()
@@ -102,7 +114,13 @@ func (e *Engine) offerLocked(input PlanInput) (planOffer, error) {
 		provider = "default"
 	}
 	offer.PlanQuote = PlanQuote{Provider: provider, Model: p.Model, Estimate: cost, Remaining: max(0, e.cfg.Daily-e.db.Today)}
-	offer.Revision = digest([]any{"goal-plan-v1", input, offer.PlanQuote.Provider, p.Model, cost, e.started, e.db.Day, e.revision()})
+	revision := []any{"goal-plan-v1", input.PlanInput, offer.PlanQuote.Provider, p.Model, cost, e.started, e.db.Day, e.revision()}
+	if preview != nil {
+		offer.PlanIndexPreview = preview
+		revision = append(revision, input.scope, sha, preview)
+	}
+	offer.Revision = digest(revision)
+	offer.brief, offer.scope = input.GoalBrief, input.scope
 	offer.client, offer.role = model, r
 	offer.seat = &modelSeat{slot: "planner", provider: p.Provider, model: agent.ModelID(e.cfg.protocol(p.Provider), p.Model), roleLimit: p.Concurrency, modelLimit: e.cfg.ModelConcurrency}
 	return offer, nil
@@ -112,7 +130,11 @@ func (e *Engine) PreviewPlan(input PlanInput) (PlanQuote, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.day()
-	offer, err := e.offerLocked(input)
+	selected, err := e.selectPlanLocked(input)
+	if err != nil {
+		return PlanQuote{}, err
+	}
+	offer, err := e.offerLocked(selected)
 	return offer.PlanQuote, err
 }
 
@@ -123,10 +145,11 @@ func (e *Engine) LookupPlan(input PlanInput) (PlanResult, error) {
 	defer e.mu.Unlock()
 	e.day()
 	_, configured := e.cfg.repo(input.Repo)
-	if configured && e.cfg.Mode == "live" && !e.disabled(input.Repo) && e.fault == nil {
-		want := digest(input)
+	selected, err := e.selectPlanLocked(input)
+	if err == nil && configured && e.cfg.Mode == "live" && !e.disabled(input.Repo) && e.fault == nil {
+		want := selected.requestDigest()
 		for _, p := range e.db.Plans {
-			if p.Repo == input.Repo && p.Request == want && p.Call.Status == "ok" {
+			if p.Repo == input.Repo && p.Request == want && p.Call.Status == "ok" && e.planStepsAllowedLocked(p, selected.scope, p.Steps) {
 				return e.planResult(p, true)
 			}
 		}
@@ -150,13 +173,20 @@ func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req P
 	if !req.Confirm || !bulkKey.MatchString(req.Key) || !accessDigest.MatchString(req.Revision) {
 		return offer, result, errors.New("请先预览估价，确认模型调用并提供有效的幂等键")
 	}
+	if bool(req.ContextConfirmed) != (req.ContextPaths != nil) {
+		return offer, result, errors.New("请核对是否发送所选路径，并单独确认本次选择")
+	}
 	if e.fault != nil || e.cfg.Mode != "live" {
 		return offer, result, errors.New("规划服务暂不可用，请检查实仓模式及存储")
 	}
 	if _, ok := e.cfg.repo(req.Repo); !ok || e.disabled(req.Repo) {
 		return offer, result, errors.New("请选择已启用的仓库")
 	}
-	key, request := digest([]string{planClaim, req.Key}), digest(req.PlanInput)
+	selected, err := e.selectPlanLocked(req.PlanInput)
+	if err != nil {
+		return offer, result, err
+	}
+	key, request := digest([]string{planClaim, req.Key}), selected.requestDigest()
 	for _, p := range e.db.Plans {
 		if p.Key != key {
 			continue
@@ -164,10 +194,13 @@ func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req P
 		if p.Request != request || p.Repo != req.Repo {
 			return offer, result, errors.New("此幂等键已用于其他规划请求")
 		}
+		if !e.planStepsAllowedLocked(p, selected.scope, p.Steps) {
+			return offer, result, errors.New("当前权限或凭证不允许读取此草稿，未重新调用模型")
+		}
 		result, err := e.planResult(p, true)
 		return offer, result, err
 	}
-	offer, err := e.offerLocked(req.PlanInput)
+	offer, err = e.offerLocked(selected)
 	if err != nil {
 		return offer, result, err
 	}
@@ -205,14 +238,14 @@ func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req P
 
 // A panic inside an adapter is an uncertain request. Settle the reservation
 // exactly like a lost response, without exposing panic values to clients.
-func (offer planOffer) request(ctx context.Context, brief agent.GoalBrief) (draft agent.GoalDraft, err error) {
+func (offer planOffer) request(ctx context.Context) (draft agent.GoalDraft, err error) {
 	defer func() {
 		if recover() != nil {
 			draft = agent.GoalDraft{}
 			err = errors.New("planning adapter failed")
 		}
 	}()
-	return offer.client.Decompose(ctx, brief)
+	return offer.client.Decompose(ctx, offer.brief)
 }
 
 func (e *Engine) DecomposeGoal(ctx context.Context, req PlanRequest) (PlanResult, error) {
@@ -223,7 +256,7 @@ func (e *Engine) DecomposeGoal(ctx context.Context, req PlanRequest) (PlanResult
 		return result, err
 	}
 	start := time.Now()
-	draft, callErr := offer.request(ctx, req.GoalBrief)
+	draft, callErr := offer.request(ctx)
 	steps := make([]GoalStep, len(draft.Steps))
 	for i, s := range draft.Steps {
 		steps[i] = GoalStep(s)
@@ -244,7 +277,7 @@ func (e *Engine) DecomposeGoal(ctx context.Context, req PlanRequest) (PlanResult
 		p.Estimated, p.Call.Cost = true, p.Estimate
 	}
 	p.Call.Status = "failed"
-	if callErr == nil && invalid == nil {
+	if callErr == nil && invalid == nil && e.planStepsAllowedLocked(*p, offer.scope, plan.Steps) {
 		p.Call.Status = "ok"
 		p.Steps = plan.Steps
 	}
