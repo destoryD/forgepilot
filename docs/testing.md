@@ -4,6 +4,8 @@
 
 `TestSettingsImpactConfirmedChange`、`TestSettingsImpactQueueChanges` 和 `TestSettingsImpactFreshConsentAfterCooldown` 覆盖设置保存、恢复、历史回滚、授权数量相同但任务变化、限流后重新授权。另测无实际变动、写入失败与重启。双路径 `TestSettingsImpactHTTP` 验证只读预览、权限、冲突和保留原补丁。浏览器用例 `test-review-volume.cjs` 使用暂停的临时卷核对风险提示、取消、重新预览和成功反馈。
 
+本地运行完整 Go 测试、三轮专项、竞态检测、两轮回环接口、部署模拟、161 项维护测试及 616 次离线命令检查。Edge 核对桌面和 320 像素宽度下的确认对话、撤销提示和临时卷重启。AMD64 与 ARM64 的离线 Linux 启动检查均验证低权限运行、卷锁和重启持久化。两套 QEMU 虚拟机通过 Docker 与本地镜像核对从 1.58.0 升级、设置影响预览、停机还原、重新启动与新卷恢复。ARM64 首次运行在沙箱套接字探测时超时，使用相同镜像重跑。第三方接口由本地替身提供，未运行该版 GitHub Actions。
+
 ## 扫描范围验证
 
 `TestScanScopeBeforeReads` 和 `TestScanScopeUsesConfirmedSettings` 核对读取前验证、权限变化、扫描中增加仓库和扫描记录。`TestScanScopeHTTP` 与 `TestScanScopeDemoFileSources` 验证两个 API 前缀、冲突标记、部分成功后的 409、权限、无效输入及旧请求。`test-task-scope.cjs` 拦截写入，在暂停的本机服务中模拟停用仓库、已打开的确认、请求发送后范围变化、限仓操作员、草稿和演示。

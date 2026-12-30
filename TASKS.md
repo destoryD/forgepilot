@@ -99,7 +99,7 @@
 - [x] P0 移除仓库后，维护预检对旧在线设置的判断和程序启动保持一致。
 - [x] P0 规划建议在多角色之间不被提前截断，约束超限前停止后续模型调用。
 - [x] P0 仓库或扫描来源停用后阻止静默扩大操作范围，覆盖确认前和提交中的变化。
-- [ ] P0 在设置变更前核对排队重审的影响，防止并发换入的新授权被无声撤销。
+- [x] P0 在设置变更前核对排队重审的影响，防止并发换入的新授权被无声撤销。
 - [ ] P1 追溯每次实仓派发使用的设置版本，覆盖重启、历史清理和同号配置切换。
 - [ ] P1 在执行历史中对比领取时和当前的在线设置，只列出已变化的设置项名称。
 - [ ] P0 修复等额费用被路由上限误拦的问题，核对试算、实际领取、计费和旧版批量回执。
@@ -227,7 +227,7 @@
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 执行器启动 | Docker 响应缓慢时仍要检查完毕再监听，失败可排查 | 本地已验 | 沿用执行器状态页面 | Compose 直接查询引擎，启动检查超时最多复查一次 | 仅服务日志 | 日常就绪检查保持单次 | Linux 进程、Unix 套接字、日志 | 旧版没有错误分类 | P0 | 未就绪时不监听，不重叠执行，不记录底层输出 | TestServeStartupLinux、TestRunnerFailureLog、TestCheckEngineDocker |
-| 设置变更影响 | 管理员在保存前核对会失效的单次重审 | 验收中 | 设置、恢复与版本对比共用确认 | 按同一候选配置和授权集合核对 | 设置与任务同一次落盘 | settings/impact、settings | Go、HTTP、Edge | 已领取的任务继续使用原设置 | P0 | 授权变化须重新核对，撤销后保留补丁和费用 | TestSettingsImpact、test-review-volume.cjs |
+| 设置变更影响 | 管理员在保存前核对会失效的单次重审 | 本地已验 | 设置、恢复与版本对比共用确认 | 按同一候选配置和授权集合核对 | 设置与任务同一次落盘 | settings/impact、settings | Go、HTTP、Edge | 已领取的任务继续使用原设置 | P0 | 授权变化须重新核对，撤销后保留补丁和费用 | TestSettingsImpact、test-review-volume.cjs |
 | 扫描范围确认 | 筛选停用仓库时避免误扫其他项目 | 本地已验 | 看板、任务发现、创建与批量 | 配置锁内核对实际扫描集合 | 核对前不写卷，原格式不变 | scan 的 expected_scope | HTTP、Engine、Edge | 旧客户端不提供预期范围 | P0 | 未经用户确认的范围变化不导致读取和入队 | TestScanScopeBeforeReads、TestScanScopeHTTP、test-task-scope.cjs |
 | 规划建议完整性 | 多个规划角色传递不同长度的分析 | 本地已验 | 执行计划、失败提示、费用与历史 | 逐组汇总和检查剩余上下文 | 沿用费用账本与任务状态 | 任务详情与执行计划 | 本地模型、条件、边界、重启 | 下游上下文可能小于合计建议上限 | P0 | 建议未超限则保留完整，超限不再派发 | TestGoalAdviceHandoff、TestAdviceEscapedMinimumBeforePaidPlan |
 | 部署配置指纹 | 移除仓库后不被已失效的在线设置阻塞 | 本地已验 | 现有设置与暂停提示 | 离线与启动共用配置比较 | 沿用 settings.base 与格式 10 | 本地命令行 | CLI、Python、真实启动、Compose | 旧镜像无法证明会清除覆盖 | P0 | 仍生效的错误配置继续拒绝，明确失效才按新配置启动 | TestSettingsBaseCLI、TestSettingsBaseMatchesStartupAfterRepositoryRemoval、test-maintenance.py |
