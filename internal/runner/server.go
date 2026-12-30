@@ -29,6 +29,10 @@ type service struct {
 }
 
 func newService(c pilot.Config) *service {
+	return Sidecar{}.service(c)
+}
+
+func (sidecar Sidecar) service(c pilot.Config) *service {
 	var images []string
 	for _, r := range c.Repos {
 		if !slices.Contains(images, r.Image) {
@@ -43,7 +47,7 @@ func newService(c pilot.Config) *service {
 	slots := c.TestSlots()
 	return &service{repos: c.Repos, slots: make(chan struct{}, slots),
 		timeout: min(time.Duration(c.Timeout)*time.Minute, 15*time.Minute), test: sandbox.Test,
-		check: func(ctx context.Context) error { return checkDocker(ctx, sandbox, images) },
+		check: func(ctx context.Context) error { return sidecar.check(ctx, sandbox, images) },
 	}
 }
 
@@ -67,16 +71,20 @@ func CheckDeployment(ctx context.Context, c pilot.Config) error {
 // Serve binds a Unix socket only. The caller supplies the exact same
 // read-only operator configuration as the web service, without its keys.
 func Serve(ctx context.Context, path string, c pilot.Config) error {
+	return Sidecar{}.Serve(ctx, path, c)
+}
+
+func (sidecar Sidecar) Serve(ctx context.Context, path string, c pilot.Config) error {
 	if c.Mode != "live" {
 		return errors.New("runner requires live configuration")
 	}
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	s := newService(c)
+	s := sidecar.service(c)
 	defer s.probe.stop()
-	// Before binding there are no health clients to share a probe. A slow
-	// first Docker CLI must exit before we can repeat the entire preflight.
+	// Before binding there are no health clients to share a probe. Each
+	// startup attempt must finish before we can repeat the entire check.
 	if err := doctorChecks(ctx, checkTimeout, s.check); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return &probeError{"canceled", err}

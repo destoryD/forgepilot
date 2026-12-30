@@ -81,14 +81,15 @@ func run() (result error) {
 		return err
 	}
 	failure = observability.ServiceFailed
+	sidecar := runner.Sidecar{Probe: os.Getenv("FORGEPILOT_RUNNER_PROBE")}
 	if *doctor {
-		if err := runner.Doctor(ctx, cfg); err != nil {
+		if err := sidecar.Doctor(ctx, cfg); err != nil {
 			return err
 		}
 		fmt.Println("Runner preflight passed. No sandbox launched.")
 		return nil
 	}
-	if err := runner.Serve(ctx, *socket, cfg); err != nil {
+	if err := sidecar.Serve(ctx, *socket, cfg); err != nil {
 		serviceReason = runner.ServiceFailureReason(err)
 		return err
 	}

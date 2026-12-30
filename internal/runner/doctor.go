@@ -11,13 +11,17 @@ import (
 // Doctor is only for the one-shot deployment CLI. Serve shares the bounded
 // startup check. Ordinary readiness and CheckDeployment probe just once.
 func Doctor(ctx context.Context, c pilot.Config) error {
+	return Sidecar{}.Doctor(ctx, c)
+}
+
+func (sidecar Sidecar) Doctor(ctx context.Context, c pilot.Config) error {
 	if c.Mode != "live" {
 		return errors.New("runner requires live configuration")
 	}
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	if err := doctorChecks(ctx, checkTimeout, newService(c).check); err != nil {
+	if err := doctorChecks(ctx, checkTimeout, sidecar.service(c).check); err != nil {
 		return &probeError{dockerReason(err), err}
 	}
 	return nil
@@ -37,7 +41,7 @@ func doctorChecks(ctx context.Context, timeout time.Duration, check func(context
 		if stopped := ctx.Err(); stopped != nil {
 			return stopped
 		}
-		// checkDocker returns the context error directly. Never interpret
+		// Both checks return context errors directly. Never interpret
 		// a daemon failure or a timeout-like diagnostic as our deadline.
 		if err == nil {
 			return probeErr

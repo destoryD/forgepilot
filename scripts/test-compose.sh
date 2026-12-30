@@ -656,6 +656,7 @@ cmp "$scratch/before" "$scratch/after"
 
 echo 'Starting live stack with dummy credentials and automatic scans disabled'
 export FORGEPILOT_DOCKER_SOCKET=/var/run/docker.sock
+unset FORGEPILOT_RUNNER_PROBE
 export FORGEPILOT_DOCKER_GID
 FORGEPILOT_DOCKER_GID="$(stat -c %g "$FORGEPILOT_DOCKER_SOCKET")"
 export FORGEPILOT_GITHUB_TOKEN="fake-github-$project" FORGEPILOT_MODEL_KEY="fake-model-$project"
@@ -700,11 +701,17 @@ fi
 [[ $diagnostic != *908172635* && $diagnostic != *"$FORGEPILOT_GITHUB_TOKEN"* ]]
 "${dc[@]}" "${preflight[@]}" "${control[@]}"
 "${dc[@]}" "${preflight[@]}" runner -doctor -config /etc/forgepilot/config.json
+FORGEPILOT_RUNNER_PROBE=cli "${dc[@]}" "${preflight[@]}" runner -doctor -config /etc/forgepilot/config.json
+if FORGEPILOT_RUNNER_PROBE=invalid "${dc[@]}" "${preflight[@]}" runner -doctor -config /etc/forgepilot/config.json; then
+  echo 'Runner accepted an invalid Docker readiness mode' >&2
+  exit 1
+fi
 "${dc[@]}" up -d --no-build --wait --wait-timeout 120
 check_dashboard live
 check_service runner
 "${dc[@]}" exec -T runner sh -ec '
   test -S /var/run/docker.sock
+  test "$FORGEPILOT_RUNNER_PROBE" = engine
   test ! -e /run/secrets/forgepilot/provider-critic
   test -S /run/forgepilot/runner.sock
   if env | grep -Eq "^FORGEPILOT_.*(TOKEN|KEY)="; then exit 1; fi
@@ -815,7 +822,12 @@ for _ in range(20):
         assert not any(value in raw for value in private), "application log exposed private data"
         for line in raw.splitlines():
             row = json.loads(line)
-            assert row["service"] == service and set(row) in (base, http_fields)
+            assert row["service"] == service
+            if service == "runner" and row["msg"] == "service_failed" and "reason" in row:
+                assert row["level"] == "ERROR" and set(row) == base | {"reason"}
+                assert row["reason"] in {"daemon", "cpu", "image", "timeout", "canceled", "listen", "unknown"}
+            else:
+                assert set(row) in (base, http_fields)
             key = row.get("request_id")
             if key not in expected:
                 continue

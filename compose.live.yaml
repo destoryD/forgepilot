@@ -55,6 +55,7 @@ services:
       FORGEPILOT_LOG_FORMAT: "${FORGEPILOT_LOG_FORMAT:-text}"
       FORGEPILOT_LOG_LEVEL: "${FORGEPILOT_LOG_LEVEL:-info}"
       DOCKER_HOST: unix:///var/run/docker.sock
+      FORGEPILOT_RUNNER_PROBE: "${FORGEPILOT_RUNNER_PROBE:-engine}"
       DOCKER_CONFIG: /tmp/.docker
     volumes:
       - *config
