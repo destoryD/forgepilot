@@ -28,7 +28,8 @@ func issueCandidate(repo string, i forge.Issue) candidate {
 }
 
 // An observation made outside the lock is useful only for the original task,
-// configuration and attempt. Repeat these checks inside the billing barrier.
+// configuration and attempt. Repeat these checks under the lock before
+// registering a model call or publishing a previously unsent patch.
 func (e *Engine) issuePolicyLocked(t Task) error {
 	if t.Source != "issue" || e.db.Mode != "live" {
 		return nil
@@ -55,8 +56,8 @@ func (e *Engine) issuePolicyLocked(t Task) error {
 	return nil
 }
 
-// Run after waiting for a role/model seat. Check a single issue; a labelled
-// listing is paginated and cannot prove that a missing issue was withdrawn.
+// Check a single issue. A labelled listing is paginated and cannot prove
+// that a missing issue was withdrawn.
 func (e *Engine) checkIssue(ctx context.Context, t Task) error {
 	if t.Source != "issue" || t.dispatch != nil && t.dispatch.Mode == "demo" {
 		return nil
@@ -144,4 +145,58 @@ func (e *Engine) stopIssue(t *Task, reason error) {
 		}
 	}
 	t.fail(reason.Error())
+}
+
+// A ready publication may go back to human review. Never pass adapter
+// diagnostics or retry hints into a subsequent automatic attempt.
+type issuePublicationStop struct {
+	proof  forge.PublicationProof
+	reason string
+}
+
+func (s *issuePublicationStop) Error() string { return s.reason }
+
+func stopIssuePublication(proof forge.PublicationProof, err error) error {
+	reason := "暂时无法核对 GitHub Issue"
+	switch {
+	case errors.Is(err, errIssueChanged):
+		reason = "GitHub Issue 已关闭、失去授权或需求有变"
+	case errors.Is(err, errIssueDenied):
+		reason = "没有读取 GitHub Issue 的权限"
+	case errors.Is(err, errIssuePolicy):
+		reason = "Issue 来源或当前授权策略不符合发布条件"
+	case errors.Is(err, errIssueLimited):
+		reason = errIssueLimited.Error()
+	}
+	return &issuePublicationStop{proof: proof, reason: reason}
+}
+
+// Called under the completion lock. Return only the exact unsent patch to
+// approval. A ref checkpoint may already represent a successful remote write.
+func (e *Engine) withdrawIssueApproval(job Task, t *Task, stop *issuePublicationStop) bool {
+	p, ok := e.db.Pending[job.ID]
+	a := e.openAttempt(job.ID)
+	if !ok || e.db.Mode != "live" || e.fault != nil || e.db.needsReview() ||
+		job.Source != "issue" || t.Source != job.Source || t.ID != job.ID || t.Attempt != job.Attempt ||
+		t.Status != "running" && t.Status != "publishing" || t.ApprovalID != "" ||
+		a == nil || a.Attempt != job.Attempt || a.Status != t.Status ||
+		a.Replay && job.JournalDigest != t.JournalDigest || !a.Replay && t.Status != "publishing" ||
+		stop.proof != (forge.PublicationProof{Stage: "ready", Digest: t.JournalDigest}) ||
+		e.db.Proofs[t.ID] != stop.proof || digest(p) != t.JournalDigest ||
+		e.db.Bindings[t.ID] != job.binding || !job.binding.admits(p, stop.proof) {
+		return false
+	}
+	old, record := *t, *a
+	t.Logs = slices.Clone(t.Logs)
+	delete(e.db.Proofs, t.ID)
+	t.Next = time.Time{}
+	t.ApprovalID = digest([]any{"issue.review", t.ID, t.JournalDigest, t.Attempt, now()})
+	t.move("awaiting_approval", stop.reason+"。已撤回发布授权，请核对后重新审批或退回补丁")
+	e.finishAttempt(t, stop, false)
+	if e.save() != nil {
+		*t, *a = old, record
+		e.db.Proofs[t.ID] = stop.proof
+		return false
+	}
+	return true
 }

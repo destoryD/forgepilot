@@ -307,6 +307,14 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	if resolve && e.finishUnsentCorrection(t, current, *res.unsent) {
 		return
 	}
+	var blocked *issuePublicationStop
+	if errors.As(err, &blocked) {
+		if e.withdrawIssueApproval(t, current, blocked) {
+			return
+		}
+		// An unexpected journal or a failed save cannot authorize a retry.
+		res.permanent = true
+	}
 	interrupted := false
 	// Clear invalidated patches only while moving out of publishing. A save
 	// between the remote reply and this lock must retain a replayable journal.
@@ -464,6 +472,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	}
 	e.mu.Lock()
 	pending, resume := e.db.Pending[t.ID]
+	proof := e.db.Proofs[t.ID]
 	e.mu.Unlock()
 	if resume {
 		if pending.Base != r.Base || pending.Repo != t.Repo || pending.Branch != t.Branch || pending.ExpectedHead != t.Head || pending.ExpectedPR != t.Number {
@@ -482,6 +491,14 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		if diff != t.Diff || t.JournalDigest != digest(pending) {
 			res.permanent = true
 			return errors.New("待发布补丁与审查记录不匹配，已停止发布")
+		}
+		// A human approval or a restart may be arbitrarily old. Recheck
+		// before reserving today's PR slot, only for an unsent intent.
+		if cfg.Mode == "live" && t.Source == "issue" && proof.Stage == "ready" {
+			t.issueCheck = &issueObservation{}
+			if err := e.checkIssue(ctx, t); err != nil {
+				return stopIssuePublication(proof, err)
+			}
 		}
 		e.mu.Lock()
 		err = e.verifyPublicationLimits(t.Repo, len(pending.Changes), changed, res)
@@ -609,7 +626,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		return err
 	}
 	// Review may outlast the original authorization. Check before creating
-	// a new approval or journal, never in the recovery path above.
+	// a new approval or journal. An immediate publication uses this check.
 	if err = e.checkIssue(ctx, t); err != nil {
 		return err
 	}

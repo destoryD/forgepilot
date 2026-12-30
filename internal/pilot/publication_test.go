@@ -144,7 +144,12 @@ func TestPublicationProofRecovery(t *testing.T) {
 					t.Fatal("bad initial accounting")
 				}
 				publicationSnapshot(t, e, id, want)
-				x := reopenPublication(t, e, s, f)
+				// A ref, create or patch checkpoint needs reconciliation
+				// even when access to the source Issue has since been lost.
+				unreadable := &checkedIssues{Forge: s, before: func(int, *forge.Issue) error {
+					return forge.ErrIssueDenied
+				}}
+				x := reopenPublication(t, e, unreadable, f)
 				for _, view := range []string{"full", "summary", "report", "detail"} {
 					var r TaskView
 					var err error
@@ -174,7 +179,8 @@ func TestPublicationProofRecovery(t *testing.T) {
 				x.cfg.Repos[0] = r
 				current := x.find(id)
 				current.Next = time.Time{}
-				if !x.step(t.Context()) || current.Status != outcome || current.Head != want.HeadSHA || current.Number != 9 || count != 2 ||
+				if !x.step(t.Context()) || current.Source != "issue" || unreadable.count.Load() != 0 ||
+					current.Status != outcome || current.Head != want.HeadSHA || current.Number != 9 || count != 2 ||
 					current.JournalDigest != "" || current.Cost != cost || len(f.requested) != 1 || x.db.PRs != prs || len(x.db.Pending)+len(x.db.Proofs) != 0 {
 					t.Fatalf("recovery %s %s (%d)", current.Status, current.Error, count)
 				}

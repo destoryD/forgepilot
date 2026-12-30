@@ -240,12 +240,27 @@ func TestIssueConcurrencyApprovedReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	checks, cost, checksum := f.checks.Load(), job.Cost, job.JournalDigest
-	if checksum == "" || e.db.Proofs[job.ID].Stage != "ready" {
+	if checks != 3 || checksum == "" || e.db.Proofs[job.ID].Stage != "ready" {
 		t.Fatal("missing approved journal")
 	}
-	// A replay is recovery of the identical approved patch, not permission
-	// to spend on a new draft after a lost remote response.
+	// Withdrawal during downtime must prevent even the first remote write.
+	// Only a fresh approval may authorize the identical patch again.
 	f.observe = func(context.Context, int) error { return forge.ErrIssueChanged }
+	e = reopenPublication(t, e, f, f)
+	job = e.db.Tasks[0]
+	if !e.step(t.Context()) || job.Status != "awaiting_approval" || job.ApprovalID == "" ||
+		job.JournalDigest != checksum || digest(e.db.Pending[job.ID]) != checksum || len(e.db.Proofs) != 0 ||
+		f.checks.Load() != checks+1 || job.Cost != cost || len(job.Calls) != 2 || len(f.publications) != 0 ||
+		len(f.requested) != 1 || f.reviews.Load() != 1 || e.step(t.Context()) {
+		t.Fatal("withdrawn Issue continued on restart")
+	}
+	if err := e.Decide(job.ID, job.ApprovalID, "approve", ""); err != nil {
+		t.Fatal(err)
+	}
+	f.observe = nil
+	checks++
+	// This fake loses a response before saving a ref checkpoint. Every
+	// remaining ready intent needs its own Issue check without model work.
 	for attempt := range 2 {
 		f.loseResponse = attempt == 0
 		e = reopenPublication(t, e, f, f)
@@ -254,9 +269,10 @@ func TestIssueConcurrencyApprovedReplay(t *testing.T) {
 			t.Fatal("journal changed on restart")
 		}
 		job.Next = time.Time{}
+		checks++
 		if !e.step(t.Context()) || len(f.publications) != attempt+1 || digest(f.publications[attempt]) != checksum ||
 			f.checks.Load() != checks || job.Cost != cost || len(job.Calls) != 2 || len(f.requested) != 1 || f.reviews.Load() != 1 {
-			t.Fatal("replay changed the patch, rechecked an Issue or called a model")
+			t.Fatal("ready replay changed the patch, skipped the Issue check or called a model")
 		}
 		saved := readCallState(t, callSnapshot(t, e))
 		history := saved.History[job.ID]

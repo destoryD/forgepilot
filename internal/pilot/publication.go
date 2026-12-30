@@ -123,6 +123,11 @@ func (e *Engine) savePublication(ctx context.Context, job Task, before, next for
 	}
 	prev := before
 	if prev.Stage == "ready" {
+		// Configuration may have changed while GitHub prepared the commit.
+		// Never advance the ref checkpoint under an obsolete Issue policy.
+		if err := e.issuePolicyLocked(job); err != nil {
+			return stopIssuePublication(before, err)
+		}
 		prev = forge.PublicationProof{}
 	}
 	if !prev.CanAdvance(next) || e.disabled(t.Repo) || e.db.Bindings[t.ID] != job.binding || !job.binding.admits(pub, next) {
@@ -147,6 +152,10 @@ func (e *Engine) publish(ctx context.Context, t Task, pub forge.Publication, res
 	e.mu.Lock()
 	stored := e.db.Proofs[t.ID]
 	valid := e.db.Bindings[t.ID] == t.binding && t.binding.admits(pub, stored)
+	var policy error
+	if stored.Stage == "ready" {
+		policy = e.issuePolicyLocked(t)
+	}
 	e.mu.Unlock()
 	if !valid {
 		res.permanent = true
@@ -154,6 +163,9 @@ func (e *Engine) publish(ctx context.Context, t Task, pub forge.Publication, res
 	}
 	checkpoint := stored
 	if stored.Stage == "ready" && stored == (forge.PublicationProof{Stage: "ready", Digest: digest(pub)}) {
+		if policy != nil {
+			return stopIssuePublication(stored, policy)
+		}
 		checkpoint = forge.PublicationProof{}
 	} else if stored.Validate(pub) != nil {
 		res.permanent = true
