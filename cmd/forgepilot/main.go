@@ -39,7 +39,20 @@ func run() (result error) {
 		}
 	}()
 	flags := flag.NewFlagSet("forgepilot", flag.ContinueOnError)
-	config := flags.String("config", "", "JSON configuration (defaults to offline demo)")
+	var config, settingsBase string
+	var configCount int
+	flags.Func("config", "JSON configuration (defaults to offline demo)", func(path string) error {
+		configCount++
+		config = path
+		return nil
+	})
+	flags.Func("settings-base", "with -check and -config, compare a saved deployment fingerprint", func(base string) error {
+		if settingsBase != "" || len(base) != 64 {
+			return errors.New("expected one settings base")
+		}
+		settingsBase = base
+		return nil
+	})
 	addr := flags.String("listen", "", "override listen address")
 	data := flags.String("data", "", "override state directory")
 	validate := flags.Bool("check", false, "validate configuration and exit")
@@ -66,6 +79,19 @@ func run() (result error) {
 	})
 	if done, err := observability.ParseFlagsWithVersion(flags, os.Args[1:], pilot.SoftwareVersion); done || err != nil {
 		return err
+	}
+	if settingsBase != "" {
+		conflict := !*validate || configCount != 1 || config == "" || flags.NArg() != 0
+		flags.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "config", "check", "settings-base", "listen", "data", "runner-socket":
+			default:
+				conflict = true
+			}
+		})
+		if conflict {
+			return errors.New("conflicting settings base check flags")
+		}
 	}
 	hint := "do not mix -doctor with other check modes or positional arguments"
 	if *doctor {
@@ -110,7 +136,7 @@ func run() (result error) {
 	hint = "check config.json syntax, mode and read permissions for the container user (UID 10001)"
 	// Secret references must be structurally valid before they are read.
 	// Early validation errors may quote an untrusted configuration value.
-	c, err := pilot.ReadConfig(*config)
+	c, err := pilot.ReadConfig(config)
 	if err != nil {
 		return errors.New("invalid deployment configuration")
 	}
@@ -124,6 +150,17 @@ func run() (result error) {
 		return errors.New("invalid deployment configuration")
 	}
 	if *validate {
+		if settingsBase != "" {
+			changed, err := c.SettingsBaseChanged(settingsBase)
+			if err != nil || *socket != "" && c.Mode != "live" {
+				return errors.New("invalid settings base check")
+			}
+			if changed {
+				if _, err := fmt.Fprintln(os.Stdout, "FORGEPILOT_SETTINGS_BASE_CHANGED_V1"); err != nil {
+					return errors.New("cannot report settings base check")
+				}
+			}
+		}
 		observability.Record(observability.ConfigChecked)
 		return nil
 	}

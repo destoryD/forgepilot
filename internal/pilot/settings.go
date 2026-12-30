@@ -17,7 +17,7 @@ import (
 )
 
 // SoftwareVersion identifies both offline executables and the dashboard.
-const SoftwareVersion = "1.55.0"
+const SoftwareVersion = "1.56.0"
 
 // Only policy values can be overridden. Endpoints, commands, credentials,
 // repository scopes and listener settings remain under deployment control.
@@ -157,10 +157,22 @@ func applyOverlay(base Config, patch fields, validate func(Config) error) (Confi
 	}
 	return out, nil
 }
-func (e *Engine) restoreSettings() error {
-	c := e.defaults
+func (c Config) settingsBase() string {
 	c.Listen, c.Data = "", "" // moving the volume does not change its policy
-	hash := digest(c)
+	return digest(c)
+}
+
+// SettingsBaseChanged reports whether restoring a saved deployment base would
+// discard its overrides. Unknown or malformed fingerprints are inconclusive.
+func (c Config) SettingsBaseChanged(previous string) (bool, error) {
+	if !accessDigest.MatchString(previous) {
+		return false, errors.New("invalid settings base")
+	}
+	return previous != c.settingsBase(), nil
+}
+
+func (e *Engine) restoreSettings() error {
+	hash := e.defaults.settingsBase()
 	p := e.db.Settings
 	if p == nil {
 		p = &preferences{Base: hash}

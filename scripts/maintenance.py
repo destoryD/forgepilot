@@ -17,6 +17,7 @@ BACKUPS = Path("backups")
 DATA = "/var/lib/forgepilot"
 CURRENT_SCHEMA = 10
 CONFIG = "/etc/forgepilot/config.json"
+CONFIG_CHECK = "umask 077; cat > /tmp/config.json; exec forgepilot -check -config /tmp/config.json"
 CONFIRM_VOLUME = ("Cannot verify the original rollback volume. Check its contents and set "
                   "FORGEPILOT_ROLLBACK_VOLUME to the exact Docker volume name for this command.")
 UNCONFIRMED_SWITCH = ("Unconfirmed image switch. Preserve the rollback checkpoint. Check status, logs, volume "
@@ -736,6 +737,69 @@ def controller_hash(image):
     return value.decode("ascii")
 
 
+def target_discards_settings(image, config, saved_base):
+    # Only the target's config reader can prove it will clear overrides
+    # before applying them. Keep the original bytes (including key order,
+    # numbers and whitespace). The fingerprint never enters shell source.
+    # None is inconclusive. An empty, successful reply confirms no change.
+    if not isinstance(saved_base, str) or not re.fullmatch(r"[0-9a-f]{64}", saved_base):
+        return None
+    command = ('umask 077; IFS= read -r base; cat > /tmp/config.json; '
+               'exec forgepilot -check -config /tmp/config.json -settings-base "$base"')
+    try:
+        reply = probe(image, command, saved_base.encode("ascii") + b"\n" + config)
+    except ValueError:
+        # An older binary, failed Docker launch or timeout proves nothing.
+        return None
+    if reply == b"FORGEPILOT_SETTINGS_BASE_CHANGED_V1\n":
+        return True
+    return False if reply == b"" else None
+
+
+def merged_config(base, values, mode):
+    check_fields(values, "pilot.fields", strict=True)
+    require(all(v is not None for v in values.values()), "Invalid online settings")
+    effective = {**base, **values}
+    require(effective.get("mode", "demo") == mode, "Invalid online settings")
+    return json.dumps(effective, allow_nan=False).encode()
+
+
+def verify_rollback_config(image, config, settings, checked=None):
+    # Compare only the active policy, including JSON types. History is not
+    # applied at startup. Recheck a late settings edit before saving a release.
+    saved_base, values = settings.get("base"), settings.get("values") or {}
+    policy = digest(json.dumps([saved_base, values], sort_keys=True, allow_nan=False).encode())
+    if policy == checked:
+        return checked
+    try:
+        base = read_json(config)
+        require(isinstance(base, dict) and base.get("mode") == "live", "Configuration mode mismatch")
+        check_workflow_limits(base.get("workflow"))
+    except ValueError:
+        raise ValueError("Invalid original mounted configuration. Verify the running container's mount "
+                         "and restore its exact original live configuration before upgrading.") from None
+
+    # Only the original image can compare its loaded policy with the mounted
+    # bytes. Candidate defaults and the replacement file may both differ.
+    changed = target_discards_settings(image, config, saved_base)
+    require(not changed, "Mounted configuration differs from the running policy. Upgrade stopped before shutdown. "
+            "Restore and verify the exact original configuration in the running container's mount. "
+            "Upgrade before editing, or prepare a separate file and use an atomic rename.")
+    if changed is None:
+        print("WARNING: -settings-base cannot confirm the running policy. Older images may not support it. "
+              "Verify and preserve the original configuration. Passing ordinary checks cannot rule out "
+              "an in-place edit.", file=sys.stderr)
+        try:
+            probe(image, CONFIG_CHECK, config)
+            if values:
+                probe(image, CONFIG_CHECK, merged_config(base, values, "live"))
+        except ValueError:
+            raise ValueError("Cannot verify the original mounted configuration and active online settings "
+                             "with the previous image. Check Docker and restore the exact original "
+                             "configuration before upgrading. Keep any existing rollback checkpoint.") from None
+    return policy
+
+
 def validate_image(image, mode, raw, state, config):
     # -check-state deliberately does not execute restoreSettings. Validate the
     # deployment and the effective settings separately with this exact image.
@@ -758,7 +822,7 @@ def validate_image(image, mode, raw, state, config):
             probe(image, "exec forgepilot -check-review-decisions live", raw)
         except ValueError as exc:
             raise ValueError("Cannot verify review decision support in the target image") from exc
-    check = "umask 077; cat > /tmp/config.json; exec forgepilot -check -config /tmp/config.json"
+    check = CONFIG_CHECK
     if any(retry_records(state)):
         # Check even when only old settings or task metrics use the feature.
         # Never activate an obsolete provider, role or template for a probe.
@@ -779,11 +843,19 @@ def validate_image(image, mode, raw, state, config):
     probe(image, check, config)
     values = (state.get("settings") or {}).get("values") or {}
     if values:
-        check_fields(values, "pilot.fields", strict=True)
-        require(all(v is not None for v in values.values()), "Invalid online settings")
-        effective = {**base, **values}
-        require(effective.get("mode", "demo") == mode, "Invalid online settings")
-        probe(image, check, json.dumps(effective, allow_nan=False).encode())
+        encoded = merged_config(base, values, mode)
+        try:
+            probe(image, check, encoded)
+        except ValueError:
+            # The original config, state and feature checks above are
+            # mandatory. Only reconsider a failed check of merged values.
+            if mode != "live" or not target_discards_settings(image, config, state["settings"].get("base")):
+                raise
+            print("The target will clear previous online settings and pause. Review the deployment before resuming.")
+        else:
+            if mode == "live":
+                print("If the deployment fingerprint changes, startup clears online overrides and settings history "
+                      "and pauses scheduling. Check approvals and budgets before resuming.")
     if "repo_policies" not in base and "repo_policies" not in values and any(policy_overrides(state)):
         # Older schema-5 binaries accept unknown settings in -check-state.
         # Verify support without activating stale repository or template IDs.
@@ -1544,7 +1616,10 @@ class Deployment:
     def upgrade(self, *, prebuilt=False):
         active = self.switch_record()
         require(active is None or active["phase"] == "active", UNCONFIRMED_SWITCH)
-        idle(snapshot(self.current(), self.mode))
+        initial = snapshot(self.current(), self.mode)
+        idle(initial)
+        original_settings = initial.get("settings") or {}
+        del initial
         prior_config = self.config_bytes(mounted=True)
         containers = self.containers()
         if prebuilt:
@@ -1556,8 +1631,12 @@ class Deployment:
         else:
             images = {name: output("docker", "inspect", "-f", "{{.Image}}", cid).decode().strip()
                       for name, cid in containers.items()}
-        for image in images.values():
-            run("docker", "image", "tag", image, rollback_tag(image))
+        pins = [(image, rollback_tag(image)) for image in images.values()]
+        if self.mode == "live":
+            checked = verify_rollback_config(images["forgepilot"], prior_config, original_settings)
+        del original_settings
+        for image, tag in pins:
+            run("docker", "image", "tag", image, tag)
         # Keep the old process available during the build, then snapshot its
         # final state after graceful shutdown. No automatic schema downgrade.
         if not prebuilt:
@@ -1577,6 +1656,8 @@ class Deployment:
         current = self.current()
         state = snapshot(current, self.mode)
         idle(state)
+        if self.mode == "live":
+            checked = verify_rollback_config(images["forgepilot"], prior_config, state.get("settings") or {}, checked)
         validate_image(candidate, self.mode, current, state, config)
         require(self.containers() == containers, "Deployment changed during the build")
         if active is not None:
@@ -1589,6 +1670,13 @@ class Deployment:
         raw = self.read_offline(target)
         state = snapshot(raw, self.mode)
         path = backup(raw, self.mode)
+        if self.mode == "live" and raw != current:
+            try:
+                verify_rollback_config(images["forgepilot"], prior_config, state.get("settings") or {}, checked)
+            except ValueError:
+                raise ValueError("Services are stopped. Cannot verify the original mounted configuration with "
+                                 "the final online settings. Preserve the final backup and previous rollback "
+                                 "checkpoint. Verify the original deployment before restarting.") from None
         release = {"images": images, "schema": state.get("schema_version", 0), "volume": self.volume,
                    "backup": str(path), "secrets": self.secrets, "controller_sha256": controller,
                    "config_sha256": digest(prior_config), "backup_sha256": digest(raw)}

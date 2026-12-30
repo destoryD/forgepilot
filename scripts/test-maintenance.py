@@ -3331,6 +3331,298 @@ class Compatibility(unittest.TestCase):
         self.d.offline.assert_not_called()
         self.run.assert_not_called()
 
+    def test_upgrade_rejects_damaged_original_mount_before_staging(self):
+        self.live_candidates()
+        d = self.d
+        self.path.mkdir()
+        d.release.write_bytes(b"known checkpoint")
+        healthy = b'{"mode":"live"}'
+        d.config_bytes.side_effect = lambda mounted=False: original if mounted else healthy
+        for original in (b"", b"null", b'{"mode":"demo"}', b'{"mode":"live","mode":"live"}',
+                         b'{"mode":"live","model":"private', b'{"mode":"live","model":"\xff"}',
+                         b'{"mode":"live","workflow":{"scan_limit":-1}}'):
+            with self.assertRaisesRegex(ValueError, "original mounted configuration") as err:
+                d.upgrade()
+            self.assertNotIn("private", str(err.exception))
+        self.probe.assert_not_called()
+        self.run.assert_not_called()
+        d.read_offline.assert_not_called()
+        d.start.assert_not_called()
+        self.assertEqual(d.release.read_bytes(), b"known checkpoint")
+
+    def test_upgrade_unproven_origin_requires_old_config_and_current_overrides(self):
+        self.prebuilt_fixture()
+        d = self.d
+        self.path.mkdir()
+        d.release.write_bytes(b"known checkpoint")
+        prior = b' {"mode":"live","repositories":[{"name":"private/A"}]}\n'
+        d.config_bytes.side_effect = lambda mounted=False: prior if mounted else b'{"mode":"live"}'
+        base = "d"*64
+        values = {"disabled_repos": ["private/B"]}
+        self.change(mode="live", schema_version=ops.CURRENT_SCHEMA, tasks=[],
+                    settings={"base": base, "values": values})
+        checked = []
+
+        def inspector(image, command, data=None):
+            if image == self.old and "-settings-base" in command:
+                raise ValueError("old image does not know this flag")
+            if image == self.old and "-check -config" in command:
+                checked.append(data)
+                if ("disabled_repos" in json.loads(data)) == reject_merged:
+                    raise ValueError("private Docker diagnostic")
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = inspector
+        for prebuilt in (False, True):
+            for reject_merged in (False, True):
+                checked.clear()
+                with patch("builtins.print") as notice, \
+                        self.assertRaisesRegex(ValueError, "original mounted configuration") as err:
+                    d.upgrade(prebuilt=prebuilt)
+                self.assertEqual(checked[0], prior)
+                self.assertEqual(len(checked), 2 if reject_merged else 1)
+                if reject_merged:
+                    self.assertEqual(json.loads(checked[1]), {**json.loads(prior), **values})
+                for private in ("private", self.old, base):
+                    self.assertNotIn(private, str(err.exception) + str(notice.call_args_list))
+                self.run.assert_not_called()
+                d.read_offline.assert_not_called()
+                d.start.assert_not_called()
+                self.assertEqual(d.release.read_bytes(), b"known checkpoint")
+
+    def test_upgrade_legacy_origin_atomic_replacement_checks_only_active_policy(self):
+        self.live_candidates()
+        prior = b' {"mode":"live","repositories":[{"name":"private/A"},{"name":"private/B"}]}\n'
+        candidate = b'{"mode":"live","repositories":[{"name":"private/A"}]}'
+        self.d.config_bytes.side_effect = lambda mounted=False: prior if mounted else candidate
+        values = {"disabled_repos": ["private/B"]}
+        base = "e"*64
+        self.change(mode="live", schema_version=ops.CURRENT_SCHEMA, tasks=[], settings={
+            "base": base, "values": values, "history": [{"values": {"disabled_repos": ["private/C"]}}]})
+        checked = []
+
+        def inspector(image, command, data=None):
+            if "-settings-base" in command:
+                if image == self.old:
+                    self.assertEqual(data, base.encode() + b"\n" + prior)
+                    raise ValueError("unsupported flag")
+                self.assertEqual((image, data), (self.new, base.encode() + b"\n" + candidate))
+                return b"FORGEPILOT_SETTINGS_BASE_CHANGED_V1\n"
+            if "-check -config" in command:
+                if image == self.old:
+                    checked.append(data)
+                if image == self.new and "disabled_repos" in json.loads(data):
+                    raise ValueError("stale override")
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = inspector
+        with patch("builtins.print") as notices:
+            release = self.upgrade()
+        text = " ".join(c.args[0] for c in notices.call_args_list if c.kwargs.get("file") is ops.sys.stderr)
+        self.assertIn("cannot confirm", text)
+        self.assertIn("-settings-base", text)
+        self.assertIn("original configuration", text)
+        for private in ("private", self.old, base):
+            self.assertNotIn(private, text)
+        self.assertEqual([json.loads(raw) for raw in checked], [json.loads(prior), {**json.loads(prior), **values}])
+        self.assertEqual(release["config_sha256"], ops.digest(prior))
+        self.change(mode="live", schema_version=ops.CURRENT_SCHEMA, tasks=[], settings={"base": "f"*64})
+        self.d.config_bytes.side_effect = None
+        self.d.config_bytes.return_value = prior
+        self.d.rollback()
+        self.d.start.assert_called_once()
+
+    def test_upgrade_rechecks_changed_active_overrides_before_pinning_checkpoint(self):
+        self.live_candidates()
+        d = self.d
+        self.path.mkdir()
+        d.release.write_bytes(b"known checkpoint")
+        initial = d.current.return_value
+        self.change(mode="live", schema_version=ops.CURRENT_SCHEMA, tasks=[],
+                    settings={"base": "original", "values": {"disabled_repos": ["private/B"]}})
+        changed = d.read_offline.return_value
+
+        def inspector(image, command, data=None):
+            if image == self.old and "-check -config" in command and b"disabled_repos" in data:
+                raise ValueError("incompatible old settings")
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = inspector
+        for before_stop in (True, False):
+            self.run.reset_mock()
+            d.current.side_effect = [initial, changed if before_stop else initial]
+            with self.assertRaisesRegex(ValueError, "original mounted configuration") as err:
+                d.upgrade()
+            self.assertEqual(any(c.args[-1] == "stop" for c in self.run.call_args_list), not before_stop)
+            self.assertEqual("Services are stopped" in str(err.exception), not before_stop)
+            self.assertEqual(len(list(self.path.glob("live-*.json"))), int(not before_stop))
+            d.start.assert_not_called()
+            self.assertEqual(d.release.read_bytes(), b"known checkpoint")
+
+    def test_upgrade_rejects_in_place_config_overwrite_before_tagging_or_stopping(self):
+        self.prebuilt_fixture()
+        d = self.d
+        base = "d" * 64
+        mounted = b' { "mode":"live", "repositories":[{"name":"private/A"}] }\n'
+        d.config_bytes.return_value = mounted
+        self.path.mkdir()
+        d.release.write_bytes(b"existing checkpoint")
+        self.probe.return_value = b"FORGEPILOT_SETTINGS_BASE_CHANGED_V1\n"
+        self.probe.side_effect = None
+        for prebuilt in (True, False):
+            for values in ({}, {"disabled_repos": ["private/B"]}):
+                self.change(mode="live", schema_version=ops.CURRENT_SCHEMA, tasks=[],
+                            settings={"base": base, "values": values})
+                self.probe.reset_mock()
+                with self.subTest(prebuilt=prebuilt, values=values), \
+                        self.assertRaisesRegex(ValueError, "original configuration.*atomic rename") as caught:
+                    d.upgrade(prebuilt=prebuilt)
+                self.probe.assert_called_once()
+                image, command, data = self.probe.call_args.args
+                self.assertEqual(image, self.old)
+                self.assertIn("-settings-base", command)
+                self.assertEqual(data, base.encode() + b"\n" + mounted)
+                for sensitive in (base, "private/", self.old):
+                    self.assertNotIn(sensitive, command + str(caught.exception))
+                self.run.assert_not_called()
+                d.start.assert_not_called()
+                d.read_offline.assert_not_called()
+                self.assertEqual(list(self.path.iterdir()), [d.release])
+                self.assertEqual(d.release.read_bytes(), b"existing checkpoint")
+
+    def test_upgrade_running_base_check_requires_exact_evidence(self):
+        self.live_candidates()
+        self.change(mode="live", schema_version=ops.CURRENT_SCHEMA, tasks=[], settings={"base": "a"*64})
+        def inspector(image, command, data=None):
+            if "-settings-base" in command:
+                self.assertEqual(image, self.old)
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply
+            return self.inspect(image, command, data)
+        self.probe.side_effect = inspector
+        marker = b"FORGEPILOT_SETTINGS_BASE_CHANGED_V1\n"
+        for reply in [b"", marker.strip(), marker + b"extra", ValueError("unsupported flag"), ValueError("timeout")]:
+            with self.subTest(reply=reply):
+                self.probe.reset_mock()
+                self.d.start.reset_mock()
+                self.d.upgrade()
+                self.assertEqual(sum("-settings-base" in call.args[1] for call in self.probe.call_args_list), 1)
+                self.d.start.assert_called_once()
+                self.assertEqual(self.d.read_release()["config_sha256"], ops.digest(self.d.config_bytes.return_value))
+
+    def test_atomic_config_replacement_keeps_original_checkpoint_and_rollback(self):
+        self.live_candidates()
+        base = "e" * 64
+        prior = b'{"mode":"live","repositories":[{"name":"active/A"},{"name":"old/B"}]}\n'
+        candidate = b'{"mode":"live","repositories":[{"name":"active/A"}]}\n'
+        self.change(mode="live", schema_version=ops.CURRENT_SCHEMA, tasks=[],
+                    settings={"base": base, "values": {"disabled_repos": ["old/B"]}})
+        self.d.config_bytes.side_effect = lambda mounted=False: prior if mounted else candidate
+        checked = []
+
+        def inspector(image, command, data=None):
+            if "-settings-base" in command:
+                checked.append((image, data))
+                return b"" if image == self.old else b"FORGEPILOT_SETTINGS_BASE_CHANGED_V1\n"
+            if image == self.new and "-check -config" in command and "disabled_repos" in json.loads(data):
+                raise ValueError("obsolete override")
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = inspector
+        release = self.upgrade()
+        self.assertEqual(checked, [(self.old, base.encode()+b"\n"+prior), (self.new, base.encode()+b"\n"+candidate)])
+        self.assertEqual(release["config_sha256"], ops.digest(prior))
+        self.d.config_bytes.side_effect = None
+        self.d.config_bytes.return_value = prior
+        self.d.rollback()
+        self.d.start.assert_called_once()
+
+    def test_valid_merged_settings_include_conditional_notice_without_disclosing_values(self):
+        state = dict(live_upgrade_snapshot(), settings={"base": "d"*64, "values": {"model": "private-model"}})
+        with patch("builtins.print") as notice:
+            ops.validate_image(self.new, "live", json.dumps(state).encode(), state, b'{"mode":"live"}')
+        notice.assert_called_once()
+        message = notice.call_args.args[0]
+        self.assertIn("If the deployment fingerprint changes", message)
+        self.assertIn("approvals and budgets", message)
+        self.assertNotIn("private-model", message)
+        self.assertNotIn(state["settings"]["base"], message)
+        self.assertFalse(any("-settings-base" in call.args[1] for call in self.probe.call_args_list))
+
+    def test_target_can_prove_obsolete_settings_will_be_discarded(self):
+        # B is disabled in online settings. An operator has removed B from
+        # the deployment. Only the target image knows its base fingerprint.
+        base = "d" * 64
+        source = dict(live_upgrade_snapshot(), settings={"base": base, "values": {"disabled_repos": ["old/B"]}})
+        config = b'{ "mode":"live", "repositories":[{"name":"active/A"}] }\n'
+        stale = {**json.loads(config), "disabled_repos": ["old/B"]}
+        raw = json.dumps(source).encode()
+        before = json.dumps(source)
+        changed = b"FORGEPILOT_SETTINGS_BASE_CHANGED_V1\n"
+
+        def inspector(image, command, data):
+            self.assertEqual(image, self.new)
+            if "-settings-base" in command:
+                self.assertNotIn(base, command)
+                self.assertEqual(data, base.encode() + b"\n" + config)
+                if isinstance(response, Exception):
+                    raise response
+                return response
+            if "-check -config" in command and json.loads(data) == stale:
+                raise ValueError("old repository is no longer configured")
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = inspector
+        for response in [changed, b"", changed.strip(), changed + b"other\n", b"unrecognized\n",
+                         ValueError("old image"), ValueError("Image verification timed out")]:
+            self.probe.reset_mock()
+            with self.subTest(response=response):
+                if response == changed:
+                    ops.validate_image(self.new, "live", raw, source, config)
+                else:
+                    with self.assertRaisesRegex(ValueError, "old repository"):
+                        ops.validate_image(self.new, "live", raw, source, config)
+                calls = self.probe.call_args_list
+                self.assertEqual(sum("-settings-base" in c.args[1] for c in calls), 1)
+                self.assertIn(config, [c.args[2] for c in calls if "-check -config" in c.args[1]])
+                self.assertEqual(json.dumps(source), before)
+        self.run.assert_not_called()
+
+    def test_missing_fingerprint_or_invalid_settings_cannot_bypass_checks(self):
+        config = b'{"mode":"live"}'
+        def refuse(image, command, data):
+            self.assertNotIn("-settings-base", command)
+            if "-check -config" in command and json.loads(data) != {"mode": "live"}:
+                raise ValueError("effective settings rejected")
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = refuse
+        for base in [None, False, "", "historical", "D"*64, "a"*64+"\n", "a"*65, ["a"*64]]:
+            source = dict(live_upgrade_snapshot(), settings={"base": base, "values": {"workers": 3}})
+            with self.subTest(base=base), self.assertRaisesRegex(ValueError, "effective settings rejected"):
+                ops.validate_image(self.new, "live", json.dumps(source).encode(), source, config)
+        for values in [{"workerz": 3}, {"workers": None}]:
+            source = dict(live_upgrade_snapshot(), settings={"base": "a"*64, "values": values})
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                ops.validate_image(self.new, "live", json.dumps(source).encode(), source, config)
+        self.run.assert_not_called()
+
+    def test_invalid_deployment_or_state_still_blocks_before_settings_probe(self):
+        config = b'{"mode":"live"}'
+        source = dict(live_upgrade_snapshot(), settings={"base": "a"*64, "values": {"workers": 2}})
+        def check(image, command, data):
+            self.assertNotIn("-settings-base", command)
+            if reject in command:
+                raise ValueError("primary check failed")
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = check
+        for reject in ("-check-state", "-check -config"):
+            with self.subTest(reject=reject), self.assertRaisesRegex(ValueError, "primary check failed"):
+                ops.validate_image(self.new, "live", json.dumps(source).encode(), source, config)
+        self.run.assert_not_called()
+
     def test_live_restore_checks_effective_settings_and_rechecks_original_config(self):
         source = dict(live_upgrade_snapshot(), settings={"values": {"workers": 3}})
         path, _ = self.live_checkpoint(source)
