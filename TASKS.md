@@ -77,8 +77,11 @@
 - [x] P0 修正安装说明中覆盖向导配置、缺少密钥挂载和端口复用的风险。
 - [x] P0 首次启动端口被占用后，区分尚未启动的容器与运行中的服务，给出安全恢复步骤。
 - [x] P1 在接入向导选择本机构建或预构建镜像，分开给出启动与检查命令。
-- [ ] P0 核对 1.39.0 GitHub Actions 在分配运行器前失败的注释。恢复条件为能够读取该注释并解决启动阻碍，原提交实际执行远端检查。
-- [ ] P1 可按全局和仓库策略要求缺少诊断的 PR 失败检查先人工核对。
+- [ ] P0 核对 1.39.0、1.40.0 GitHub Actions 在分配运行器前失败的注释。恢复条件为能够读取该注释并解决启动阻碍，原提交实际执行远端检查。
+- [x] P1 可按全局和仓库策略要求缺少诊断的 PR 失败检查先人工核对。
+- [x] P0 还原旧版实仓备份时，先确认安装的镜像能够读取当前部署文件和合并后的在线设置。
+- [ ] P0 争用每日最后一个 PR 名额时，保留已通过编码与审查的补丁，避免跨日重新付费。
+- [ ] P1 防止编辑子 Agent 时临时取消并行导致已勾选的依赖丢失。
 
 ### 可复查的构建
 
@@ -156,7 +159,9 @@
 
 1.39.0 增加[目标进度和计量验证](docs/testing.md#目标进度与计量)，覆盖真实演示 API、桌面及手机操作、三类本地模拟模型协议、核账后重试、重启和容器运行。未使用真实计费服务。[发布提交](https://github.com/destoryD/forgepilot/commit/94ee02b4f0a38d9f2513f2ead5245d2b6cf85f81) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52688002589) 与 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52688002580) 共 8 项报告失败，均无运行器名和执行步骤。单独重跑 dashboard 仍未开始。无可下载日志，现有连接无法读取错误注释，具体原因未确认。
 
-1.40.0 完成[首次部署与诊断验证](docs/testing.md#首次部署与诊断)，覆盖模式切换、未启动容器、真实端口冲突与保留卷重新启动。
+1.40.0 完成[首次部署与诊断验证](docs/testing.md#首次部署与诊断)，覆盖模式切换、未启动容器、真实端口冲突与保留卷重新启动。[发布提交](https://github.com/destoryD/forgepilot/commit/f4737451e57b01a589a5e1272684ee8f8d8aaddc) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52690820423) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52690820516) 共 8 项失败。均无运行器和执行步骤，检查标题与摘要为空，各有一条无法通过当前连接读取的注释。
+
+1.41.0 完成[返修策略验证](docs/testing.md#失败检查缺少诊断)，覆盖真实本地 HTTP、回环模拟的 GitHub API、旧格式还原、两种 Linux 架构和生成前的策略变化。
 
 ## 功能矩阵
 
@@ -164,6 +169,8 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 实仓还原 | 旧卷配合新部署文件 | 本地已验 | 运维命令 | 固定镜像预检、写前复核配置 | 失败时原卷不变 | CLI 还原 | 旧镜像、缺配置、并发替换和有效设置 | 还原期间仍须停止其他写入 | P0 | 不兼容时不写卷，兼容时保留旧文件并暂停 | test_live_restore_old_volume_requires_new_deployment_field_support、test-upgrade.sh |
+| CI 人工跟进 | 失败检查没有可用信息 | 本地已验 | 工作流、仓库、试算、向导 | 比较分页结果、等待后复核与一次性重试 | 配置、历史与任务状态 | settings、workflows/preview、sync | 模拟 GitHub、重启和浏览器 | 无法从标题推断根因，不读取 Actions 注释 | P1 | 默认不变，按仓库收紧，零额外模型调用，人工重试只生效一次 | TestUnexplainedCISyncHTTP、TestManualUnexplainedCIOnlyOnce、test-repo-policies.cjs |
 | 启动诊断 | 预构建首次启动中断 | 本地已验 | 向导两种镜像来源 | 状态、容器与挂载核对 | 原卷不变 | 仅 CLI | Edge、110 项维护、Docker | 无法仅凭容器判断有无业务数据 | P0 | 未启动时不建议升级，不重建已有容器，不输出密钥 | test-setup-draft.cjs、test-prebuilt.sh、test_prebuilt_existing_service_diagnostics |
 | 目标进度 | 多个步骤同时等待，定位共同原因 | 本地已验 | 列表、依赖分层、根因定位 | 同一任务快照按前置关系计算 | 读取既有目标、归档与执行历史 | goals | 菱形图、权限、重试、重启、桌面和手机 | 不支持运行中改图 | P1 | 统计去重，直接依赖与根因分开显示 | TestGoalDependencyDiamond、TestGoalsAPI、test-goal-dependencies.cjs |
 | 模型响应核对 | 截断或重复结果，避免错误批准和重复收费 | 本地已验 | 详情和费用估算标记 | 三类协议解析，停止自动重发 | 复用调用与中断记录 | 原有调用明细与目标规划 | 内存、TCP、重启 | 无法据此确认上游实际收费 | P0 | 冲突不放行，计量不被低值覆盖，自动重试次数为零 | TestAmbiguousCompletion、TestConflictingModelCounters、TestLostResponseStopsPaidRetries |
