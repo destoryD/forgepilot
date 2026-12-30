@@ -132,6 +132,7 @@
   "workflow": {
     "goal_context_files": 3,
     "pause_review_failure": true,
+    "manual_unexplained_ci": true,
     "branch_group": "maintenance",
     "pr_title_prefix": "[AI]",
     "pr_body_suffix": "请维护者核对兼容性后再合并。",

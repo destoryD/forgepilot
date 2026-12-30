@@ -40,6 +40,7 @@
   "workflow": {
     "goal_context_files": 0,
     "pause_review_failure": false,
+    "manual_unexplained_ci": false,
     "scan_limit": 3,
     "repeat_failure_limit": 2,
     "retry_delay_seconds": 5,

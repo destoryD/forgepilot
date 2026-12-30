@@ -451,7 +451,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		} else {
 			current.move("pr_open", fmt.Sprintf("已发布草稿 PR #%d · 等待审查", current.Number))
 		}
-	case errors.Is(err, errRouteCap) || errors.Is(err, errRepairPolicy) || errors.Is(err, errBusyPatch):
+	case errors.Is(err, errRouteCap) || errors.Is(err, errRepairPolicy) || errors.Is(err, errUnexplainedCI) || errors.Is(err, errBusyPatch):
 		// A concurrent shutdown must not turn a policy stop into a retry.
 		current.fail(err.Error())
 	case deferred:
@@ -880,7 +880,10 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 					cur.PathInfo.Published = slices.Clone(cur.Files)
 				}
 				msg := s.State + ": " + s.Feedback
-				if e.cfg.effectivePolicy(t.Repo).manualFeedback(s) {
+				policy := e.cfg.effectivePolicy(t.Repo)
+				if policy.manualUnexplained(s) {
+					cur.fail(unexplainedCIReason + " · " + msg)
+				} else if policy.manualFeedback(s) {
 					cur.fail("工作流设置要求人工处理 · " + msg)
 				} else if cur.Attempt >= cur.Max {
 					cur.fail(msg)

@@ -193,6 +193,18 @@ def check_goal_context(state, version):
 # config decoder can detect support without loading a historical workflow.
 GOAL_CONTEXT_PROBE = b'{"mode":"demo","workflow":{"goal_context_files":1}}'
 
+# Check the controller's two config readers without activating retired
+# repositories or any of the actual settings from a historical version.
+UNEXPLAINED_CI_PROBE = (b'{"mode":"demo","workflow":{"manual_unexplained_ci":true},'
+                        b'"repo_policies":[{"repo":"demo/checkout","manual_unexplained_ci":true}]}')
+
+
+def unexplained_ci_settings(values):
+    workflow = values.get("workflow") or {}
+    policies = values.get("repo_policies") or []
+    return any(isinstance(row, dict) and "manual_unexplained_ci" in row
+               for row in (workflow, *policies))
+
 
 def check_repo_policies(rows):
     # Backups are portable. Only the actual target controller can validate
@@ -204,7 +216,7 @@ def check_repo_policies(rows):
         require(isinstance(row, dict) and valid_repo(row.get("repo")) and row["repo"].lower() not in seen,
                 "Invalid or duplicate repository policy")
         seen.add(row["repo"].lower())
-        for key in ("require_approval", "manual_ci", "manual_review", "manual_conflict"):
+        for key in ("require_approval", "manual_ci", "manual_unexplained_ci", "manual_review", "manual_conflict"):
             require(type(row.get(key, False)) is bool, "Invalid repository policy flag")
         for key, maximum in (("max_files", 50), ("max_lines", 5000), ("test_timeout_seconds", 900)):
             value = row.get(key, 0)
@@ -427,12 +439,14 @@ def source_schema(state):
     return state.get("restore_source_schema", state.get("schema_version", 0))
 
 
-def check_scan_limit(workflow):
+def check_workflow_limits(workflow):
     # Older config decoders accepted null as an unlimited scan. Apply the
     # same rule to deployment files, active settings and inactive history.
     if isinstance(workflow, dict) and "scan_limit" in workflow:
         limit = workflow["scan_limit"]
         require(type(limit) is int and 0 <= limit <= 10000, "Invalid workflow scan limit")
+    if isinstance(workflow, dict) and "manual_unexplained_ci" in workflow:
+        require(type(workflow["manual_unexplained_ci"]) is bool, "Invalid workflow CI policy")
 
 
 def check_scan_receipts(state, version, by_id):
@@ -541,7 +555,7 @@ def snapshot(raw, mode):
     check_schedule_limits(state, version)
     for values in settings_overrides(state):
         workflow = values.get("workflow") or {}
-        check_scan_limit(workflow)
+        check_workflow_limits(workflow)
         if "pause_review_failure" in workflow:
             require(version >= 9 and type(workflow["pause_review_failure"]) is bool, "Invalid review failure policy")
     registry = state.get("access", {})
@@ -710,7 +724,7 @@ def validate_image(image, mode, raw, state, config):
     # deployment and the effective settings separately with this exact image.
     base = read_json(config)
     require(isinstance(base, dict) and base.get("mode", "demo") == mode, "Configuration mode mismatch")
-    check_scan_limit(base.get("workflow"))
+    check_workflow_limits(base.get("workflow"))
     check_state = "-check-restore-review" if "restore_review" in state else "-check-state"
     probe(image, f"exec forgepilot {check_state} {mode}", raw)
     if "scan_receipts" in state:
@@ -733,6 +747,11 @@ def validate_image(image, mode, raw, state, config):
             probe(image, check, GOAL_CONTEXT_PROBE)
         except ValueError as exc:
             raise ValueError("Cannot verify goal context support in the target image") from exc
+    if any(unexplained_ci_settings(values) for values in settings_overrides(state)):
+        try:
+            probe(image, check, UNEXPLAINED_CI_PROBE)
+        except ValueError as exc:
+            raise ValueError("Cannot verify manual CI diagnostics policy support in the target image") from exc
     probe(image, check, config)
     values = (state.get("settings") or {}).get("values") or {}
     if values:
@@ -964,7 +983,8 @@ class Deployment:
             # Live checkpoints must never silently choose an older controller.
             image = image_id(self.helper) if guarded else self.recovery_image(source)
             if ("scan_receipts" in state or any(policy_overrides(state))
-                    or any(retry_records(state)) or any(goal_context_records(state))):
+                    or any(retry_records(state)) or any(goal_context_records(state))
+                    or any(unexplained_ci_settings(values) for values in settings_overrides(state))):
                 if not guarded:
                     image = image_id(image or self.helper)
                 validate_image(image, self.mode, source, state, self.config_bytes())

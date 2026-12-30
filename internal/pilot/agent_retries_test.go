@@ -195,7 +195,7 @@ func TestAgentRateLimitPreviewAndRollback(t *testing.T) {
 }
 
 func TestAgentRateLimitRecheckBeforePaidRequest(t *testing.T) {
-	for _, mode := range []string{"merged", "budget", "manual", "updated-config"} {
+	for _, mode := range []string{"merged", "budget", "manual", "unexplained", "updated-config"} {
 		t.Run(mode, func(t *testing.T) {
 			e, f, job := queuedCorrection(t)
 			applyPolicy(t, e, `{"agents":{"main":{"model":"primary","rate_limit_retries":1,"retry_delay_seconds":1,"fallback":{"model":"backup"}},"reviewer":{"model":"critic"}}}`)
@@ -218,6 +218,9 @@ func TestAgentRateLimitRecheckBeforePaidRequest(t *testing.T) {
 						e.mu.Unlock()
 					case "manual":
 						applyPolicy(t, e, `{"workflow":{"manual_ci":true}}`)
+					case "unexplained":
+						applyPolicy(t, e, manualCIRepo)
+						f.status.CIUnexplained = true
 					case "updated-config":
 						applyPolicy(t, e, `{"agents":{"main":{"model":"replacement"}}}`)
 					}
@@ -245,6 +248,9 @@ func TestAgentRateLimitRecheckBeforePaidRequest(t *testing.T) {
 			}
 			if mode == "manual" && job.Status != "failed" {
 				t.Fatal("manual rule ignored")
+			}
+			if mode == "unexplained" && (job.Status != "failed" || !strings.Contains(job.Error, unexplainedCIReason)) {
+				t.Fatal("missing CI diagnosis changed during backoff", job.Status, job.Error)
 			}
 			callSnapshot(t, e)
 		})

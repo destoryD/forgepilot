@@ -14,16 +14,17 @@ import (
 // These additions can only reduce limits or require human intervention.
 // Empty template references keep the role's original instructions.
 type RepoPolicy struct {
-	Repo           string                 `json:"repo"`
-	Approval       bool                   `json:"require_approval"`
-	Files          int                    `json:"max_files"`
-	Lines          int                    `json:"max_lines"`
-	TestTimeout    int                    `json:"test_timeout_seconds"`
-	ManualCI       bool                   `json:"manual_ci"`
-	ManualReview   bool                   `json:"manual_review"`
-	ManualConflict bool                   `json:"manual_conflict"`
-	CodeTemplate   agent.PromptTemplateID `json:"code_prompt_template,omitempty"`
-	ReviewTemplate agent.PromptTemplateID `json:"review_prompt_template,omitempty"`
+	Repo                string                 `json:"repo"`
+	Approval            bool                   `json:"require_approval"`
+	Files               int                    `json:"max_files"`
+	Lines               int                    `json:"max_lines"`
+	TestTimeout         int                    `json:"test_timeout_seconds"`
+	ManualCI            bool                   `json:"manual_ci"`
+	ManualUnexplainedCI bool                   `json:"manual_unexplained_ci,omitempty"`
+	ManualReview        bool                   `json:"manual_review"`
+	ManualConflict      bool                   `json:"manual_conflict"`
+	CodeTemplate        agent.PromptTemplateID `json:"code_prompt_template,omitempty"`
+	ReviewTemplate      agent.PromptTemplateID `json:"review_prompt_template,omitempty"`
 }
 
 type RepoPolicies []RepoPolicy
@@ -137,6 +138,7 @@ func (c Config) effectivePolicy(repo string) RepoPolicy {
 	p.Lines = tighterCap(p.Lines, c.Lines)
 	p.TestTimeout = tighterCap(p.TestTimeout, w.TestTimeout)
 	p.ManualCI = p.ManualCI || w.ManualCI
+	p.ManualUnexplainedCI = p.ManualUnexplainedCI || w.ManualUnexplainedCI
 	p.ManualReview = p.ManualReview || w.ManualReview
 	p.ManualConflict = p.ManualConflict || w.ManualConflict
 	return p
@@ -168,6 +170,7 @@ func (c Config) withRepoPolicy(p RepoPolicy) (Config, error) {
 	w := c.Workflow.effective()
 	w.TestTimeout = tighterCap(w.TestTimeout, p.TestTimeout)
 	w.ManualCI = w.ManualCI || p.ManualCI
+	w.ManualUnexplainedCI = w.ManualUnexplainedCI || p.ManualUnexplainedCI
 	w.ManualReview = w.ManualReview || p.ManualReview
 	w.ManualConflict = w.ManualConflict || p.ManualConflict
 	c.Workflow = &w

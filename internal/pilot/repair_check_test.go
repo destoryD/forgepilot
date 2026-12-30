@@ -124,7 +124,15 @@ func TestRepairLatestFeedbackAndManualScope(t *testing.T) {
 }
 
 func TestRepairWaitRevalidation(t *testing.T) {
+	t.Run("merged", func(t *testing.T) { checkRepairWait(t, false) })
+	t.Run("unexplained", func(t *testing.T) { checkRepairWait(t, true) })
+}
+
+func checkRepairWait(t *testing.T, unexplained bool) {
 	e, f, job := queuedCorrection(t)
+	if unexplained {
+		applyPolicy(t, e, manualCIWorkflow)
+	}
 	e.cfg.ModelConcurrency = 1
 	ctx, claimed := callJob(t, e)
 	r, _ := e.cfg.repo(job.Repo)
@@ -158,10 +166,18 @@ func TestRepairWaitRevalidation(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	f.status = taskSignal(job, "merged", "")
+	if unexplained {
+		f.status.CIUnexplained = true
+		f.status.Feedback = "startup_failure"
+	} else {
+		f.status = taskSignal(job, "merged", "")
+	}
 	unlock()
 	if err = <-done; err == nil || len(e.allowance.seats) > 0 || len(e.db.Inflight) > 0 {
 		t.Fatal("stale proposal acquired slot")
+	}
+	if unexplained && !errors.Is(err, errUnexplainedCI) {
+		t.Fatal("missing diagnostic did not trigger manual handling", err)
 	}
 }
 

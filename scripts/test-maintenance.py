@@ -1271,6 +1271,21 @@ class Snapshots(unittest.TestCase):
         with self.assertRaises(ValueError):
             ops.check_repo_policies([*rows, REPO_POLICY])
 
+    def test_unexplained_ci_workflow_and_history_validate_strict_booleans(self):
+        for flag in (False, True, None, 1, 0, "true", [], {}):
+            policy = {"manual_unexplained_ci": flag}
+            for values in ({"workflow": policy}, {"repo_policies": [dict(REPO_POLICY, **policy)]}):
+                for settings in ({"values": values}, {"history": [{"values": values}]}):
+                    state = dict(STATE, schema_version=ops.CURRENT_SCHEMA, settings=settings)
+                    raw = json.dumps(state).encode()
+                    with self.subTest(settings=settings):
+                        if type(flag) is bool:
+                            self.assertEqual(ops.snapshot(raw, "demo"), state)
+                            self.assertEqual(json.loads(ops.restore_bytes(state))["settings"], settings)
+                        else:
+                            with self.assertRaises(ValueError):
+                                ops.backup(raw, "demo")
+
     def test_malformed_policies_fail_offline_before_backup_or_restore(self):
         invalid = [None, {}, [None], [{}], [REPO_POLICY, REPO_POLICY], [dict(REPO_POLICY, unknown=True)]]
         invalid.extend([dict(REPO_POLICY, **bad)] for bad in (
@@ -1681,6 +1696,32 @@ class Compatibility(unittest.TestCase):
         configs = [c.args[2] for c in self.probe.call_args_list if "-check -config" in c.args[1]]
         self.assertEqual(configs, [ops.GOAL_CONTEXT_PROBE, b'{"mode":"demo"}'])
         self.assertEqual(json.loads(self.run.call_args.kwargs["data"])["settings"], state["settings"])
+
+    def test_restore_unexplained_ci_requires_capable_image_before_mount(self):
+        def reject(image, command, data=None):
+            if data == ops.UNEXPLAINED_CI_PROBE:
+                raise ValueError("unsupported workflow option")
+            return self.inspect(image, command, data)
+
+        self.d.offline = Mock(return_value=["mock"])
+        self.probe.side_effect = reject
+        for flag in (True, False):
+            setting = {"manual_unexplained_ci": flag}
+            for values in ({"workflow": setting}, {"repo_policies": [dict(REPO_POLICY, **setting)]}):
+                for settings in ({"values": values}, {"history": [{"values": values}]}):
+                    state = dict(STATE, schema_version=ops.CURRENT_SCHEMA, tasks=[], settings=settings)
+                    path = ops.backup(json.dumps(state).encode(), "demo")
+                    with self.assertRaisesRegex(ValueError, "manual CI diagnostics policy support"):
+                        self.d.restore(path)
+                    self.assertEqual(self.probe.call_args.args[2], ops.UNEXPLAINED_CI_PROBE)
+        self.run.assert_not_called()
+        self.d.offline.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.d.read_offline.return_value = ops.restore_bytes(state)
+        self.d.restore(path)
+        self.assertEqual(json.loads(self.run.call_args.kwargs["data"])["settings"], state["settings"])
+        self.assertFalse(ops.unexplained_ci_settings({"workflow": {"manual_ci": True}}))
+        self.assertFalse(ops.unexplained_ci_settings({"repo_policies": [REPO_POLICY]}))
 
     def test_workflow_delay_and_arbitrary_text_do_not_trigger_retry_probe(self):
         values = {"workflow": {"retry_delay_seconds": 3600}, "agents": {"main": {"prompt": "rate_limit_retries"}}}

@@ -35,12 +35,16 @@ func (s *State) validateWorkflowFields() error {
 			return nil
 		}
 		var w struct {
-			Scan  workflowScanLimit `json:"scan_limit"`
-			Pause json.RawMessage   `json:"pause_review_failure"`
-			Files json.RawMessage   `json:"goal_context_files"`
+			Scan                workflowScanLimit `json:"scan_limit"`
+			Pause               json.RawMessage   `json:"pause_review_failure"`
+			Files               json.RawMessage   `json:"goal_context_files"`
+			ManualUnexplainedCI json.RawMessage   `json:"manual_unexplained_ci"`
 		}
 		if json.Unmarshal(raw, &w) != nil {
 			return errors.New("invalid stored workflow")
+		}
+		if err := checkManualCIFlag(w.ManualUnexplainedCI, new(bool)); err != nil {
+			return err
 		}
 		var flag reviewPause
 		if w.Pause != nil && (s.Schema < 9 || json.Unmarshal(w.Pause, &flag) != nil) {

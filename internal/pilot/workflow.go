@@ -1,6 +1,8 @@
 package pilot
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -11,21 +13,45 @@ import (
 // Workflow contains operator choices. Omitted fields retain defaults. An
 // explicit zero disables the repeated-failure guard.
 type Workflow struct {
-	GoalContextFiles   goalFileCount     `json:"goal_context_files,omitempty"`
-	PauseReviewFailure reviewPause       `json:"pause_review_failure,omitempty"`
-	RepeatFailureLimit *int              `json:"repeat_failure_limit,omitempty"`
-	RetryDelay         int               `json:"retry_delay_seconds,omitempty"`
-	RetryCap           int               `json:"retry_cap_seconds,omitempty"`
-	ScanTimeout        int               `json:"scan_timeout_seconds,omitempty"`
-	PollTimeout        int               `json:"poll_timeout_seconds,omitempty"`
-	TestTimeout        int               `json:"test_timeout_seconds,omitempty"`
-	ScanLimit          workflowScanLimit `json:"scan_limit,omitempty"`
-	BranchGroup        string            `json:"branch_group,omitempty"`
-	TitlePrefix        string            `json:"pr_title_prefix,omitempty"`
-	BodySuffix         string            `json:"pr_body_suffix,omitempty"`
-	ManualCI           bool              `json:"manual_ci,omitempty"`
-	ManualReview       bool              `json:"manual_review,omitempty"`
-	ManualConflict     bool              `json:"manual_conflict,omitempty"`
+	GoalContextFiles    goalFileCount     `json:"goal_context_files,omitempty"`
+	PauseReviewFailure  reviewPause       `json:"pause_review_failure,omitempty"`
+	RepeatFailureLimit  *int              `json:"repeat_failure_limit,omitempty"`
+	RetryDelay          int               `json:"retry_delay_seconds,omitempty"`
+	RetryCap            int               `json:"retry_cap_seconds,omitempty"`
+	ScanTimeout         int               `json:"scan_timeout_seconds,omitempty"`
+	PollTimeout         int               `json:"poll_timeout_seconds,omitempty"`
+	TestTimeout         int               `json:"test_timeout_seconds,omitempty"`
+	ScanLimit           workflowScanLimit `json:"scan_limit,omitempty"`
+	BranchGroup         string            `json:"branch_group,omitempty"`
+	TitlePrefix         string            `json:"pr_title_prefix,omitempty"`
+	BodySuffix          string            `json:"pr_body_suffix,omitempty"`
+	ManualCI            bool              `json:"manual_ci,omitempty"`
+	ManualUnexplainedCI bool              `json:"manual_unexplained_ci,omitempty"`
+	ManualReview        bool              `json:"manual_review,omitempty"`
+	ManualConflict      bool              `json:"manual_conflict,omitempty"`
+}
+
+// Reject an explicit null instead of silently disabling a manual gate.
+// The enclosing config already checks duplicates and field spelling.
+func (w *Workflow) UnmarshalJSON(raw []byte) error {
+	type plain Workflow
+	v := struct {
+		*plain
+		ManualUnexplainedCI json.RawMessage `json:"manual_unexplained_ci"`
+	}{plain: (*plain)(w)}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&v); err != nil {
+		return err
+	}
+	return checkManualCIFlag(v.ManualUnexplainedCI, &w.ManualUnexplainedCI)
+}
+
+func checkManualCIFlag(raw json.RawMessage, flag *bool) error {
+	if raw != nil && (string(raw) == "null" || json.Unmarshal(raw, flag) != nil) {
+		return errors.New("manual_unexplained_ci 必须为布尔值")
+	}
+	return nil
 }
 
 var branchGroup = regexp.MustCompile("^[A-Za-z0-9_][A-Za-z0-9_-]{0,47}$")

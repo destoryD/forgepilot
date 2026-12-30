@@ -211,6 +211,7 @@ func (f repoStatusFixture) Status(_ context.Context, repo string, _ int) (forge.
 func TestRepoPolicyRuntimeFeedback(t *testing.T) {
 	for _, tc := range []struct{ flag, state, other string }{
 		{"manual_ci", "failed", "manual_review"},
+		{"manual_unexplained_ci", "failed", "manual_review"},
 		{"manual_review", "changes_requested", "manual_conflict"},
 		{"manual_conflict", "conflict", "manual_ci"},
 	} {
@@ -226,7 +227,9 @@ func TestRepoPolicyRuntimeFeedback(t *testing.T) {
 				{"repo":"demo/checkout","%s":true},{"repo":"demo/cart","%s":false,"%s":true}]}`, tc.flag, global, tc.flag, tc.flag, tc.other))
 				observations := make(map[string]forge.Status)
 				for _, task := range e.db.Tasks {
-					observations[task.Repo] = taskSignal(task, tc.state, "operator feedback")
+					status := taskSignal(task, tc.state, "operator feedback")
+					status.CIUnexplained = tc.flag == "manual_unexplained_ci"
+					observations[task.Repo] = status
 				}
 				e.forge = repoStatusFixture{f, observations}
 				e.poll(t.Context())
