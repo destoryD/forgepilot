@@ -141,6 +141,7 @@ type Engine struct {
 	test            Tester
 	mu              sync.Mutex
 	scanning        sync.Mutex
+	previewRead     *previewRead
 	db              State
 	dirlock         *os.File
 	path            string
@@ -434,6 +435,14 @@ type candidate struct {
 	files                                 []string
 }
 
+func (x candidate) taskKey() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(x.repo+"\x00"+x.source+"\x00"+x.key)))
+}
+
+func (x candidate) pathsAllowed(r Repo) bool {
+	return !fileScanner(x.source) || len(x.files) <= 2 && !slices.ContainsFunc(x.files, func(name string) bool { return !allowed(r, name) })
+}
+
 func (e *Engine) Create(repo, title, description string) error {
 	title = strings.TrimSpace(title)
 	if title == "" || strings.ContainsAny(title, "\r\n") || utf8.RuneCountInString(title) > 160 || utf8.RuneCountInString(description) > 4000 {
@@ -456,10 +465,10 @@ func (e *Engine) enqueue(x candidate) error {
 	if !ok {
 		return errors.New("仓库不在允许列表")
 	}
-	if fileScanner(x.source) && (len(x.files) > 2 || slices.ContainsFunc(x.files, func(name string) bool { return !allowed(r, name) })) {
+	if !x.pathsAllowed(r) {
 		return errTaskPathScope
 	}
-	key := fmt.Sprintf("%x", sha256.Sum256([]byte(x.repo+"\x00"+x.source+"\x00"+x.key)))
+	key := x.taskKey()
 	for _, t := range e.db.Tasks {
 		if t.Key == key && e.holdsTaskKey(t) {
 			return duplicate

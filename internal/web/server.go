@@ -134,7 +134,6 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 		CheckFailed failedPRCheck `json:"check_failed,omitempty"`
 	}
 	type createInput struct{ Repo, Title, Description string }
-	type scanInput struct{ Source, Repo string }
 	bind := func(path string, makeInput func() (any, func(*http.Request) (string, error))) {
 		mux.HandleFunc("POST /api/"+path, func(w http.ResponseWriter, r *http.Request) {
 			dest, run := makeInput()
@@ -237,6 +236,7 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 			return "任务已更新", e.Action(r.PathValue("id"), r.PathValue("action"))
 		}
 	})
+	mux.HandleFunc("POST /api/scan/preview", scanPreview(e))
 	bind("scan", func() (any, func(*http.Request) (string, error)) {
 		var p scanInput
 		return &p, func(r *http.Request) (string, error) {

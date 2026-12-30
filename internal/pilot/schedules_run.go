@@ -7,8 +7,7 @@ import (
 )
 
 // Only evaluate a newly reached UTC minute. No catch-up after downtime, a
-// long scan or a paused interval. Manual, periodic and cron scans all pass
-// through ScanRepository's single-flight gate.
+// long scan or a paused interval. Only previews can yield the scan mutex.
 func (e *Engine) runSchedules(ctx context.Context) {
 	for ctx.Err() == nil {
 		next := now().Truncate(time.Minute).Add(time.Minute)
@@ -92,7 +91,7 @@ func (e *Engine) executeSchedule(ctx context.Context, id string, minute time.Tim
 		return
 	}
 	defer plan.cancel()
-	added, err := e.scanRepository(child, plan.Source, plan.Repo, plan.runLimit)
+	added, err := e.automaticScan(child, plan.Source, plan.Repo, plan.runLimit)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	i := e.scheduleIndex(id)

@@ -89,7 +89,7 @@ func (e *Engine) schedule(ctx context.Context, scan bool) {
 			e.poll(ctx)
 			continue
 		}
-		_, err := e.Scan(ctx, "")
+		_, err := e.automaticScan(ctx, "", "", 0)
 		if err != nil {
 			observability.Record(observability.ScanFailed)
 		}

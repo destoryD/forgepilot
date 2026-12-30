@@ -200,6 +200,22 @@ else:
     assert state["workers"] == overrides["workers"] and state["daily_limit"] == overrides["daily_tasks"]
     if "scan" in sys.argv:
         assert not state["tasks"]
+        scope = {"repo": "demo/checkout", "source": "duplicate"}
+        request("/api/scan/preview", post=scope, expected=401)
+        audit = request("/api/access", auth=True)["audit"]
+        check = request("/api/v1/scan/preview", auth=True, post=scope)
+        assert check["mode"] == "demo" and check["repo"] == scope["repo"]
+        assert check["source"] == scope["source"] and check["scan_limit"] == 3
+        assert check["remaining"] == state["daily_limit"] - state["today_tasks"]
+        assert not check["truncated"] and (check["eligible"], check["duplicates"], check["limited"]) == (1, 0, 0)
+        item, = check["items"]
+        assert item["source"] == scope["source"] and item["status"] == "eligible" and item["title"]
+        event, *older = request("/api/access", auth=True)["audit"]
+        assert older == audit and event["actor_id"] == "root" and event["action"] == "scan.preview"
+        after = request("/api/state", auth=True)
+        for field in ("tasks", "today_tasks", "today_prs", "spent_usd", "reserved_usd", "last_scan", "repo_limits"):
+            assert after[field] == state[field], field
+        assert request("/api/settings", auth=True)["revision"] == settings["revision"]
         request("/api/scan", auth=True, post={})
     else:
         assert len(state["tasks"] or []) == 3, "task state lost on recreation"
@@ -211,6 +227,9 @@ else:
         assert not any(t["status"] == "failed" for t in tasks) and time.monotonic() < deadline, tasks
         time.sleep(1)
     assert {t["source"] for t in tasks} == {"todo", "duplicate", "missing_test"}
+    repeated = request("/api/scan/preview", auth=True, post={"repo":"demo/checkout","source":"duplicate"})
+    assert repeated["eligible"] == 0 and repeated["duplicates"] == 1
+    assert repeated["items"][0]["status"] == "duplicate"
     assert all(t["diff"] and not t["pr_url"] for t in tasks)
     assert all(t["branch"].startswith("forgepilot/ci/") for t in tasks)
     for t in tasks:
@@ -314,6 +333,7 @@ activation = {"invite_code": code, "password": password}
 api("auth/activate", activation, None)
 api("auth/activate", activation, None, 401)
 session = login()
+api("v1/scan/preview", {"repo": "demo/checkout", "source": "duplicate"}, session, 403)
 api("inbox", {"action": "mute", "kind": "budget"}, session)
 api("inbox", {"action": "mute", "kind": "merged"})
 delegated = api("access/tokens", {"name": "Compose", "role": "viewer", "days": 1})["token"]

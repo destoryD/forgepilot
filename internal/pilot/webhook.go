@@ -225,7 +225,7 @@ func (e *Engine) webhookStep(ctx context.Context) {
 	if d.Kind == "pr" {
 		err = e.SyncPRs(ctx, d.TaskID)
 	} else {
-		_, err = e.ScanRepository(ctx, d.Kind, d.Repo)
+		_, err = e.automaticScan(ctx, d.Kind, d.Repo, 0)
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
