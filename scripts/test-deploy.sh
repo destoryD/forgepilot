@@ -14,6 +14,14 @@ cat >bin/docker <<'SH'
 set -eu
 line="docker $*"
 printf '%s\n' "$line" >>trace
+if [ -f .env ] && [ "${COMPOSE_DISABLE_ENV_FILE+x}" = x ]; then exit 20; fi
+case "$line" in
+  *' config --quiet')
+    case ${CHECK_TOKEN:-} in
+      generated) [ -z "${FORGEPILOT_TOKEN+x}" ] || exit 18 ;;
+      explicit) [ "${FORGEPILOT_TOKEN:-}" = forbidden-value ] || exit 19 ;;
+    esac ;;
+esac
 if [ "$line" = "$FAIL_AT" ]; then
   case "$line" in *' config --quiet') echo 'bad .env: forbidden-value' >&2 ;; esac
   exit 17
@@ -83,6 +91,41 @@ vars=('FORGEPILOT_TOKEN=forbidden-value')
 deploy ok demo doctor
 expect "${demo[@]}"
 [[ ! -e .env ]] || fail 'doctor created credentials'
+
+# The service is resolved from .env unless an explicit process value wins.
+# A generated credential must not be hidden by an exported empty string.
+for kind in source prebuilt; do
+  flags=()
+  if [[ $kind == prebuilt ]]; then flags=(--prebuilt); fi
+  vars=('CHECK_TOKEN=explicit' 'FORGEPILOT_TOKEN=forbidden-value')
+  deploy ok demo up "${flags[@]}"
+  [[ ! -e .env ]] || fail 'overwrote explicit credential'
+  vars=('FORGEPILOT_TOKEN=' 'FORGEPILOT_TOKEN_FILE=forbidden-value')
+  deploy ok demo up "${flags[@]}"
+  [[ ! -e .env ]] || fail 'overwrote file credential'
+  vars=('CHECK_TOKEN=generated' 'FORGEPILOT_TOKEN=' 'FORGEPILOT_PORT=0')
+  deploy ok demo up "${flags[@]}"
+  grep -qE '^FORGEPILOT_TOKEN=[a-f0-9]{64}$' .env || fail 'empty exported token hid generated credential'
+  grep -qx 'FORGEPILOT_PORT=0' .env || fail 'lost dynamic port'
+  mv .env "generated-$kind"
+done
+
+# A local project file must be honored on first up and all later operations.
+reject_override() {
+  deploy reject "$@"
+  [[ ! -s trace ]] || expect 'flock -n 9'
+  grep -Fq 'unset COMPOSE_DISABLE_ENV_FILE COMPOSE_ENV_FILES' output || fail 'missing Compose override diagnostic'
+}
+for override in COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_ENV_FILES=forbidden-value; do
+  vars=("$override")
+  reject_override demo up
+  reject_override demo up --prebuilt
+  [[ ! -e .env ]] || fail 'created .env that Compose would not read'
+done
+# Without a local file or bootstrap, leave external configuration alone.
+vars=('COMPOSE_ENV_FILES=forbidden-value')
+deploy ok demo status
+expect 'docker compose version' "$base ps --all"
 
 # Bootstrap remains restricted to the first demo up without mounted secrets.
 vars=()
@@ -171,6 +214,24 @@ expect "${header[@]}" "$base config --quiet"
 grep -qx 'COMPOSE_PROJECT_NAME=fp-first' .env || fail 'failed startup lost the project'
 fail_at=
 cp .env original
+for value in true TRUE tRuE 1 Yes on t Y forbidden-value; do
+  vars=("COMPOSE_DISABLE_ENV_FILE=$value")
+  reject_override demo status
+done
+for value in 0 FALSE fAlSe nO oFF f N ''; do
+  vars=("COMPOSE_DISABLE_ENV_FILE=$value" 'COMPOSE_ENV_FILES=')
+  deploy ok demo status
+  expect 'docker compose version' "$base ps --all"
+done
+vars=('COMPOSE_ENV_FILES=forbidden-value,second')
+reject_override demo down
+reject_override live upgrade --prebuilt --secrets
+reject_override demo restore file.json
+vars=('COMPOSE_DISABLE_ENV_FILE=1' 'COMPOSE_ENV_FILES=forbidden-value')
+deploy ok demo verify file.json
+expect 'python3 -I scripts/maintenance.py demo verify file.json'
+vars=('CHECK_TOKEN=explicit' 'FORGEPILOT_TOKEN=forbidden-value')
+deploy ok demo up --prebuilt
 reject_project() {
   deploy reject "$@"
   [[ ! -s trace ]] || expect 'flock -n 9'

@@ -69,6 +69,24 @@ case "$action" in
     ;;
 esac
 
+bootstrap=
+if [ "$action" = up ] && [ "$mode" = demo ] && [ -z "$secrets" ] &&
+   [ ! -e .env ] && [ -z "${FORGEPILOT_TOKEN:-}" ] && [ -z "${FORGEPILOT_TOKEN_FILE:-}" ]; then
+  bootstrap=1
+fi
+
+# Skipping the local .env can silently switch projects and data volumes.
+# Normalize common false values before Compose parses its own settings.
+if [ -f .env ] || [ -n "$bootstrap" ]; then
+  case "${COMPOSE_DISABLE_ENV_FILE:-}" in
+    ''|0|[Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn]|[Nn][Oo]|[Oo][Ff][Ff]) unset COMPOSE_DISABLE_ENV_FILE ;;
+  esac
+  if [ -n "${COMPOSE_DISABLE_ENV_FILE:-}" ] || [ -n "${COMPOSE_ENV_FILES:-}" ]; then
+    echo 'Compose must read the local .env. Run unset COMPOSE_DISABLE_ENV_FILE COMPOSE_ENV_FILES and retry.' >&2
+    exit 1
+  fi
+fi
+
 # A leftover export takes precedence over the project saved on first up.
 # Compare only a literal assignment. Leave interpolation to Compose, and
 # ignore assignment-like lines inside other variables' quoted values.
@@ -109,8 +127,7 @@ if [ -f .env ] && [ "${COMPOSE_PROJECT_NAME+x}" = x ]; then
   fi
 fi
 docker compose version >/dev/null
-if [ "$action" = up ] && [ "$mode" = demo ] && [ -z "$secrets" ] &&
-   [ ! -e .env ] && [ -z "${FORGEPILOT_TOKEN:-}" ] && [ -z "${FORGEPILOT_TOKEN_FILE:-}" ]; then
+if [ -n "$bootstrap" ]; then
   # Keep the selected port and project for maintenance from a new shell.
   demo_port=${FORGEPILOT_PORT:-8080}
   valid_demo_port "$demo_port" || { echo 'FORGEPILOT_PORT must be a decimal port from 0 to 65535.' >&2; exit 1; }
@@ -130,7 +147,8 @@ if [ "$action" = up ] && [ "$mode" = demo ] && [ -z "$secrets" ] &&
       if [ -n "$demo_project" ]; then printf 'COMPOSE_PROJECT_NAME=%s\n' "$demo_project"; fi
     } > .env
   )
-  unset token
+  # An exported empty value would mask the new credential in .env.
+  unset token FORGEPILOT_TOKEN
   echo 'Created a local .env (0600). Read FORGEPILOT_TOKEN there to sign in.'
 fi
 docker_group() {

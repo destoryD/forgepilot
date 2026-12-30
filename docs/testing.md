@@ -1,5 +1,11 @@
 # 测试与验收
 
+## 部署环境文件检查
+
+`scripts/test-deploy.sh` 用临时目录和命令替身检查源码与预构建首装、显式令牌、文件密钥、动态端口和导出的空值。冲突时校验没有调用 Docker、没有创建或覆盖 `.env`，同时验证离线 `verify` 和无本地文件时使用外部配置的分支。
+
+`scripts/test-prebuilt.sh` 在一次性 Linux Docker 主机启动演示实例，再清除项目名，分别模拟禁用本地文件和改读其他环境文件。只读查询必须在冲突时失败，提示不含原项目名或外部文件名。核对环境文件和容器 ID 未发生变化后，再进行升级与回退。
+
 ## 试算可用额度
 
 `TestWorkflowDailyBudgetHolds` 对照真实任务领取与结算，验证同仓和跨仓的预留。`TestWorkflowDailyBudgetDraft` 调整草稿并同时触发角色和全局限制。`TestWorkflowDailyBudgetPrecision` 核对已接受的封顶报价。`TestWorkflowDailyBudgetClock` 分开检查服务端时间与回拨后的记账日。

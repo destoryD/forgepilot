@@ -152,6 +152,20 @@ if isolated env COMPOSE_PROJECT_NAME="$project-stale" sh scripts/deploy.sh demo 
 fi
 grep -Fq 'unset COMPOSE_PROJECT_NAME' conflict
 if grep -Fq "$project" conflict; then echo 'Project name exposed in diagnostic' >&2; exit 1; fi
+# A fresh shell may also redirect Compose by disabling the project's
+# .env or selecting an unrelated file. Exercise only the read-only path.
+printf 'COMPOSE_PROJECT_NAME=%s-stale\n' "$project" >override.env
+for override in COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_ENV_FILES=override.env; do
+  if isolated env -u COMPOSE_PROJECT_NAME "$override" sh scripts/deploy.sh demo status >conflict 2>&1; then
+    echo 'Ignored a conflicting Compose environment override' >&2
+    exit 1
+  fi
+  grep -Fq "${override%%=*}" conflict
+  if grep -Fq -e "$project" -e 'override.env' conflict; then
+    echo 'Environment value exposed in diagnostic' >&2
+    exit 1
+  fi
+done
 cmp -s original.env .env
 [[ $(compose ps -q forgepilot) == "$controller" ]]
 
