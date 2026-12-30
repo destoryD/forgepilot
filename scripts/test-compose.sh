@@ -853,6 +853,7 @@ check_dashboard live recovered
 
 echo 'Checking a paused live restore with no tasks, scans or external services'
 python3 -I -B - "${dc[@]}" <<'PY'
+from datetime import datetime, timedelta, timezone
 import hashlib
 import http.client
 import json
@@ -878,7 +879,7 @@ def api(path, data=None, token=root, expected=200):
     conn.close()
     assert response.status == expected, (path, response.status)
     if expected == 200:
-        return json.loads(raw)
+        return raw if path == "metrics" else json.loads(raw)
 
 def compose(*args):
     p = subprocess.run([*dc, *args], capture_output=True, timeout=180)
@@ -947,9 +948,25 @@ with tempfile.TemporaryDirectory() as directory:
         api("config/validate", dict(draft, model="mistake-" + key), expected=status)
     check_loaded(prior, 409)
     check_loaded(replacement, 200)
+    # Seed only this disposable volume, without making a GitHub request.
+    # The cooldown belongs to the volume, independent of the JSON backup.
+    assert "github_retry_at" not in api("allowance")
+    until = (datetime.now(timezone.utc) + timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    marker = "/var/lib/forgepilot/live.github-cooldown"
+    compose("exec", "-T", "forgepilot", "sh", "-ec", 'umask 077; set -C; echo "$1" > "$2"',
+            "seed", json.dumps(until), marker)
+
+    def check_cooldown(gate):
+        allowance = api("allowance")
+        assert allowance["queue_status"] == gate and allowance["github_retry_at"] == until
+        seconds = re.search(rb"^forgepilot_github_cooldown_seconds (\S+)$", api("metrics"), re.M)
+        assert seconds and 0 < float(seconds[1]) <= 2701
+        assert compose("exec", "-T", "forgepilot", "cat", marker) == (json.dumps(until) + "\n").encode()
+
     deploy("reload")
     assert all(compose("ps", "-q", service) != cid for service, cid in zip(("forgepilot", "runner"), ids))
     assert api("state")["paused"] and api("runner")["ready"]
+    check_cooldown("paused")
     check_loaded(prior, 200)
     check_loaded(replacement, 409)
     assert not Path(directory, "backups").exists()
@@ -959,12 +976,14 @@ with tempfile.TemporaryDirectory() as directory:
     backup, = Path(directory, "backups").glob("live-*.json")
     raw = backup.read_bytes()
     assert not json.loads(raw)["paused"]
+    assert json.dumps(until).encode() not in raw
     compose("down")
     deploy("restore", backup, "--legacy-restore", reject=True)
     deploy("restore", backup)
     assert backup.read_bytes() == raw
     compose("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "120")
     review = api("restore-review")
+    check_cooldown("paused")
     assert review["required"] and re.fullmatch("[0-9a-f]{32}", review["id"])
     assert review["source_sha256"] == hashlib.sha256(raw).hexdigest()
     stored = json.loads(compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/live.json"))
@@ -984,11 +1003,13 @@ with tempfile.TemporaryDirectory() as directory:
     compose("up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate",
             "--wait", "--wait-timeout", "120", "forgepilot")
     assert api("restore-review")["id"] == review["id"]
+    check_cooldown("paused")
     api("restore-review", confirm)
     assert not api("restore-review")["required"]
     state = api("state")
     assert state["paused"] and not state.get("restore_required") and not state["tasks"]
     api("pause", {"paused": False})
     assert not api("state")["paused"]
+    check_cooldown("github")
 PY
 echo 'Compose smoke tests passed'

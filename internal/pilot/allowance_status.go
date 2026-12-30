@@ -1,10 +1,12 @@
 package pilot
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
 	"forgepilot/internal/agent"
+	"forgepilot/internal/forge"
 )
 
 // AllowanceStatus is an administrator-only UTC snapshot. A zero limit is
@@ -25,6 +27,7 @@ type AllowanceStatus struct {
 	ModelConcurrency int             `json:"model_concurrency"`
 	ActiveCalls      int             `json:"active_calls"`
 	QueueStatus      string          `json:"queue_status"`
+	GitHubRetryAt    string          `json:"github_retry_at,omitempty"`
 	Blocked          int             `json:"blocked"`
 	Roles            []RoleAllowance `json:"roles"`
 }
@@ -77,6 +80,18 @@ func (e *Engine) AllowanceStatus() AllowanceStatus {
 	out.ModelConcurrency, out.ActiveCalls = e.cfg.ModelConcurrency, len(e.allowance.seats)
 	out.Roles = view.allowanceRoles()
 
+	// Read the local cooldown once, even when a higher-priority gate applies.
+	// The scheduler's fallback delay for an undated error is not a known
+	// deadline. Never expose an adapter's error text or guess a retry time.
+	cooldown := e.githubLimit()
+	var limit *forge.RateLimitError
+	if errors.As(cooldown, &limit) && limit != nil {
+		until := limit.RetryAt.UTC()
+		if until.After(at) && until.Year() <= 9999 {
+			out.GitHubRetryAt = until.Format(time.RFC3339Nano)
+		}
+	}
+
 	// Keep the same priority as the global checks at the start of claim.
 	switch {
 	case e.fault != nil:
@@ -87,7 +102,7 @@ func (e *Engine) AllowanceStatus() AllowanceStatus {
 		out.QueueStatus = "paused"
 	case out.Running >= out.Workers:
 		out.QueueStatus = "workers"
-	case e.githubLimit() != nil: // local cooldown, never a GitHub request
+	case cooldown != nil:
 		out.QueueStatus = "github"
 	default:
 		out.QueueStatus = "checked"

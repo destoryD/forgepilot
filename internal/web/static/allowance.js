@@ -8,6 +8,7 @@ window.ForgeAllowance = function(root) {
       <button type="button" class="btn" id="allowance-refresh">${icon("refresh")}刷新额度</button>
     </div>
     <p id="allowance-status" role="status"></p>
+    <p id="allowance-github" role="status" hidden></p>
     <div id="allowance-details" hidden>
       <dl class="aq-totals">
         <div><dt>已记账</dt><dd id="allowance-spent"></dd></div>
@@ -35,6 +36,40 @@ window.ForgeAllowance = function(root) {
     checked:"已核对当前可派发的排队任务。",demo:"演示模式不调用模型，不产生费用。"
   };
   const limit=n=>n>0 ? String(n) : "不限";
+  let expiryTimer;
+  function clearGitHub() {
+    clearTimeout(expiryTimer);
+    get("github").hidden=true;
+    get("github").replaceChildren();
+  }
+  function githubDeadline(data) {
+    const raw=data.github_retry_at;
+    if (data.mode!=="live" || typeof raw!=="string" || raw.length>30) return;
+    // Match UTC RFC3339Nano, rejecting invalid dates normalized by Date.parse.
+    const stamp=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(raw);
+    if (!stamp || stamp[0]!==raw) return;
+    const start=Date.parse(stamp[1]+"Z");
+    if (!Number.isFinite(start) || new Date(start).toISOString().slice(0,19)!==stamp[1]) return;
+    const until=start+Math.ceil(Number((stamp[2] || "").padEnd(9,"0"))/1e6);
+    const box=get("github"),time=document.createElement("time");
+    time.dateTime=raw;
+    time.textContent=stamp[1].replace("T"," ")+" UTC";
+    if (data.queue_status==="github") get("status").textContent="调度器正在等待 GitHub 恢复请求额度。";
+    box.replaceChildren("GitHub 限流 · 预计等待至 ",time,"。届时仍需满足其他调度条件。");
+    box.hidden=false;
+    function expire() {
+      if (!active()) return;
+      const left=until-Date.now();
+      if (left>0) {
+        expiryTimer=setTimeout(expire,Math.min(left,60000));
+        return;
+      }
+      // The local clock is not proof that the shared cooldown ended.
+      if (data.queue_status==="github") get("status").textContent="GitHub 限流状态待核实。";
+      box.textContent="已到上次记录的 GitHub 限流截止时间，请刷新额度重新核实。";
+    }
+    expire();
+  }
   function role(row,checked) {
     const tr=document.createElement("tr"), th=document.createElement("th");
     tr.dataset.slot=row.slot;
@@ -66,6 +101,7 @@ window.ForgeAllowance = function(root) {
     return tr;
   }
   function clear() {
+    clearGitHub();
     get("details").hidden=true;
     for (const id of ["time","spent","reserved","available","usage","roles","warning","legacy"]) get(id).replaceChildren();
     get("warning").hidden=get("legacy").hidden=true;
@@ -73,9 +109,10 @@ window.ForgeAllowance = function(root) {
   }
   function render(data) {
     const checked=data.queue_status==="checked";
-    get("time").textContent=data.day+" UTC · "+new Date().toLocaleTimeString("zh-CN")+" 读取 · 以已保存的设置为准";
+    get("time").textContent=data.day+" UTC 账本 · "+new Date().toISOString().slice(11,19)+" UTC 读取 · 以已保存的设置为准";
     get("status").textContent=status[data.queue_status] || "排队状态未知。";
     if (data.mode==="demo") return;
+    githubDeadline(data);
     get("spent").textContent=money(data.spent_usd);
     get("reserved").textContent=money(data.reserved_usd);
     get("available").textContent=money(data.available_usd);
@@ -110,6 +147,7 @@ window.ForgeAllowance = function(root) {
   }
   async function read() {
     if (!active() || pending) return;
+    clearGitHub();
     const controller=new AbortController();
     pending=controller;
     get("refresh").disabled=true;

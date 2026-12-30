@@ -9,6 +9,11 @@
 #allowance-panel .btn {height:34px;font-size:12px;padding:0 11px;gap:6px}
 #allowance-panel .btn .icon {height:14px;width:14px}
 #allowance-panel #allowance-status {margin-top:11px}
+#allowance-panel #allowance-github {
+  margin-top:9px;padding:9px 11px;border-radius:7px;font-size:13px;line-height:1.6;
+  background:var(--nav-soft);color:var(--nav-text)
+}
+#allowance-github time {font-weight:620;color:var(--nav-active)}
 #allowance-panel .aq-totals {
   display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;
   padding:0;margin:16px 0 12px

@@ -243,6 +243,64 @@ func TestAllowanceStatusDispatchGates(t *testing.T) {
 	}
 }
 
+type allowanceCooldown struct {
+	*limitedForge
+	checks int
+}
+
+func (f *allowanceCooldown) RateLimit() error {
+	f.checks++
+	return f.active
+}
+
+func TestAllowanceStatusGitHubDeadline(t *testing.T) {
+	e, recorder := liveHarness(t)
+	gh := &allowanceCooldown{limitedForge: &limitedForge{recorder: recorder}}
+	e.forge = gh
+	until := now().Add(3 * time.Minute).Truncate(time.Second).Add(123456789 * time.Nanosecond)
+	local := until.In(time.FixedZone("private-zone", 8*3600))
+	deadline := until.Format(time.RFC3339Nano)
+	tag := e.revisionPulse.tag
+	check := func(status, want string) {
+		t.Helper()
+		before := gh.checks
+		v := e.AllowanceStatus()
+		raw, err := json.Marshal(v)
+		if err != nil || v.QueueStatus != status || v.GitHubRetryAt != want ||
+			bytes.Contains(raw, []byte(`"github_retry_at"`)) != (want != "") || bytes.Contains(raw, []byte("private-")) {
+			t.Fatalf("unexpected allowance snapshot: %s, %v", raw, err)
+		}
+		if gh.reads != 0 || gh.checks-before != 1 || tag != e.revisionPulse.tag {
+			t.Fatal("read must use one local observation without changing state")
+		}
+	}
+	check("checked", "")
+	for _, err := range []error{
+		forge.ErrRateLimited, errors.New("private-adapter"), (*forge.RateLimitError)(nil),
+		&forge.RateLimitError{}, &forge.RateLimitError{RetryAt: now().Add(-time.Second)},
+		&forge.RateLimitError{RetryAt: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)},
+	} {
+		gh.active = err
+		check("github", "")
+	}
+	gh.active = errors.Join(errors.New("private-adapter"), &forge.RateLimitError{RetryAt: local})
+	check("github", deadline)
+	e.cfg.Workers = 1
+	e.active[e.db.Tasks[0].ID] = func() {}
+	check("workers", deadline)
+	e.db.Paused = true
+	check("paused", deadline)
+	e.runnerDown = true
+	check("runner", deadline)
+	e.fault = errors.New("private-storage")
+	check("storage", deadline)
+	e.cfg.Mode = "demo"
+	before := gh.checks
+	if v := e.AllowanceStatus(); v.QueueStatus != "demo" || v.GitHubRetryAt != "" || gh.checks != before {
+		t.Fatal("demo should not inspect GitHub state", v)
+	}
+}
+
 func TestAllowanceStatusRoutesAndFallback(t *testing.T) {
 	e, _ := liveHarness(t)
 	task := e.db.Tasks[0]
