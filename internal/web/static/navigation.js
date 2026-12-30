@@ -39,6 +39,7 @@
     {id:"tasks",title:"任务看板",icon:"grid",tab:"全部",keywords:"dashboard 工作台"},
     {id:"goals",title:"长期目标",icon:"goals",trigger:"goals-open",modal:"goals-dialog",keywords:"goals"},
     {id:"approvals",title:"待审批",icon:"approval",tab:"待审批",count:"awaiting_approval"},
+    {id:"discovery",title:"任务发现",icon:"scan",open:window.ForgeDiscovery?.open,modal:"discovery-page",privilege:"operator",keywords:"预览 扫描 新增 候选 重复 discovery scan"},
     {id:"issues",title:"Issues",icon:"issue",open:window.ForgeIssues?.open,modal:"issues-dialog",keywords:"GitHub Issue 议题 问题 关联任务"},
     {id:"prs",title:"合并请求",icon:"pr",open:window.ForgePulls?.open,modal:"pulls-dialog",keywords:"pull requests 已提 PR 草稿 需关注 已合并 已关闭"},
     {id:"failed",title:"失败任务",icon:"failure",tab:"失败",count:"failed",keywords:"错误"},

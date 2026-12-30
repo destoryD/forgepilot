@@ -20,7 +20,7 @@
     "tasks.cancel":"取消任务", "tasks.retry":"重新执行", "tasks.prioritize":"调整优先级",
     "tasks.pause":"暂停单项", "tasks.resume":"恢复排队", "tasks.labels":"编辑任务标签",
     "tasks.archive":"归档任务", "tasks.restore":"恢复任务", decide:"处理审批", settings:"更改设置",
-    scan:"扫描仓库", sync:"同步 PR", pause:"切换调度状态", goals:"创建目标", knowledge:"更新知识库"
+    scan:"扫描仓库", "scan.preview":"预览候选任务", sync:"同步 PR", pause:"切换调度状态", goals:"创建目标", knowledge:"更新知识库"
   };
   const stamp = new Intl.DateTimeFormat("zh-CN",{year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23"});
   const format = value => stamp.format(new Date(value));

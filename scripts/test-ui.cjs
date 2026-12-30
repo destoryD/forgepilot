@@ -893,6 +893,7 @@ async function main() {
     await page.reload();
     await page.waitForFunction(()=>document.querySelector("#workers").textContent==="/ 3");
     console.log("Settings, diagnostics and configuration download verified");
+    await require("./test-discovery.cjs")({page,url,headers:{Authorization:"Bearer "+token},snap});
     await click("#scan");
     await click("#confirm-action");
     await page.waitForFunction(()=>document.querySelectorAll("#rows .awaiting_approval").length===3);
@@ -1513,7 +1514,7 @@ async function main() {
       await viewer.waitForFunction(()=>eventStream?.active);
       await viewer.locator("#scope-notice").waitFor();
       assert.ok(await viewer.locator('[data-nav="runner"]').evaluate(el=>el.hidden));
-      for(const id of ["#new","#scan","#pause","#settings-open","#toggle-batch","#knowledge-open","#schedules-open",'[data-nav="schedules"]','[data-nav="logs"]','[data-nav="providers"]'])
+      for(const id of ["#new","#scan","#pause","#settings-open","#toggle-batch","#knowledge-open","#schedules-open",'[data-nav="discovery"]','[data-nav="schedules"]','[data-nav="logs"]','[data-nav="providers"]'])
         assert.equal(await viewer.locator(id).isVisible(),false,id);
       await viewer.click("#goals-open");
       await viewer.locator("[data-goal-id]").waitFor();
@@ -1550,6 +1551,7 @@ async function main() {
     assert.equal(await page.locator("body > #toast").textContent(),"");
     assert.equal(await page.locator("#rows tr").count(),0);
     console.log("Mobile layout, reset and logout verified");
+    await require("./test-discovery-queue.cjs")({page,data,localAddress,snap,stop});
     await liveCatalog(page,structuredClone(config),data,token,name=>snap("native-"+name));
     const compatible=structuredClone(config);
     compatible.require_approval=false;
