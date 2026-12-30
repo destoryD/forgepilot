@@ -272,8 +272,33 @@ func (e *Engine) Close() error {
 	}
 	return e.dirlock.Close()
 }
+
+// A single persisted ledger cannot recover yesterday's counters. Keep the
+// highest valid UTC day across host clock corrections and restarts. Timeouts,
+// schedules and remote cooldowns must still follow the actual clock.
+func (e *Engine) accountingDay(at time.Time) string {
+	wall := at.UTC().Format(time.DateOnly)
+	if saved := e.db.Day; saved > wall {
+		if _, err := time.Parse(time.DateOnly, saved); err == nil {
+			return saved
+		}
+	}
+	return wall
+}
+
+// A durable call intent doubles as the charge's day on crash recovery.
+// Keep its timestamp inside the accounting day even on a corrected host.
+func (e *Engine) chargeTime(at time.Time) time.Time {
+	if at.UTC().Format(time.DateOnly) < e.db.Day {
+		if start, err := time.Parse(time.DateOnly, e.db.Day); err == nil {
+			return start
+		}
+	}
+	return at
+}
+
 func (e *Engine) day() {
-	d := now().Format("2006-01-02")
+	d := e.accountingDay(now())
 	if e.db.Day != d {
 		e.invalidateView()
 		e.db.Day = d

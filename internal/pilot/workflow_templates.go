@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"forgepilot/internal/agent"
 )
@@ -390,7 +389,7 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 		if e.db.Settings.Version != version {
 			return WorkflowPreview{}, errors.New("设置已被其他操作更新，请重新加载后修改")
 		}
-		e.allowanceViewLocked(now().Format(time.DateOnly)).previewRoleBudgets(cfg, &out)
+		e.allowanceViewLocked(e.accountingDay(now())).previewRoleBudgets(cfg, &out)
 	}
 	return out, nil
 }

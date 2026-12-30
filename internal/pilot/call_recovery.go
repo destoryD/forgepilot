@@ -131,8 +131,12 @@ func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec 
 			return empty, errModelReplyLost
 		}
 	}
-	intent := callIntent{TaskID: t.ID, Repo: t.Repo, Attempt: rec.Attempt, AttemptStarted: a.Started, Started: now(),
+	intent := callIntent{TaskID: t.ID, Repo: t.Repo, Attempt: rec.Attempt, AttemptStarted: a.Started, Started: e.chargeTime(now()),
 		Name: rec.Name, Slot: hold.slot, Stage: rec.Stage, Provider: rec.Provider, Model: rec.Model, Fallback: rec.Fallback, Estimate: r.callEstimate()}
+	// A clock adjustment can occur after the worker claimed the attempt.
+	if intent.Started.Before(a.Started) {
+		intent.Started = a.Started
+	}
 	if !intent.belongsTo(current, a) || intent.conflicts(e.db.Inflight) {
 		return empty, errors.New("模型调用与当前执行记录不匹配，已阻止重复调用")
 	}

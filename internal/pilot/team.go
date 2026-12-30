@@ -373,7 +373,7 @@ func (e *Engine) appendCall(t *Task, rec CallRecord) {
 func (e *Engine) recordCallLocked(id string, rec CallRecord, estimate float64) error {
 	e.day()
 	t := e.find(id)
-	rec.Time = now()
+	rec.Time = e.chargeTime(now())
 	e.appendCall(t, rec)
 	release := min(e.settleRole(id, rec, estimate), t.reservation)
 	if holds := e.allowance.claims[id]; holds[rec.Name] != nil {

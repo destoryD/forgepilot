@@ -227,7 +227,7 @@ func (e *Engine) BulkTasks(actor AccessEntry, req BulkTaskRequest, preview bool)
 			return e.replayBulk(receipt, items)
 		}
 	}
-	day := now().Format("2006-01-02")
+	day := e.accountingDay(now())
 	plan := e.planBulkTasks(items, labelErrors, req.SkipDuplicates, day)
 	res := &plan.result
 	if preview || req.PreviewID != "" {

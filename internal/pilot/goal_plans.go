@@ -214,7 +214,7 @@ func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req P
 	if ctx.Err() != nil {
 		return offer, result, errors.New("请求已取消，未发起规划")
 	}
-	call := CallRecord{Time: now(), Name: "规划", Stage: "goal", Model: offer.Model, Provider: offer.Provider, Attempt: 1, Status: "running"}
+	call := CallRecord{Time: e.chargeTime(now()), Name: "规划", Stage: "goal", Model: offer.Model, Provider: offer.Provider, Attempt: 1, Status: "running"}
 	receipt := planReceipt{Key: key, Request: request, PlanRecord: PlanRecord{Repo: req.Repo, Estimate: offer.Estimate, Call: call}}
 	prior := e.db.Plans
 	e.db.Plans = append([]planReceipt{receipt}, prior[:min(len(prior), planHistoryLimit-1)]...)
@@ -267,7 +267,7 @@ func (e *Engine) DecomposeGoal(ctx context.Context, req PlanRequest) (PlanResult
 	defer e.mu.Unlock()
 	e.day()
 	p := &e.db.Plans[0]
-	p.Call.Time = now()
+	p.Call.Time = e.chargeTime(now())
 	p.Call.Duration = time.Since(start).Milliseconds()
 	p.Call.Usage = draft.Usage.Normalized()
 	p.Call.Cost, p.Call.CacheReadUSD, p.Call.CacheWriteUSD = offer.role.charges(p.Call.Usage)

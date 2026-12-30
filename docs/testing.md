@@ -1,5 +1,9 @@
 # 测试与验收
 
+## 记账日回拨
+
+`TestAccountingDayPRAndSpending` 先发布一个模拟 PR，并在已用完名额时重启。`TestAccountingDayPreviews` 核对批量创建和扫描选择共用最后两个名额。`TestAccountingDayWorkflow` 核对四种轮次的额度提示。`TestAccountingDayRecovery` 在任务和独立规划同时登记后模拟中断，连续两次打开状态，核对全局、仓库和两个角色的费用。`TestCallRecoveryUTCDayRollover` 另行检查正常换日时旧费用不会占用新一天。
+
 ## 试算角色额度
 
 `TestWorkflowRoleBudgetRoutes` 覆盖两种重审各自命中的路由和固定上限。`TestWorkflowRoleBudgetUTCHolds` 核对主备预留、跨日占用和历史未归属支出。`TestWorkflowRoleBudgetDraftSlots` 调整自定义角色位置并核对启用条件。

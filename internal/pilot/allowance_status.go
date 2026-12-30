@@ -83,7 +83,7 @@ func (e *Engine) AllowanceStatus() AllowanceStatus {
 	defer e.mu.Unlock()
 	at := now()
 	out := AllowanceStatus{
-		Mode: e.cfg.Mode, Day: at.Format(time.DateOnly), Workers: e.cfg.Workers,
+		Mode: e.cfg.Mode, Day: e.accountingDay(at), Workers: e.cfg.Workers,
 		Running: e.runningCount(), Roles: []RoleAllowance{},
 	}
 	if out.Mode == "demo" {

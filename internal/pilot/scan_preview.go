@@ -142,7 +142,7 @@ func (e *Engine) PreviewScanFor(ctx context.Context, actor AccessEntry, repo, so
 	if err != nil {
 		return ScanPreview{}, err
 	}
-	return e.classifyScanLocked(ctx, a, q, revision, now().Format(time.DateOnly))
+	return e.classifyScanLocked(ctx, a, q, revision, e.accountingDay(now()))
 }
 
 type scanQuote struct {

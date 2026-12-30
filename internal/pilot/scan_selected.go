@@ -134,7 +134,7 @@ func (e *Engine) SelectScan(ctx context.Context, actor AccessEntry, p ScanSelect
 	if err != nil {
 		return empty, err
 	}
-	day := now().Format(time.DateOnly)
+	day := e.accountingDay(now())
 	v, err := e.classifyScanLocked(ctx, a, q, revision, day)
 	if err != nil {
 		return empty, err

@@ -51,7 +51,7 @@ func (e *Engine) Metrics() MetricSnapshot {
 			m.GitHubCooldownSeconds = until.Sub(at).Seconds()
 		}
 	}
-	if e.db.Day == at.Format("2006-01-02") {
+	if e.db.Day == e.accountingDay(at) {
 		m.DailyTasks, m.DailyPRs, m.Spent = e.db.Today, e.db.PRs, e.db.Spent
 	}
 	for _, p := range e.db.Plans {
