@@ -59,13 +59,8 @@ func (e *Engine) claimSchedule(ctx context.Context, id string, minute time.Time)
 	s.LastMinute, s.LastStatus, s.LastError, s.LastAdded = minute, "running", "", 0
 	if !e.scheduleAvailable(*s) {
 		s.LastStatus, s.LastError = "unavailable", "仓库、基准分支或扫描来源不可用"
-	} else {
-		for _, other := range e.db.Schedules {
-			if other.ID != id && other.Repo == s.Repo && other.Base == s.Base && other.Source == s.Source && other.LastMinute.Equal(minute) {
-				s.LastStatus = "coalesced"
-				break
-			}
-		}
+	} else if scheduleMinuteClaimed(e.db.Schedules, *s, minute) {
+		s.LastStatus = "coalesced"
 	}
 	var child context.Context
 	var limit int

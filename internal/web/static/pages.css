@@ -248,8 +248,6 @@
 @media (max-width:370px) {
   #page-workspace #pulls-title .icon {display:none}
   #page-workspace #access .access-switch button {padding-inline:5px}
-  #page-workspace #schedules-dialog .schedule-ops {display:flex;flex-wrap:wrap}
-  #page-workspace #schedules-dialog .schedule-ops .status {flex-basis:auto}
   #page-workspace :is(#logs-search,#pulls-search) {grid-template-columns:minmax(0,1fr)}
 }
 @media (max-height:440px) {

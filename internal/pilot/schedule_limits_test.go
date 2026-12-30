@@ -81,6 +81,173 @@ func TestScheduleLimitAtAdmission(t *testing.T) {
 	}
 }
 
+// The displayed group is a read-only projection for that plan's next
+// occurrence. A more frequent peer may run earlier and again at this minute.
+func TestScheduleNextGroupMatchesAdmission(t *testing.T) {
+	for _, tc := range []struct{ global, frequent, hourly, limit int }{
+		{0, 0, 0, 0}, {0, 1, 4, 1}, {0, 4, 1, 1}, {2, 4, 5, 2}, {9, 0, 5, 5},
+	} {
+		t.Run(fmt.Sprint(tc), func(t *testing.T) {
+			e, recorder := liveHarness(t)
+			f := &limitedIssues{recorder: recorder}
+			e.forge = f
+			applyPolicy(t, e, fmt.Sprintf(`{"workflow":{"scan_limit":%d}}`, tc.global))
+			addCappedSchedule(t, e, "*/5 * * * *", tc.frequent)
+			id := addCappedSchedule(t, e, "0 * * * *", tc.hourly)
+			// A future edit timestamp pins both projections to a fixed hour
+			// even when the test starts just before an hour boundary.
+			from := now().UTC().Truncate(time.Hour).Add(2 * time.Hour)
+			for i := range e.db.Schedules {
+				e.db.Schedules[i].Updated = from
+			}
+			before := callSnapshot(t, e)
+			view := e.ScheduleBoard().Schedules
+			frequent, hourly := view[0], view[1]
+			if !frequent.Next.Equal(from.Add(5*time.Minute)) || frequent.NextGroup != nil ||
+				!hourly.Next.Equal(from.Add(time.Hour)) || hourly.NextGroup == nil ||
+				hourly.NextGroup.Plans != 2 || hourly.NextGroup.EffectiveLimit != tc.limit ||
+				hourly.EffectiveLimit != stricterScanLimit(tc.global, tc.hourly) {
+				t.Fatalf("incorrect per-occurrence forecast: %+v group=%+v", view, hourly.NextGroup)
+			}
+			if f.scans != 0 || !bytes.Equal(before, callSnapshot(t, e)) ||
+				e.ScheduleBoard().Schedules[1].Revision != hourly.Revision {
+				t.Fatal("forecast mutated tasks or the persisted minute claim")
+			}
+			e.executeSchedule(t.Context(), id, hourly.Next)
+			target := tc.limit
+			if target == 0 {
+				target = 9
+			}
+			if f.scans != 1 || e.db.Schedules[1].LastAdded != target || e.db.Schedules[0].LastStatus != "coalesced" {
+				t.Fatal("forecast disagrees with actual scan", e.db.Schedules)
+			}
+		})
+	}
+}
+
+func TestScheduleNextGroupDuringScan(t *testing.T) {
+	e, _ := liveHarness(t)
+	addCappedSchedule(t, e, "0 * * * *", 8)
+	addCappedSchedule(t, e, "*/5 * * * *", 1)
+	end := now().UTC().Truncate(time.Hour).Add(3 * time.Hour)
+	e.db.Schedules[0].Updated = end.Add(-4 * time.Minute)
+	e.db.Schedules[1].LastMinute = end.Add(-5 * time.Minute)
+	e.db.Schedules[1].LastStatus = "running"
+	e.db.Schedules[1].cancel = func() {}
+	// Current execution state is not a permanent exemption at a future
+	// occurrence. The two rows must agree on the same projected minute.
+	for _, row := range e.ScheduleBoard().Schedules {
+		if !row.Next.Equal(end) || row.NextGroup == nil || row.NextGroup.Plans != 2 || row.NextGroup.EffectiveLimit != 1 {
+			t.Fatal("inconsistent projection while previous scan is active", row)
+		}
+	}
+	// At admission an actual outstanding claim still excludes the peer.
+	if e.db.Schedules[1].cancel == nil || e.claimMatchingSchedules(e.db.Schedules[0], end) != 8 ||
+		e.db.Schedules[1].LastStatus != "running" {
+		t.Fatal("projection disturbed the running scan")
+	}
+}
+
+func TestScheduleNextGroupAfterClockRollback(t *testing.T) {
+	e, recorder := liveHarness(t)
+	f := &limitedIssues{recorder: recorder}
+	e.forge = f
+	at := now().UTC().Truncate(time.Hour).Add(2 * time.Hour)
+	addCappedSchedule(t, e, "0 * * * *", 1)
+	tick(e, t.Context(), at)
+	if f.scans != 1 || e.db.Schedules[0].LastAdded != 1 {
+		t.Fatal("missing original minute claim")
+	}
+	// After a clock correction two newly added plans fall on an already
+	// consumed minute. Neither will read the repository at that time.
+	addCappedSchedule(t, e, "*/5 * * * *", 4)
+	addCappedSchedule(t, e, "*/10 * * * *", 2)
+	for i := 1; i <= 2; i++ {
+		e.db.Schedules[i].Updated = at.Add(-time.Minute)
+	}
+	view := e.ScheduleBoard().Schedules
+	if !view[1].Next.Equal(at.Add(5*time.Minute)) || view[1].NextGroup != nil ||
+		!view[2].Next.Equal(at.Add(10*time.Minute)) || view[2].NextGroup == nil ||
+		view[2].NextGroup.Plans != 2 || view[2].NextGroup.EffectiveLimit != 2 {
+		t.Errorf("forecast includes a consumed minute: %v %v", view[1].Next, view[2].Next)
+	}
+	tick(e, t.Context(), at)
+	if f.scans != 1 || e.db.Schedules[1].LastStatus != "coalesced" || e.db.Schedules[2].LastStatus != "coalesced" {
+		t.Fatal("consumed minute was replayed")
+	}
+	tick(e, t.Context(), at.Add(5*time.Minute))
+	tick(e, t.Context(), at.Add(10*time.Minute))
+	if f.scans != 3 || e.db.Schedules[1].LastAdded != 2 || e.db.Schedules[2].LastStatus != "coalesced" {
+		t.Fatal("subsequent minute did not follow the forecast")
+	}
+}
+
+func TestScheduleDisableBeforeAdmission(t *testing.T) {
+	e, _ := liveHarness(t)
+	id := testSchedule(t, e, "issue", "* * * * *")
+	plan, child, ok := e.claimSchedule(t.Context(), id, scheduleMinute())
+	if !ok {
+		t.Fatal("minute not claimed")
+	}
+	defer plan.cancel()
+	x := candidate{repo: plan.Repo, source: plan.Source, key: "32", title: "test admission"}
+	if child.Err() != nil {
+		t.Fatal("scan already cancelled")
+	}
+	// A candidate passed the loop's cancellation check, but disable
+	// acquired the state lock first and persisted the stop request.
+	if _, err := e.UpdateSchedule(ScheduleCommand{Action: "disable", ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	before := callSnapshot(t, e)
+	if err := e.enqueueContext(child, x); err != context.Canceled || e.db.Today != 1 ||
+		len(e.db.Tasks) != 1 || !bytes.Equal(before, callSnapshot(t, e)) {
+		t.Fatal("disabled scan consumed quota or changed the task queue", err)
+	}
+	if err := e.Create(plan.Repo, "manual task", ""); err != nil || e.db.Today != 2 {
+		t.Fatal("cancellation leaked into unrelated intake", err)
+	}
+}
+
+func TestScheduleNextGroupEligibility(t *testing.T) {
+	e, _ := liveHarness(t)
+	addCappedSchedule(t, e, "0 * * * *", 6)
+	addCappedSchedule(t, e, "*/5 * * * *", 4)
+	addCappedSchedule(t, e, "* * * * *", 2)
+	from := now().UTC().Truncate(time.Hour).Add(time.Hour)
+	for i := range e.db.Schedules {
+		e.db.Schedules[i].Updated = from
+	}
+	original := e.db.Schedules[2]
+	view := e.ScheduleBoard().Schedules[0]
+	if view.NextGroup == nil || view.NextGroup.Plans != 3 || view.NextGroup.EffectiveLimit != 2 {
+		t.Fatal("missed third plan", view.NextGroup)
+	}
+	for _, exclude := range []func(*Schedule){
+		func(s *Schedule) { s.Enabled = false },
+		func(s *Schedule) { s.Base = "another-branch" },
+		func(s *Schedule) { s.Source = "ci" },
+		func(s *Schedule) { s.Repo = "different/repo" },
+		func(s *Schedule) { s.Cron = "1 * * * *" },
+		func(s *Schedule) { s.Updated = view.Next },
+		func(s *Schedule) { s.LastMinute = view.Next.Add(time.Minute) },
+	} {
+		s := original
+		exclude(&s)
+		e.db.Schedules[2] = s
+		group := e.ScheduleBoard().Schedules[0].NextGroup
+		if group == nil || group.Plans != 2 || group.EffectiveLimit != 4 {
+			t.Fatalf("ineligible plan changed projected limit: %+v %+v", s, group)
+		}
+	}
+	e.db.Paused = true
+	for _, plan := range e.ScheduleBoard().Schedules {
+		if !plan.Next.IsZero() || plan.NextGroup != nil {
+			t.Fatal("paused board shows pending scan group")
+		}
+	}
+}
+
 func TestScheduleLimitCoalescedAndDurable(t *testing.T) {
 	for _, caps := range [][2]int{{1, 4}, {4, 1}, {0, 1}, {1, 0}} {
 		e, recorder := liveHarness(t)

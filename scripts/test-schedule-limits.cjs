@@ -81,6 +81,7 @@ module.exports=async function scheduleLimits({page,url,headers,snap=async()=>{}}
     assert.match(plan.revision,/^[a-f0-9]{64}$/);
     assert.equal(plan.effective_limit,before.scan_limit);
     assert.equal(await page.innerText(row),"计划上限 10000 项 · "+effective);
+    assert.equal(await page.locator(".schedule-next-group").count(),0);
     await snap("schedule-limits");
     await page.click(edit);
     assert.equal(await page.inputValue(input),"10000");
@@ -138,6 +139,7 @@ module.exports=async function scheduleLimits({page,url,headers,snap=async()=>{}}
     await page.waitForSelector("#schedule-refresh:enabled");
     assert.ok(await page.isDisabled(edit));
     assert.match(await page.innerText(row),/无单次上限/);
+    assert.equal(await page.locator(".schedule-next-group").count(),0);
     projectRunning=false;
     await page.click("#schedule-refresh");
     await page.waitForSelector(edit+":enabled");
@@ -151,4 +153,82 @@ module.exports=async function scheduleLimits({page,url,headers,snap=async()=>{}}
     await page.reload();
     await page.waitForSelector("#rows .task-link");
   }
+};
+
+// The demo is already running. Both expressions first match on the first
+// day of the month after next, well outside this disposable server's lifetime.
+module.exports.demo=async function scheduleGroups({page,url,snap=async()=>{}}) {
+  assert.equal(new URL(url).hostname,"127.0.0.1");
+  assert.equal(new URL(page.url()).origin,url);
+  const api=body=>page.evaluate(command=>window.pilotAPI("schedules",command),body);
+  const before=await api(),original=page.viewportSize();
+  assert.equal(before.mode,"demo");
+  assert.ok(!before.paused && !before.storage_fault);
+  assert.deepEqual(before.schedules,[]);
+  assert.ok(!before.scan_limit || before.scan_limit>=2);
+  const month=(new Date().getUTCMonth()+2)%12+1;
+  const ids=[],hints=page.locator(".schedule-next-group");
+  const refresh=async()=>{
+    await page.click("#schedule-refresh");
+    await page.waitForSelector("#schedule-refresh:enabled");
+    assert.ok(await page.isHidden("#schedule-error"));
+  };
+  const add=async (days,limit)=>{
+    const {id}=await api({action:"create",repo:"demo/checkout",source:"todo",enabled:true,
+      cron:"17 9 "+days+" "+month+" *",max_new_tasks:limit});
+    ids.push(id);
+    await refresh();
+  };
+  try {
+    await add("1",2);
+    assert.equal(await page.locator("[data-schedule-id]").count(),1);
+    assert.equal(await hints.count(),0);
+    await add("1,15",1);
+    const {schedules}=await api();
+    assert.equal(schedules.length,2);
+    assert.equal(schedules[0].next_run,schedules[1].next_run);
+    assert.ok(Date.parse(schedules[0].next_run)>Date.now()+86400000);
+    for (const s of schedules) {
+      const limit=s.id===ids[0]?2:1;
+      assert.equal(s.max_new_tasks,limit);
+      assert.equal(s.effective_limit,limit);
+      assert.deepEqual(s.next_group,{plans:2,effective_limit:1});
+      const row=page.locator('[data-schedule-id="'+s.id+'"]');
+      assert.equal(await row.locator(".schedule-limit-value").innerText(),"计划上限 "+limit+" 项 · 每次最多新增 "+limit+" 项");
+      assert.equal(await row.locator(".schedule-next-group").innerText(),"下次预计合并 2 条计划，合计最多新增 1 项");
+    }
+    for (const [width,height,name] of [[1360,880,"schedule-next-group"],[320,740,"mobile-schedule-next-group"]]) {
+      await page.setViewportSize({width,height});
+      await page.locator("#schedule-list").evaluate(el=>el.scrollIntoView({block:"center"}));
+      assert.ok(await page.locator("html,#schedules-dialog,#schedule-list,.schedule-next-group").evaluateAll(els=>els.every(el=>{
+        const rect=el.getBoundingClientRect();
+        return el.clientWidth>0 && el.scrollWidth<=el.clientWidth+1 && rect.left>=-1 && rect.right<=innerWidth+1;
+      })),"schedule forecast overflow at "+width);
+      if (width===320) {
+        assert.ok(await page.locator(".schedule-ops").evaluateAll(ops=>ops.length===2 && ops.every(group=>{
+          const controls=Array.from(group.querySelectorAll("button"),b=>b.getBoundingClientRect());
+          return controls.length===3 && controls.every(r=>r.width>0 && r.top===controls[0].top);
+        })),"mobile actions must share one row");
+      }
+      await snap(name);
+    }
+    if (!before.scan_limit) {
+      for (const {id,revision} of schedules) await api({action:"limit",id,revision,max_new_tasks:0});
+      await refresh();
+      assert.deepEqual(await hints.allInnerTexts(),Array(2).fill("下次预计合并 2 条计划，无单次上限"));
+    }
+    await page.click('[data-schedule-id="'+ids[1]+'"] [data-schedule-action="disable"]');
+    await page.waitForSelector('[data-schedule-action="enable"]');
+    assert.equal(await hints.count(),0);
+    const after=await api();
+    assert.ok(after.schedules.every(s=>!s.next_group));
+    assert.ok(!after.schedules.find(s=>s.id===ids[1]).next_run);
+  } finally {
+    await page.setViewportSize(original);
+    for (const id of ids) await api({action:"remove",id});
+    await refresh();
+    await page.waitForSelector("#schedule-list .schedule-empty");
+    assert.deepEqual((await api()).schedules,before.schedules);
+  }
+  console.log("Real demo schedule overlap, separate plan limits, disable and 320px layout verified");
 };

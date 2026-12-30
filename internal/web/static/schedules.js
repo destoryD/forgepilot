@@ -71,6 +71,16 @@
   const editDirty = () => edit && input.value !== edit.initial;
   const canEdit = s => s && s.last_status!=="running" && /^[0-9a-f]{64}$/.test(s.revision);
   const actual = n => n ? "每次最多新增 " + n + " 项" : "无单次上限";
+  // A more frequent peer may run before this occurrence. Use the forecast
+  // for this plan's minute, never infer a group by comparing next_run values.
+  function nextGroup(s) {
+    if (!s.next_run || !s.enabled || !s.available || data.paused || data.storage_fault || !s.next_group) return "";
+    const {plans,effective_limit:limit}=s.next_group;
+    if (!Number.isSafeInteger(plans) || plans<2 || plans>data.schedules.length ||
+        !Number.isSafeInteger(limit) || limit<0 || limit>10000 ||
+        s.effective_limit>0 && (!limit || limit>s.effective_limit)) return "";
+    return ["下次预计合并 "+plans+" 条计划，",limit ? "合计最多新增 "+limit+" 项" : "无单次上限"];
+  }
   function preview(field, help) {
     const valid = /^[0-9]{1,5}$/.test(field.value) && Number(field.value)<=10000;
     field.setAttribute("aria-invalid",String(!valid));
@@ -125,7 +135,7 @@
       const plan = schedules.find(s=>s.id===edit.id);
       if (!canEdit(plan) || plan.revision!==edit.revision) edit.conflict = true;
     }
-    const key = JSON.stringify([schedules,paused]);
+    const key = JSON.stringify([schedules,paused,storage_fault]);
     if (rendered === key) return;
     rendered = key;
     if (!schedules.length) {
@@ -138,13 +148,16 @@
       const label = !s.enabled ? "已停用" : !s.available ? "不可用" : paused ? "调度暂停" : "已启用";
       const next = s.next_run ? "下次 " + utc(s.next_run) : !s.available ?
         "仓库、分支或扫描来源不可用" : "";
+      const group = nextGroup(s);
       const previous = s.last_status ? "上次 " + utc(s.last_minute) + " · " + runStatus[s.last_status] +
         (pending ? "" : " · 新增 " + s.last_added + " 项") : "尚未执行";
       return `<article data-schedule-id="${esc(s.id)}">
         <div><h4>${esc(s.repo)} · ${esc(s.base)}</h4>
           <small>${esc(sourceLabel(s.source))} <code>${esc(s.cron)}</code></small>
           <small class="schedule-limit-value">${esc(s.max_new_tasks ? "计划上限 " + s.max_new_tasks + " 项" : "继承全局上限")} · ${esc(actual(s.effective_limit))}</small>
-          ${next?`<small>${esc(next)}</small>`:""}<small>${esc(previous)}</small>
+          ${next?`<small>${esc(next)}</small>`:""}
+          ${group?`<small class="schedule-next-group">${group.map(part=>`<span>${esc(part)}</span>`).join("")}</small>`:""}
+          <small>${esc(previous)}</small>
           ${s.last_error?`<p class="schedule-warning">${esc(s.last_error)}</p>`:""}
         </div>
         <div class="schedule-ops">

@@ -44,12 +44,19 @@ type ScheduleCommand struct {
 	Revision    string        `json:"revision,omitempty"`
 }
 
+// ScheduleGroup is computed for a single UTC minute, never persisted.
+type ScheduleGroup struct {
+	Plans          int `json:"plans"`
+	EffectiveLimit int `json:"effective_limit"`
+}
+
 type ScheduleView struct {
 	Schedule
-	Available      bool      `json:"available"`
-	EffectiveLimit int       `json:"effective_limit"`
-	Revision       string    `json:"revision"`
-	Next           time.Time `json:"next_run,omitzero"`
+	Available      bool           `json:"available"`
+	EffectiveLimit int            `json:"effective_limit"`
+	Revision       string         `json:"revision"`
+	Next           time.Time      `json:"next_run,omitzero"`
+	NextGroup      *ScheduleGroup `json:"next_group,omitempty"`
 }
 
 type ScheduleBoard struct {
@@ -88,14 +95,20 @@ func (e *Engine) ScheduleBoard() ScheduleBoard {
 	}
 	b.ScanLimit = int(e.cfg.Workflow.effective().ScanLimit)
 	settings := e.revision()
-	for _, s := range e.db.Schedules {
-		s.cancel = nil
+	asOf := now()
+	// A currently running scan may finish before the next occurrence.
+	// Forecast all rows against the same snapshot of future eligibility.
+	plans := slices.Clone(e.db.Schedules)
+	for i := range plans {
+		plans[i].cancel = nil
+	}
+	for _, s := range plans {
 		v := ScheduleView{Schedule: s, Available: e.scheduleAvailable(s)}
 		v.EffectiveLimit = stricterScanLimit(b.ScanLimit, s.MaxNewTasks.value)
 		v.Revision = e.scheduleRevision(s, settings)
 		if v.Available && s.Enabled && !b.Paused && !b.StorageFault {
 			p, _ := parseCron(s.Cron)
-			start := now()
+			start := asOf
 			if s.LastMinute.After(start) {
 				start = s.LastMinute
 			}
@@ -103,6 +116,16 @@ func (e *Engine) ScheduleBoard() ScheduleBoard {
 				start = s.Updated
 			}
 			v.Next = p.next(start)
+			// Each pass skips one of at most maxSchedules recorded minutes.
+			for !v.Next.IsZero() && scheduleMinuteClaimed(plans, s, v.Next) {
+				v.Next = p.next(v.Next)
+			}
+			if !v.Next.IsZero() {
+				group, _ := scheduleGroup(plans, s, v.Next, b.ScanLimit)
+				if group.Plans > 1 {
+					v.NextGroup = &group
+				}
+			}
 		}
 		b.Schedules = append(b.Schedules, v)
 	}

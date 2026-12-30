@@ -57,14 +57,26 @@ func (e *Engine) scheduleRevision(s Schedule, settings string) string {
 	return digest([]any{e.started, settings, s})
 }
 
-// Matching plans share one scan. Freeze the strictest applicable limit
-// before any reads, so insertion order and concurrent edits of a second
-// plan cannot turn a one-task scan into an unrestricted one. Persist every
-// participant's minute even if the leader is later removed by a user.
-func (e *Engine) claimMatchingSchedules(s Schedule, minute time.Time) int {
-	limit := stricterScanLimit(int(e.cfg.Workflow.effective().ScanLimit), s.MaxNewTasks.value)
-	for i := range e.db.Schedules {
-		peer := &e.db.Schedules[i]
+// A clock adjustment may put a previously claimed minute in the future.
+// Even a disabled peer retains that claim until it is removed.
+func scheduleMinuteClaimed(plans []Schedule, s Schedule, minute time.Time) bool {
+	for _, other := range plans {
+		if other.ID != s.ID && other.Repo == s.Repo && other.Base == s.Base &&
+			other.Source == s.Source && other.LastMinute.Equal(minute) {
+			return true
+		}
+	}
+	return false
+}
+
+// Caller holds e.mu and has checked the leader. Match each peer's cron
+// at this exact minute, not just its next run. A peer may run more often.
+// Only the claim path may write through the returned pointers.
+func scheduleGroup(plans []Schedule, s Schedule, minute time.Time, global int) (ScheduleGroup, []*Schedule) {
+	limit := stricterScanLimit(global, s.MaxNewTasks.value)
+	var peers []*Schedule
+	for i := range plans {
+		peer := &plans[i]
 		if peer.ID == s.ID || peer.Repo != s.Repo || peer.Base != s.Base || peer.Source != s.Source ||
 			!peer.Enabled || peer.cancel != nil || !minute.After(peer.Updated) || !minute.After(peer.LastMinute) {
 			continue
@@ -72,8 +84,18 @@ func (e *Engine) claimMatchingSchedules(s Schedule, minute time.Time) int {
 		p, err := parseCron(peer.Cron)
 		if err == nil && p.matches(minute) {
 			limit = stricterScanLimit(limit, peer.MaxNewTasks.value)
-			peer.LastMinute, peer.LastStatus, peer.LastError, peer.LastAdded = minute, "coalesced", "", 0
+			peers = append(peers, peer)
 		}
 	}
-	return limit
+	return ScheduleGroup{Plans: 1 + len(peers), EffectiveLimit: limit}, peers
+}
+
+// Freeze the strictest applicable limit before any reads, and persist every
+// participant's minute even if the leader is later removed by a user.
+func (e *Engine) claimMatchingSchedules(s Schedule, minute time.Time) int {
+	group, peers := scheduleGroup(e.db.Schedules, s, minute, int(e.cfg.Workflow.effective().ScanLimit))
+	for _, peer := range peers {
+		peer.LastMinute, peer.LastStatus, peer.LastError, peer.LastAdded = minute, "coalesced", "", 0
+	}
+	return group.EffectiveLimit
 }

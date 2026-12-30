@@ -487,8 +487,17 @@ var duplicate = errors.New("任务已存在")
 var quota = errors.New("今日任务已达上限")
 
 func (e *Engine) enqueue(x candidate) error {
+	return e.enqueueContext(context.Background(), x)
+}
+
+func (e *Engine) enqueueContext(ctx context.Context, x candidate) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// Disabling a plan cancels its context while holding the same lock.
+	// A scan may have finished reading before that write and waited here.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r, ok := e.cfg.repo(x.repo)
 	if e.disabled(x.repo) {
 		return errors.New("仓库已停用，请在系统设置中启用")

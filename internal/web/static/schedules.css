@@ -30,6 +30,11 @@
 #schedule-list article>div:first-child {flex:1 1 260px;min-width:0}
 #schedule-list article+article {border-top:1px solid var(--line)}
 #schedule-list article small {display:block;margin-top:4px}
+#schedule-list .schedule-next-group {
+  color:var(--nav-active);border-left:2px solid currentColor;padding-left:8px;
+  font-weight:600;line-height:1.6;overflow-wrap:anywhere
+}
+#schedule-list .schedule-next-group span {display:inline-block;max-width:100%}
 .schedule-ops .btn {height:32px;font-size:13px;padding:0 11px}
 .schedule-warning {color:var(--brand);font-size:12px;margin-top:5px}
 .schedule-empty {padding:26px;text-align:center;color:var(--muted);font-size:13px}
@@ -44,7 +49,7 @@
   #schedules-dialog .body {padding:14px}
   #schedule-list article {padding:12px}
 }
-@media (max-width:365px){
+@media (max-width:390px){
   .schedule-ops {display:grid;grid-template-columns:repeat(3,max-content);justify-content:start}
   .schedule-ops .status {grid-column:1/-1}
 }

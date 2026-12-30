@@ -281,7 +281,7 @@ scan:
 				problems = append(problems, ctx.Err())
 				break scan
 			}
-			err := e.enqueue(x)
+			err := e.enqueueContext(ctx, x)
 			switch err {
 			case nil:
 				n++

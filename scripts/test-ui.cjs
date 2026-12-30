@@ -1614,6 +1614,7 @@ async function main() {
     page.once("dialog",dialog=>dialog.accept());
     await click('[data-schedule-action="remove"]');
     await gone("[data-schedule-id]");
+    await require("./test-schedule-limits.cjs").demo({page,url,snap});
     await click("#schedule-close");
     await page.setViewportSize({width:1360,height:880});
     await click("#environment");

@@ -1,5 +1,13 @@
 # 测试与验收
 
+## 定时扫描合并预告
+
+`TestScheduleNextGroupMatchesAdmission` 将高低频计划放在同一个固定时段，核对预估、实际扫描一次的新增量及只读查询不改变卷。`TestScheduleNextGroupEligibility` 检查停用、暂停、错开分钟、不同目标、未来更新时间和已领取分钟。`TestScheduleNextGroupDuringScan` 核对上一轮仍在运行时，两条计划对未来同一分钟的预测保持一致，领取时仍检查实际运行状态。`TestScheduleNextGroupHTTP` 核对两个 API 前缀、管理员权限和省略规则。
+
+`scripts/test-schedule-limits.cjs` 在临时演示服务创建两条不同日期范围的计划。下次同时运行时核对上限合并，停用一条后确认提示消失。检查桌面和 320 像素窄屏布局，随后移除本轮创建的计划。
+
+`TestScheduleNextGroupAfterClockRollback` 在已领取分钟之前新增两条计划，确认页面预测跳过该分钟，实际不再读取仓库，后续重叠的分钟按较小的上限执行。`TestScheduleDisableBeforeAdmission` 模拟候选任务已通过外层检查但尚未拿到写锁，计划先停用，核对取消结果、剩余名额、任务队列和持久化文件，另行创建手工任务仍可用。
+
 ## 名额用尽后的规划草稿
 
 `TestGoalLookupAfterTaskQuotaExhaustion` 使用本地规划模型替身生成一次草稿，再按每日上限实际创建其他任务。关闭并重开控制服务后确认不能继续创建任务。连续查找两次，核对剩余名额为零，建议及依赖仍然可读，费用、任务、草稿与模型请求次数未变。
