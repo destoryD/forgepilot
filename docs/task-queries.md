@@ -8,6 +8,7 @@
 | --- | --- |
 | `/api/state` 或 `/api/state?view=full` | 兼容原有完整响应，包括所有可见任务的公开详情 |
 | `/api/state?view=summary` | `view` 为 `summary`。保留看板顶层字段，包括仓库、调度、配额、`actions`、`task_estimates` 和 `inbox_events`。`tasks` 只含摘要，含归档任务 |
+| `/api/issues` | 本地 Issue 任务，见[Issue 查询](#issue-查询) |
 | `/api/pulls` | 本地关联 PR，按任务计数。见[合并请求查询](#合并请求查询) |
 | `/api/tasks` | 服务端筛选、排序的摘要页。返回 `tasks`、`total`、`limit`、`next_cursor` |
 | `/api/tasks/{id}` | 单个任务对象，除完整响应中的公开内容外，按权限增加身份、发布进度、重审等详情专用字段。使用服务生成的 16 位小写十六进制 ID。任务不存在或仓库未授权时统一返回 404 |
@@ -44,6 +45,12 @@ GET /api/v1/tasks?repo=demo%2Fcheckout&status=queued&paused=true&archived=false&
 `total` 统计授权和筛选后的全部匹配项。空结果含 `tasks: []`。`next_cursor` 为空字符串表示已到末页。服务器只保留当前页及一个用于判断下一页的候选项，计算总数仍需扫描历史。其内存开销不会随任务的补丁或日志大小增加。
 
 游标绑定身份、筛选条件、排序、页大小和当前状态版本。状态变化、服务重启、改动筛选条件或切换账号后，原游标可能返回 409。客户端应丢弃之前拼接的页面，从第一页重新读取，避免错页或重复。持续繁忙时可先查看单页，或缩小筛选范围。服务端不保存长时间冻结的历史快照。
+
+## Issue 查询
+
+`GET /api/v1/issues` 及 `/api/issues` 只读当前卷，按任务计数。只纳入 `source=issue` 且 `issue_number` 为正的可见任务。相同 Issue 的不同任务分别列出。不会请求 GitHub 或推断远端状态。按更新时间和任务 ID 倒序。`repo`、`q`、`archived`、`limit`、`cursor` 与[合并请求查询](#合并请求查询)共用校验。不同之处是默认 `archived=false`，关键词查标题、任务 ID、仓库和带 # 的 Issue 或 PR 编号。游标不能跨接口使用。
+
+`status` 可用 `all`（默认）、`active`（排队和执行阶段）、`approval`（等待审批）、`linked`（已提 PR、已关闭、已合并）、`failed` 或 `cancelled`。返修任务可能在其他分组仍有关联 PR。响应包含 `mode, total, limit, next_cursor, counts, issues`。每行含 `id, repo, title, source, issue_number, status, group, archived, updated_at`，按需附 `paused, issue_guard, pr_number, pr_url, pr_identity`。不含正文、补丁和错误原文。`issue_guard` 沿用[详情定义](api.md#issue-来源)。
 
 ## 合并请求查询
 

@@ -2,7 +2,13 @@
 
 每次验收都记录提交、系统、测试数据来源与边界。不能将离线模拟、回环 HTTP 协议验证、真实容器执行和生产第三方调用等同。当前版本及缺口见[功能矩阵](../TASKS.md)。工作流入口为 [CI](../.github/workflows/ci.yml) 和 [Compose](../.github/workflows/compose.yml)。
 
+## 工作区页面与 Issue 发布
+
+`node scripts/test-ui.cjs` 调用 `test-pages.cjs` 逐项检查管理员导航、单页显示、URL、刷新、快捷键、前进后退、保留和放弃草稿，以及 320 和 375 像素宽度。`test-issues.cjs` 使用暂停卷内的 Issue 任务和本地模拟列表验证页码、可见范围变化、旧游标、安全链接与退出。`go test -count=3 -run 'IssueQuery|IssuePublication|IssueConcurrency|PublicationProofRecovery' ./internal/pilot ./internal/web` 覆盖权限、撤销、重新批准、退回、限流、重启和写入失败。全部实仓请求均使用本机替身。
+
 ## Linux 部署预检
+
+1.28 复验下述离线镜像流程，增加工作区脚本、首页挂载点与 Issue 接口检查。首次双核运行在 runc 创建第一个 Alpine 容器时出现虚拟机内核异常，尚未运行项目容器。改用 QEMU 单线程 TCG 调度后，同一份启动包在 1 个和 2 个虚拟 CPU 环境都从头通过，含执行器停机、就绪失败和重新启动。首次异常原因未确认，仍需真机复验。
 
 `bash scripts/test-deploy.sh` 用临时替身检查命令顺序、失败即停、令牌保护与首次初始化。`bash scripts/test-compose.sh` 需可丢弃的 Linux Docker 环境，包含镜像构建、错误凭据、两端 `-doctor` 和实容器测试。
 

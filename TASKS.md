@@ -98,12 +98,17 @@
 
 1.27.0 已验证 Windows 全量及竞态、三轮专项、回环 TCP 两轮、84 项维护、545 项离线 CLI、Edge 向导与桌面和移动端回归、部署脚本离线测试、两种架构的 QEMU Linux 启动。AMD64 离线虚拟机中 Docker 与 Compose 执行结果和限制见[验证记录](docs/testing.md#linux-部署预检)。远端 CI 未同步。
 
+1.28.0 已验证 Windows Go 全量、三轮专项、全量竞态、两轮回环 TCP、84 项维护和 545 项离线检查。Edge 管理员侧栏 19 个入口、草稿切换、前进后退、刷新、窄屏、权限、Issue 详情与 PR 列表均已核实。AMD64 和 ARM64 Linux 离线启动成功。AMD64 单核、双核离线 Docker 实测见[测试边界](docs/testing.md#linux-部署预检)。远程 CI 尚未同步，真实 GitHub 写入与模型调用未执行。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 导航页面 | 查看和管理项目 | 已有 | 主工作区、待审批和失败专页、历史导航、离开保护 | 复用原权限接口 | URL 与既有浏览器偏好 | 沿用 | Edge 桌面与移动 | 重新载入不恢复临时草稿 | P1 | 侧栏入口不弹出对话框，可取消离开，不丢已编辑配置 | test-pages.cjs、test-ui.cjs |
+| Issues 页面 | 按来源跟踪工作 | 已有 | 检索、筛选、分页与详情 | 授权、脱敏、缓存 | 从任务计算 | GET /api/issues | 角色、缓存与 Edge | 仅含本地任务 | P1 | 同一 Issue 重扫分别列出，越权记录不参与匹配与统计 | TestIssueQueryHTTP、TestIssueQueryGroupsAndVisibility、test-issues.cjs |
+| 审批后复核来源 | 过期授权或重启 | 已有 | 任务详情与重新审批 | 核对未写入补丁，轮换批准 | 沿用格式 10 | decide、任务详情 | 撤销、并发、限流与恢复 | ref 及后续沿用原恢复规则 | P0 | 失效补丁可退回，原批准失效，无模型重写 | TestIssuePublicationWithdrawAndReapprove、TestIssuePublicationFailureAndRejection、TestPublicationProofRecovery |
 | 部署预检 | 首次安装或运行环境变更 | 本地已验 | 向导显式单核 | 控制服务与执行器共用 Docker 检查 | 格式 10 不变 | readyz、metrics、两端 CLI | Windows、Linux 双架构服务、AMD64 容器 | ARM64 实机、镜像在线构建和端口回环待验 | P0 | 缺密钥、缺测试镜像或 CPU 超配阻止启动，掉线不领取任务，恢复后可用 | TestLocalDockerProbeGate、TestControlDoctor、TestRunnerDoctor、test-linux.sh、test-deploy.sh、TestRunnerDocker |
 | 发布文件重叠 | 同仓多个草稿 | 已有 | 手动核对、异常关闭、移动端 | 重新校验全部路径，串行授权 | 格式 9 原发布记录及审计 | tasks/{id}、decide | 双审批、并发、重启、Edge、回滚 | 本卷可知路径，外部 PR 须另查 | P0 | 相同待审补丁和目录冲突禁止批准，普通重叠须额外确认，其他任务无法抢在授权发布前写入 | TestPublicationOverlapConcurrentReviewAndRecovery、TestPublicationOverlapBusyPatchStopsPaidRetries、TestPublicationOverlapHTTP、test-overlap-volume.cjs |
 | 未写入返修 | 返修期间原 PR 已合并或关闭 | 已有 | 任务状态和历史摘要 | 只读复核身份、终态、进度 | 同次清理未发布记录，保留原路径和费用 | 沿用同步与重试 | 模拟、故障、重启 | 不能自动解除不确定写入 | P0 | 已尝试写入、身份异常或查询失败时保留原发布记录 | TestUnsentCorrectionTerminal、TestUnsentCorrectionPreservesJournal、TestUnsentCorrectionReleasesOverlappingApproval |

@@ -28,6 +28,7 @@
 | GET /api/goals/plan/history | 仅管理员。返回 plans 数组，包含 repo、estimate_usd、estimated 和 call，不返回输入、草稿或幂等键 |
 | GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |
 | GET /api/state?view=report | [报表数据](reports.md)，按授权仓库返回任务统计与调用记录 |
+| GET /api/issues | [本地 Issue 关联任务](task-queries.md#issue-查询)，支持 repo、status、q、archived、limit、cursor。默认不含归档，只读 |
 | GET /api/pulls | [关联 PR 分页与统计](task-queries.md#合并请求查询)，支持 repo、status、q、archived、limit、cursor。读取本地记录，不请求 GitHub |
 | GET /api/tasks | [分页查询](task-queries.md)，支持 repo、source、status、q、label、archived、paused、sort、limit 和 cursor。快照变化返回 409 |
 | GET /api/tasks/{id} | 读取单项任务的公开详情，保留当前仓库与路径过滤。无权访问的仓库和不存在的任务均返回 404。可见的未完成发布可含 `publication_stage`，不返回私有进度或回执 |
@@ -85,6 +86,8 @@
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
 
 ## Issue 来源
+
+重新派发已批准且未写分支的 Issue 补丁前会额外读取一次来源。复核失败时任务可从 `running` 或 `publishing` 返回 `awaiting_approval`，必须读取新的 `approval_id` 再决定批准或退回。`/api/decide` 返回后仍须以实际任务状态为准。
 
 `GET /api/tasks/{id}` 对可见、具有正编号且尚无 PR 与发布记录的实仓 Issue 任务附加 `issue_guard: "preflight"`。它表示后续模型请求适用[来源复查](discovery.md#调用模型前核对-issue)，不表示已查询或通过，也不授予执行权限。界面使用 repo 和 issue_number 构造本站支持的 GitHub 链接。查询详情不访问 GitHub。
 

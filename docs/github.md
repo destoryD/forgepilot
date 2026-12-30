@@ -4,7 +4,7 @@ ForgePilot 使用 GitHub.com REST API，支持在同一次安装授权下管理�
 
 ## Issue 读取权限
 
-实仓从 Issue 派发任务时，保留 [Issues 读取权限](https://docs.github.com/en/rest/issues/issues?apiVersion=2022-11-28#get-an-issue)。每次发送模型请求前与新建发布记录前会读取单条 Issue。检查不写评论、不修改标签，也不关闭 Issue。详见[来源失效时的处置](discovery.md#调用模型前核对-issue)。
+实仓从 Issue 派发任务时，保留 [Issues 读取权限](https://docs.github.com/en/rest/issues/issues?apiVersion=2022-11-28#get-an-issue)。每次发送模型请求前与新建发布记录前会读取单条 Issue。人工批准后重新派发未写入分支的 `ready` 记录前，也会[复核来源](discovery.md#批准后核对-issue)。检查不写评论、不修改标签，也不关闭 Issue。详见[来源失效时的处置](discovery.md#调用模型前核对-issue)。
 
 ## 查找关联的合并请求
 
