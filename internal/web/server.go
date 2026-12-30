@@ -237,6 +237,7 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 		}
 	})
 	mux.HandleFunc("POST /api/scan/preview", scanPreview(e))
+	mux.HandleFunc("POST /api/scan/selected", scanSelected(e))
 	bind("scan", func() (any, func(*http.Request) (string, error)) {
 		var p scanInput
 		return &p, func(r *http.Request) (string, error) {

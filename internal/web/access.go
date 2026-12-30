@@ -39,7 +39,7 @@ func scopedPath(path, action string) bool {
 	switch path {
 	case "/api/access/me", "/api/events", "/api/state", "/api/inbox", "/api/auth/logout", "/api/auth/password",
 		"/api/goals", "/api/goals/preview", "/api/attempts", "/api/knowledge", "/api/logs", "/api/pulls", "/api/issues",
-		"/api/scan", "/api/scan/preview", "/api/sync", "/api/tasks", "/api/tasks/bulk", "/api/tasks/bulk/preview", "/api/decide", "/api/batch":
+		"/api/scan", "/api/scan/preview", "/api/scan/selected", "/api/sync", "/api/tasks", "/api/tasks/bulk", "/api/tasks/bulk/preview", "/api/decide", "/api/batch":
 		return true
 	}
 	if id, ok := strings.CutSuffix(path, "/review-retry"); ok {
@@ -74,7 +74,7 @@ func accessPolicy(r *http.Request) (scope, action string) {
 			return "admin", ""
 		// Bulk commits audit once inside the same state transaction as
 		// admission, after all rows and their repository grants are checked.
-		case "/api/goals/preview", "/api/tasks/bulk/preview", "/api/tasks/bulk":
+		case "/api/goals/preview", "/api/tasks/bulk/preview", "/api/tasks/bulk", "/api/scan/selected":
 			return "operator", ""
 		case "/api/scan/preview":
 			return "operator", "scan.preview"

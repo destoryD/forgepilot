@@ -154,7 +154,7 @@ func scanReadError(err error) error {
 
 // The normal scanner can commit partial discoveries. A preview must be
 // complete and stay authorized under its original configuration revision.
-func (e *Engine) readScanBatch(ctx context.Context, cfg Config, r Repo, kinds []string, previewRevision string) (batch []candidate, problems []error, stop bool) {
+func (e *Engine) readScanBatch(ctx context.Context, cfg Config, r Repo, kinds []string, previewRevision string, evidence *scanEvidence) (batch []candidate, problems []error, stop bool) {
 	record := func(err error) {
 		if err == nil {
 			return
@@ -196,6 +196,9 @@ func (e *Engine) readScanBatch(ctx context.Context, cfg Config, r Repo, kinds []
 	}
 	if cfg.Mode == "live" && slices.Contains(kinds, "ci") && ready() {
 		sha, info, err := e.forge.BaseFailure(ctx, r.Name, r.Base)
+		if evidence != nil {
+			evidence.CIBase = sha
+		}
 		if err != nil {
 			record(scanReadError(err))
 		} else if info != "" {
@@ -207,24 +210,31 @@ func (e *Engine) readScanBatch(ctx context.Context, cfg Config, r Repo, kinds []
 		if cfg.Mode == "live" {
 			s, err := e.repositorySnapshot(ctx, r)
 			files = s.Files
+			if evidence != nil {
+				evidence.Head = s.SHA
+			}
 			if err != nil {
 				record(scanReadError(err))
 				files = nil
 			}
 		}
-		batch = append(batch, discover(ctx, r, files, kinds)...)
+		found := discover(ctx, r, files, kinds)
+		if evidence != nil {
+			evidence.capture(files, found)
+		}
+		batch = append(batch, found...)
 	}
 	return batch, problems, stop
 }
 
-var errScanBusy = errors.New("扫描正在进行")
+var ErrScanBusy = errors.New("扫描正在进行")
 
 func (e *Engine) Scan(ctx context.Context, only string) (int, error) {
 	return e.ScanRepository(ctx, only, "")
 }
 func (e *Engine) ScanRepository(ctx context.Context, only, repo string) (int, error) {
 	if !e.scanning.TryLock() {
-		return 0, errScanBusy
+		return 0, ErrScanBusy
 	}
 	defer e.scanning.Unlock()
 	return e.scanRepository(ctx, only, repo, 0)
@@ -265,7 +275,7 @@ scan:
 		if slices.Contains(cfg.Disabled, r.Name) || (repo != "" && r.Name != repo) {
 			continue
 		}
-		batch, failed, stop := e.readScanBatch(ctx, cfg, r, kinds, "")
+		batch, failed, stop := e.readScanBatch(ctx, cfg, r, kinds, "", nil)
 		problems = append(problems, failed...)
 		if ctx.Err() != nil {
 			problems = append(problems, ctx.Err())

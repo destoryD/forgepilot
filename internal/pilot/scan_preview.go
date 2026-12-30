@@ -9,6 +9,7 @@ import (
 )
 
 type ScanPreview struct {
+	PreviewID  string            `json:"preview_id"`
 	Repo       string            `json:"repo"`
 	Source     string            `json:"source"`
 	Mode       string            `json:"mode"`
@@ -25,6 +26,7 @@ type ScanPreviewItem struct {
 	Source      string `json:"source"`
 	Title       string `json:"title"`
 	Status      string `json:"status"`
+	Selectable  bool   `json:"selectable"`
 	IssueNumber int    `json:"issue_number,omitempty"`
 }
 
@@ -74,7 +76,7 @@ func (e *Engine) acquireAutomaticScan(ctx context.Context) error {
 	p := e.previewRead
 	if p == nil || p.handoff {
 		e.mu.Unlock()
-		return errScanBusy
+		return ErrScanBusy
 	}
 	p.handoff = true
 	timeout := e.cfg.Workflow.effective().ScanTimeout
@@ -107,77 +109,113 @@ func (e *Engine) acquireAutomaticScan(ctx context.Context) error {
 // PreviewScan reads a fresh batch without advancing the UTC day, taking
 // quota or updating scan history. A later scan must discover candidates anew.
 func (e *Engine) PreviewScan(ctx context.Context, repo, source string) (ScanPreview, error) {
+	return e.PreviewScanFor(ctx, AdminEntry(), repo, source)
+}
+
+func (e *Engine) PreviewScanFor(ctx context.Context, actor AccessEntry, repo, source string) (ScanPreview, error) {
 	if repo == "" {
 		return ScanPreview{}, errors.New("请选择已启用的仓库")
 	}
 	e.mu.Lock()
+	if _, err := e.scanAccessLocked(actor, repo); err != nil {
+		e.mu.Unlock()
+		return ScanPreview{}, err
+	}
 	if !e.scanning.TryLock() {
 		e.mu.Unlock()
-		return ScanPreview{}, errScanBusy
+		return ScanPreview{}, ErrScanBusy
 	}
-	cfg, revision, blocked := e.cfg, e.revision(), e.db.needsReview()
+	cfg, revision := e.cfg, e.revision()
 	limits := cfg.Workflow.effective()
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(limits.ScanTimeout)*time.Second)
 	e.previewRead = &previewRead{cancel: cancel, done: make(chan struct{})}
 	e.mu.Unlock()
 	defer e.finishPreview()
 	defer cancel()
-	if blocked {
-		return ScanPreview{}, ErrRestoreRequired
-	}
-	kinds, err := cfg.scanKinds(source, repo)
+	q, err := e.readScanQuote(ctx, cfg, revision, repo, source)
 	if err != nil {
 		return ScanPreview{}, err
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	a, err := e.scanAccessLocked(actor, repo)
+	if err != nil {
+		return ScanPreview{}, err
+	}
+	return e.classifyScanLocked(ctx, a, q, revision, now().Format(time.DateOnly))
+}
+
+type scanQuote struct {
+	out    ScanPreview
+	keys   []string
+	seen   map[string]bool
+	batch  []candidate
+	inputs string
+}
+
+func (e *Engine) readScanQuote(ctx context.Context, cfg Config, revision, repo, source string) (scanQuote, error) {
+	kinds, err := cfg.scanKinds(source, repo)
+	if err != nil {
+		return scanQuote{}, err
+	}
 	r, _ := cfg.repo(repo)
 	if err := ctx.Err(); err != nil {
-		return ScanPreview{}, err
+		return scanQuote{}, err
 	}
-	batch, failed, _ := e.readScanBatch(ctx, cfg, r, kinds, revision)
+	var evidence scanEvidence
+	batch, failed, _ := e.readScanBatch(ctx, cfg, r, kinds, revision, &evidence)
 	if err := ctx.Err(); err != nil {
-		return ScanPreview{}, err
+		return scanQuote{}, err
 	}
 	if len(failed) != 0 {
-		return ScanPreview{}, errors.Join(failed...)
+		return scanQuote{}, errors.Join(failed...)
 	}
 
-	const displayLimit = 100
+	const displayLimit = maxScanReceiptTasks
 	out := ScanPreview{
-		Repo: repo, Source: source, Mode: cfg.Mode, ScanLimit: int(limits.ScanLimit), Remaining: cfg.Daily,
+		Repo: repo, Source: source, Mode: cfg.Mode, ScanLimit: int(cfg.Workflow.effective().ScanLimit), Remaining: cfg.Daily,
 		Items: make([]ScanPreviewItem, 0, min(displayLimit, len(batch))), Truncated: len(batch) > displayLimit,
 	}
 	// Hash and sanitize untrusted text before locking the scheduler. Bound
 	// the membership set by this batch, not the volume's entire history.
 	keys := make([]string, len(batch))
 	seen := make(map[string]bool, len(batch))
+	contents := make([]string, len(batch))
 	for i, x := range batch {
 		if err := ctx.Err(); err != nil {
-			return ScanPreview{}, err
+			return scanQuote{}, err
 		}
 		if x.repo != repo || !x.pathsAllowed(r) {
-			return ScanPreview{}, errTaskPathScope
+			return scanQuote{}, errTaskPathScope
 		}
 		keys[i] = x.taskKey()
+		contents[i] = digest([]any{keys[i], x.title, x.description, x.files})
 		seen[keys[i]] = false
 		if i < displayLimit {
 			item := ScanPreviewItem{Source: x.source, Title: e.previewTitle(r, x)}
 			if x.source == "issue" {
 				item.IssueNumber, _ = strconv.Atoi(x.key)
 			}
+			item.Selectable = item.Title != "" && item.Title != privateText && publicText(e.redactCredential(x.description)) != privateText
 			out.Items = append(out.Items, item)
 		}
 	}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	return scanQuote{out: out, keys: keys, seen: seen, batch: batch, inputs: digest([]any{contents, evidence})}, nil
+}
+
+// Consume this quote once, while holding e.mu. The task keys and remaining
+// quota are observed at the same point as the final admission decision.
+func (e *Engine) classifyScanLocked(ctx context.Context, actor AccessEntry, q scanQuote, revision, day string) (ScanPreview, error) {
 	if err := e.checkPreviewLocked(ctx, revision); err != nil {
 		return ScanPreview{}, err
 	}
-	if e.db.Day == now().Format(time.DateOnly) {
-		out.Remaining = max(0, cfg.Daily-e.db.Today)
+	out, keys, seen := q.out, q.keys, q.seen
+	if e.db.Day == day {
+		out.Remaining = max(0, e.cfg.Daily-e.db.Today)
 	}
 	for _, t := range e.db.Tasks {
-		if _, found := seen[t.Key]; found && t.Repo == repo && e.holdsTaskKey(t) {
+		if _, found := seen[t.Key]; found && t.Repo == out.Repo && e.holdsTaskKey(t) {
 			seen[t.Key] = true
 		}
 	}
@@ -197,11 +235,13 @@ func (e *Engine) PreviewScan(ctx context.Context, repo, source string) (ScanPrev
 		seen[key] = true
 		if i < len(out.Items) {
 			out.Items[i].Status = status
+			out.Items[i].Selectable = status == "eligible" && out.Items[i].Selectable
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return ScanPreview{}, err
 	}
+	out.PreviewID = e.signScanQuote(actor, day, revision, q.inputs, out)
 	return out, nil
 }
 

@@ -15,7 +15,7 @@ cleanup() {
     "${dc[@]}" ps --all >&2 || true
   fi
   "${dc[@]}" down --volumes --remove-orphans --rmi local || result=1
-  rm -f -- "$scratch/live.json" "$scratch/empty.env" "$scratch/before" "$scratch/after" "$scratch/runner-requests" "$scratch/secrets/dashboard" "$scratch/secrets/provider-critic"
+  rm -f -- "$scratch/live.json" "$scratch/empty.env" "$scratch/before" "$scratch/after" "$scratch/selection" "$scratch/runner-requests" "$scratch/secrets/dashboard" "$scratch/secrets/provider-critic"
   if [[ -d "$scratch/secrets" ]]; then rmdir "$scratch/secrets"; fi
   rmdir "$scratch"
   exit "$result"
@@ -50,10 +50,12 @@ check_dashboard() {
     command -v flock >/dev/null
     if command -v docker; then exit 1; fi
   '
-  python3 -I - "$@" <<'PY'
+  python3 -I - "$@" "$scratch/selection" <<'PY'
 import http.client
 import json
 import os
+import re
+import secrets
 import sys
 import time
 
@@ -210,12 +212,28 @@ else:
         assert not check["truncated"] and (check["eligible"], check["duplicates"], check["limited"]) == (1, 0, 0)
         item, = check["items"]
         assert item["source"] == scope["source"] and item["status"] == "eligible" and item["title"]
+        assert item["selectable"] is True and re.fullmatch("[0-9a-f]{64}", check["preview_id"])
         event, *older = request("/api/access", auth=True)["audit"]
         assert older == audit and event["actor_id"] == "root" and event["action"] == "scan.preview"
         after = request("/api/state", auth=True)
         for field in ("tasks", "today_tasks", "today_prs", "spent_usd", "reserved_usd", "last_scan", "repo_limits"):
             assert after[field] == state[field], field
         assert request("/api/settings", auth=True)["revision"] == settings["revision"]
+        # The filtered preview has one row. Commit just that candidate,
+        # then let the existing full scan discover the other two samples.
+        key = secrets.token_hex(16)
+        choice = dict(scope, preview_id=check["preview_id"], indices=[1], idempotency_key=key)
+        created = request("/api/v1/scan/selected", auth=True, post=choice)
+        assert created["created"] == 1 and created["replayed"] is False
+        uid, = created["task_ids"]
+        assert re.fullmatch("[0-9a-f]{16}", uid) and re.fullmatch("[0-9a-f]{24}", created["batch_id"])
+        selected = request("/api/state", auth=True)
+        assert "scan_receipts" not in selected and selected["today_tasks"] == state["today_tasks"] + 1
+        chosen, = selected["tasks"]
+        assert chosen["id"] == uid and chosen["source"] == scope["source"]
+        # Never persist a token, candidate title or task content in this handoff.
+        with open(sys.argv[-1], "x", encoding="ascii") as out:
+            json.dump([check["preview_id"], key, created["batch_id"], uid], out)
         request("/api/scan", auth=True, post={})
     else:
         assert len(state["tasks"] or []) == 3, "task state lost on recreation"
@@ -224,12 +242,13 @@ else:
         tasks = request("/api/state", auth=True)["tasks"] or []
         if len(tasks) == 3 and all(t["status"] == "pr_open" for t in tasks):
             break
-        assert not any(t["status"] == "failed" for t in tasks) and time.monotonic() < deadline, tasks
+        assert not any(t["status"] == "failed" for t in tasks), "demo task failed"
+        assert time.monotonic() < deadline, "timed out waiting for the three demo tasks"
         time.sleep(1)
     assert {t["source"] for t in tasks} == {"todo", "duplicate", "missing_test"}
     repeated = request("/api/scan/preview", auth=True, post={"repo":"demo/checkout","source":"duplicate"})
     assert repeated["eligible"] == 0 and repeated["duplicates"] == 1
-    assert repeated["items"][0]["status"] == "duplicate"
+    assert repeated["items"][0]["status"] == "duplicate" and repeated["items"][0]["selectable"] is False
     assert all(t["diff"] and not t["pr_url"] for t in tasks)
     assert all(t["branch"].startswith("forgepilot/ci/") for t in tasks)
     for t in tasks:
@@ -255,7 +274,7 @@ fi
 check_dashboard demo scan > "$scratch/before"
 previous="$("${dc[@]}" ps -q forgepilot)"
 echo 'Verifying user accounts, ephemeral sessions and offline restore'
-python3 -I -B - "${dc[@]}" <<'PY'
+python3 -I -B - "$scratch/selection" "${dc[@]}" <<'PY'
 import http.client
 import json
 import os
@@ -266,10 +285,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-dc = sys.argv[1:]
+preview_id, selection_key, batch_id, selected_id = json.loads(Path(sys.argv[1]).read_bytes())
+choice = {"repo": "demo/checkout", "source": "duplicate", "indices": [1],
+          "preview_id": preview_id, "idempotency_key": selection_key}
+dc = sys.argv[2:]
 root = os.environ["FORGEPILOT_TOKEN"]
 port = int(os.environ["FORGEPILOT_PORT"])
-private = [root]
+private = [root, preview_id, selection_key]
 
 def api(path, data=None, token=root, status=200):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
@@ -306,6 +328,18 @@ def assert_private_logs():
     logs = compose("logs", "--no-color", "forgepilot")
     assert not any(value.encode() in logs for value in private), "credentials in control logs"
 
+def replay_selection():
+    before = api("state")
+    assert len(before["tasks"]) == 3 and "scan_receipts" not in before
+    replay = api("scan/selected", choice)
+    assert replay["replayed"] is True and replay["created"] == 1
+    assert replay["task_ids"] == [selected_id] and replay["batch_id"] == batch_id
+    after = api("state")
+    for field in ("tasks", "today_tasks", "today_prs", "spent_usd", "last_scan"):
+        assert before[field] == after[field], field
+    event, = [e for e in api("access")["audit"] if e["action"] == "scan.selected"]
+    assert event["actor_id"] == "root" and event["target_id"] == batch_id
+
 def invite(username):
     response = api("users", {"username": username, "name": "Compose " + username,
                              "role": "viewer", "repositories": ["demo/checkout"]})
@@ -334,6 +368,7 @@ api("auth/activate", activation, None)
 api("auth/activate", activation, None, 401)
 session = login()
 api("v1/scan/preview", {"repo": "demo/checkout", "source": "duplicate"}, session, 403)
+api("v1/scan/selected", choice, session, 403)
 api("inbox", {"action": "mute", "kind": "budget"}, session)
 api("inbox", {"action": "mute", "kind": "merged"})
 delegated = api("access/tokens", {"name": "Compose", "role": "viewer", "days": 1})["token"]
@@ -364,6 +399,7 @@ assert_private_logs()
 before = compose("ps", "-q", "forgepilot")
 compose("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "120")
 assert compose("ps", "-q", "forgepilot") != before
+replay_selection()
 check_limit(1)
 api("access/me", token=session, status=401)
 api("access/me", token=delegated)
@@ -382,6 +418,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert not any(v.encode() in source for v in private), "plaintext credentials in backup"
     snapshot = json.loads(source)
     assert snapshot["schema_version"] == 10 and user in snapshot["inbox"]
+    receipt, = snapshot["scan_receipts"]
+    assert receipt["batch_id"] == batch_id and receipt["task_ids"] == [selected_id]
     schedule, = snapshot["schedules"]
     assert schedule["id"] == plan_id and schedule["max_new_tasks"] == 1
     assert "revision" not in schedule and "effective_limit" not in schedule
@@ -408,6 +446,8 @@ with tempfile.TemporaryDirectory() as directory:
     restored = json.loads(compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/demo.json"))
     assert restored["paused"] and restored["schema_version"] == 10 and "restore_review" not in restored
     assert restored["schedules"] == snapshot["schedules"]
+    assert restored["scan_receipts"] == snapshot["scan_receipts"]
+    replay_selection()
     check_limit(1)
     assert restored["settings"]["values"]["agents"] == agents
     assert restored["settings"]["values"]["workflow"]["pause_review_failure"] is True
@@ -471,6 +511,18 @@ for index, data in enumerate(fixtures["invalid_schedule_snapshots"]()):
 for index, data in enumerate(fixtures["invalid_scan_limit_snapshots"]()):
     check(data, 1, ("invalid current or historical scan limit", index))
 print("Offline checker validated schedule limits, old schemas and restore wrappers")
+
+scan_flag = "-check-scan-receipts"
+for mode in ("demo", "live"):
+    selected = fixtures["scan_receipt_snapshot"](mode)
+    check(selected, 0, ("scan selection", mode))
+    check(selected, 0, ("scan receipt support", mode), scan_flag)
+    del selected["scan_receipts"]
+    check(selected, 0, ("older schema 10 snapshot", mode))
+    check(selected, 1, ("missing scan receipts", mode), scan_flag)
+for index, data in enumerate(fixtures["invalid_scan_receipt_snapshots"]()):
+    check(data, 1, ("invalid scan selection", index), scan_flag)
+print("Offline checker validated scan selection receipts and rejected missing or corrupt bindings")
 
 retry_state = fixtures["retry_snapshot"]()
 for stage in ("plan", "code", "review"):

@@ -48,6 +48,14 @@ func run() (result error) {
 	socket := flags.String("runner-socket", "", "live mode: connect to a dedicated test runner over this Unix socket")
 	checkState := flags.String("check-state", "", "validate demo or live state from stdin without starting")
 	checkReview := flags.String("check-restore-review", "", "validate paused live restore and required review from stdin")
+	var scanMode string
+	flags.Func("check-scan-receipts", "validate demo or live state from stdin and require scan receipts", func(mode string) error {
+		if scanMode != "" || mode != "demo" && mode != "live" {
+			return errors.New("expected one mode: demo or live")
+		}
+		scanMode = mode
+		return nil
+	})
 	if help, err := observability.ParseFlags(flags, os.Args[1:]); help || err != nil {
 		return err
 	}
@@ -60,9 +68,16 @@ func run() (result error) {
 				fmt.Fprintln(os.Stderr, result)
 			}
 		}()
-		if *validate || *checkReview != "" || *checkState != "" || *health || flags.NArg() != 0 {
+		if *validate || *checkReview != "" || *checkState != "" || scanMode != "" || *health || flags.NArg() != 0 {
 			return errors.New("conflicting doctor flags")
 		}
+	}
+	if scanMode != "" {
+		if flags.NFlag() != 1 || flags.NArg() != 0 {
+			return errors.New("conflicting scan receipt check flags")
+		}
+		failure = observability.StateInvalid
+		return pilot.CheckScanReceipts(scanMode, os.Stdin)
 	}
 	if *checkReview != "" {
 		failure = observability.StateInvalid

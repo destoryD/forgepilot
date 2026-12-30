@@ -65,6 +65,63 @@ def invalid_scan_limit_snapshots():
             yield dict(schedule_snapshot("live", version), settings={"history": [entry]})
 
 
+def scan_receipt_snapshot(mode="demo", batches=1, sources=("todo", "issue")):
+    """Private selection receipts, without an upstream preview or any API keys."""
+    state = dict(STATE, schema_version=10, mode=mode, tasks=[], scan_receipts=[])
+    for n in range(batches):
+        row = {"batch_id": f"{n+1:024x}", "key_digest": f"{n+1:064x}", "request_digest": "c"*64, "task_ids": []}
+        state["scan_receipts"].append(row)
+        for i, source in enumerate(sources):
+            repo = "demo/checkout"
+            issue = 21+i if source == "issue" else 0
+            key = ops.digest(f"{repo}\0{source}\0{issue or i}".encode())
+            data = ["scan.selected", row["batch_id"], row["key_digest"], row["request_digest"],
+                    len(sources), i, repo, source, key]
+            uid = ops.digest(json.dumps(data, separators=(",", ":")).encode())[:16]
+            row["task_ids"].append(uid)
+            task = dict(id=uid, repo=repo, source=source, key=key, status="queued", max_attempts=2,
+                        branch="fp/" + uid, base="main", title="Selected")
+            if issue:
+                task["issue_number"] = issue
+            state["tasks"].append(task)
+    return state
+
+
+def invalid_scan_receipt_snapshots():
+    state = scan_receipt_snapshot()
+    row, = state["scan_receipts"]
+    for rows in (None, [], {}, [None], [{}], [row]*129):
+        yield dict(state, scan_receipts=rows)
+    yield dict(state, schema_version=9)
+    wrapped = json.loads(ops.restore_bytes(dict(state, mode="live"), b"wrapped"))
+    yield dict(wrapped, restore_source_schema=9)
+    yield dict(state, SCAN_RECEIPTS=[])
+    for prop in row:
+        yield dict(state, scan_receipts=[{k: v for k, v in row.items() if k != prop}])
+    for bad in ({"extra": 1}, {"Batch_id": "0"*24}, {"key_digest": "A"*64}, {"key_digest": "a"*64},
+                {"request_digest": "d"*64}, {"request_digest": False}, {"batch_id": "0"*23},
+                {"batch_id": "a"*24}, {"task_ids": None}, {"task_ids": []}, {"task_ids": [None]},
+                {"task_ids": row["task_ids"][:1]}, {"task_ids": row["task_ids"][::-1]},
+                {"task_ids": row["task_ids"][:1]*2}):
+        yield dict(state, scan_receipts=[dict(row, **bad)])
+    yield dict(state, tasks=state["tasks"][:1])
+    for field in ("batch_id", "key_digest"):
+        multiple = scan_receipt_snapshot(batches=2)
+        first, second = multiple["scan_receipts"]
+        second[field] = first[field]
+        yield multiple
+    yield scan_receipt_snapshot(sources=["todo"]*101)
+    yield scan_receipt_snapshot(sources=["manual"])
+    for changed in ({"repo": "other/repo"}, {"source": "ci"}, {"key": "b"*64}, {"issue_number": 1}, {"issue_number": None}):
+        copy = scan_receipt_snapshot()
+        copy["tasks"][0].update(changed)
+        yield copy
+    for number in (True, None, -1, 0, 21, 22.0, 2**63):
+        copy = scan_receipt_snapshot()
+        copy["tasks"][1]["issue_number"] = number
+        yield copy
+
+
 def retry_snapshot():
     """One logical call, two retries. Attempt history still counts one call."""
     at = "2026-01-01T00:00:00Z"
@@ -674,6 +731,35 @@ class Snapshots(unittest.TestCase):
         for schedules in ([None], [{}]*33):
             with self.assertRaises(ValueError):
                 ops.snapshot(json.dumps(dict(state, schedules=schedules)).encode(), "live")
+
+    def test_scan_receipts_preserved_through_backup_and_restore(self):
+        cases = [scan_receipt_snapshot("demo", 128), scan_receipt_snapshot("live", sources=["todo"]*100),
+                 scan_receipt_snapshot("live", sources=["ci", "fixme", "missing_doc", "missing_test", "duplicate"])]
+        for state in cases:
+            # History order, completion and archival may change independently.
+            mode = state["mode"]
+            state["tasks"].reverse()
+            state["tasks"][0].update(status="cancelled", archived=True)
+            raw = json.dumps(state).encode()
+            path = ops.backup(raw, mode)
+            self.assertEqual(ops.verify(path, mode), state)
+            restored = ops.snapshot(ops.restore_bytes(state, raw), mode)
+            self.assertEqual(restored["scan_receipts"], state["scan_receipts"])
+            self.assertEqual(restored["tasks"], state["tasks"])
+            self.assertEqual("restore_review" in restored, mode == "live")
+
+    def test_invalid_scan_receipts_rejected_before_backup_and_writable_mount(self):
+        d = object.__new__(ops.Deployment)
+        d.offline = Mock()
+        for index, state in enumerate(invalid_scan_receipt_snapshots()):
+            raw = json.dumps(state).encode()
+            d.mode = state["mode"]
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                ops.backup(raw, d.mode)
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                d.restore(self.external_snapshot(raw))
+        self.assertFalse(self.path.exists())
+        d.offline.assert_not_called()
 
     def test_workflow_scan_limits_preserved_across_versions_and_restore(self):
         for version in range(ops.CURRENT_SCHEMA + 1):
@@ -1447,6 +1533,69 @@ class Compatibility(unittest.TestCase):
         if "-check -config" in command and data == ops.RETRY_PROBE:
             raise ValueError("unsupported fields")
         return self.inspect(image, command, data)
+
+    def reject_scan_receipts(self, image, command, data=None):
+        if "-check-scan-receipts" in command:
+            raise ValueError("unsupported command")
+        return self.inspect(image, command, data)
+
+    def test_scan_receipts_require_compatible_image_before_rollback_and_after_stop(self):
+        previous = dict(STATE, mode="live", schema_version=10, tasks=[])
+        self.live_checkpoint(previous)
+        self.running = self.new
+        self.run.side_effect = None
+        self.probe.side_effect = self.reject_scan_receipts
+        current = json.dumps(scan_receipt_snapshot("live")).encode()
+        self.d.current.return_value = self.d.read_offline.return_value = current
+        with self.assertRaisesRegex(ValueError, "scan receipt support"):
+            self.d.rollback()
+        self.run.assert_not_called()
+        self.d.start.assert_not_called()
+        # A last-second change during shutdown must not bypass the gate.
+        self.d.current.return_value = json.dumps(previous).encode()
+        with self.assertRaisesRegex(ValueError, "scan receipt support"):
+            self.d.rollback()
+        self.run.assert_called_once_with(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.d.current.return_value = current
+        self.d.rollback()
+        self.d.start.assert_called_once()
+
+    def test_scan_receipt_restore_requires_positive_check_before_writable_mount(self):
+        self.d.offline = Mock(return_value=["mock"])
+        self.probe.side_effect = self.reject_scan_receipts
+        for mode in ("demo", "live"):
+            state = scan_receipt_snapshot(mode)
+            raw = json.dumps(state).encode()
+            path = ops.backup(raw, mode)
+            self.d.mode = mode
+            self.d.config_bytes = Mock(return_value=json.dumps({"mode": mode}).encode())
+            with self.assertRaisesRegex(ValueError, "scan receipt support"):
+                self.d.restore(path)
+            self.probe.assert_called_with(self.new, "exec forgepilot -check-scan-receipts " + mode, raw)
+        self.run.assert_not_called()
+        self.d.offline.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.run.side_effect = lambda *args, data: setattr(self.d.read_offline, "return_value", data)
+        self.d.restore(path)
+        restored = self.run.call_args.kwargs["data"]
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-restore-review live", restored)
+        self.assertEqual(ops.snapshot(restored, "live")["scan_receipts"], state["scan_receipts"])
+
+    def test_pre_receipt_checkpoint_can_still_be_restored_and_rolled_back(self):
+        before = dict(STATE, mode="live", schema_version=10, tasks=[])
+        path, _ = self.live_checkpoint(before)
+        self.probe.side_effect = self.reject_scan_receipts
+        self.d.restore(path)
+        restored = self.d.read_offline.return_value
+        self.assertNotIn("scan_receipts", ops.snapshot(restored, "live"))
+        self.running = self.new
+        self.run.side_effect = None
+        self.d.current.return_value = restored
+        self.d.rollback()
+        self.d.start.assert_called_once()
+        self.assertFalse(any("-check-scan-receipts" in c.args[1] for c in self.probe.call_args_list))
 
     def test_retry_probe_prevents_silent_data_loss_on_same_schema_rollback(self):
         before = dict(live_upgrade_snapshot(manual_repair=False), schema_version=8)

@@ -344,6 +344,7 @@
     "restore_source_schema": "",
     "review_candidates": "*pilot.reviewCandidate",
     "role_spend_usd": "*",
+    "scan_receipts": "[]pilot.scanReceipt",
     "schedules": "[]pilot.Schedule",
     "schema_version": "",
     "settings": "pilot.preferences",
@@ -513,6 +514,12 @@
     "changes": "*",
     "digest": "",
     "source_attempt": ""
+  },
+  "pilot.scanReceipt": {
+    "batch_id": "",
+    "key_digest": "",
+    "request_digest": "",
+    "task_ids": "[]"
   },
   "pilot.settingsVersion": {
     "id": "",

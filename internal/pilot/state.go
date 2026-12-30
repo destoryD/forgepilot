@@ -2,6 +2,7 @@ package pilot
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -82,6 +83,7 @@ type State struct {
 	Inflight         []callIntent                 `json:"inflight_calls,omitempty"`
 	Plans            []planReceipt                `json:"goal_plans,omitempty"`
 	BulkReceipts     []bulkReceipt                `json:"bulk_receipts,omitempty"`
+	ScanReceipts     scanReceipts                 `json:"scan_receipts,omitempty"`
 	Inbox            map[string]InboxPreference   `json:"inbox,omitempty"`
 	InboxPausedAt    time.Time                    `json:"inbox_paused_at,omitzero"`
 	History          map[string][]AttemptRecord   `json:"history,omitempty"`
@@ -142,6 +144,7 @@ type Engine struct {
 	mu              sync.Mutex
 	scanning        sync.Mutex
 	previewRead     *previewRead
+	scanPreviewKey  [32]byte
 	db              State
 	dirlock         *os.File
 	path            string
@@ -162,6 +165,7 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 // all loaded credentials before startup recovery can mutate the volume.
 func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[string]string, pools map[string]*agent.KeyPool) (*Engine, error) {
 	e := &Engine{cfg: c, forge: f, models: m, test: test, active: map[string]context.CancelFunc{}, delay: 700 * time.Millisecond}
+	rand.Read(e.scanPreviewKey[:])
 	e.SetProviderKeys(keys)
 	e.SetProviderPools(pools)
 	if err := e.ValidateConfig(c); err != nil {
@@ -329,6 +333,7 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 	public.Inflight = nil
 	public.Plans = nil
 	public.BulkReceipts = nil
+	public.ScanReceipts = nil
 	public.History = nil
 	public.Inbox = nil
 	public.Settings = nil
@@ -482,14 +487,7 @@ func (e *Engine) enqueue(x candidate) error {
 	}
 	ts := now()
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(key+ts.String())))[:16]
-	t := &Task{ID: id, Key: key, Repo: r.Name, Base: r.Base, Title: x.title, Description: clip(x.description, 8000), Files: x.files, Source: x.source, Max: e.cfg.Retries + 1, Created: ts, Branch: e.cfg.Workflow.branch(id)}
-	if x.source == "issue" {
-		t.IssueNumber, _ = strconv.Atoi(x.key)
-	}
-	if fileScanner(x.source) {
-		t.PathInfo.Origin = slices.Clone(x.files)
-	}
-	t.move("queued", "任务已加入队列")
+	t := e.queuedCandidate(x, r, key, id, ts)
 	e.db.Tasks = append([]*Task{t}, e.db.Tasks...)
 	e.db.Today++
 	if err := e.save(); err != nil {
@@ -498,4 +496,18 @@ func (e *Engine) enqueue(x candidate) error {
 		return errors.New("任务写入失败，调度已暂停")
 	}
 	return nil
+}
+
+// All discovered tasks use the same source identity and original path guards.
+// The caller checks admission and persists either one task or a complete batch.
+func (e *Engine) queuedCandidate(x candidate, r Repo, key, id string, ts time.Time) *Task {
+	t := &Task{ID: id, Key: key, Repo: r.Name, Base: r.Base, Title: x.title, Description: clip(x.description, 8000), Files: x.files, Source: x.source, Max: e.cfg.Retries + 1, Created: ts, Branch: e.cfg.Workflow.branch(id)}
+	if x.source == "issue" {
+		t.IssueNumber, _ = strconv.Atoi(x.key)
+	}
+	if fileScanner(x.source) {
+		t.PathInfo.Origin = slices.Clone(x.files)
+	}
+	t.move("queued", "任务已加入队列")
+	return t
 }

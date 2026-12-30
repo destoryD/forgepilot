@@ -435,6 +435,50 @@ def check_scan_limit(workflow):
         require(type(limit) is int and 0 <= limit <= 10000, "Invalid workflow scan limit")
 
 
+def check_scan_receipts(state, version, by_id):
+    if "scan_receipts" not in state:
+        return
+    rows = state["scan_receipts"]
+    require(version >= 10 and isinstance(rows, list) and 1 <= len(rows) <= 128, "Invalid scan receipt list")
+    check_fields(rows, "[]pilot.scanReceipt", strict=True)
+
+    def valid_hex(value, length):
+        return isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{length}}}", value)
+
+    keys, batches, tasks = set(), set(), set()
+    for row in rows:
+        require(isinstance(row, dict), "Invalid scan receipt")
+        key, request, batch = row.get("key_digest"), row.get("request_digest"), row.get("batch_id")
+        ids = row.get("task_ids")
+        require(valid_hex(key, 64) and key not in keys and valid_hex(request, 64)
+                and valid_hex(batch, 24) and batch not in batches
+                and isinstance(ids, list) and 1 <= len(ids) <= 100, "Invalid scan receipt")
+        keys.add(key)
+        batches.add(batch)
+        repo, seen = None, set()
+        for i, uid in enumerate(ids):
+            require(valid_hex(uid, 16) and uid not in tasks and uid in by_id, "Invalid scan receipt task")
+            task = by_id[uid]
+            source, task_key = task.get("source"), task.get("key")
+            require(valid_repo(task.get("repo")) and (repo is None or task["repo"] == repo)
+                    and valid_hex(task_key, 64) and task_key not in seen, "Invalid scan receipt binding")
+            repo = task["repo"]
+            number = task.get("issue_number", 0)
+            if source == "issue":
+                require(type(number) is int and 0 < number < 2**63
+                        and task_key == digest(f"{repo}\0issue\0{number}".encode()), "Invalid scan receipt issue")
+            else:
+                require(type(number) is int and number == 0 and source in
+                        ("ci", "todo", "fixme", "missing_doc", "missing_test", "duplicate"), "Invalid scan source")
+            # Match scanTaskID's compact Go JSON. Every string here is ASCII
+            # without HTML escapes. Bind the batch length and position too.
+            binding = ["scan.selected", batch, key, request, len(ids), i, repo, source, task_key]
+            require(uid == digest(json.dumps(binding, separators=(",", ":")).encode())[:16],
+                    "Mismatched scan receipt task ID")
+            seen.add(task_key)
+            tasks.add(uid)
+
+
 def check_schedule_limits(state, version):
     # A schema-9 controller would ignore a cap and might enqueue paid work.
     # Reject even a backdated zero. The count from an earlier run can be
@@ -527,6 +571,7 @@ def snapshot(raw, mode):
                     (not task["paused"] or version >= 2 and task["status"] == "queued"),
                     "Invalid task pause state")
         by_id[task["id"]] = task
+    check_scan_receipts(state, version, by_id)
     pending = state.get("pending", {})
     require(isinstance(pending, dict) and pending.keys() <= by_id.keys(), "Invalid pending publications")
     check_publication_proofs(state, version, pending, by_id)
@@ -668,6 +713,13 @@ def validate_image(image, mode, raw, state, config):
     check_scan_limit(base.get("workflow"))
     check_state = "-check-restore-review" if "restore_review" in state else "-check-state"
     probe(image, f"exec forgepilot {check_state} {mode}", raw)
+    if "scan_receipts" in state:
+        # Earlier schema-10 images silently discard the receipt on save.
+        # A successful generic state check alone cannot prove support.
+        try:
+            probe(image, f"exec forgepilot -check-scan-receipts {mode}", raw)
+        except ValueError as exc:
+            raise ValueError("Cannot verify scan receipt support in the target image") from exc
     check = "umask 077; cat > /tmp/config.json; exec forgepilot -check -config /tmp/config.json"
     if any(retry_records(state)):
         # Check even when only old settings or task metrics use the feature.
@@ -911,7 +963,8 @@ class Deployment:
         else:
             # Live checkpoints must never silently choose an older controller.
             image = image_id(self.helper) if guarded else self.recovery_image(source)
-            if any(policy_overrides(state)) or any(retry_records(state)) or any(goal_context_records(state)):
+            if ("scan_receipts" in state or any(policy_overrides(state))
+                    or any(retry_records(state)) or any(goal_context_records(state))):
                 if not guarded:
                     image = image_id(image or self.helper)
                 validate_image(image, self.mode, source, state, self.config_bytes())

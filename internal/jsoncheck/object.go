@@ -100,6 +100,12 @@ func validText(raw []byte) bool {
 func Request(raw []byte) bool { return (*Schema)(nil).Object(raw, 32) }
 
 func (s *Schema) Object(raw []byte, limit int) bool {
+	return s.ObjectWithNulls(raw, limit, nil)
+}
+
+// ObjectWithNulls also reports explicit null fields on records in arrays.
+// The index is local to the containing array. Ignore reports on invalid input.
+func (s *Schema) ObjectWithNulls(raw []byte, limit int, onNull func(record, field string, index int)) bool {
 	if !validText(raw) {
 		return false
 	}
@@ -109,20 +115,21 @@ func (s *Schema) Object(raw []byte, limit int) bool {
 	if s != nil {
 		root = s.root
 	}
-	if !s.value(d, root, 0, limit) {
+	if _, ok := s.value(d, root, 0, limit, -1, onNull); !ok {
 		return false
 	}
 	_, err := d.Token()
 	return err == io.EOF
 }
 
-func (s *Schema) value(d *json.Decoder, kind string, depth, limit int) bool {
+// The first token distinguishes a literal null from an empty object or array.
+func (s *Schema) value(d *json.Decoder, kind string, depth, limit, index int, onNull func(string, string, int)) (json.Token, bool) {
 	if depth > limit {
-		return false
+		return nil, false
 	}
 	token, err := d.Token()
 	if err != nil || depth == 0 && token != json.Delim('{') {
-		return false
+		return nil, false
 	}
 	switch token {
 	case json.Delim('{'):
@@ -140,7 +147,7 @@ func (s *Schema) value(d *json.Decoder, kind string, depth, limit int) bool {
 			t, err := d.Token()
 			key, ok := t.(string)
 			if err != nil || !ok {
-				return false
+				return nil, false
 			}
 			child := element
 			if s == nil {
@@ -148,25 +155,32 @@ func (s *Schema) value(d *json.Decoder, kind string, depth, limit int) bool {
 			} else if fields != nil {
 				child, ok = fields[key]
 				if !ok && names[fold(key)] != "" {
-					return false
+					return nil, false
 				}
 			}
-			if seen[key] || !s.value(d, child, depth+1, limit) {
-				return false
+			if seen[key] {
+				return nil, false
+			}
+			value, valid := s.value(d, child, depth+1, limit, -1, onNull)
+			if !valid {
+				return nil, false
+			}
+			if value == nil && index >= 0 && onNull != nil {
+				onNull(kind, key, index)
 			}
 			seen[key] = true
 		}
 		end, err := d.Token()
-		return err == nil && end == json.Delim('}')
+		return token, err == nil && end == json.Delim('}')
 	case json.Delim('['):
 		child, _ := strings.CutPrefix(kind, "[]")
-		for d.More() {
-			if !s.value(d, child, depth+1, limit) {
-				return false
+		for i := 0; d.More(); i++ {
+			if _, ok := s.value(d, child, depth+1, limit, i, onNull); !ok {
+				return nil, false
 			}
 		}
 		end, err := d.Token()
-		return err == nil && end == json.Delim(']')
+		return token, err == nil && end == json.Delim(']')
 	}
-	return true
+	return token, true
 }

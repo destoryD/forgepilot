@@ -92,7 +92,7 @@ func TestAutomaticScanPreemptsPreview(t *testing.T) {
 			if reads.Load() != 1 || e.Reindex(ctx, repo) == nil {
 				t.Fatal("concurrent read while preview was stopping")
 			}
-			if _, err := e.automaticScan(ctx, "issue", repo, 0); !errors.Is(err, errScanBusy) {
+			if _, err := e.automaticScan(ctx, "issue", repo, 0); !errors.Is(err, ErrScanBusy) {
 				t.Fatal("two automatic scans claimed the same handoff", err)
 			}
 			if kind == "disable" {

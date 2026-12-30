@@ -87,5 +87,33 @@ func describe(spec jsoncheck.Records, typ reflect.Type) string {
 }
 
 func decodeStoredState(raw []byte, dst *State) bool {
-	return stateObject.Object(raw, 128) && json.Unmarshal(raw, dst) == nil && dst.unwrapRestore()
+	// encoding/json decodes null into an int as if the field were absent.
+	// Only receipt-bound tasks require a concrete issue number when present.
+	var nullIssues []int
+	valid := stateObject.ObjectWithNulls(raw, 128, func(record, field string, index int) {
+		if record == "pilot.Task" && field == "issue_number" {
+			nullIssues = append(nullIssues, index)
+		}
+	})
+	if !valid || json.Unmarshal(raw, dst) != nil || !dst.unwrapRestore() {
+		return false
+	}
+	if len(nullIssues) == 0 || len(dst.ScanReceipts) == 0 {
+		return true
+	}
+	missing := make(map[string]bool, len(nullIssues))
+	for _, i := range nullIssues {
+		if i >= len(dst.Tasks) || dst.Tasks[i] == nil {
+			return false
+		}
+		missing[dst.Tasks[i].ID] = true
+	}
+	for _, receipt := range dst.ScanReceipts {
+		for _, id := range receipt.TaskIDs {
+			if missing[id] {
+				return false
+			}
+		}
+	}
+	return true
 }
