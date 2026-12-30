@@ -325,6 +325,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 
 type result struct {
 	review          *reviewCandidate
+	completedCheck  bool
 	unsent          *unsentCorrection
 	observed        string
 	repetition      repeatState
@@ -408,7 +409,10 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	if issueStop != nil {
 		err, res.permanent, deferred = issueStop, true, false
 	}
-	if err != nil && !deferred && !res.permanent && current.Status != "cancelled" && ctx.Err() == nil {
+	// A shutdown cannot undo a permanent stop or discard an already
+	// completed test or review failure. Operator cancellation still wins.
+	stopping := !res.permanent && !res.completedCheck && ctx.Err() != nil
+	if err != nil && !deferred && !res.permanent && current.Status != "cancelled" && !stopping {
 		if stop := current.observeFailure(res.repetition, t.dispatch.Workflow.repeatLimit(), err); stop != nil {
 			err, res.permanent = stop, true
 		}
@@ -417,16 +421,18 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	case current.Status == "cancelled":
 	case issueStop != nil:
 		e.stopIssue(current, issueStop)
-	case limitedReview && ctx.Err() == nil && e.returnLimitedReview(t, current, attempt):
+	case limitedReview && e.returnLimitedReview(t, current, attempt):
+		// The worker was still live at settlement. Shutdown after release
+		// cannot invalidate the observed preflight limit or renew consent.
 		current.fail("GitHub 限流，本轮尚未复测或调用模型。已保留原补丁，请重新确认复测与审查费用")
-	case res.review != nil && ctx.Err() == nil && (current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
+	case res.review != nil && (current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
 		// A storage or policy limit must never turn a manual stop into a
 		// new paid coding attempt, even when the patch cannot be retained.
 		if !e.retainReview(current, res.review) {
 			current.fail("独立审查服务暂不可用，未能保留补丁。请人工核对后决定是否从头重试")
 		}
 	case t.reviewDraft != nil && err != nil:
-		interrupted = ctx.Err() != nil
+		interrupted = stopping
 		current.fail(err.Error())
 	case res.observed != "" && err == nil:
 		e.finishRepairObservation(current, res.observed)
@@ -467,7 +473,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		} else {
 			current.move("queued", "GitHub API 限流，已延后预检，未调用模型")
 		}
-	case ctx.Err() != nil && current.Status != "publishing":
+	case stopping && current.Status != "publishing":
 		interrupted = true
 		// A paid model request consumes its attempt even if graceful shutdown
 		// interrupts a later stage. Never silently reuse the allowance.
@@ -695,7 +701,11 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 			err = timeoutErr
 		}
 		if err != nil {
-			if timeoutErr == nil && errors.Is(err, agent.ErrTestFailed) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+			// The sandbox may have reported a command exit just before
+			// shutdown. Never infer an exit from a timeout or a signal.
+			failed := errors.Is(err, agent.ErrTestFailed) && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled)
+			res.completedCheck = timeoutErr == nil || timeoutErr == context.Canceled && failed
+			if res.completedCheck && failed {
 				res.repetition = repeatedPatch(t, r, snap.SHA, p.Changes, "test", nil)
 			}
 			return fmt.Errorf("测试失败: %w\n%s", err, clip(out, 1800))
@@ -709,10 +719,15 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	}
 	verdict, err := e.inspect(ctx, t, path, req, p)
 	if err != nil {
-		if !demo && t.Number == 0 && ctx.Err() == nil && temporaryReviewFailure(err) {
+		// Cancellation during accounting cannot invalidate an explicit
+		// refusal or an outage already classified by every failing reviewer.
+		rejects, outage := rejectingRoles(err), temporaryReviewFailure(err)
+		stopped := ctx.Err()
+		res.completedCheck = stopped == nil || stopped == context.Canceled && (len(rejects) > 0 || outage)
+		if !demo && t.Number == 0 && res.completedCheck && outage {
 			res.review = &reviewCandidate{SourceAttempt: t.Attempt, BaseSHA: snap.SHA, Changes: p.Changes}
 		}
-		if rejects := rejectingRoles(err); ctx.Err() == nil && len(rejects) > 0 {
+		if res.completedCheck && len(rejects) > 0 {
 			res.repetition = repeatedPatch(t, r, snap.SHA, p.Changes, "review", rejects)
 		}
 		return err
