@@ -100,7 +100,7 @@
   const form = byId("goal-form"), steps = byId("goal-steps"), content = byId("goal-content");
   const operate = () => window.pilotCanOperate();
   const stateText = {
-    queued:"排队中",running:"编码中",testing:"测试中",reviewing:"审查中",publishing:"发布中",
+    queued:"排队中",running:"执行中",testing:"测试中",reviewing:"审查中",publishing:"发布中",
     awaiting_approval:"待审批",merged:"已合并",closed:"已关闭",cancelled:"已取消",failed:"失败",pr_open:"等待合并"
   };
   let board, selected, timer, serial = 0, counter = 0, loading = false, saving = false, dirty = false;

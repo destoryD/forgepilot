@@ -37,7 +37,7 @@ const sources = new Map(Object.entries({
   fixme:"修复标记", missing_doc:"缺失文档", missing_test: "缺失测试", todo: "代码待办", ci: "持续集成"
 }));
 const labels = new Map(Object.entries({
-  queued: "排队中", running: "编码中", testing: "测试中", reviewing: "审查中",
+  queued: "排队中", running: "执行中", testing: "测试中", reviewing: "审查中",
   publishing: "发布中", pr_open: "已提 PR", merged: "已合并", failed: "失败",
   cancelled: "已取消", closed: "已关闭", awaiting_approval:"待审批"
 }));
@@ -207,7 +207,7 @@ window.pilotAPI = (path,body,signal) => api(path.replace(/^\/api\//,""),body,sig
 window.refreshPilot = async () => {
   // A cooldown or worker slot can change without a new dashboard revision.
   // Revalidate only this still-open detail on an explicit refresh.
-  const current=$("queue-gate-refresh") && detailCache;
+  const current=detailRefreshButton() && detailCache;
   requestID++;
   await refresh();
   if (current && current===detailCache && detailHost().open && detailReady() && !mutating) await loadDetail();
@@ -470,12 +470,16 @@ function render() {
   list();
 }
 
-function statusBadge(t) {
+function statusBadge(t, pending) {
   if (t.status==="queued" && t.paused) return '<span class="status queued task-paused" title="单项排队已暂停">已暂停</span>';
   if (t.status==="queued" && state.task_estimates?.[t.id]?.blocked)
     return '<span class="status queued" data-route-blocked title="路由与默认模型均超出本轮上限，任务仍在排队">路由超限</span>';
   const cls = processing.includes(t.status) ? "processing" : t.status;
   if (t.review_source_attempt>0 && t.status==="running") return '<span class="status processing">核对补丁</span>';
+  if (pending && t.status==="running") {
+    const action=t.pending_calls[0].stage==="plan" ? "规划中" : "编码中";
+    return `<span class="status processing">${action}</span>`;
+  }
   return `<span class="status ${esc(cls)}">${esc(labels.get(t.status) || t.status)}</span>`;
 }
 
@@ -769,6 +773,14 @@ function goalContextPanel(t) {
   </section>`;
 }
 
+function callDuration(ms) {
+  if (!Number.isSafeInteger(ms) || ms<0) return "耗时未知";
+  return ms<1000 ? ms+" 毫秒" : (ms/1000).toLocaleString("zh-CN",{maximumFractionDigits:3})+" 秒";
+}
+function callContextFiles(item) {
+  const n=item.goal_context_files;
+  return ["plan","code"].includes(item.stage) && Number.isInteger(n) && n>0 && n<=8 ? "请求含前置文件 "+n+" 个" : "";
+}
 function agentHistory(task) {
   if(!task.agent_calls?.length) return "";
   const status={ok:"成功",failed:"失败",simulated:"模拟"};
@@ -777,24 +789,26 @@ function agentHistory(task) {
     const demo=item.status==="simulated";
     const retry=Number.isInteger(item.rate_limit_retries) && item.rate_limit_retries>0 ?
       ` · 限流重试 ${item.rate_limit_retries} 次` : "";
-    const n=item.goal_context_files;
-    const files=!demo && hasGoalParents(task) && ["plan","code"].includes(item.stage) && Number.isInteger(n) && n>0 && n<=8 ?
-      `<span class="gc-packed">请求含前置文件 ${n} 个</span>` : "";
+    const context=!demo && hasGoalParents(task) && callContextFiles(item);
+    const files=context ? `<span class="gc-packed">${context}</span>` : "";
     const usage=item.usage||{};
     const cache=usage.cache_read_tokens||usage.cache_write_tokens ?
-      `（含缓存读取 ${usage.cache_read_tokens||0}、写入 ${usage.cache_write_tokens||0}，合计 $${((item.cache_read_usd||0)+(item.cache_write_usd||0)).toFixed(6)}）`:"";
+      `（含缓存读取 ${usage.cache_read_tokens||0}、写入 ${usage.cache_write_tokens||0}，合计 ${preciseMoney((item.cache_read_usd||0)+(item.cache_write_usd||0))}）`:"";
     const cost=demo?"离线演示":item.estimated && !usage.prompt_tokens && !usage.completion_tokens ?
-      `用量未知 · 按预留额估算 $${item.cost_usd.toFixed(6)}，请核对账单` :
-      `${item.estimated?"含估算 · ":""}${usage.prompt_tokens||0} 输入${cache} · ${usage.completion_tokens||0} 输出 · $${item.cost_usd.toFixed(6)} · ${(item.duration_ms/1000).toFixed(2)} 秒`;
+      `用量未知 · 按预留额估算 ${preciseMoney(item.cost_usd)}，请核对账单` :
+      `${item.estimated?"含估算 · ":""}${usage.prompt_tokens||0} 输入${cache} · ${usage.completion_tokens||0} 输出 · ${preciseMoney(item.cost_usd)} · ${callDuration(item.duration_ms)}`;
     return `<li><div><b>${esc(item.name)}${item.fallback?" · 备用":""}</b><span>第 ${item.attempt} 次 · ${stage[item.stage]||"执行"}</span>
       <strong class="${item.status==="failed"?"call-failed":""}">${status[item.status]||"—"}</strong></div>
       <code>${esc(item.provider)} / ${esc(item.model)}</code>
-      <small>${cost}${retry}</small>${files}</li>`;
+      <small>${esc(cost)}${retry}</small>${files}</li>`;
   });
   return `<section><h4>Agent 调用 · 最近 ${items.length} 次</h4><ol class="agent-log">${items.join("")}</ol></section>`;
 }
 
 let detailRequest, detailCache, detailFailure;
+function detailRefreshButton() {
+  return $("queue-gate-refresh") || $("pending-calls-refresh");
+}
 function clearDetail() {
   window.ForgeTaskPage.links();
   detailHost().dispatchEvent(new Event("forgepilot:clear-detail"));
@@ -875,7 +889,7 @@ async function loadDetail() {
   if (!detailCache) detailMessage();
   const toolbar=$("detail-body").querySelector(".task-tools");
   if (toolbar) toolbar.inert=true;
-  const reload=$("queue-gate-refresh");
+  const reload=detailRefreshButton();
   reload?.setAttribute("aria-disabled","true");
   for(const button of document.querySelectorAll("#detail-actions [data-mutate]")) button.disabled=true;
   const stillOpen=()=>controller===detailRequest && detailHost().open && selected===id;
@@ -1000,12 +1014,13 @@ function paintDetail(task) {
   const scroll = container.scrollTop;
   const expanded = $("task-diff")?.open ?? true;
   const plan = window.ForgeDispatchPlan.panel(t, $("dispatch-plan")?.open);
+  const pending = window.ForgePendingCalls.panel(t);
   const logs = (t.logs || []).map(entry =>
     `<li><time title="${timestamp(entry.time)}">${time(entry.time)}</time><span>${esc(entry.message)}</span></li>`);
   const section = (heading, content) => content ?
     `<section><h4>${heading}</h4><div class="text">${esc(content)}</div></section>` : "";
   container.innerHTML = `
-    <div>${statusBadge(t)}<div class="ref code">${esc(t.id)}</div></div>
+    <div>${statusBadge(t,pending)}<div class="ref code">${esc(t.id)}</div></div>
     <h3>${esc(t.title)}</h3>
     ${window.ForgeTasks.chips(t.labels)}
     ${state.restore_required && t.status!=="queued" ? '<p class="banner">等待管理员核对还原记录，暂不可审批、重新执行或同步 PR。</p>' : ""}
@@ -1030,6 +1045,7 @@ function paintDetail(task) {
       <dt>合并请求</dt><dd>${pull(t,true)}${identity.badge || ""}</dd>
     </dl>
     ${window.ForgeIssueSource.render(t)}
+    ${pending}
     ${overlap.note || ""}
     ${quota ? `<p id="approval-quota" class="banner" role="status">${esc(quota)}</p>` : ""}
     ${reason ? `<section id="queue-gate" aria-labelledby="queue-gate-title">
@@ -1057,11 +1073,12 @@ function paintDetail(task) {
       `<div class="file-link">${icon("file")}${esc(f)}</div>`).join("")}</section>` : ""}
     ${t.diff ? `<details id="task-diff" ${expanded ? "open" : ""}><summary id="task-diff-summary">代码变更</summary><pre>${diffHTML(t.diff)}</pre></details>` : ""}
     ${agentHistory(t)}
-    <section><h4>执行记录</h4><ol class="steps">${logs.join("")}</ol></section>
+    <section><h4>执行记录</h4>${logs.length ? `<ol class="steps">${logs.join("")}</ol>` : '<div class="text muted">暂无执行记录</div>'}</section>
   `;
   window.ForgeTaskPage.arrange();
   if (window.pilotCanOperate()) window.ForgeAttempts?.bind(t.id);
-  if ($("queue-gate-refresh")) $("queue-gate-refresh").onclick=()=>{
+  const reload=detailRefreshButton();
+  if (reload) reload.onclick=()=>{
     if (detailReady() && !mutating) loadDetail();
   };
   if ($("task-open-logs")) $("task-open-logs").onclick=()=>{
@@ -1109,8 +1126,8 @@ function paintDetail(task) {
   close.textContent = fullPage ? "返回看板" : "关闭";
   close.onclick = fullPage ? window.ForgeTaskPage.board : () => $("detail").close();
   if (!fullPage || footer.children.length) footer.append(close);
-  if (focused?.closest(".task-tools,#review-retry,#queue-gate,#dispatch-plan,#task-diff") && focused.id) {
-    ($(focused.id) || close).focus({preventScroll:true});
+  if (focused?.closest(".task-tools,#review-retry,#queue-gate,#pending-calls,#dispatch-plan,#task-diff") && focused.id) {
+    ($(focused.id) || detailRefreshButton() || (fullPage ? $("task-page-back") : close)).focus({preventScroll:true});
   } else if (focused?.dataset.action) {
     const action = focused.dataset.action;
     const next = action==="pause" ? "resume" : action==="resume" ? "pause" : "";

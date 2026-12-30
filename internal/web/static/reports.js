@@ -12,7 +12,7 @@
     duplicate:"重复代码", missing_test:"缺失测试", missing_doc:"缺失文档", fixme:"修复标记"
   }));
   const statusNames = new Map(Object.entries({
-    queued:"排队中", running:"编码中", testing:"测试中", reviewing:"审查中", publishing:"发布中",
+    queued:"排队中", running:"执行中", testing:"测试中", reviewing:"审查中", publishing:"发布中",
     awaiting_approval:"待审批", pr_open:"已提 PR", merged:"已合并", closed:"已关闭", failed:"失败", cancelled:"已取消"
   }));
   const sumCost = rows => rows.reduce((total,r) => total + r.cost_usd,0);

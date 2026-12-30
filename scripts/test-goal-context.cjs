@@ -107,6 +107,15 @@ exports.detail=async function goalContextDetail({page,url,id,snap=async()=>{}}) 
       unexpected.push(req.url());
       return route.abort();
     }
+    if (req.url()===url+"/api/attempts?id="+id) {
+      const started_at="2026-01-01T12:00:00Z",time="2026-01-01T12:00:01Z";
+      const agent_calls=history.map(c=>({...c,time}));
+      Object.assign(agent_calls[0],{cost_usd:.0000002,duration_ms:3,cache_read_usd:.0000001,
+        usage:{...call.usage,cache_read_tokens:8}});
+      agent_calls.push({...agent_calls[2],goal_context_files:9});
+      return route.fulfill({json:{attempts:[{attempt:1,status:"failed",started_at,
+        finished_at:time,agent_calls,calls:agent_calls.length,cost_usd:.0400002}]}});
+    }
     if (![endpoint,url+"/api/state?view=summary"].includes(req.url())) return route.continue();
     const headers={...req.headers()};
     delete headers["if-none-match"];
@@ -179,6 +188,21 @@ exports.detail=async function goalContextDetail({page,url,id,snap=async()=>{}}) 
     await page.locator(calls).scrollIntoViewIfNeeded();
     await layout(calls);
     await snap("mobile-goal-files");
+    await page.click("#attempts-open");
+    await page.click(".attempt-calls summary");
+    const rows=page.locator(".attempt-call");
+    assert.equal(await rows.count(),5);
+    assert.deepEqual((await rows.allTextContents()).map(s=>s.match(/请求含前置文件 (\d+) 个/)?.[1]),
+      ["2","1","3",undefined,undefined]);
+    const first=await rows.first().innerText();
+    assert.match(first,/\$0\.0000002/);
+    assert.match(first,/3 毫秒/);
+    assert.match(first,/缓存读取 8.*\$0\.0000001/);
+    assert.match(await rows.nth(1).innerText(),/限流重试 1 次/);
+    assert.match(await rows.nth(2).innerText(),/备用/);
+    await layout(".attempt-calls");
+    await page.click("#attempts-close");
+    assert.equal(await page.locator("#attempts-dialog").count(),0);
     await close();
     await open({goal_context:{...hint,completed:2},agent_calls:history});
     await page.evaluate(async()=>{

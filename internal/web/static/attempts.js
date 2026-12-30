@@ -8,9 +8,6 @@
   const stamp = new Intl.DateTimeFormat("zh-CN", {
     year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", second:"2-digit", hourCycle:"h23"
   });
-  const money = new Intl.NumberFormat("en-US", {
-    style:"currency", currency:"USD", minimumFractionDigits:2, maximumFractionDigits:9
-  });
   const node = (tag, text, cls) => {
     const el = document.createElement(tag);
     if (text) el.textContent = text;
@@ -49,21 +46,22 @@
       const status=node("span",({ok:"成功",failed:"失败",simulated:"模拟"})[call.status] || "未知","attempt-status");
       status.dataset.outcome=call.status;
       head.append(status);
-      if (!a.simulated) head.append(node("strong",(call.estimated?"估算 ":"")+money.format(call.cost_usd)));
+      if (!a.simulated) head.append(node("strong",(call.estimated?"估算 ":"")+preciseMoney(call.cost_usd)));
       row.append(head);
       if (!a.simulated) {
         row.append(node("code",[call.provider,call.model].filter(Boolean).join(" / ") || "模型未记录"));
         const usage=call.usage||{};
         const unknown=call.estimated && !usage.prompt_tokens && !usage.completion_tokens;
-        const duration=call.duration_ms<1000 ? call.duration_ms+" 毫秒" :
-          (call.duration_ms/1000).toLocaleString("zh-CN",{maximumFractionDigits:3})+" 秒";
+        const duration=callDuration(call.duration_ms);
         const facts=unknown ? ["用量未知","耗时未知","请核对账单"] :
           [(usage.prompt_tokens||0).toLocaleString("zh-CN")+" 输入",(usage.completion_tokens||0).toLocaleString("zh-CN")+" 输出",duration];
         if (call.rate_limit_retries) facts.push("限流重试 "+call.rate_limit_retries+" 次");
+        const files=detailCache?.data && hasGoalParents(detailCache.data) && callContextFiles(call);
+        if (files) facts.push(files);
         row.append(node("p",facts.join(" · "),"muted"));
         if (usage.cache_read_tokens || usage.cache_write_tokens) {
           row.append(node("p","其中缓存读取 "+(usage.cache_read_tokens||0)+"、写入 "+(usage.cache_write_tokens||0)+
-            " · "+money.format((call.cache_read_usd||0)+(call.cache_write_usd||0)),"muted"));
+            " · "+preciseMoney((call.cache_read_usd||0)+(call.cache_write_usd||0)),"muted"));
         }
       }
       const stamp=node("time",date(call.time),"muted");
@@ -95,7 +93,7 @@
     if (a.replay) top.append(node("small", resolved ? "核对发布" : "重放发布"));
     if (a.pr_number) top.append(node("small", "PR #" + a.pr_number));
     const metrics = node("p", "", "attempt-metrics");
-    metrics.append(node("span", (a.simulated ? "模拟调用 " : "模型调用 ") + a.calls + " 次"), node("span", (a.estimated?"含估算 ":"")+money.format(a.cost_usd)));
+    metrics.append(node("span", (a.simulated ? "模拟调用 " : "模型调用 ") + a.calls + " 次"), node("span", (a.estimated?"含估算 ":"")+preciseMoney(a.cost_usd)));
     if (a.finished_at) {
       const sec = Math.max(0, Date.parse(a.finished_at) - Date.parse(a.started_at))/1000;
       metrics.append(node("span", sec < 0.1 ? "不足 0.1 秒" : sec.toLocaleString("zh-CN",{maximumFractionDigits:1}) + " 秒"));
