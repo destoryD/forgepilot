@@ -1,5 +1,15 @@
 # 测试与验收
 
+## 任务输入和上下文验证
+
+`TestManualIntakeHTTP` 覆盖单项、批量和回执重放、只读与跨仓拒绝、排除路径、重启后中文与四字节字符完整性。`TestApprovalFeedbackSurvivesRetry` 验证原退回意见能在重新执行时传给编码与审查模型，普通失败与敏感输入另有保护测试。
+
+`TestTaskDescriptionPreservedAcrossModelRequests` 在本地传输层解码模型实际收到的 JSON，逐字比对长中文、四字节字符和需转义符号。检查上限刚好能容纳最小改动的边界。`TestManualContextGrowthStopsBeforeNextPaidCall` 验证规划建议增大和实际补丁需要转义时，未执行角色不登记、不计费。已结算费用和停止状态在重启后保持。
+
+`TestManualContextProjectionHTTP` 核对管理员预警、委派权限、条件请求、修改上限后重新计算及重启。`test-task-intake.cjs` 和 `test-dispatch-plan.cjs` 使用本机暂停实例和拦截的请求验证单项创建、复制、批量、失败重试、手机和桌面布局，以及浅色和深色的上下文预警。
+
+1.52.0 本机通过 Go 全量测试与竞态检测、vet、三轮重点回归、两轮回环 TCP、Edge、138 项维护测试和 616 次离线 CLI 断言。桌面与 320 像素移动视口检查了失败表单与上下文提示。AMD64、ARM64 各核验两个 Linux 可执行文件，使用断网 QEMU 验证非 root 重启、模型请求和状态持久化。两种架构均运行 Docker Compose、沙箱及从 1.51.0 的预载镜像升级、错卷保护、回退、备份恢复和新主机重启。第三方接口使用本机模拟服务。
+
 ## 停机结算验证
 
 `TestShutdownAfterReviewOutage`、`TestShutdownAfterRepeatedFailure` 和 `TestShutdownAfterTighterPatchLimit` 在执行返回、释放当前工作线程时停止调度器。重载保存的状态后，核对停止原因、重审候选、历史、已记费用和无新增模型请求。不同补丁、不同失败阶段和已关闭连续失败保护时仍按对应策略处理。

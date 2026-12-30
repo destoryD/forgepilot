@@ -77,7 +77,7 @@
 - [x] P0 修正安装说明中覆盖向导配置、缺少密钥挂载和端口复用的风险。
 - [x] P0 首次启动端口被占用后，区分尚未启动的容器与运行中的服务，给出安全恢复步骤。
 - [x] P1 在接入向导选择本机构建或预构建镜像，分开给出启动与检查命令。
-- [ ] P0 核对 1.39.0 至 1.50.0 GitHub Actions 在分配运行器前失败的注释。恢复条件为能够读取该注释并解决启动阻碍，原提交实际执行远端检查。
+- [ ] P0 核对 1.39.0 至 1.51.0 GitHub Actions 在分配运行器前失败的注释。恢复条件为能够读取该注释并解决启动阻碍，原提交实际执行远端检查。
 - [x] P1 可按全局和仓库策略要求缺少诊断的 PR 失败检查先人工核对。
 - [x] P0 还原旧版实仓备份时，先确认安装的镜像能够读取当前部署文件和合并后的在线设置。
 - [x] P0 争用每日最后一个 PR 名额时，保留已通过编码与审查的补丁，避免跨日重新付费。
@@ -92,8 +92,10 @@
 - [x] P1 在已领取的任务详情中区分已登记待结算的 Agent 调用和已结算费用。
 - [x] P1 避免把独立审查明确要求修改的决定计入模型服务商故障率。
 - [x] P0 停机时保留已经完成的审查、测试失败和永久停止结果，防止重启后重复付费。
-- [ ] P0 手动创建、编辑副本、批量提交和模型请求都保留中文验收条件，排除路径在入队前拒绝。
+- [x] P0 手动创建、编辑副本、批量提交和模型请求都保留中文验收条件，排除路径在入队前拒绝。
 - [ ] P1 知识库可检索有完整证据的测试或审查失败与后续审查通过记录。
+- [ ] P1 报价与工作流试算按重审实际角色选路，阻止永远无法执行的预算确认。
+- [ ] P0 保证离线回退后再次启动仍使用回退镜像，并覆盖执行器与配置重载。
 
 ### 可复查的构建
 
@@ -193,7 +195,9 @@
 
 1.50.0 的[独立审查决定验证](docs/testing.md#独立审查决定验证)覆盖正常退回、故障、备用、用量、权限、恢复与降级保护。[发布提交](https://github.com/destoryD/forgepilot/commit/a3ac369795ebb1fc17b5962f78483b59f5c5f55a) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52741010663) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52741010476) 共 8 个作业失败，均未分配运行器，执行步骤为零。
 
-1.51.0 的[停机结算验证](docs/testing.md#停机结算验证)覆盖优雅停机、重复失败、原补丁、旧授权失效和一次性 Docker 预检。
+1.51.0 的[停机结算验证](docs/testing.md#停机结算验证)覆盖优雅停机、重复失败、原补丁、旧授权失效和一次性 Docker 预检。[发布提交](https://github.com/destoryD/forgepilot/commit/9e812279fac9779bf7ff5a524092e4bd3f9ae2f8) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52744356501) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52744356337) 共 8 项均失败，未分配运行器，执行步骤为零。
+
+1.52.0 的[任务输入和上下文验证](docs/testing.md#任务输入和上下文验证)覆盖多字节描述、人工退回、按角色预检、真实 HTTP 请求体和排队提示。
 
 ## 功能矩阵
 
@@ -201,6 +205,8 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 手动任务正文 | 需求末尾含中文验收条件 | 本地已验 | 创建、复制、批量与保留草稿 | 入队、模型输入、人工退回 | 格式 10 保留原文 | 单项和批量 | 权限、重启、模型传输和 Edge | 旧版已截断内容无法还原 | P0 | 尾部输入不丢失，禁止路径不消耗额度 | TestManualIntakeHTTP、TestApprovalFeedbackSurvivesRetry、TestTaskDescriptionPreservedAcrossModelRequests |
+| 角色上下文 | 部分角色容纳不了当前任务 | 本地已验 | 排队任务阶段提示 | 按适用角色和实际变更检查输入 | 已完成调用照常计费 | context_limit_stage | 预警、条件请求、费用和重启 | 不能预知后续模型输出和供应商的 Token 限制 | P0 | 确定超限后不再触发付费调用和自动重试 | TestManualContextGrowthStopsBeforeNextPaidCall、TestManualContextProjectionHTTP |
 | 停机结算 | 优雅停机恰逢失败、审查或限流结算 | 本地已验 | 复用历史和重审确认 | 区分已完成、取消和真正中断 | 沿用格式 10，结算时同次保存 | attempts、review-retry、详情 | 定向、重启、权限和计费 | 强制断电只能依赖最后已保存状态 | P0 | 触发停止的失败重启不再付费，旧重审确认失效 | TestShutdownAfterReviewOutage、TestShutdownAfterRepeatedFailure、TestShutdownAfterReviewSnapshotLimit |
 | 预检超时复查 | Docker 对一次性命令响应缓慢 | 本地已验 | CLI 预检结果 | 等上一轮退出，只重查一次 CPU 和镜像 | 无新增状态 | 不改变服务就绪接口 | 模拟命令、取消和持续超时 | 持续缓慢仍需处理主机环境 | P0 | 仅内部探测超时复查，其他失败立即中止 | TestDoctorFreshCheckAfterTimeout、TestDoctorRechecksCPUAfterImageTimeout |
 | 审查要求修改 | 区分调用故障与明确退回 | 本地已验 | 详情、执行历史、日志、费用筛选和运行报告 | 退回阻止发布，计量区分请求结果 | 格式 10 可选字段，旧镜像保护 | agent_calls 和日志的 review_rejected | 模型模拟、HTTP、Edge、重启、CLI | 无法重新判定历史失败 | P0 | 明确退回保留用量、无发布，错误率与执行失败分别统计 | TestReviewDecisionHTTP、TestReviewDecisionSettlementAndRecovery、test-review-decisions.cjs |

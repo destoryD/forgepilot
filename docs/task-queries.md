@@ -43,6 +43,7 @@
 | 字段 | 含义 |
 |---|---|
 | `repair`、`review_only` | 布尔值，分别表示适用返修条件、只复测并独立审查。两者可同时为真 |
+| `context_limit_stage` | 可选的首个确定超限阶段，`plan` 为规划、`code` 为编码、`review` 为审查。只检查现有固定输入。字段省略时，后续的反馈、规划建议和实际变更仍可能超限 |
 | `complexity`、`route` | 复杂度为 `simple`、`standard` 或 `complex`。实际使用的规则编号从 1 起，0 为各角色默认配置 |
 | `matched_route`、`max_attempt_usd` | 因超出上限改用默认配置时的原规则编号，以及适用的单次上限。无值时省略 |
 | `attempt_usd`、`reserved_usd` | 两者相等，预计全组预留美元金额，尚未入账 |
