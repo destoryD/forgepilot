@@ -1,5 +1,13 @@
 # 测试与验收
 
+## 单次重审限流验证
+
+`go test -count=1 -run 'TestReviewRetrySnapshot|TestReviewCandidateCapacity' ./internal/pilot` 使用模拟 GitHub 和模型。分支查询返回 429、快照下载返回配额为零的 403，以及成功下载后配额耗尽，均核对原候选摘要、调用记录、费用和授权。前两种还验证同卷重启后延续等待。再次确认后重跑测试、全部审查并进入人工审批。取消、变更基准或路径、差异不符、修改候选及沙箱报错都不能触发快照恢复。容量测试让另一个仓库在 32 份候选已满时尝试保存补丁。
+
+`TestReviewRetrySnapshotWaitVisibility` 对比管理员与两类操作员的详情、ETag 和截止时间。`scripts/test-review-retry.cjs` 在 Edge 中验证异常时间、到期不提交、勾选保留、权限和 320 像素布局。`scripts/test-review-volume.cjs` 使用暂停的临时实仓卷和真实服务，重启后核对独立的排队原因、报价、截止时间、授权、304 和费用。Windows 上全量 Go 测试、vet、竞态、三轮专项、两轮回环 HTTP、115 项维护测试和 597 项离线命令断言均通过。
+
+在断网 Linux 的 AMD64 与 ARM64 虚拟机中均以 UID 10001 启动、重启并核对演示任务。`TestReviewRetryDocker` 需要预载的本地 Alpine 镜像并设置 `FORGEPILOT_TEST_IMAGE`。两次成功测试分别使用新沙箱，中间的限流不会额外启动沙箱。两种架构均完成了该测试、1.44 到 1.45 的预构建升级、暂停恢复、授权核验与同卷重启。GitHub、模型和发布均为模拟。
+
 ## 派发诊断验证
 
 1.44 的 `TestQueueGateResourceParity`、`TestQueueGateFileAndPRParity` 与 `TestQueueGateRouteParity` 在同一组条件下先两次读取任务，再由真实调度器尝试领取。检查仓库并发和预算、全局和角色预算、父子路径、单任务暂停、重试间隔、新 PR 限额和默认路由刚好可支付的临界值。读取前后比对状态、通知版本、调度缓存、活动任务和预留金额。另测重审授权过期、前置 PR 合并、目标授权路径改变及原补丁无需模型预算的发布重放。
