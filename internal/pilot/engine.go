@@ -234,7 +234,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		var draft reviewCandidate
 		if source != 0 {
 			draft = e.db.ReviewCandidates[t.ID]
-			if replay || !e.reviewReady(t, draft) || draft.AuthorizedRevision != e.revision() {
+			if replay || !e.reviewReady(t, draft) || draft.AuthorizedRevision != estimates.reviewRevision(e.revision(), t.Feedback != "", choice) {
 				e.invalidateReview(t, draft)
 			} else if reason := e.cfg.reviewBudgetBlock(t.Repo, t.Feedback != "", choice); reason != "" {
 				e.stopQueuedReview(t, draft, reason)
@@ -280,14 +280,14 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		sub, stop := context.WithTimeout(ctx, time.Duration(e.cfg.Timeout)*time.Minute)
 		e.active[t.ID] = stop
 		t.reservation = amount
-		e.refreshReserved()
+		e.setReservation(t.ID, amount)
 		t.Attempt++
 		t.Error = ""
 		message := fmt.Sprintf("第 %d 次执行 · 获取 %s 快照", t.Attempt, t.Base)
 		if choice.Route != 0 {
 			message += fmt.Sprintf(" · 模型路由 #%d", choice.Route)
 		} else if choice.MatchedRoute != 0 {
-			message += fmt.Sprintf(" · 模型路由 #%d 超出单轮预估上限，使用默认角色配置", choice.MatchedRoute)
+			message += fmt.Sprintf(" · 模型路由 #%d 未通过预算检查，使用默认角色配置", choice.MatchedRoute)
 		}
 		manualRepair := t.ManualRepair
 		if source != 0 {

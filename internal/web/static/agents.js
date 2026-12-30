@@ -112,25 +112,40 @@
     const main=target("main"), reviewer=target("reviewer");
     const repairer=team.repair?.enabled ? target("repair") : main;
     function attempt(when) {
-      if (cfg.mode==="demo") return {full:0,review:0};
-      let total = (when==="repair" ? repairer : main).cost;
-      if (team.planner?.enabled) total += resolve(cfg,"planner",team.planner).cost;
+      if (cfg.mode==="demo") return {full:[],review:[]};
+      const full=[(when==="repair" ? repairer : main).cost], review=[reviewer.cost];
+      if (team.planner?.enabled) full.push(resolve(cfg,"planner",team.planner).cost);
       const enabled = (team.specialists || []).filter(p=>p.enabled && (!p.when || p.when===when));
-      for (const p of enabled) if (p.stage==="plan") total += resolve(cfg,"specialist",p).cost;
-      let review=reviewer.cost;
-      total += review;
-      for (const p of enabled) if (p.stage==="review") {
-        const cost=resolve(cfg,"specialist",p).cost;
-        total += cost;
-        review += cost;
-      }
-      return {full:total,review};
+      for (const p of enabled) if (p.stage==="plan") full.push(resolve(cfg,"specialist",p).cost);
+      for (const p of enabled) if (p.stage==="review") review.push(resolve(cfg,"specialist",p).cost);
+      return {full:full.concat(review),review};
     }
-    const first=attempt("first"), repair=attempt("repair");
-    return {index,main,reviewer,repairer,first:first.full,repair:repair.full,
-      review_first:first.review,review_repair:repair.review,reserve:Math.max(first.full,repair.full)};
+    const initial=attempt("first"), retry=attempt("repair");
+    const costs={first:initial.full,repair:retry.full,review_first:initial.review,review_repair:retry.review};
+    // Keep the original role order for ordinary quotes and uncapped reserves.
+    const total=list=>list.reduce((sum,cost)=>sum+cost,0);
+    const first=total(initial.full), repair=total(retry.full);
+    return {index,main,reviewer,repairer,costs,first,repair,
+      review_first:total(initial.review),review_repair:total(retry.review),reserve:Math.max(first,repair)};
   }
-  function routeEstimate(cfg,repo,source,complexity,phase,cache=new Map()) {
+  // Match pilot.sumCosts for nonnegative per-role prices, including each
+  // role's fallback. Do not reorder the cached quote used by other rules.
+  function sumCosts(costs) {
+    let sum=0, correction=0;
+    for (const cost of [...costs].sort((a,b)=>a-b)) {
+      const next=sum+cost;
+      correction+=sum>=cost ? (sum-next)+cost : (cost-next)+sum;
+      sum=next;
+    }
+    return sum+correction;
+  }
+  // Two consecutive nextafter steps toward +Infinity for positive limits.
+  function roundedCeiling(limit) {
+    const value=new Float64Array([limit]);
+    new BigUint64Array(value.buffer)[0]+=2n;
+    return value[0];
+  }
+  function routeEstimate(cfg,repo,source,complexity,phase,cache=new Map(),repoDaily) {
     const price=index=>{
       if (!cache.has(index)) cache.set(index,projected(cfg,index));
       return cache.get(index);
@@ -138,20 +153,41 @@
     if (phase==="repair" || phase==="review_repair" || source==="ci") complexity="complex";
     const index=match(cfg,repo,source,complexity);
     const limit=cfg.model_routes?.[index-1]?.max_attempt_usd || 0;
-    const candidate=price(index)[phase];
+    // Match the scheduler's capped quote without changing cached prices used
+    // by other rules. A genuine overrun must keep its full amount.
+    let dailyFallback=false;
+    const quote=i=>{
+      const plan=price(i), amount=plan[phase];
+      if (!(limit>0 && amount>limit)) return amount;
+      // Preserve a previous fallback if the preferred team would invalidate
+      // a configured daily limit. Today's spend never affects model choice.
+      if (sumCosts(plan.costs[phase])>roundedCeiling(limit)) return amount;
+      if (i) {
+        const daily=repoDaily ?? cfg.repositories?.find(r=>r.name===repo)?.daily_usd;
+        if (cfg.daily_usd>0 && cfg.daily_usd<limit || daily>0 && daily<limit) {
+          dailyFallback=true;
+          return amount;
+        }
+      }
+      return limit;
+    };
+    const candidate=quote(index);
     // The cap applies to this entire attempt. Do not try lower ranked rules.
     const fallback=limit>0 && candidate>limit;
     const route=fallback ? 0 : index;
-    const plan=price(route);
-    return {route,complexity,plan,attempt_usd:plan[phase],max_attempt_usd:limit,
-      matched_route:fallback?index:0,matched_usd:candidate,blocked:fallback && plan[phase]>limit};
+    const amount=fallback ? quote(0) : candidate;
+    return {route,complexity,plan:price(route),attempt_usd:amount,max_attempt_usd:limit,
+      matched_route:fallback?index:0,matched_usd:candidate,dailyFallback,blocked:fallback && amount>limit};
   }
   function describeRoute(estimate,format) {
     const details=[];
     if (Object.hasOwn(complexities,estimate.complexity)) details.push(complexities[estimate.complexity]);
     const cap=estimate.max_attempt_usd>0 ? "本轮上限 "+format(estimate.max_attempt_usd) : "";
     if (estimate.matched_route) {
-      details.push("规则 #"+estimate.matched_route+" 超出"+cap);
+      const rule="规则 #"+estimate.matched_route;
+      if (estimate.dailyFallback) details.push(rule+" 超出已设每日预算",cap);
+      else if (estimate.blocked || estimate.matched_usd>estimate.max_attempt_usd) details.push(rule+" 超出"+cap);
+      else details.push(rule+" 未通过预算检查",cap);
       details.push(estimate.blocked?"默认模型也超限，暂不调度":"改用角色默认模型");
     } else {
       details.push(estimate.route ? "规则 #"+estimate.route : "角色默认模型");
@@ -161,10 +197,7 @@
   }
   // Match the scheduler's two-ULP allowance at a fixed daily ceiling.
   function exceedsDaily(amount,limit) {
-    if (!(limit>0 && amount>limit)) return false;
-    const value=new Float64Array([limit]);
-    new BigUint64Array(value.buffer)[0]+=2n;
-    return amount>value[0];
+    return limit>0 && amount>limit && amount>roundedCeiling(limit);
   }
   function reviewLimit(amount,global,repo) {
     const scope=exceedsDaily(amount,global)?"全局":exceedsDaily(amount,repo)?"仓库":"";
@@ -182,18 +215,25 @@
       return {required,review,highest:required,warning:""};
     }
     const named = new Set(cfg.model_routes.map(rule=>rule.repo));
-    // Repositories without a named rule share one set of route decisions,
-    // but their daily limits still apply individually.
-    const targetFor = r=>repo!==undefined || named.has(r.name) ? r.name : "";
-    const targets = repo===undefined ? new Set((cfg.repositories || []).map(targetFor)) : new Set([repo]);
+    // Unnamed repositories can share quotes if their fixed daily budgets
+    // cover the same generic caps. At most one extra group per generic rule.
+    const caps=cfg.model_routes.filter(rule=>!rule.repo && rule.max_attempt_usd>0)
+      .map(rule=>rule.max_attempt_usd).sort((a,b)=>a-b);
+    const groupFor=r=>repo!==undefined || named.has(r.name) ? r.name :
+      caps.find(cap=>r.daily_usd>0 && r.daily_usd<cap);
+    const repositories=repo===undefined ? cfg.repositories || [] :
+      [cfg.repositories?.find(r=>r.name===repo) || {name:repo}];
+    const targets=new Map();
+    for (const r of repositories) targets.set(groupFor(r),r);
+    if (!targets.size) targets.set("",{name:""});
     const kinds = source===undefined ? ["",...Object.keys(routeSources)] : [source];
     const cache=new Map([[0,base]]), reviews=new Map();
-    for (const target of targets.size ? targets : [""]) {
+    for (const [group,target] of targets) {
       let local=0;
       function include(kind,level,phase) {
-        const quote=routeEstimate(cfg,target,kind,level,phase,cache);
+        const quote=routeEstimate(cfg,target.name,kind,level,phase,cache,target.daily_usd || 0);
         required=Math.max(required,quote.attempt_usd);
-        const retry=routeEstimate(cfg,target,kind,level,"review_"+phase,cache);
+        const retry=routeEstimate(cfg,target.name,kind,level,"review_"+phase,cache,target.daily_usd || 0);
         if (!retry.blocked) local=Math.max(local,retry.attempt_usd);
       }
       for (const kind of kinds) {
@@ -202,14 +242,13 @@
         }
         include(kind,"complex","repair");
       }
-      reviews.set(target,local);
+      reviews.set(group,local);
       review=Math.max(review,local);
     }
     let warning=reviewLimit(review,cfg.daily_usd);
     if (!warning) {
-      for (const r of cfg.repositories || []) {
-        if (repo!==undefined && r.name!==repo) continue;
-        const message=reviewLimit(reviews.get(targetFor(r)),0,r.daily_usd);
+      for (const r of repositories) {
+        const message=reviewLimit(reviews.get(groupFor(r)),0,r.daily_usd);
         if (message) { warning=r.name+" · "+message; break; }
       }
     }

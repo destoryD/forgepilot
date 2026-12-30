@@ -213,37 +213,66 @@ type TaskEstimate struct {
 
 type routeEstimate struct{ first, repair, reviewFirst, reviewRepair, cap float64 }
 type routeEstimates struct {
-	matches map[routeCondition]int
-	prices  []routeEstimate
+	matches   map[routeCondition]int
+	prices    []routeEstimate
+	precise   []routeEstimate
+	daily     float64
+	repoDaily map[string]float64
 }
 
 // Build a small decision table once per queue scan or immutable snapshot,
 // not a complete profile and cost calculation per task.
 func (c Config) routeEstimates() routeEstimates {
-	p := routeEstimates{matches: make(map[routeCondition]int, len(c.ModelRoutes)), prices: make([]routeEstimate, len(c.ModelRoutes)+1)}
+	n := len(c.ModelRoutes) + 1
+	p := routeEstimates{matches: make(map[routeCondition]int, n-1), prices: make([]routeEstimate, n), daily: c.Budget}
 	for i, r := range c.ModelRoutes {
 		p.matches[routeCondition{r.Repo, r.Source, r.Complexity}] = i + 1
 		p.prices[i+1].cap = r.MaxAttemptUSD
+		if r.MaxAttemptUSD > 0 && p.precise == nil {
+			p.precise = make([]routeEstimate, n)
+			p.repoDaily = make(map[string]float64)
+			for _, repo := range c.Repos {
+				if repo.DailyUSD > 0 {
+					p.repoDaily[repo.Name] = repo.DailyUSD
+				}
+			}
+		}
 	}
 	if c.Mode == "demo" {
 		return p
 	}
 	for i := range p.prices {
 		cfg := c.withModelRoute(i)
-		cost := func(repair bool) (total, review float64) {
+		for _, repair := range []bool{false, true} {
+			var all, reviews [10]float64
+			full, review := all[:0], reviews[:0]
+			var amount, reviewAmount float64
 			for _, r := range cfg.attemptRoles(repair) {
 				charge := r.estimate()
-				total += charge
+				amount += charge
+				full = append(full, charge)
 				if r.stage == "review" {
-					review += charge
+					reviewAmount += charge
+					review = append(review, charge)
 				}
 			}
-			return
+			// Keep the original order for ordinary quotes and the historical
+			// minimum budget. Compensated totals disambiguate cap boundaries.
+			p.prices[i].set(repair, amount, reviewAmount)
+			if p.precise != nil {
+				p.precise[i].set(repair, sumCosts(full), sumCosts(review))
+			}
 		}
-		p.prices[i].first, p.prices[i].reviewFirst = cost(false)
-		p.prices[i].repair, p.prices[i].reviewRepair = cost(true)
 	}
 	return p
+}
+
+func (r *routeEstimate) set(repair bool, full, review float64) {
+	if repair {
+		r.repair, r.reviewRepair = full, review
+	} else {
+		r.first, r.reviewFirst = full, review
+	}
 }
 
 // A single winner overrides its explicitly selected roles. Narrower rules
@@ -283,22 +312,40 @@ func (p routeEstimates) selectStage(repo, source, complexity string, repair, rev
 		complexity = "complex"
 	}
 	index := p.match(repo, source, complexity)
-	cost := func(i int) float64 {
+	cost := func(price routeEstimate) float64 {
 		if reviewOnly {
 			if repair {
-				return p.prices[i].reviewRepair
+				return price.reviewRepair
 			}
-			return p.prices[i].reviewFirst
+			return price.reviewFirst
 		}
 		if repair {
-			return p.prices[i].repair
+			return price.repair
 		}
-		return p.prices[i].first
+		return price.first
 	}
-	choice := TaskEstimate{Route: index, Complexity: complexity, AttemptUSD: cost(index), MaxAttemptUSD: p.prices[index].cap}
-	if choice.MaxAttemptUSD > 0 && choice.AttemptUSD > choice.MaxAttemptUSD {
-		choice.Route, choice.MatchedRoute, choice.AttemptUSD = 0, index, cost(0)
-		choice.Blocked = choice.AttemptUSD > choice.MaxAttemptUSD
+	limit := p.prices[index].cap
+	quote := func(i int) float64 {
+		amount := cost(p.prices[i])
+		if limit == 0 || amount <= limit {
+			return amount
+		}
+		// Older settings can rely on a cheaper default team. Never let a
+		// rounding correction raise the required budget above a configured
+		// daily ceiling. Today's spend must not influence model selection.
+		if i != 0 && (p.daily > 0 && p.daily < limit || p.repoDaily[repo] > 0 && p.repoDaily[repo] < limit) {
+			return amount
+		}
+		if exceedsCostCeiling(cost(p.precise[i]), limit) {
+			return amount
+		}
+		// An admitted bulk quote must fit its cap even for old readers.
+		return limit
+	}
+	choice := TaskEstimate{Route: index, Complexity: complexity, AttemptUSD: quote(index), MaxAttemptUSD: limit}
+	if limit > 0 && choice.AttemptUSD > limit {
+		choice.Route, choice.MatchedRoute, choice.AttemptUSD = 0, index, quote(0)
+		choice.Blocked = choice.AttemptUSD > limit
 	}
 	return choice
 }

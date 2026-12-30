@@ -314,7 +314,7 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 		if choice.Blocked {
 			warn(fmt.Sprintf("%s的默认角色组仍超出路由 #%d 单轮预估上限，任务会留在队列中等待调整。", phase, choice.MatchedRoute))
 		} else if choice.MatchedRoute != 0 {
-			warn(fmt.Sprintf("%s超出路由 #%d 单轮预估上限，改用默认角色组。", phase, choice.MatchedRoute))
+			warn(fmt.Sprintf("%s时路由 #%d 未通过预算检查，改用默认角色组。", phase, choice.MatchedRoute))
 		}
 	}
 	out.First, err = previewAttempt(cfg, false, first)

@@ -377,13 +377,13 @@ func (e *Engine) recordCallLocked(id string, rec CallRecord, estimate float64) e
 	e.appendCall(t, rec)
 	release := min(e.settleRole(id, rec, estimate), t.reservation)
 	if holds := e.allowance.claims[id]; holds[rec.Name] != nil {
-		t.reservation = reservedForTask(holds)
-		e.refreshReserved()
+		// Settlement can only reduce the admitted reservation.
+		t.reservation = min(t.reservation, reservedForTask(holds))
 	} else {
 		// An unattributed call has no role balance from which to rebuild.
 		t.reservation -= release
-		e.reserved = max(0, e.reserved-release)
 	}
+	e.setReservation(id, t.reservation)
 	e.db.Spent += rec.Cost
 	e.trackRepoSpend(t.Repo, rec.Cost)
 	if e.save() != nil {

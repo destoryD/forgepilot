@@ -1,5 +1,13 @@
 # 测试与验收
 
+## 路由等额验证
+
+`TestRouteCapPrecision` 系列覆盖原路线、默认组、预估与实际派发、回执、三档临界值和模拟调用结算。额外消耗一个输入 Token 后，下一次审查应被阻止，第一笔费用只记一次。`scripts/test-report-data.cjs` 使用真实页面报价代码检查首轮、返修、两种重审和低价边界。`scripts/test-review-budget.cjs` 在暂停的临时服务上对照设置页与工作流试算，验证不修改配置、不创建真实付费调用。
+
+`TestRouteCapPrecisionConcurrentReservations` 同时领取 11 个任务，在全局和仓库两个维度核对预留额，并验证少一微美元时仍会拒绝。`TestRouteCapPrecisionLegacyQuote` 验证复制旧报价的配置。`TestRouteCapPrecisionReviewConsent` 对照两组重审，旧报价 0.237344 美元变为 0.305536 美元时须重新确认，报价未变时仍可按原授权运行。
+
+在 1.61.0 与 1.62.0 的独立测试程序之间双向交换已排队的重审快照。报价变化时，两个方向均保留补丁、撤销旧授权且未增加支出。报价相同的对照组保留授权。重新确认后再次启动，所选报价与排队状态均保留。使用本地模拟仓库与模型。
+
 ## 执行设置差异验证
 
 `TestAttemptComparisonMatchesPreview` 对照回滚预览核对排序、可选项缺失、同一版本的多轮执行、重启后重新读取和恢复同样内容。`TestAttemptComparisonVisibility` 和 `TestAttemptSettingsHTTP` 检查字段边界、访问范围、隐藏状态和读取前后数据卷不变。浏览器用例 `test-attempt-volume.cjs` 覆盖实际设置修改、恢复一致、键盘展开、异常输入、权限以及 320 像素下的全部可选标签。

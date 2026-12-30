@@ -19,11 +19,30 @@ type ReviewRetryQuote struct {
 	Queued        bool    `json:"queued"`
 	WaitUntil     string  `json:"wait_until,omitempty"`
 	BlockedReason string  `json:"blocked_reason,omitempty"`
+	authorization string
 }
 
 type ReviewRetryInput struct {
 	Revision  string `json:"revision"`
 	Confirmed bool   `json:"confirmed"`
+}
+
+// Old queued grants bind only the configuration. If a corrected review
+// now passes a cap that rejected this team in a previous release, bind the
+// selection too. Either direction of an upgrade then requires fresh consent
+// for the changed route, while ordinary queued grants remain valid.
+func (p routeEstimates) reviewRevision(revision string, repair bool, choice TaskEstimate) string {
+	if choice.Blocked || choice.MaxAttemptUSD == 0 {
+		return revision
+	}
+	raw := p.prices[choice.Route].reviewFirst
+	if repair {
+		raw = p.prices[choice.Route].reviewRepair
+	}
+	if raw > choice.MaxAttemptUSD {
+		return digest([]any{"review-route-v2", revision, choice})
+	}
+	return revision
 }
 
 func (e *Engine) reviewReady(t *Task, c reviewCandidate) bool {
@@ -49,16 +68,18 @@ func (e *Engine) reviewSelectionLocked(actor AccessEntry, t *Task) (*ReviewRetry
 		return nil, nil
 	}
 	queued := t.Status == "queued"
-	if queued {
-		if t.ReviewSource == 0 || c.AuthorizedRevision != e.revision() {
-			return nil, nil
-		}
-	} else if t.Status != "failed" {
+	if queued && t.ReviewSource == 0 || !queued && t.Status != "failed" {
 		return nil, nil
 	}
 	next := *t
 	next.ReviewSource = sourceAttempt(c.SourceAttempt)
-	choice := e.cfg.routeEstimates().forTask(&next, false)
+	estimates := e.cfg.routeEstimates()
+	choice := estimates.forTask(&next, false)
+	revision := e.revision()
+	grant := estimates.reviewRevision(revision, t.Feedback != "", choice)
+	if queued && c.AuthorizedRevision != grant {
+		return nil, nil
+	}
 	if choice.Blocked || e.fault != nil {
 		return nil, &choice
 	}
@@ -72,7 +93,8 @@ func (e *Engine) reviewSelectionLocked(actor AccessEntry, t *Task) (*ReviewRetry
 		q.WaitUntil = knownGitHubDeadline(e.githubLimit(), now())
 	}
 	if !queued {
-		q.Revision = digest([]any{e.started, actor.ID, e.revision(), c.Digest, t.ID, t.Updated, choice})
+		q.authorization = grant
+		q.Revision = digest([]any{e.started, actor.ID, revision, c.Digest, t.ID, t.Updated, choice})
 	}
 	return q, &choice
 }
@@ -111,7 +133,7 @@ func (e *Engine) RetryReview(actor AccessEntry, id string, input ReviewRetryInpu
 	old, before := *t, e.db.ReviewCandidates[id]
 	t.Logs = slices.Clone(t.Logs)
 	c := before
-	c.AuthorizedRevision = e.revision()
+	c.AuthorizedRevision = q.authorization
 	e.db.ReviewCandidates[id] = c
 	t.Max = t.Attempt + 1
 	t.ReviewSource = sourceAttempt(t.Attempt)

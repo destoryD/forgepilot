@@ -123,3 +123,132 @@ for (const bad of [{usage:null},{usage:{...empty,prompt_tokens:-1}},{usage:{...e
   reject(withCalls({...call,...bad}));
 }
 console.log("Report and cost snapshots, UTC dates, coverage, planning, labels and invalid responses verified");
+
+// Exercise the same quote function used by the route editor, including its
+// cached default team. A price override makes the preferred team too costly.
+require("../internal/web/static/agents.js");
+{
+  const {routeEstimate}=window.ForgeAgents;
+  // Pin these terms so changing the deployment example cannot change this boundary.
+  const cfg={mode:"live",model:"writer-a",review_model:"reviewer",
+    input_per_million_usd:2,output_per_million_usd:10,
+    agents:{main:{max_tokens:4096,context_kib:48},reviewer:{max_tokens:1536,context_kib:64}}};
+  const repo="demo/checkout";
+  const raw=.144576+.151744;
+  const step=2**-54; // Adjacent binary64 prices between $0.25 and $0.50.
+  assert.equal(raw-step,.29632);
+  for (const phase of ["first","repair","review_first","review_repair"]) {
+    const review=phase.startsWith("review_");
+    // In a standalone review the specialist replaces the writer's share.
+    cfg.agents.specialists=review ? [{name:"second",enabled:true,stage:"review",context_kib:48,max_tokens:4096}] : [];
+    const role=review ? "reviewer" : "main";
+    const rule={source:"manual",[role]:{model:review?"judge-b":"writer-b"}};
+    cfg.model_routes=[rule];
+    const cache=new Map();
+    const quote=cap=>{
+      rule.max_attempt_usd=cap;
+      return routeEstimate(cfg,repo,"manual","standard",phase,cache);
+    };
+    assert.equal(quote(0).attempt_usd,raw);
+    for (const cap of [raw,.29632,raw-2*step]) {
+      const q=quote(cap);
+      assert.deepEqual([q.route,q.matched_route,q.blocked,q.attempt_usd],[1,0,false,cap],phase);
+      assert.equal(q.plan[role].model,rule[role].model);
+    }
+    assert.equal(quote(raw+step).attempt_usd,raw);
+    assert.equal(quote(raw-3*step).blocked,true,phase);
+    rule[role].input_per_million_usd=3;
+    cache.clear();
+    for (const cap of [.29632,raw-2*step]) {
+      const q=quote(cap);
+      assert.deepEqual([q.route,q.matched_route,q.blocked,q.attempt_usd],[0,1,false,cap],phase);
+      assert.ok(q.matched_usd>raw);
+    }
+    for (const cap of [raw-3*step,.29]) {
+      const q=quote(cap);
+      assert.deepEqual([q.route,q.matched_route,q.blocked,q.attempt_usd],[0,1,true,raw],phase);
+    }
+  }
+  // A fixed absolute tolerance that passes the cases above would let a real
+  // overrun through at smaller prices.
+  cfg.input_per_million_usd/=1024;
+  cfg.output_per_million_usd/=1024;
+  cfg.agents.specialists=[];
+  cfg.model_routes=[{source:"manual",main:{model:"writer-b"},max_attempt_usd:(raw-3*step)/1024}];
+  assert.equal(routeEstimate(cfg,repo,"manual","standard","first").blocked,true);
+}
+console.log("Route caps verified for execution and review, including default prices and rounding boundaries");
+
+{
+  const {routeEstimate,budget}=window.ForgeAgents;
+  const cap=.29632, raw=.144576+.151744;
+  const low={name:"demo/one",daily_usd:.25}, high={name:"demo/two",daily_usd:cap};
+  const rule={source:"manual",main:{model:"writer-b",input_per_million_usd:2},max_attempt_usd:cap};
+  const cfg={mode:"live",model:"writer",input_per_million_usd:2,output_per_million_usd:10,
+    agents:{main:{max_tokens:4096,input_per_million_usd:1}},model_routes:[rule],repositories:[low,high],
+    daily_usd:.25,spent_usd:.25,repo_limits:{[high.name]:{spent_usd:cap}}};
+  const quote=(repo,phase="first")=>routeEstimate(cfg,repo.name,"manual","standard",phase);
+  for (const phase of ["first","repair"]) {
+    const q=quote(high,phase);
+    assert.deepEqual([q.route,q.matched_route,q.blocked,q.attempt_usd,q.matched_usd],[0,1,false,.244512,raw]);
+    const description=window.ForgeAgents.describeRoute(q,String);
+    assert.match(description,/超出已设每日预算.*改用角色默认模型/);
+    assert.doesNotMatch(description,/超出本轮上限/);
+  }
+  assert.equal(budget(cfg).required,.244512);
+  // Only a quote above the route cap can change the original decision.
+  rule.max_attempt_usd=raw;
+  assert.equal(quote(high).route,1);
+  rule.max_attempt_usd=cap;
+  cfg.daily_usd=cap-2**-54; // Even one step below the cap is a smaller configured budget.
+  assert.equal(quote(high).route,0);
+  cfg.daily_usd=cap;
+  assert.equal(quote(low).route,0);
+  assert.equal(quote(high).route,1); // Available balances never enter the quote.
+  assert.equal(budget(cfg,low.name).required,.244512);
+  assert.equal(budget(cfg,high.name).required,cap);
+  assert.equal(budget(cfg).required,cap);
+  cfg.repositories=[low];
+  assert.equal(budget(cfg).required,.244512);
+
+  // The same generic rule must yield separate review decisions without a
+  // spurious warning on the lower-budget repository, in either input order.
+  cfg.agents={main:{input_per_million_usd:.01,output_per_million_usd:.01},
+    reviewer:{input_per_million_usd:1},
+    specialists:[{name:"second",enabled:true,stage:"review",context_kib:48,max_tokens:4096}]};
+  cfg.model_routes=[{source:"manual",reviewer:{model:"judge-b",input_per_million_usd:2},max_attempt_usd:cap}];
+  for (const repositories of [[low,high],[high,low]]) {
+    cfg.repositories=repositories;
+    for (const phase of ["review_first","review_repair"]) {
+      assert.equal(quote(low,phase).route,0);
+      assert.equal(quote(high,phase).route,1);
+    }
+    const all=budget(cfg);
+    assert.equal(all.review,cap);
+    assert.equal(all.warning,"");
+    assert.ok(budget(cfg,low.name).review<low.daily_usd);
+  }
+}
+{
+  const {routeEstimate}=window.ForgeAgents;
+  const cap=.892416, step=2**-53;
+  const rule={source:"manual",main:{model:"writer-b"}};
+  const cfg={mode:"live",model:"writer",input_per_million_usd:2,output_per_million_usd:10,
+    agents:{planner:{enabled:true},specialists:Array.from({length:5},(_,i)=>({
+      name:"review-"+i,enabled:true,stage:"review",context_kib:32}))},model_routes:[rule]};
+  for (const phase of ["first","repair"]) {
+    const quote=limit=>{
+      rule.max_attempt_usd=limit;
+      return routeEstimate(cfg,"demo/checkout","manual","standard",phase);
+    };
+    delete rule.main.input_per_million_usd;
+    assert.equal(quote(0).attempt_usd,cap+3*step);
+    assert.equal(quote(cap).route,1);
+    assert.equal(quote(cap).attempt_usd,cap);
+    assert.equal(quote(cap-4*step).blocked,true);
+    rule.main.input_per_million_usd=3;
+    const fallback=quote(cap);
+    assert.deepEqual([fallback.route,fallback.matched_route,fallback.blocked,fallback.attempt_usd],[0,1,false,cap]);
+  }
+}
+console.log("Fixed daily limits, shared repository routes and compensated team prices verified");

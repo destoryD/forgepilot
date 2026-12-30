@@ -171,16 +171,16 @@ func (e *Engine) countAllowanceBlocks(view *Engine, at time.Time, out *Allowance
 			continue
 		}
 		_, replay := e.db.Pending[t.ID]
+		choice := estimates.forTask(t, replay)
 		if t.ReviewSource != 0 {
 			if revision == "" {
 				revision = e.revision()
 			}
 			draft := e.db.ReviewCandidates[t.ID]
-			if replay || !e.reviewReady(t, draft) || draft.AuthorizedRevision != revision {
+			if replay || !e.reviewReady(t, draft) || draft.AuthorizedRevision != estimates.reviewRevision(revision, t.Feedback != "", choice) {
 				continue
 			}
 		}
-		choice := estimates.forTask(t, replay)
 		amount := choice.AttemptUSD
 		if choice.Blocked || amount <= 0 || !view.canDispatchRepo(t, amount) ||
 			!canReserveDaily(out.Spent+out.Reserved, amount, out.Daily) || e.allowance.claims[t.ID] != nil {

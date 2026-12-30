@@ -232,7 +232,7 @@ func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req P
 	}
 	e.allowance.seats[offer.seat] = true
 	e.planCancel = cancel
-	e.refreshReserved()
+	e.setReservation(planClaim, offer.Estimate)
 	return offer, result, nil
 }
 

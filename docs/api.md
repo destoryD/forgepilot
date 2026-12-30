@@ -1,5 +1,7 @@
 # HTTP 接口参考
 
+1.62 的任务、批量及工作流报价保持原字段。命中的规则或默认组因浮点舍入略高而按等额通过时，`attempt_usd` 等于 `max_attempt_usd`。旧批次回执不会重新计算。 对受影响的已排队重审，重启后任务回到 `failed`，原补丁仍保留。重新读取任务详情中的 `review_retry`，向用户展示最新费用并获得确认后再提交。旧确认值会失效。
+
 ## 领取设置差异
 
 在 `GET /api/v1/attempts?id=任务编号` 和同名短路径中，`settings_snapshot.state` 为 `retained` 时，可同级返回 `settings_comparison`。下面这条记录显示两个设置项有差异。

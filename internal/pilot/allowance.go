@@ -122,22 +122,26 @@ type roleHold struct {
 
 var errRouteCap = errors.New("本轮已结算费用与剩余预留超出模型路由上限，已停止新的模型调用，请核对后手动重试")
 
-// Use the same order as the original quote to avoid floating-point drift at
-// an exact limit. A success releases its unused fallback estimate. Parallel
-// siblings and the in-progress call retain their reservations until settled.
+// Match both checks at dispatch. Existing callers can copy the original
+// sequential quote as their cap, even if the compensated sum is higher.
+// Keep concurrent calls reserved until they settle.
 func (e *Engine) exceedsRouteCap(t Task) bool {
 	if t.routeCap == 0 {
 		return false
 	}
-	var projected float64
+	var costs [10]float64
+	projected := costs[:0]
+	var sequential float64
 	for _, role := range t.dispatch.chargeableRoles(&t) {
 		hold := e.allowance.claims[t.ID][role.name]
 		if hold == nil {
 			return true
 		}
-		projected += hold.charged + hold.remaining
+		amount := hold.charged + hold.remaining
+		sequential += amount
+		projected = append(projected, amount)
 	}
-	return projected > t.routeCap
+	return sequential > t.routeCap && exceedsCostCeiling(sumCosts(projected), t.routeCap)
 }
 
 type modelSeat struct {
@@ -149,6 +153,7 @@ type modelSeat struct {
 // seats last only for a single provider call. Neither survives a restart.
 type allowanceState struct {
 	claims  map[string]map[string]*roleHold
+	totals  map[string]float64
 	seats   map[*modelSeat]bool
 	changed chan struct{}
 }
@@ -170,14 +175,16 @@ func sumCosts(costs []float64) float64 {
 	return sum + correction
 }
 
-// Permit at most two floating point increments at an exact daily ceiling.
-// Never admit another paid call when all available money is committed.
-func exceedsDaily(total, limit float64) bool {
+// A sum of individually rounded prices may land just above an exact
+// decimal limit. Use the same two representable increments for the daily
+// budget, the route quote and the worker's remaining reservations.
+func exceedsCostCeiling(total, limit float64) bool {
 	return total > math.Nextafter(math.Nextafter(limit, math.Inf(1)), math.Inf(1))
 }
 
+// Never admit another paid call when the day's budget is committed.
 func canReserveDaily(committed, additional, limit float64) bool {
-	return committed < limit && !exceedsDaily(committed+additional, limit)
+	return committed < limit && !exceedsCostCeiling(committed+additional, limit)
 }
 
 // Older deployments have only a global counter. Attribute the unknown share
@@ -269,7 +276,7 @@ func (e *Engine) roleReservation(t *Task, cfg Config) (map[string]*roleHold, str
 
 func (e *Engine) releaseRoles(id string) {
 	delete(e.allowance.claims, id)
-	e.refreshReserved()
+	e.setReservation(id, 0)
 }
 
 // Sum in the original quote order, including after partial settlement.
@@ -286,13 +293,22 @@ func reservedForTask(claim map[string]*roleHold) float64 {
 	return total
 }
 
-// Sum active reservations (including planning) instead of subtracting
-// successive releases. Those rounding errors otherwise survive UTC rollover.
-func (e *Engine) refreshReserved() {
+// Use the same accepted amount as the repository, including a quote rounded
+// to its cap. Re-summing the raw role prices can inflate that quote. Rebuild
+// from active totals so release errors cannot accumulate across UTC rollover.
+func (e *Engine) setReservation(id string, amount float64) {
+	if amount == 0 {
+		delete(e.allowance.totals, id)
+	} else {
+		if e.allowance.totals == nil {
+			e.allowance.totals = make(map[string]float64)
+		}
+		e.allowance.totals[id] = amount
+	}
 	var amounts [64]float64
 	costs := amounts[:0]
-	for _, claim := range e.allowance.claims {
-		costs = append(costs, reservedForTask(claim))
+	for _, reserved := range e.allowance.totals {
+		costs = append(costs, reserved)
 	}
 	e.reserved = sumCosts(costs)
 }
@@ -404,7 +420,7 @@ func (e *Engine) checkCallBudgetLocked(t Task, r role) error {
 	// The primary can report more than its estimate. In that case a
 	// backup request must still fit the role's daily and attempt caps.
 	if r.profile.AttemptUSD > 0 && hold.charged+estimate > r.profile.AttemptUSD ||
-		r.profile.DailyUSD > 0 && exceedsDaily(e.dailyCommitted(hold.slot), r.profile.DailyUSD) {
+		r.profile.DailyUSD > 0 && exceedsCostCeiling(e.dailyCommitted(hold.slot), r.profile.DailyUSD) {
 		return fmt.Errorf("%s 的费用已超出单次或每日预算", r.name)
 	}
 	return nil

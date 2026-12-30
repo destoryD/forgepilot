@@ -171,6 +171,80 @@ module.exports=async function reviewBudget({page,url,id,snap=async()=>{}}) {
     await open();
     assert.equal(await page.locator("#review-retry").count(),0);
     await close();
+    // These prices add up to 0.29632000000000003 in binary64. Keep
+    // browser selection, the server quote and the workflow graph together.
+    role="admin";
+    Object.assign(draft,{input_per_million_usd:2,output_per_million_usd:10,
+      agents:{main:{model:"base-code",context_kib:48,max_tokens:4096},
+        reviewer:{model:"base-review",context_kib:64,max_tokens:1536}},
+      model_routes:[{repo,source:"manual",max_attempt_usd:.29632,main:{model:"writer-b"}}]});
+    await page.setViewportSize(desktop);
+    await reload();
+    await theme("light");
+    await page.click("#settings-open");
+    await page.click("#pref-tab-routes");
+    await page.selectOption("#route-test-repo",repo);
+    await page.selectOption("#route-test-source","manual");
+    for (const name of ["first","repair"]) {
+      assert.match(await phase(name).innerText(),/预留 \$0\.29632[\s\S]*writer-b/);
+      assert.equal(await phase(name).locator(".mr-error").count(),0);
+    }
+    await frame("#route-result","route-exact-cap");
+    await cap.fill("0.296319");
+    assert.equal(await phase("first").locator(".mr-error").count(),1);
+    await cap.fill("0.29632");
+    await page.click("#pref-tab-workflow");
+    await page.waitForSelector("#wt-preview:enabled");
+    await page.selectOption("#wt-repo",repo);
+    await page.selectOption("#wt-source","manual");
+    const exact=await preview();
+    for (const result of [exact.first,exact.repair]) {
+      assert.equal(result.route,1);
+      assert.ok(!result.blocked);
+      assert.equal(result.reserved_usd,.29632);
+    }
+    assert.match(await page.innerText("#wt-graph"),/writer-b/);
+    await page.setViewportSize({width:320,height:740});
+    await frame("#wt-result","mobile-route-exact-cap");
+    await page.click("#pref-close");
+    if (await page.isVisible("#pref-accept")) await page.click("#pref-accept");
+    await page.waitForSelector("#task-workspace");
+    console.log("Exact route ceiling, smaller cap and live workflow preview verified");
+    // Old settings can rely on a cheaper default team to fit their daily
+    // limit. Check both the browser's draft and the controller's preview.
+    draft.daily_usd=.25;
+    draft.agents.main.input_per_million_usd=1;
+    draft.model_routes[0].main.input_per_million_usd=2;
+    await page.setViewportSize(desktop);
+    await reload();
+    await page.click("#settings-open");
+    await page.click("#pref-tab-routes");
+    await page.selectOption("#route-test-repo",repo);
+    await page.selectOption("#route-test-source","manual");
+    for (const name of ["first","repair"]) {
+      const text=await phase(name).innerText();
+      assert.match(text,/预留 \$0\.244512[\s\S]*超出已设每日预算[\s\S]*改用角色默认模型[\s\S]*base-code/);
+      assert.doesNotMatch(text,/超出本轮上限/);
+    }
+    await page.setViewportSize({width:320,height:740});
+    await frame("#route-result","mobile-route-fixed-daily");
+    await page.setViewportSize(desktop);
+    await page.click("#pref-tab-workflow");
+    await page.waitForSelector("#wt-preview:enabled");
+    await page.selectOption("#wt-repo",repo);
+    await page.selectOption("#wt-source","manual");
+    const legacy=await preview();
+    for (const result of [legacy.first,legacy.repair]) {
+      assert.equal(result.route,0);
+      assert.ok(!result.blocked);
+      assert.ok(Math.abs(result.reserved_usd-.244512)<1e-15);
+    }
+    assert.match(await page.innerText("#wt-graph"),/base-code/);
+    assert.doesNotMatch(await page.innerText("#wt-graph"),/writer-b/);
+    await page.click("#pref-close");
+    if (await page.isVisible("#pref-accept")) await page.click("#pref-accept");
+    await page.waitForSelector("#task-workspace");
+    console.log("Legacy daily fallback preserved in both route and workflow previews");
     assert.deepEqual(unexpected,[]);
     console.log("Review-only route caps, global and repository budgets, quotes and temporary balance verified");
   } finally {
