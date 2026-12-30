@@ -79,7 +79,7 @@ func run() (result error) {
 	}
 	failure = observability.ServiceFailed
 	if *doctor {
-		if err := runner.CheckDeployment(ctx, cfg); err != nil {
+		if err := runner.Doctor(ctx, cfg); err != nil {
 			return err
 		}
 		fmt.Println("Runner preflight passed. No sandbox launched.")

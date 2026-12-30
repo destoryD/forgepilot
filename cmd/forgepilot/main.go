@@ -230,7 +230,9 @@ func run() (result error) {
 		}
 		if c.Mode == "live" && sidecar == nil {
 			failure = observability.RuntimeUnavailable
-			if err := runner.CheckDeployment(context.Background(), c); err != nil {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			if err := runner.Doctor(ctx, c); err != nil {
 				hint = runner.DeploymentHint(err)
 				if hint == "" {
 					hint = "check local Docker configuration"
