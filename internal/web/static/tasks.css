@@ -16,6 +16,12 @@
 #rows .task-chips {margin-top:6px}
 #rows .task-label {max-width:38%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #detail .task-chips {margin-top:-7px}
+#queue-gate {padding:8px 14px 12px;border:1px solid var(--line);border-radius:10px;background:var(--subtle)}
+#queue-gate>div:first-child {display:flex;align-items:center;justify-content:space-between;gap:8px}
+#detail-body #queue-gate-title {margin:0}
+#queue-gate-refresh {min-height:34px;gap:5px}
+#queue-gate-refresh[aria-disabled=true] {opacity:.55;cursor:progress}
+#queue-gate .muted {margin-top:5px}
 #publication-note {display:grid;gap:6px;margin:0;line-height:1.65}
 #detail-body #publication-title {display:flex;align-items:center;gap:7px;margin:0;font-size:14px}
 #publication-note p {margin:0}

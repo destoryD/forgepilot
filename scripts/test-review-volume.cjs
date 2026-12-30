@@ -101,7 +101,12 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.ok(after.paused && !after.review_candidates && t.review_retry.queued);
     assert.equal(t.status,"queued");
     assert.equal(t.role_budget_slot,"reviewer");
-    assert.equal((await get("/api/allowance")).blocked,0);
+    const allowance=await get("/api/allowance");
+    assert.equal(allowance.blocked,0);
+    assert.ok(["runner","paused"].includes(t.queue_gate));
+    assert.equal(t.queue_gate,allowance.queue_status);
+    assert.equal(Object.hasOwn(t,"github_retry_at"),false);
+    assert.equal(Object.hasOwn(after.tasks.find(item=>item.id===id),"queue_gate"),false);
     assert.equal(t.review_source_attempt,1);
     assert.equal(t.attempt,1);
     assert.equal(t.max_attempts,2);
@@ -113,6 +118,19 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.equal(await page.locator("#review-retry-submit").count(),0);
     const body=await page.innerText("#detail-body");
     assert.match(body,/调度已暂停|等待执行环境恢复/);
+    const reason=t.queue_gate==="runner" ? /等待执行环境恢复/ : /调度已暂停/;
+    assert.match(await page.innerText("#queue-gate .text"),reason);
+    const [refresh]=await Promise.all([
+      page.waitForResponse(r=>r.url()===url+detail && r.request().method()==="GET"),
+      page.click("#queue-gate-refresh")
+    ]);
+    assert.equal(refresh.status(),304);
+    await page.waitForSelector("#detail:not([aria-busy]) #queue-gate-refresh");
+    assert.match(await page.innerText("#queue-gate .text"),reason);
+    const checked=await get(detail);
+    assert.equal(checked.attempt,t.attempt);
+    assert.equal(checked.review_retry.queued,true);
+    assert.equal((await get("/api/state?view=summary")).spent_usd,after.spent_usd);
     assert.match(body,/「审查」的今日额度不足/);
     assert.equal(body.split("的今日额度不足").length,2);
     await snap("review-volume-queued");

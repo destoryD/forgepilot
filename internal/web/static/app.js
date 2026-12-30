@@ -67,7 +67,7 @@ let state, token = "", restoring, accessIdentity = "";
 try { token = sessionStorage.getItem(tokenKey) || ""; } catch {}
 let page = 1, group = 0, selected, mutating = false;
 let requestID = 0, pendingRead, lastRows, lastDetail, toastTimer;
-let sessionID = 0, lastSync, readiness, lastProbe, probing;
+let sessionID = 0, lastSync, readiness, knownReadiness, lastProbe, probing;
 let eventStream, streamTimer, stateTag = "";
 let summaryTag = "";
 const dashboardPath = "state?view=summary";
@@ -129,7 +129,7 @@ function lock(message="",bad=false,keepCredential=false) {
   if (!keepCredential) {
     try { sessionStorage.removeItem(tokenKey); } catch {}
   }
-  state = lastRows = lastDetail = selected = lastSync = readiness = lastProbe = probing = undefined;
+  state = lastRows = lastDetail = selected = lastSync = readiness = knownReadiness = lastProbe = probing = undefined;
   page = 1;
   group = 0;
   mutating = false;
@@ -203,7 +203,14 @@ async function api(path, body, signal) {
   return (await resource(path,body,signal)).data;
 }
 window.pilotAPI = (path,body,signal) => api(path.replace(/^\/api\//,""),body,signal);
-window.refreshPilot = () => { requestID++; return refresh(); };
+window.refreshPilot = async () => {
+  // A cooldown or worker slot can change without a new dashboard revision.
+  // Revalidate only this still-open detail on an explicit refresh.
+  const current=$("queue-gate-refresh") && detailCache;
+  requestID++;
+  await refresh();
+  if (current && current===detailCache && $("detail").open && detailReady() && !mutating) await loadDetail();
+};
 function scanOptions() {
   const demo = {fixme:"修复标记 · 零额退款条件",missing_doc:"缺失文档 · 补充 Paid 注释",todo:"代码待办 · 修正负库存",duplicate:"重复代码 · 合并计价分支",missing_test:"缺失测试 · 补齐支付状态用例"};
   return (state?.scanners || []).filter(k => state.mode === "live" || demo[k])
@@ -271,9 +278,14 @@ async function probe(force = false) {
   }
   if (session !== sessionID) return;
   probing = undefined;
+  const changed=result!=="unknown" && knownReadiness && knownReadiness!==result;
+  if (result!=="unknown") knownReadiness=result;
   readiness = result;
   lastProbe = Date.now();
   updateHealth();
+  // Runner health can change independently of the task and summary tags.
+  // Only revalidate the visible diagnosis on a confirmed transition.
+  if (changed && !mutating && $("detail").open && $("queue-gate-refresh") && detailReady()) await loadDetail();
 }
 
 function updateHealth() {
@@ -846,6 +858,8 @@ async function loadDetail() {
   if (!detailCache) detailMessage();
   const toolbar=$("detail-body").querySelector(".task-tools");
   if (toolbar) toolbar.inert=true;
+  const reload=$("queue-gate-refresh");
+  reload?.setAttribute("aria-disabled","true");
   for(const button of document.querySelectorAll("#detail-actions [data-mutate]")) button.disabled=true;
   const stillOpen=()=>controller===detailRequest && $("detail").open && selected===id;
   try {
@@ -869,6 +883,7 @@ async function loadDetail() {
     if (stillOpen()) {
       detailRequest=undefined;
       if (toolbar) toolbar.inert=false;
+      reload?.removeAttribute("aria-disabled");
       $("detail").removeAttribute("aria-busy");
       if (detailReady()) paintDetail(detailCache.data);
       else if (at!==stateTag) showDetail();
@@ -880,6 +895,46 @@ async function loadDetail() {
       updateButtons();
     }
   }
+}
+// The scheduler reports its first gate. Never interpret these codes as
+// authorization to offer actions or extrapolate a dispatch time.
+const queueReasons=new Map([
+  ["storage","任务记录写入失败。请检查磁盘和服务日志，修复后重启服务。"],
+  ["runner","等待执行环境恢复。请检查执行器连接和服务日志。"],
+  ["restore","等待管理员核对还原记录。核对后还需恢复调度。"],
+  ["paused","调度已暂停。恢复调度后才会继续派发。"],
+  ["workers","执行器已占满，等待其他任务释放名额。"],
+  ["task_paused","此任务已单独暂停。请在任务操作中选择「恢复排队」。"],
+  ["identity","等待部署管理员核对旧 PR 的数字身份。"],
+  ["repo_disabled","仓库已停用或移除。请核对部署配置和仓库启用状态。"],
+  ["finishing","上次执行正在收尾，等待资源释放。"],
+  ["dependencies","等待前置任务完成。可在「长期目标」查看仍需合并的步骤。"],
+  ["files","相关文件正被其他任务占用，等待文件释放。"],
+  ["goal","目标中有内容超出当前可见范围。请核对长期目标与仓库路径范围。"],
+  ["pr_limit","今日新 PR 名额已用完，等待 UTC 零点重置或名额恢复。"],
+  ["review","重审补丁或授权已失效。调度时会复核，请重新核对重审授权。"],
+  ["route","本轮所需费用超过路由上限。请核对模型路由和角色设置。"],
+  ["repo_workers","仓库执行器已占满，等待同仓库任务释放名额。"],
+  ["repo_budget","仓库可用预算不足。请核对每日预算和预留，未单独设置时继承全局额度。"],
+  ["budget","今日全局可用预算不足，等待预留释放或 UTC 零点重置。"],
+  ["policy","无法应用仓库工作流。请检查角色指令和提示词模板配置。"],
+  ["role_budget","角色每日额度不足。请在「模型与预算」核对角色用量和预留。"],
+  ["ready","当前满足派发条件，仍需等待调度。实际派发时会再次检查。"]
+]);
+function queueReason(task,roleNote) {
+  if (task.status!=="queued" || state.mode!=="live" || !window.pilotIsAdmin() || scopedAccess) return "";
+  const gate=task.queue_gate;
+  if (gate==="role_budget" && roleNote) return roleNote;
+  if (gate!=="github" && gate!=="backoff") return queueReasons.get(gate) || "";
+  const github=gate==="github";
+  const label=github ? "GitHub 限流" : "等待重试间隔结束";
+  const raw=github ? task.github_retry_at : task.next_run;
+  const stamp=typeof raw==="string" && raw.length<=30 &&
+    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z$/.exec(raw);
+  const until=stamp && stamp[0]===raw ? Date.parse(raw) : NaN;
+  if (!Number.isFinite(until) || new Date(until).toISOString().slice(0,19)!==stamp[1]) return label+"，请稍后刷新排队原因。";
+  if (until<=Date.now()) return (github ? "上次记录的 GitHub 限流时间已到" : "上次记录的重试时间已到")+"，请刷新排队原因。";
+  return label+(github ? "，预计等待至 " : "，下次尝试不早于 ")+stamp[1].replace("T"," ")+" UTC。";
 }
 function paintDetail(task) {
   const repoLimits=state.repo_limits?.[task.repo];
@@ -895,12 +950,13 @@ function paintDetail(task) {
   const hasJournal=Boolean(publication || task.journal_digest);
   const estimate=state.task_estimates?.[task.id];
   const attemptUSD=estimate?.attempt_usd ?? state.attempt_usd;
-  const role=task.status==="queued" && !hasJournal && state.mode==="live" && window.pilotIsAdmin() ?
+  const role=task.status==="queued" && !hasJournal && state.mode==="live" && window.pilotIsAdmin() && !scopedAccess && typeof task.role_budget_slot==="string" ?
     window.ForgeAllowance.label(task.role_budget_slot) : "";
   const roleNote=role ? "按当前预估，「"+role+"」的今日额度不足。可在「模型与预算」核对预留和用量。" : "";
+  const reason=queueReason(task,roleNote);
   const insufficient=window.ForgeAllowance.insufficient;
   const pendingParents=(task.depends_on||[]).map(id=>state.tasks.find(t=>t.id===id)).filter(t=>t && t.status!=="merged" && !(state.mode==="demo" && t.status==="pr_open"));
-  const waiting = task.status === "queued" ? state.storage_fault ? "任务记录写入失败" :
+  const waiting = reason || (task.status === "queued" ? state.storage_fault ? "任务记录写入失败" :
     state.restore_required ? "等待管理员核对还原记录并恢复调度" :
     identity.legacy ? "等待部署管理员核对旧 PR 的数字身份" :
     task.paused ? "此任务已单独暂停。恢复排队后才会参与调度。" :
@@ -914,8 +970,8 @@ function paintDetail(task) {
     new Date(task.next_run) > new Date() ? "下次尝试 " + timestamp(task.next_run) :
     waitsForPRSlot(task) ? "今日新 PR 名额已用完，等待 UTC 零点重置或名额恢复" :
     !hasJournal && insufficient(state.spent_usd,state.reserved_usd,attemptUSD,state.budget_usd) ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
-    roleNote || "等待执行器或相关文件空闲" : "";
-  const key = JSON.stringify([task,waiting,quota,state.actions[task.id],state.repositories,estimate,state.restore_required]);
+    roleNote || "等待执行器或相关文件空闲" : "");
+  const key = JSON.stringify([task,reason,waiting,roleNote,quota,state.actions[task.id],state.repositories,estimate,state.restore_required]);
   if (key === lastDetail) return;
   lastDetail = key;
   const t = task;
@@ -957,7 +1013,12 @@ function paintDetail(task) {
     ${window.ForgeIssueSource.render(t)}
     ${overlap.note || ""}
     ${quota ? `<p id="approval-quota" class="banner" role="status">${esc(quota)}</p>` : ""}
-    ${section("排队原因",waiting)}
+    ${reason ? `<section id="queue-gate" aria-labelledby="queue-gate-title">
+      <div><h4 id="queue-gate-title">排队原因</h4>
+        <button type="button" class="plain" id="queue-gate-refresh" aria-label="刷新排队原因">${icon("refresh")}刷新</button></div>
+      <div class="text" role="status">${esc(reason)}</div>
+      ${roleNote && !estimate && roleNote!==reason ? `<p class="muted">${esc(roleNote)}</p>` : ""}
+    </section>` : section("排队原因",waiting)}
     ${t.manual_repair ? section("手动返修","本次派发会先核对原 PR。即使失败信号已消失，仍可按人工要求返修。已关闭、合并或分支变更时停止。") : ""}
     ${estimate ? section("模型路由与预留",hasJournal ? "已有发布记录，无需重新调用模型" :
       window.ForgeAgents.describeRoute(estimate,preciseMoney)+(estimate.blocked?" · 默认角色需 ":" · 预计预留 ")+preciseMoney(attemptUSD)+
@@ -979,6 +1040,9 @@ function paintDetail(task) {
     <section><h4>执行记录</h4><ol class="steps">${logs.join("")}</ol></section>
   `;
   if (window.pilotCanOperate()) window.ForgeAttempts?.bind(t.id);
+  if ($("queue-gate-refresh")) $("queue-gate-refresh").onclick=()=>{
+    if (detailReady() && !mutating) loadDetail();
+  };
   if ($("task-open-logs")) $("task-open-logs").onclick=()=>{
     if (!detailReady()) return;
     $("detail").close();
@@ -1023,7 +1087,7 @@ function paintDetail(task) {
   close.textContent = "关闭";
   close.onclick = () => $("detail").close();
   footer.append(close);
-  if (focused?.closest(".task-tools,#review-retry") && focused.id) {
+  if (focused?.closest(".task-tools,#review-retry,#queue-gate") && focused.id) {
     ($(focused.id) || close).focus({preventScroll:true});
   } else if (focused?.dataset.action) {
     const action = focused.dataset.action;
@@ -1145,7 +1209,7 @@ $("query").oninput = restartList;
 $("reset").onclick = () => reset(!!focusedTaskStatus());
 $("prev").onclick = () => { page--; list(); };
 $("next").onclick = () => { page++; list(); };
-$("refresh").onclick = () => { refresh(); probe(true); };
+$("refresh").onclick = () => { window.refreshPilot(); probe(true); };
 $("pause").onclick = () => post("pause",{paused:!state.paused},state.paused ? "已恢复调度" : "已暂停调度");
 $("scan-preview-link").onclick = () => {
   if (!$("confirm").open || $("scan-choices").hidden || $("scan").disabled) return;
