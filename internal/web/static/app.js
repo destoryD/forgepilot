@@ -80,12 +80,19 @@ function relative(value) {
   return Math.floor(sec / 86400) + " 天前";
 }
 
+// A transient dialog can be removed before its queued close event fires.
+// Keep a stable reference so neither logout nor later messages depend on it.
+const noticeToast = $("toast");
+function releaseToast() {
+  if (!this.open && noticeToast.parentNode===this) document.body.append(noticeToast);
+}
 function notify(message, isError = false) {
-  const toast = $("toast");
+  const toast = noticeToast;
   clearTimeout(toastTimer);
   // A modal lives in the browser's top layer; keep its notifications visible.
   const open = Array.from(document.querySelectorAll("dialog[open]")).pop();
   (open || document.body).append(toast);
+  if (open) open.addEventListener("close",releaseToast,{once:true});
   toast.textContent = message;
   toast.classList.toggle("bad", isError);
   toast.hidden = false;
@@ -93,6 +100,9 @@ function notify(message, isError = false) {
 }
 
 function lock(message="",bad=false) {
+  clearTimeout(toastTimer);
+  noticeToast.hidden = true;
+  document.body.append(noticeToast);
   stopEvents();
   stateTag = "";
   summaryTag = "";

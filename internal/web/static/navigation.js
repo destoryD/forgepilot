@@ -25,6 +25,7 @@
     moon:"M20.5 14.5A9 9 0 0 1 9.5 3.5a9 9 0 1 0 11 11Z",
     server:"M3 4h18v6H3zM3 14h18v6H3zM6 7h2M6 17h2",
     providers:"M8 3h8v6H8zM3 15h7v6H3zM14 15h7v6h-7zM12 9v3m-5.5 3v-3h11v3",
+    runner:"M5 4h14v16H5zM5 12h14M8 8h3m-3 8h3m5-8h.01M16 16h.01",
     agents:"M5 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM12 7V3m-2 0h4M8 12v2m8-2v2m-6 3h4",
     book:"M12 5Q8 2 2 4v15q6-2 10 1 4-3 10-1V4Q16 2 12 5Zm0 0v15",
     prompts:"M4 4h16v13H9l-5 4V4Zm4 5h8m-8 4h5",
@@ -53,6 +54,7 @@
     {id:"providers",title:"模型服务商",icon:"providers",open:window.ForgeProviders?.open,modal:"providers-dialog",privilege:"admin",keywords:"服务商中心 模型目录 密钥 协议 延迟 费用 providers"},
     {id:"routes",title:"模型路由",icon:"workflow",settings:true,launcher:true,keywords:"模型 来源 覆盖 服务商"},
     {id:"deploy",title:"部署与服务商",icon:"server",settings:true,keywords:"部署信息 向导 providers API"},
+    {id:"runner",title:"执行器",icon:"runner",open:window.ForgeRunner?.open,modal:"runner-page",privilege:"admin",keywords:"Runner Docker 测试沙箱 健康检查 探针 并发 槽位 镜像"},
     {id:"schedules",title:"定时扫描",icon:"history",trigger:"schedules-open",modal:"schedules-dialog",privilege:"admin",keywords:"定时任务 周期 调度 计划"},
     {id:"access",title:"权限与审计",icon:"user",trigger:"access-open",modal:"access",privilege:"admin",keywords:"用户 令牌 RBAC"},
     {id:"system",title:"运行环境",icon:"cpu",trigger:"environment",modal:"system",keywords:"执行器 退出 账号"},
@@ -173,11 +175,27 @@
   }
   const pages = window.ForgePages;
   let shown = "tasks", opening = null, changing = false, returnTo = "tasks";
+  // Keep the position of the last accepted page. On Back/Forward the browser
+  // has already moved by the time a dirty editor gets to veto navigation.
+  const entryPosition = () => Number.isSafeInteger(history.state?.fpPos) ? history.state.fpPos : null;
+  let position = entryPosition() ?? 0;
+  if (entryPosition() === null) history.replaceState({fpPos:position},"");
+  function undoTraversal() {
+    const target = entryPosition();
+    if (target !== null && target !== position) {
+      history.go(position-target);
+    } else if (location.hash !== "#/"+shown) {
+      // An older, unnumbered entry cannot safely be traversed by offset.
+      history.replaceState({forgepilot:shown,fpPos:position},"","#/"+shown);
+    }
+  }
   function route(id, push = true) {
     const view = items.get(id);
     if (!view) return;
-    if (location.hash !== "#/"+id) {
-      history[push ? "pushState" : "replaceState"]({forgepilot:id},"","#/"+id);
+    const add = push && location.hash !== "#/"+id;
+    position = add ? position+1 : entryPosition() ?? position;
+    if (add || location.hash !== "#/"+id || history.state?.forgepilot !== id) {
+      history[add ? "pushState" : "replaceState"]({forgepilot:id,fpPos:position},"","#/"+id);
     }
     shown = id;
     root.dataset.route = id;
@@ -269,7 +287,7 @@
       const old=shown;
       const page=pages.current;
       const restore=()=>{
-        if (pages.current===page && shown===old) route(old,false);
+        if (pages.current===page && shown===old) undoTraversal();
       };
       const prompt=by("pref-prompt");
       if (prompt) prompt.addEventListener("close",restore,{once:true});
@@ -286,8 +304,15 @@
   }
   function followHash() {
     if (!data || by("login").open) return;
+    // A manually entered fragment creates a browser entry with null state.
+    if (entryPosition() === null) history.replaceState({fpPos:position+1},"");
+    if (location.hash==="#/"+shown && root.dataset.route===shown) {
+      position=entryPosition();
+      return;
+    }
+    if (document.querySelector("dialog[open]")) return undoTraversal();
     const view = items.get(location.hash.slice(2));
-    if (!location.hash.startsWith("#/") || !ready(view) || document.querySelector("dialog[open]")) {
+    if (!location.hash.startsWith("#/") || !ready(view)) {
       route(shown,false);
       return;
     }

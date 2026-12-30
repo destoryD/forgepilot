@@ -140,7 +140,6 @@
       results.replaceChildren(...data.events.map(row));
       for (const v of data.events) if (v.agent) agents.add(v.agent);
       el("names").replaceChildren(...[...agents].map(name=>new Option(name,name)));
-      el("scroll").scrollTop=0;
       el("empty").hidden=!!count;
       el("count").textContent=count?(offset+1)+"–"+(offset+count)+" / "+data.total+" 条":"0 条记录";
       el("page").textContent=count?trail.length+" / "+Math.ceil(data.total/data.limit):"";
@@ -188,8 +187,13 @@
     form.onsubmit=event=>{event.preventDefault();load();};
     el("refresh").onclick=()=>load();
     el("reset").onclick=()=>{form.reset();task.value="";changed();load();};
-    el("prev").onclick=()=>load(trail.slice(0,-1));
-    el("next").onclick=()=>load([...trail,next]);
+    function turn(pages) {
+      dialog.scrollIntoView({block:"start"});
+      el("scroll").focus({preventScroll:true});
+      load(pages);
+    }
+    el("prev").onclick=()=>turn(trail.slice(0,-1));
+    el("next").onclick=()=>turn([...trail,next]);
     results.onclick=async event=>{
       const id=event.target.closest("[data-log-task]")?.dataset.logTask;
       if (!id || !allowed() || !dialog.open) return;

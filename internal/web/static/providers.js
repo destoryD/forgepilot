@@ -373,7 +373,6 @@
     }
     for (const id of ["agents","routes","deploy"]) by("providers-"+id).onclick=()=>{
       if (!allowed() || disposed) return;
-      close();
       window.ForgeNavigation.open(id);
     };
     list.onclick=event=>{

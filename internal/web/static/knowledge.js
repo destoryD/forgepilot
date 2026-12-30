@@ -94,7 +94,6 @@
       count = data.pages;
       el("count").textContent = `${data.file_matches} 个文件 · ${data.history_matches} 条任务`;
       el("page").textContent = page + " / " + count;
-      dialog.querySelector(".kn-scroll").scrollTop = 0;
     }
     async function search(number = 1, rebuild = false) {
       if (busy || !repo.value) return;
@@ -129,8 +128,13 @@
     repo.onchange = () => { results.replaceChildren(); meta.replaceChildren(); search(); };
     filter.onchange = () => search();
     index.onclick = () => search(1, true);
-    el("prev").onclick = () => search(page - 1);
-    el("next").onclick = () => search(page + 1);
+    function turn(number) {
+      dialog.scrollIntoView({block:"start"});
+      dialog.querySelector(".kn-scroll").focus({preventScroll:true});
+      search(number);
+    }
+    el("prev").onclick = () => turn(page - 1);
+    el("next").onclick = () => turn(page + 1);
     results.onclick = async event => {
       const task = event.target.closest("[data-task]");
       if (!task) return;

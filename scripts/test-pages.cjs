@@ -7,7 +7,8 @@ module.exports = async ({page,url,snap}) => {
   const taskTabs = {tasks:"全部",approvals:"待审批",failed:"失败"};
   const sections = {
     goals:"goals-dialog",prs:"pulls-dialog",knowledge:"knowledge",logs:"logs-dialog",
-    issues:"issues-dialog",reports:"pilot-report",providers:"providers-dialog",schedules:"schedules-dialog",access:"access",system:"system"
+    issues:"issues-dialog",reports:"pilot-report",providers:"providers-dialog",runner:"runner-page",
+    schedules:"schedules-dialog",access:"access",system:"system"
   };
   const settings = new Set(["jobs","agents","prompts","workflow","repos","repo-policies","models","routes","deploy","scan","policy","checks","history"]);
   const opened = "#page-workspace > section.workspace-page[open]";
@@ -102,6 +103,21 @@ module.exports = async ({page,url,snap}) => {
     assert.equal(await page.getAttribute("html","data-theme"),"dark");
     await snap("pages-dark-providers");
     await click("#nav-theme");
+    await click("#providers-routes");
+    await check("routes");
+    await page.goBack();
+    await check("providers");
+    await visible("#providers-demo");
+    await page.keyboard.press("Control+k");
+    await visible("#nav-launcher[open]");
+    await page.goBack();
+    await page.waitForURL("**/#/providers");
+    await visible("#nav-launcher[open]");
+    await page.keyboard.press("Escape");
+    await page.goBack();
+    await check("goals");
+    await page.goForward();
+    await check("providers");
 
     await visit("agents");
     await click("#pref-tab-jobs");
@@ -130,6 +146,26 @@ module.exports = async ({page,url,snap}) => {
     await visible("#pref-prompt[open]");
     await click("#pref-accept");
     await check("goals");
+    // Cancelling Back must preserve the destination and the next Forward.
+    await click("#settings-open");
+    await check("jobs");
+    await page.fill("#pref-workers",draft);
+    await visible("#pref-save:enabled");
+    await page.goBack();
+    await visible("#pref-prompt[open]");
+    await click("#pref-back");
+    await check("jobs");
+    assert.equal(await page.inputValue("#pref-workers"),draft);
+    await page.goBack();
+    await visible("#pref-prompt[open]");
+    await page.evaluate(()=>notify("提醒"));
+    await visible("#pref-prompt #toast");
+    await click("#pref-accept");
+    await check("goals");
+    await visible("body > #toast");
+    await page.goForward();
+    await check("jobs");
+    assert.equal(await page.inputValue("#pref-workers"),original);
     await visit("agents");
     await click("#pref-tab-jobs");
     await check("jobs");
@@ -175,6 +211,8 @@ module.exports = async ({page,url,snap}) => {
     assert.equal(await page.getAttribute("#nav-toggle","aria-expanded"),"true");
     assert.equal(await page.getAttribute("html","data-theme"),"light");
     await visible("#empty-action");
+    await require("./test-runner.cjs")({page,url,snap});
+    await require("./test-page-scroll.cjs")({page,url});
     assert.deepEqual(writes,[],"page navigation attempted to modify demo data");
   } finally {
     await page.unroute(api,guard);

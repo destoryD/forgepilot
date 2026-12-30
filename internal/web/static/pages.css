@@ -9,6 +9,7 @@
   min-width:0;
 }
 #page-workspace > .workspace-page:not([open]) {display:none}
+#page-workspace #goal-selected {scroll-margin-top:calc(var(--page-top) + 12px)}
 #page-workspace > .workspace-page[open] {
   display:block;position:static;inset:auto;
   width:100%;min-width:0;max-width:none;height:auto;min-height:0;max-height:none;

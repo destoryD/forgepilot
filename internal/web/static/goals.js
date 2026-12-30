@@ -502,8 +502,8 @@
     });
     const milestones = Array.from(milestoneCounts, ([name, items]) =>
       `<span>${escape(name)} <b>${items.done}/${items.count}</b></span>`).join("");
-    return `<section id="goal-selected">
-      <div class="goal-caption"><h3>${escape(g.title)}</h3><strong>${Math.floor(g.completed*100/count)}%</strong></div>
+    return `<section id="goal-selected" tabindex="-1" aria-labelledby="goal-selected-title">
+      <div class="goal-caption"><h3 id="goal-selected-title">${escape(g.title)}</h3><strong>${Math.floor(g.completed*100/count)}%</strong></div>
       <small>${escape(g.repo)} · ${escape(g.base)} · ${new Date(g.created_at).toLocaleDateString("zh-CN")}</small>
       ${g.description ? `<p class="goal-description">${escape(g.description)}</p>` : ""}
       <progress max="${count}" value="${g.completed}" aria-label="目标进度"></progress>
@@ -536,15 +536,15 @@
         <p>把一项需求分成多个任务，为任务指定里程碑和依赖关系。<br>独立任务可以并行，依赖任务将按顺序执行。</p></section>`;
       return;
     }
-    const scroll = byId("goal-selected")?.scrollTop || 0;
+    const detailFocused = document.activeElement === byId("goal-selected");
     const focus = document.activeElement?.dataset;
     const list = goals.map(g=>`<button data-goal-id="${escape(g.id)}" aria-pressed="${selected===g.id}" type="button">
       <strong>${escape(g.title)}</strong><small>${escape(g.repo)}</small>
       <progress max="${g.steps.length}" value="${g.completed}" aria-label="完成任务数"></progress>
       <small>${g.completed} / ${g.steps.length} 完成${g.blocked?" · "+g.blocked+" 受阻":""}</small></button>`).join("");
     content.innerHTML = `<nav aria-label="选择目标">${list}</nav>${detail(active)}`;
-    byId("goal-selected").scrollTop = scroll;
-    if (focus?.goalTask || focus?.goalId) {
+    if (detailFocused) byId("goal-selected").focus({preventScroll:true});
+    else if (focus?.goalTask || focus?.goalId) {
       for (const b of content.querySelectorAll("button")) {
         if (focus.goalTask && focus.goalTask===b.dataset.goalTask || focus.goalId && focus.goalId===b.dataset.goalId) b.focus({preventScroll:true});
       }
@@ -712,7 +712,9 @@
     if (target.dataset.goalId) {
       selected = target.dataset.goalId;
       render();
-      byId("goal-selected").scrollTop = 0;
+      const panel = byId("goal-selected");
+      panel.scrollIntoView({block:"start"});
+      panel.focus({preventScroll:true});
     } else if (target.dataset.goalTask) {
       await window.refreshPilot();
       if (!dialog.open || !form.hidden) return;

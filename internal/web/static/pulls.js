@@ -132,7 +132,6 @@
       next=data.next_cursor || "";
       for (const button of buttons) button.querySelector("span").textContent=data.counts[button.dataset.pullGroup];
       results.innerHTML=data.pulls.map(p=>row(p,data.mode==="demo")).join("");
-      el("scroll").scrollTop=0;
       el("empty").hidden=!!size;
       if (!size) {
         const filtered=group!=="all" || repo.value || q.value.trim() || el("archived").value!=="all";
@@ -195,8 +194,13 @@
     form.onsubmit=e=>{e.preventDefault();load();};
     el("refresh").onclick=repo.onchange=el("archived").onchange=()=>load();
     el("reset").onclick=()=>{form.reset();q.removeAttribute("aria-invalid");select("all");};
-    el("prev").onclick=()=>load(trail.slice(0,-1));
-    el("next").onclick=()=>load([...trail,next]);
+    function turn(pages) {
+      dialog.scrollIntoView({block:"start"});
+      el("scroll").focus({preventScroll:true});
+      load(pages);
+    }
+    el("prev").onclick=()=>turn(trail.slice(0,-1));
+    el("next").onclick=()=>turn([...trail,next]);
     results.onclick=async event=>{
       const id=event.target.closest("[data-pull-task]")?.dataset.pullTask;
       if (!id || !allowed() || !dialog.open || disposed) return;

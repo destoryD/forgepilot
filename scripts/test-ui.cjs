@@ -344,6 +344,7 @@ async function liveCatalog(page,config,data,token,snap) {
     await page.goto(url);
     await page.fill("#token",token);
     await page.click("#login-form .primary");
+    await require("./test-runner.cjs")({page,url,snap,live:true});
     await page.click("#settings-open");
     await page.click("#pref-tab-agents");
     const reviewer=page.locator('#pref-agents [data-role="reviewer"]');
@@ -929,7 +930,10 @@ async function main() {
     const attemptsRefresh=page.waitForResponse(r=>r.url().includes("/api/attempts?"));
     await click("#attempts-refresh");
     assert.equal((await attemptsRefresh).status(),200);
+    await page.evaluate(()=>notify("执行记录已更新"));
+    await visible("#attempts-dialog #toast");
     await click("#attempts-close");
+    await visible("body > #toast");
     await page.setViewportSize({width:1360,height:880});
     await button("#detail-actions","关闭");
     await click('#nav-panel [data-nav="prs"]');
@@ -1456,6 +1460,7 @@ async function main() {
       await viewer.locator("#login").waitFor({state:"hidden"});
       await viewer.waitForFunction(()=>eventStream?.active);
       await viewer.locator("#scope-notice").waitFor();
+      assert.ok(await viewer.locator('[data-nav="runner"]').evaluate(el=>el.hidden));
       for(const id of ["#new","#scan","#pause","#settings-open","#toggle-batch","#knowledge-open","#schedules-open",'[data-nav="schedules"]','[data-nav="logs"]','[data-nav="providers"]'])
         assert.equal(await viewer.locator(id).isVisible(),false,id);
       await viewer.click("#goals-open");
@@ -1466,6 +1471,7 @@ async function main() {
       assert.equal(who.scope,"selected");
       assert.deepEqual(who.repositories,["demo/checkout"]);
       assert.equal((await fetch(url+"/api/metrics",{headers})).status,403);
+      assert.equal((await fetch(url+"/api/v1/runner",{headers})).status,403);
       assert.equal((await fetch(url+"/api/logs",{headers})).status,403);
       assert.equal((await fetch(url+"/api/schedules",{headers})).status,403);
       assert.equal((await fetch(url+"/api/attempts?id=invalid",{headers})).status,403);
@@ -1489,6 +1495,7 @@ async function main() {
     await click("#access-close");
     await click("#logout");
     await visible("#login[open]");
+    assert.equal(await page.locator("body > #toast").textContent(),"");
     assert.equal(await page.locator("#rows tr").count(),0);
     console.log("Mobile layout, reset and logout verified");
     await liveCatalog(page,structuredClone(config),data,token,name=>snap("native-"+name));
