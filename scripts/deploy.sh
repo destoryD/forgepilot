@@ -6,6 +6,7 @@ umask 077
 
 usage() {
   printf '%s\n' 'Usage: sh scripts/deploy.sh demo|live [doctor|up|status|logs|down|backup|reload|upgrade|rollback] [--secrets]' \
+    '       sh scripts/deploy.sh demo|live doctor|up|upgrade --prebuilt [--secrets]' \
     '       sh scripts/deploy.sh demo|live verify|restore FILE [--secrets]' \
     '       sh scripts/deploy.sh live restore FILE --legacy-restore [--secrets]' \
     'Legacy restore requires the exact, paused pre-10 upgrade backup. Schemas 7 through 9 retain restore review.' \
@@ -20,12 +21,15 @@ usage() {
 mode=${1:-}
 action=${2:-up}
 file=
+prebuilt=
+secrets=
 case "$mode" in demo|live) ;; *) usage ;; esac
 case "$action" in
+  --prebuilt) action=up; prebuilt=1 ;;
   doctor|up|status|logs|down|backup|reload|upgrade|rollback) ;;
   restore|verify)
     file=${3:-}
-    [ -n "$file" ] && [ "$file" != --secrets ] && [ "$file" != --legacy-restore ] || usage
+    case "$file" in ""|--secrets|--legacy-restore|--prebuilt) usage ;; esac
     if [ "${4:-}" = --legacy-restore ]; then
       [ "$mode" = live ] && [ "$action" = restore ] || usage
       action=legacy-restore
@@ -34,9 +38,16 @@ case "$action" in
     shift ;;
   *) usage ;;
 esac
-secrets=${3:-}
-case "$secrets" in ""|--secrets) ;; *) usage ;; esac
-[ "$#" -le 3 ] || usage
+if [ "$#" -gt 1 ]; then shift 2; else shift; fi
+for option in "$@"; do
+  case "$option" in
+    --secrets) [ -z "$secrets" ] || usage; secrets=--secrets ;;
+    --prebuilt)
+      [ -z "$prebuilt" ] || usage
+      case "$action" in doctor|up|upgrade) prebuilt=1 ;; *) usage ;; esac ;;
+    *) usage ;;
+  esac
+done
 
 # Verification is offline. Never execute code or Compose settings from backups.
 if [ "$action" = verify ]; then
@@ -108,26 +119,31 @@ compose() {
   if [ "$secrets" = --secrets ]; then set -- -f compose.secrets.yaml "$@"; fi
   if [ "$mode" = live ]; then set -- -f compose.live.yaml "$@"; fi
   if [ -z "$operation" ]; then
-    python3 -I scripts/maintenance.py "$mode" "$action" "$file" -f compose.yaml "$@"
+    python3 -I scripts/maintenance.py "$mode" "${prebuilt:+prebuilt-}$action" "$file" -f compose.yaml "$@"
   else
     docker compose -f compose.yaml "$@"
   fi
 }
 
 case "$action" in
-  doctor|up|reload)
+  doctor|up|reload|upgrade)
+    if [ "$action" = upgrade ] && [ -z "$prebuilt" ]; then compose; exit 0; fi
     # A Compose parse diagnostic can include a line of .env.
     compose config --quiet >/dev/null 2>&1 || { echo 'Invalid Compose configuration. Check .env and Compose files.' >&2; exit 1; }
-    if [ "$action" = reload ]; then compose; exit 0; fi
-    compose build
-    if [ "$mode" = live ]; then
-      compose run --rm --no-deps -T forgepilot -doctor -listen :8080 -config /etc/forgepilot/config.json -runner-socket /run/forgepilot/runner.sock
-      compose run --rm --no-deps -T runner -doctor -config /etc/forgepilot/config.json
+    if [ "$action" = reload ] || [ "$action" = upgrade ]; then compose; exit 0; fi
+    if [ -n "$prebuilt" ]; then
+      compose
     else
-      compose run --rm --no-deps -T forgepilot -doctor -listen :8080
+      compose build
+      if [ "$mode" = live ]; then
+        compose run --rm --no-deps -T forgepilot -doctor -listen :8080 -config /etc/forgepilot/config.json -runner-socket /run/forgepilot/runner.sock
+        compose run --rm --no-deps -T runner -doctor -config /etc/forgepilot/config.json
+      else
+        compose run --rm --no-deps -T forgepilot -doctor -listen :8080
+      fi
     fi
     if [ "$action" = up ]; then
-      compose up -d --no-build --wait --wait-timeout 120
+      if [ -z "$prebuilt" ]; then compose up -d --no-build --wait --wait-timeout 120; fi
       address=$(compose port forgepilot 8080)
       printf 'Dashboard: http://%s\n' "$address"
       if [ "$mode" = live ] || [ -n "$secrets" ]; then
@@ -138,5 +154,5 @@ case "$action" in
   status) compose ps ;;
   logs) compose logs --tail=120 ;;
   down) compose down ;;
-  backup|upgrade|restore|legacy-restore|rollback) compose ;;
+  backup|restore|legacy-restore|rollback) compose ;;
 esac

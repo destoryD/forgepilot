@@ -1822,6 +1822,232 @@ class Compatibility(unittest.TestCase):
                  "-runner-socket", "/run/forgepilot/runner.sock"),
                 (*once, "runner", "-doctor", "-config", ops.CONFIG)]
 
+    def prebuilt_fixture(self, live=True):
+        d = self.d
+        if live:
+            self.live_candidates()
+        tags = d.image_tags()
+        self.images = d.local_images()
+        self.prepared = {name: "fresh-" + name for name in tags}
+        self.created = {cid: self.images[name] for name, cid in self.prepared.items()}
+        self.existing = b""
+        self.mounted = d.volume = "project_data"
+        self.merged = {"services": {name: {"image": tag, "pull_policy": "never"} for name, tag in tags.items()},
+                       "volumes": {"data": {"name": d.volume}}}
+        self.render = self.fake_render()
+        inspect = ops.output
+
+        def local(*args):
+            if args[-3:] == ("ps", "--all", "-q"):
+                return self.existing
+            if ".Mounts" in args[-2]:
+                return f"volume {self.mounted} true".encode()
+            if args[-1] in self.created:
+                return self.created[args[-1]].encode()
+            return inspect(*args)
+
+        def recreate(*args, **kwargs):
+            if "create" in args:
+                d.containers.return_value = self.prepared
+
+        self.fake("output", local)
+        self.run.side_effect = recreate
+        d.initial_state = Mock(return_value=b"")
+
+    def fake_render(self):
+        # No Compose or Docker process is ever launched here.
+        patcher = patch.object(ops.subprocess, "run", side_effect=lambda *a, **kw:
+                               Mock(returncode=0, stdout=json.dumps(self.merged).encode()))
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def test_prebuilt_demo_doctor_and_clean_install(self):
+        self.prebuilt_fixture(live=False)
+        self.d.start = ops.Deployment.start
+        self.d.prebuilt("doctor")
+        once = (*self.d.compose, "-f", "-", "run", "--rm", "--no-deps", "-T", "--pull", "never",
+                "forgepilot", "-doctor", "-listen", ":8080")
+        self.assertEqual(self.run.call_args.args, once)
+        self.assertEqual(self.run.call_count, 1)
+        self.assertEqual(self.render.call_args.args[0], [*self.d.compose, "-f", "-", "config", "--format", "json"])
+        data = self.render.call_args.kwargs["input"]
+        self.assertEqual(self.run.call_args.kwargs["data"], data)
+        self.assertIn(b"build: !reset null", data)
+        self.assertIn(b"pull_policy: never", data)
+        self.assertNotIn(b"runner", data)
+        self.d.initial_state.assert_not_called()
+        self.run.reset_mock()
+        self.d.prebuilt("up")
+        self.assertEqual([c.args for c in self.run.call_args_list], [once,
+            (*self.d.compose, "create", "--no-build", "--pull", "never", "--no-recreate"),
+            (*self.d.compose, "up", "-d", "--no-build", "--pull", "never",
+             "--no-recreate", "--wait", "--wait-timeout", "120")])
+        self.assertFalse(self.path.exists())
+
+    def test_prebuilt_tags_are_scoped_to_resolved_project_and_service(self):
+        for mode, project in (("demo", "fp-preview"), ("live", "fp-prod")):
+            config = {"name": project, "volumes": {"data": {"name": project+"_data"}},
+                      "services": {"forgepilot": {"volumes": [{"target": ops.CONFIG, "type": "bind",
+                                              "read_only": True, "source": "/tmp/example.json"}]}}}
+            if mode == "live":
+                config["services"]["runner"] = {}
+            with patch.object(ops, "output", return_value=json.dumps(config).encode()):
+                d = ops.Deployment(mode, ["-f", "compose.yaml"])
+            self.assertEqual(d.image_tags(), {name:project+"-"+name for name in ops.SERVICES[mode]})
+            self.assertEqual(d.volume, project+"_data")
+            with patch.object(ops, "output", side_effect=[b"", b"{}", b"read-only"]) as get:
+                self.assertEqual(d.initial_state(self.new), b"read-only")
+            run = get.call_args.args
+            self.assertIn("--pull=never", run)
+            self.assertIn("--network=none", run)
+            self.assertIn(f"type=volume,src={d.volume},dst={ops.DATA},readonly", run)
+            self.assertIn(self.new, run)
+            self.assertEqual(run[-1], f"{ops.DATA}/{mode}.json")
+
+    def test_prebuilt_live_uses_only_composed_images_and_checks_offline_restores(self):
+        self.prebuilt_fixture()
+        d = self.d
+        state = scan_receipt_snapshot("live")
+        data = ops.restore_bytes(state, json.dumps(state).encode())
+        d.initial_state.return_value = data
+        d.prebuilt("up")
+        self.assertEqual(d.initial_state.call_count, 2)
+        api, runner, create = self.run.call_args_list
+        once = (*d.compose, "-f", "-", "run", "--rm", "--no-deps", "-T", "--pull", "never")
+        self.assertEqual(api.args, (*once, "forgepilot", "-doctor", "-listen", ":8080", "-config",
+                                    ops.CONFIG, "-runner-socket", "/run/forgepilot/runner.sock"))
+        self.assertEqual(runner.args, (*once, "runner", "-doctor", "-config", ops.CONFIG))
+        self.assertEqual(runner.kwargs["data"], api.kwargs["data"])
+        self.assertEqual(create.args, (*d.compose, "create", "--no-build", "--pull", "never", "--no-recreate"))
+        self.probe.assert_any_call(self.new, "exec forgepilot -check-restore-review live", data)
+        self.probe.assert_any_call(self.new, "exec forgepilot -check-scan-receipts live", data)
+        d.start.assert_called_once_with(d.compose, recreate=False)
+
+    def test_prebuilt_existing_install_and_missing_local_images_never_replaced(self):
+        self.prebuilt_fixture()
+        self.existing = b"previous-controller"
+        with self.assertRaisesRegex(ValueError, "Existing deployment"):
+            self.d.prebuilt("up")
+        self.existing = b""
+        for action in ("up", "doctor", "upgrade"):
+            for name, tag in self.d.image_tags().items():
+                def resolve(ref):
+                    if ref == tag:
+                        raise ops.subprocess.CalledProcessError(1, ["docker", "image", "inspect"])
+                    return self.new
+                with patch.object(ops, "image_id", side_effect=resolve), self.subTest(action=action, name=name), \
+                        self.assertRaisesRegex(ValueError, "Local " + name):
+                    self.d.prebuilt(action)
+        self.run.assert_not_called()
+        self.render.assert_not_called()
+        self.d.initial_state.assert_not_called()
+        self.d.start.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_prebuilt_refuses_implicit_build_pull_and_different_volume(self):
+        self.prebuilt_fixture()
+        for override in ({"build": {"context": "."}}, {"build": {}}, {"pull_policy": "always"}, {"image": "elsewhere"}):
+            with patch.dict(self.merged["services"]["runner"], override), self.assertRaisesRegex(ValueError, "resolve"):
+                self.d.prebuilt("up")
+        self.merged["volumes"]["data"]["name"] = "another_data"
+        with self.assertRaisesRegex(ValueError, "resolve"):
+            self.d.prebuilt("up")
+        self.render.side_effect = None
+        self.render.return_value = Mock(returncode=1, stderr=b"private-example")
+        with self.assertRaisesRegex(ValueError, "support !reset") as err:
+            self.d.prebuilt("doctor")
+        self.assertNotIn("private-example", str(err.exception))
+        self.run.assert_not_called()
+        self.d.start.assert_not_called()
+
+    def test_prebuilt_bad_data_or_changed_candidate_stops_before_start(self):
+        self.prebuilt_fixture()
+        d = self.d
+        for data in (b"{}", json.dumps({"mode":"live", "paused":False, "tasks":[]}).encode()):
+            d.initial_state.return_value = data
+            with self.assertRaises(ValueError):
+                d.prebuilt("up")
+        d.initial_state.return_value = json.dumps(scan_receipt_snapshot("live")).encode()
+        self.probe.side_effect = self.reject_scan_receipts
+        with self.assertRaisesRegex(ValueError, "receipt support"):
+            d.prebuilt("up")
+        d.initial_state.return_value = b""
+        with patch.object(d, "local_images", side_effect=[self.images, {}]), self.assertRaisesRegex(ValueError, "changed"):
+            d.prebuilt("up")
+        self.assertFalse(any("create" in c.args for c in self.run.call_args_list))
+        d.initial_state.side_effect = [b"", b"changed during preparation"]
+        with self.assertRaisesRegex(ValueError, "data changed"):
+            d.prebuilt("up")
+        d.initial_state.side_effect = None
+        self.mounted = "different_data"
+        with self.assertRaisesRegex(ValueError, "data volume"):
+            d.prebuilt("up")
+        self.mounted = d.volume
+        self.created["fresh-runner"] = self.old
+        with self.assertRaisesRegex(ValueError, "Prepared prebuilt images"):
+            d.prebuilt("up")
+        d.start.assert_not_called()
+
+    def test_prebuilt_upgrade_probes_before_stop_and_retains_backup_and_rollback(self):
+        self.prebuilt_fixture()
+        d = self.d
+        d.initial_state.return_value = d.read_offline.return_value
+        d.start = ops.Deployment.start
+        d.prebuilt("upgrade")
+        release = d.read_release()
+        self.assertEqual(release["images"], {"forgepilot": self.old, "runner": "sha256:"+"3"*64})
+        self.assertEqual(d.upgrade_backup(release)[0], d.read_offline.return_value)
+        commands = [c.args for c in self.run.call_args_list if c.args[:2] == ("docker", "compose")]
+        self.assertEqual([cmd[len(d.compose):][:3] for cmd in commands[:2]], [("-f", "-", "run")]*2)
+        self.assertEqual(commands[2:], [(*d.compose, "stop"),
+            (*d.compose, "create", "--no-build", "--pull", "never", "--force-recreate"),
+            (*d.compose, "up", "-d", "--no-build", "--pull", "never", "--no-recreate",
+             "--wait", "--wait-timeout", "120")])
+        self.assertTrue(all("build" not in cmd and "pull" not in cmd for cmd in commands))
+        self.running = self.new
+        self.run.reset_mock()
+        d.rollback()
+        self.assertEqual(self.run.call_count, 2)
+        self.assertEqual(self.run.call_args.args, (*d.compose, "-f", "-", "up", "-d", "--no-build",
+                         "--pull", "never", "--force-recreate", "--wait", "--wait-timeout", "120"))
+
+    def test_prebuilt_upgrade_doctor_and_state_failures_keep_running_container(self):
+        self.prebuilt_fixture()
+        self.path.mkdir()
+        self.d.release.write_bytes(b"previous")
+        for failure in ("unpaused", "volume", "runner", "doctor", "receipt"):
+            self.run.reset_mock()
+            self.mounted = "wrong_volume" if failure == "volume" else self.d.volume
+            self.probe.side_effect = self.reject_scan_receipts if failure == "receipt" else self.inspect
+            self.d.current.return_value = json.dumps(dict(scan_receipt_snapshot("live"),
+                                                         paused=failure != "unpaused")).encode()
+            def interrupt(*args, **kwargs):
+                if "-doctor" in args and "runner" in args:
+                    if failure == "doctor":
+                        raise ops.subprocess.CalledProcessError(1, args)
+                    if failure == "runner":
+                        self.candidate_runner = self.old
+            self.run.side_effect = interrupt
+            with self.subTest(failure=failure), self.assertRaises((ValueError, ops.subprocess.CalledProcessError)):
+                self.d.prebuilt("upgrade")
+            self.assertFalse(any("stop" in c.args or "create" in c.args for c in self.run.call_args_list))
+            self.d.start.assert_not_called()
+            self.d.read_offline.assert_not_called()
+            self.assertEqual(list(self.path.iterdir()), [self.d.release])
+            self.assertEqual(self.d.release.read_bytes(), b"previous")
+
+    def test_prebuilt_upgrade_keeps_checkpoint_if_tag_changes_after_shutdown(self):
+        self.prebuilt_fixture()
+        def retag(*args, **kwargs):
+            if args[-1] == "stop":
+                self.candidate_runner = self.old
+        self.run.side_effect = retag
+        with self.assertRaisesRegex(ValueError, "runner image changed"):
+            self.d.prebuilt("upgrade")
+        self.assertEqual(self.d.upgrade_backup(self.d.read_release())[0], self.d.read_offline.return_value)
+        self.assertFalse(any("create" in c.args for c in self.run.call_args_list))
+        self.d.start.assert_not_called()
+
     def reload_fixture(self):
         checks = self.live_candidates()
         self.running = self.new

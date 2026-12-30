@@ -86,6 +86,22 @@ expect "${demo[@]}"
 
 # Bootstrap remains restricted to the first demo up without mounted secrets.
 vars=()
+demo_local='python3 -I scripts/maintenance.py demo prebuilt-doctor  -f compose.yaml'
+deploy ok demo doctor --prebuilt
+expect "${header[@]}" "$base config --quiet" "$demo_local"
+[[ ! -e .env ]] || fail 'prebuilt doctor created credentials'
+deploy ok demo up --prebuilt --secrets
+expect "${header[@]}" "$base -f compose.secrets.yaml config --quiet" \
+  "python3 -I scripts/maintenance.py demo prebuilt-up  -f compose.yaml -f compose.secrets.yaml" \
+  "$base -f compose.secrets.yaml $port"
+[[ ! -e .env ]] || fail 'prebuilt mounted-secret mode created credentials'
+deploy ok demo --prebuilt
+expect "${header[@]}" "$base config --quiet" \
+  "python3 -I scripts/maintenance.py demo prebuilt-up  -f compose.yaml" "$base $port"
+grep -qE '^FORGEPILOT_TOKEN=[a-f0-9]{64}$' .env || fail 'prebuilt up did not bootstrap a token'
+if grep -qE '[a-f0-9]{64}' trace output; then fail 'generated token exposed'; fi
+if [[ $(uname -s) == Linux ]]; then [[ $(stat -c %a .env) == 600 ]] || fail '.env permissions'; fi
+mv .env first-prebuilt
 deploy ok demo reload
 expect "${header[@]}" "$base config --quiet" "python3 -I scripts/maintenance.py demo reload  -f compose.yaml"
 [[ ! -e .env ]] || fail 'reload created credentials'
@@ -130,6 +146,37 @@ deploy ok live up --secrets
 expect "${checks[@]}" "$secure $up" "$secure $port"
 deploy ok live status --secrets
 expect 'docker compose version' "$secure ps"
+for action in doctor up upgrade; do
+  local_action="python3 -I scripts/maintenance.py live prebuilt-$action  -f compose.yaml -f compose.live.yaml -f compose.secrets.yaml"
+  steps=("${header[@]}" "$secure config --quiet" "$local_action")
+  if [[ $action == up ]]; then steps+=("$secure $port"); fi
+  deploy ok live "$action" --secrets --prebuilt
+  expect "${steps[@]}"
+  for index in "${!steps[@]}"; do
+    fail_at="${steps[index]}"
+    deploy reject live "$action" --prebuilt --secrets
+    expect "${steps[@]:0:index+1}"
+    if grep -Fq 'Dashboard:' output; then fail 'advertised a failed offline deployment'; fi
+  done
+  fail_at=
+done
+deploy ok live upgrade --secrets
+expect "${header[@]}" "python3 -I scripts/maintenance.py live upgrade  -f compose.yaml -f compose.live.yaml -f compose.secrets.yaml"
+for action in status logs down reload backup rollback; do
+  deploy reject live "$action" --prebuilt
+  [[ ! -s trace ]] || fail 'unexpected prebuilt command was executed'
+done
+for action in restore verify; do
+  deploy reject live "$action" --prebuilt
+  deploy reject live "$action" file.json --prebuilt
+done
+deploy reject live restore file.json --legacy-restore --prebuilt
+deploy reject live up --prebuilt --prebuilt
+deploy reject demo --prebuilt --prebuilt
+deploy reject live upgrade --prebuilt --secrets --secrets
+deploy reject live up --prebuilt --unknown
+deploy ok live restore file.json --legacy-restore --secrets
+expect "${header[@]}" "python3 -I scripts/maintenance.py live legacy-restore file.json -f compose.yaml -f compose.live.yaml -f compose.secrets.yaml"
 reload="python3 -I scripts/maintenance.py live reload  -f compose.yaml -f compose.live.yaml -f compose.secrets.yaml"
 deploy ok live reload --secrets
 expect "${header[@]}" "$secure config --quiet" "$reload"

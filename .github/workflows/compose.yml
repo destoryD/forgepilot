@@ -39,6 +39,7 @@ jobs:
           # label differs. No dashboard credentials are copied into the image.
           image="${COMPOSE_PROJECT_NAME}-forgepilot"
           printf 'FROM %s\nLABEL forgepilot.test.previous=true\n' "$image" | docker build -t "$image:previous" -
+          bash scripts/test-prebuilt.sh "$image:latest" "$image:previous"
           printf 'services:\n  forgepilot:\n    image: %s:previous\n' "$image" |
             docker compose -f compose.yaml -f - up -d --no-build --pull never --wait --wait-timeout 120
           running_image() {

@@ -1004,33 +1004,119 @@ class Deployment:
     def read_offline(self, image=None):
         return output(*self.offline(image=image), 'cat "$1"', "read", f"{DATA}/{self.mode}.json")
 
-    def preflight(self):
+    def image_tags(self):
+        tags = {"forgepilot": self.helper}
+        if self.mode == "live":
+            tags["runner"] = self.runner_image
+        return tags
+
+    def local_images(self):
+        images = {}
+        for name, tag in self.image_tags().items():
+            try:
+                images[name] = image_id(tag)
+            except subprocess.CalledProcessError as exc:
+                raise ValueError(f"Local {name} image missing or inaccessible. Check docker load and project tags.") from exc
+        return images
+
+    def doctor_overlay(self):
+        # 'compose run --pull never' by itself can still build a missing
+        # image. Remove every build target for these one-off checks. Pass
+        # only image tags via stdin, never the rendered environment.
+        tags = self.image_tags()
+        overlay = "services:\n"
+        for name, tag in tags.items():
+            require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:@-]*", tag), "Invalid local image name")
+            overlay += (f"  {name}:\n    image: {json.dumps(tag)}\n"
+                        "    build: !reset null\n    pull_policy: never\n")
+        data = overlay.encode()
+        result = subprocess.run([*self.compose, "-f", "-", "config", "--format", "json"],
+                                input=data, capture_output=True)
+        require(result.returncode == 0, "Compose must support !reset to run prebuilt images")
+        config = read_json(result.stdout)
+        services = config["services"]
+        require(set(services) == tags.keys() and config["volumes"]["data"]["name"] == self.volume
+                and all(services[name].get("build") is None and services[name].get("image") == tag
+                        and services[name].get("pull_policy") == "never" for name, tag in tags.items()),
+                "Compose did not resolve the expected prebuilt images, volume and no-build policy")
+        return data
+
+    def preflight(self, *, prebuilt=False):
         # Unlike the offline state probes, these one-off services need the
         # deployment's real mounts and environment. Doctor never opens state.
         # Do not restart dependencies or fetch replacements for built images.
-        once = [*self.compose, "run", "--rm", "--no-deps", "-T", "--pull", "never"]
+        opts = {"data": self.doctor_overlay()} if prebuilt else {}
+        once = [*self.compose, *(["-f", "-"] if prebuilt else []), "run", "--rm", "--no-deps", "-T", "--pull", "never"]
         control = ["forgepilot", "-doctor", "-listen", ":8080"]
         if self.mode == "live":
             control += ["-config", CONFIG, "-runner-socket", "/run/forgepilot/runner.sock"]
-        run(*once, *control)
+        run(*once, *control, **opts)
         if self.mode == "live":
-            run(*once, "runner", "-doctor", "-config", CONFIG)
+            run(*once, "runner", "-doctor", "-config", CONFIG, **opts)
+
+    def attached_images(self, containers):
+        mount = '{{range .Mounts}}{{if eq .Destination "/var/lib/forgepilot"}}{{.Type}} {{.Name}} {{.RW}}{{end}}{{end}}'
+        actual = output("docker", "inspect", "-f", mount, containers["forgepilot"]).decode().strip()
+        require(actual == f"volume {self.volume} true", "Unexpected data volume")
+        return {name: output("docker", "inspect", "-f", "{{.Image}}", cid).decode().strip()
+                for name, cid in containers.items()}
+
+    def start_prebuilt(self, images, config, raw, *, upgrade=False):
+        # Use the normal Compose files for long-lived services. Check both
+        # image IDs and the data mount before letting either process start.
+        require(self.local_images() == images and self.config_bytes() == config,
+                "Local images or configuration changed before container creation")
+        run(*self.compose, "create", "--no-build", "--pull", "never",
+            "--force-recreate" if upgrade else "--no-recreate")
+        prepared = self.containers(created=True)
+        require(self.attached_images(prepared) == images and self.local_images() == images,
+                "Prepared prebuilt images changed")
+        require(self.config_bytes() == config and self.initial_state(images["forgepilot"]) == raw,
+                "Configuration or data changed before startup")
+        self.start(self.compose, recreate=False)
+        require(self.containers() == prepared and self.config_bytes(mounted=True) == config,
+                "Deployment changed during startup")
+
+    def initial_state(self, image):
+        # The doctor has created a named volume. An absent mode file is a
+        # clean install, but an empty file, symlink or read failure is not.
+        return output(*self.offline(image=image),
+                      'test -x /var/lib/forgepilot; if [ -e "$1" ] || [ -L "$1" ]; then '
+                      'test -f "$1" && test ! -L "$1" && test -s "$1" || exit 1; cat "$1"; fi',
+                      "read", f"{DATA}/{self.mode}.json")
+
+    def prebuilt(self, action):
+        require(action in ("doctor", "up", "upgrade"), "Unknown prebuilt action")
+        if action == "upgrade":
+            return self.upgrade(prebuilt=True)
+
+        def unused():
+            require(not output(*self.compose, "ps", "--all", "-q").strip(),
+                    "Existing deployment. Use upgrade --prebuilt with the running services paused.")
+
+        if action == "up":
+            unused()
+        images = self.local_images()
+        config = self.config_bytes()
+        self.preflight(prebuilt=True)
+        require(self.local_images() == images and self.config_bytes() == config,
+                "Local images or configuration changed during preflight")
+        if action == "doctor":
+            return
+        raw = self.initial_state(images["forgepilot"])
+        if raw:
+            state = snapshot(raw, self.mode)
+            require(state["paused"], "Existing data must be paused before a prebuilt start")
+            validate_image(images["forgepilot"], self.mode, raw, state, config)
+        unused()
+        self.start_prebuilt(images, config, raw)
 
     def reload(self):
         # File contents are not part of Compose's service hash. Recreate
         # deliberately without building code or replacing an upgrade checkpoint.
-        tags = {"forgepilot": self.helper}
-        if self.mode == "live":
-            tags["runner"] = self.runner_image
-        def inspect(containers):
-            mount = '{{range .Mounts}}{{if eq .Destination "/var/lib/forgepilot"}}{{.Type}} {{.Name}} {{.RW}}{{end}}{{end}}'
-            actual = output("docker", "inspect", "-f", mount, containers["forgepilot"]).decode().strip()
-            require(actual == f"volume {self.volume} true", "Unexpected data volume during reload")
-            return {name: output("docker", "inspect", "-f", "{{.Image}}", cid).decode().strip()
-                    for name, cid in containers.items()}
-
+        tags = self.image_tags()
         containers = self.containers()
-        images = inspect(containers)
+        images = self.attached_images(containers)
 
         def unchanged():
             for name, tag in tags.items():
@@ -1062,27 +1148,31 @@ class Deployment:
         run(*self.compose, "create", "--no-build", "--pull", "never", "--force-recreate")
         prepared = self.containers(created=True)
         require(all(prepared[name] != cid for name, cid in containers.items()), "Compose reused a running container")
-        require(inspect(prepared) == images, "Prepared images changed during reload")
+        require(self.attached_images(prepared) == images, "Prepared images changed during reload")
         check_stopped()
         self.start(self.compose, recreate=False)
         require(self.containers() == prepared, "Deployment changed during reload")
         require(self.config_bytes(mounted=True) == config, "Mounted configuration differs after reload")
         print("Running images recreated. Verify credentials before resuming scheduling.")
 
-    def upgrade(self):
+    def upgrade(self, *, prebuilt=False):
         idle(snapshot(self.current(), self.mode))
         prior_config = self.config_bytes(mounted=True)
-        images = {}
         containers = self.containers()
-        for name, cid in containers.items():
-            image = output("docker", "inspect", "-f", "{{.Image}}", cid).decode().strip()
+        if prebuilt:
+            local = self.local_images()
+            images = self.attached_images(containers)
+        else:
+            images = {name: output("docker", "inspect", "-f", "{{.Image}}", cid).decode().strip()
+                      for name, cid in containers.items()}
+        for image in images.values():
             run("docker", "image", "tag", image, rollback_tag(image))
-            images[name] = image
         # Keep the old process available during the build, then snapshot its
         # final state after graceful shutdown. No automatic schema downgrade.
-        run(*self.compose, "build")
-        candidate = image_id(self.helper)
-        runner = image_id(self.runner_image) if self.mode == "live" else None
+        if not prebuilt:
+            run(*self.compose, "build")
+            local = self.local_images()
+        candidate, runner = local["forgepilot"], local.get("runner")
 
         def check_candidates():
             require(image_id(self.helper) == candidate, "Candidate image changed")
@@ -1092,7 +1182,7 @@ class Deployment:
         target = pinned_image(images["forgepilot"])
         controller = controller_hash(target)
         config = self.config_bytes()
-        self.preflight()
+        self.preflight(prebuilt=prebuilt)
         current = self.current()
         state = snapshot(current, self.mode)
         idle(state)
@@ -1113,7 +1203,10 @@ class Deployment:
         if raw != current:
             validate_image(candidate, self.mode, raw, state, config)
         check_candidates()
-        self.start(self.compose)
+        if prebuilt:
+            self.start_prebuilt(local, config, raw, upgrade=True)
+        else:
+            self.start(self.compose)
         print("Upgrade healthy. Scheduling remains paused until operator review.")
 
     def read_release(self):
@@ -1235,7 +1328,9 @@ def main(mode, action, path, *compose_args):
         print(f"Verified {mode} snapshot and checksum")
         return
     deployment = Deployment(mode, compose_args)
-    if action == "backup":
+    if action in ("prebuilt-doctor", "prebuilt-up", "prebuilt-upgrade"):
+        deployment.prebuilt(action.split("-", 1)[1])
+    elif action == "backup":
         backup(deployment.current(), mode)
     elif action in ("restore", "legacy-restore"):
         deployment.restore(Path(path), legacy=action == "legacy-restore")
