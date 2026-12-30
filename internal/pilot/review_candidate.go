@@ -152,19 +152,36 @@ func (e *Engine) initializeReviewCandidates() {
 		return
 	}
 	revision := e.revision()
+	var estimates routeEstimates
 	for _, t := range e.db.Tasks {
 		c, ok := e.db.ReviewCandidates[t.ID]
-		if ok && c.AuthorizedRevision != "" && (e.db.needsReview() || c.AuthorizedRevision != revision) {
+		if !ok || c.AuthorizedRevision == "" {
+			continue
+		}
+		if e.db.needsReview() || c.AuthorizedRevision != revision {
 			e.invalidateReview(t, c)
+			continue
+		}
+		// Earlier versions could authorize a review that never fits even
+		// after rollover. Retain the draft but retire that one-shot grant.
+		if estimates.prices == nil {
+			estimates = e.cfg.routeEstimates()
+		}
+		if reason := e.cfg.reviewBudgetBlock(t.Repo, t.Feedback != "", estimates.forTask(t, false)); reason != "" {
+			e.stopQueuedReview(t, c, reason)
 		}
 	}
 }
 
 func (e *Engine) invalidateReview(t *Task, c reviewCandidate) {
+	e.stopQueuedReview(t, c, "配置已变化或备份已还原，请重新确认复测和审查费用")
+}
+
+func (e *Engine) stopQueuedReview(t *Task, c reviewCandidate, reason string) {
 	c.AuthorizedRevision = ""
 	e.db.ReviewCandidates[t.ID] = c
 	t.Paused = false
-	t.fail("配置已变化或备份已还原，请重新确认复测和审查费用")
+	t.fail(reason)
 }
 
 func (e *Engine) reviewDataAllowed(t *Task, changes map[string]string, r Repo) bool {

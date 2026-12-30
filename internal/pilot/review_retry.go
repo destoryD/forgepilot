@@ -16,6 +16,7 @@ type ReviewRetryQuote struct {
 	Revision      string  `json:"revision,omitempty"`
 	Queued        bool    `json:"queued"`
 	WaitUntil     string  `json:"wait_until,omitempty"`
+	BlockedReason string  `json:"blocked_reason,omitempty"`
 }
 
 type ReviewRetryInput struct {
@@ -60,6 +61,11 @@ func (e *Engine) reviewSelectionLocked(actor AccessEntry, t *Task) (*ReviewRetry
 		return nil, &choice
 	}
 	q := &ReviewRetryQuote{SourceAttempt: c.SourceAttempt, BaseSHA: c.BaseSHA, EstimateUSD: choice.AttemptUSD, Queued: queued}
+	q.BlockedReason = e.cfg.reviewBudgetBlock(t.Repo, t.Feedback != "", choice)
+	if q.BlockedReason != "" {
+		// Never sign an estimate that cannot be admitted on any day.
+		return q, &choice
+	}
 	if e.showPlanning(actor) {
 		q.WaitUntil = knownGitHubDeadline(e.githubLimit(), now())
 	}
@@ -77,7 +83,7 @@ func (e *Engine) RetryReview(actor AccessEntry, id string, input ReviewRetryInpu
 	if e.db.needsReview() {
 		return ErrRestoreRequired
 	}
-	if !input.Confirmed || !accessDigest.MatchString(input.Revision) {
+	if !input.Confirmed {
 		return errors.New("请先确认复测、独立审查与预计费用")
 	}
 	t := e.find(id)
@@ -85,6 +91,12 @@ func (e *Engine) RetryReview(actor AccessEntry, id string, input ReviewRetryInpu
 		return ErrNoTask
 	}
 	q := e.reviewQuoteLocked(actor, t)
+	if q != nil && q.BlockedReason != "" {
+		return errors.New(q.BlockedReason)
+	}
+	if !accessDigest.MatchString(input.Revision) {
+		return errors.New("请先确认复测、独立审查与预计费用")
+	}
 	if q == nil || q.Queued || q.Revision != input.Revision {
 		return errors.New("重审条件或预估费用已变化，请刷新任务后重新确认")
 	}

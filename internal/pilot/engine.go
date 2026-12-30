@@ -230,18 +230,22 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		}
 		_, replay := e.db.Pending[t.ID]
 		source := t.ReviewSource
+		choice := estimates.forTask(t, replay)
 		var draft reviewCandidate
 		if source != 0 {
 			draft = e.db.ReviewCandidates[t.ID]
 			if replay || !e.reviewReady(t, draft) || draft.AuthorizedRevision != e.revision() {
 				e.invalidateReview(t, draft)
+			} else if reason := e.cfg.reviewBudgetBlock(t.Repo, t.Feedback != "", choice); reason != "" {
+				e.stopQueuedReview(t, draft, reason)
+			}
+			if t.Status == "failed" {
 				if e.save() != nil {
 					return nil, Task{}, false
 				}
 				continue
 			}
 		}
-		choice := estimates.forTask(t, replay)
 		if choice.Blocked {
 			// Stay queued with a visible estimate. Do not consume a worker,
 			// role reservation or attempt before settings permit execution.
