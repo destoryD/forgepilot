@@ -65,7 +65,7 @@ scrape_configs:
 | `task_calls_estimated`、`task_calls_estimated_usd` | 各任务保留的用量估算调用数和估算部分的美元金额。含异常退出后恢复的登记，已计入费用。窗口裁剪可能使数值下降 |
 | `goal_plans_interrupted` | 最近保留的独立规划中因进程退出而中断的次数 |
 | `goal_plans_estimated`、`goal_plans_estimated_usd` | 保留的独立规划中用量不完整或中断的调用数和已计入账本的金额，不重复累加 |
-| `agent_call_failure_ratio`、`agent_call_mean_duration_seconds` | 保留的非模拟调用中失败的占比和平均耗时。中断恢复的任务调用计入失败，不用未知耗时计算平均值。包含审查退回与协议错误，不可直接用来判断服务商故障率 |
+| `agent_call_failure_ratio`、`agent_call_mean_duration_seconds` | 保留的非模拟调用中失败的占比和平均耗时。中断恢复的任务调用计入失败。估算且无输入输出 Token 的调用不参与平均耗时，独立规划同时检查回执与调用上的估算标志。包含审查退回与协议错误，不可直接用来判断服务商故障率 |
 | `model_tokens{direction="input"}` / `output` | 保留的非模拟调用中记录的输入、输出 Token，缺少 usage 时可能为估算值 |
 | `go_goroutines`、`go_heap_objects_bytes` | 主服务的 Go 协程数和堆对象字节数 |
 | `go_user_cpu_seconds_total` | Go 运行时估算用户代码累计 CPU 秒数，类型为 counter。详细口径参见 [runtime/metrics](https://pkg.go.dev/runtime/metrics) |
