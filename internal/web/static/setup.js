@@ -168,19 +168,31 @@
         <summary>预览 config.json</summary>
         <pre id="setup-preview" tabindex="0"></pre>
       </details>
-      <h3>Linux 实仓首次部署</h3>
-      <p class="muted">向导只展示命令，不会执行。已有实仓请保留原目录、项目名、配置和密钥，暂停调度、等待空闲并备份，再按 docs/deployment.md 用 upgrade 升级。更改原项目名会切换数据卷。</p>
+      <h3>Linux 实仓部署</h3>
+      <p class="muted">向导只展示命令，不会执行。下方四步用于首次安装。已有实仓请按镜像来源查看维护指引。</p>
       <div class="setup-box" id="setup-install">
         <div class="setup-source" role="group" aria-label="服务镜像来源">
           <button type="button" id="setup-build" aria-pressed="true">在线构建</button>
           <button type="button" id="setup-prebuilt" aria-pressed="false">已导入本地镜像</button>
         </div>
         <p id="setup-source-hint" role="status"></p>
+        <details id="setup-maintenance">
+          <summary>已有实仓 · 升级、重载与回滚</summary>
+          <div class="setup-deployment">
+            <p>沿用原部署目录和数据卷，将原项目名保存在 .env 的 <code>COMPOSE_PROJECT_NAME</code>。终端导出的同名变量优先，请先排除冲突。</p>
+            <p>先暂停调度，等待任务、扫描和模型调用结束，备份数据、配置和密钥。保留原容器运行，由脚本停机重建。原部署未挂载密钥目录时，省略 <code>--secrets</code>。</p>
+            <p><strong>升级运行中的服务</strong><br><span id="setup-upgrade-hint"></span><br><code id="setup-upgrade"></code></p>
+            <p><strong>仅轮换密钥</strong><br>替换同路径的密钥文件后，用当前镜像重载服务。期间会短暂停机。<br><code id="setup-reload">sh scripts/deploy.sh live reload --secrets</code></p>
+            <p><strong>回滚成功后，服务已启动。</strong>请保留回滚记录和镜像标签。<code>doctor --prebuilt</code>、<code>up --prebuilt</code> 和 <code>reload</code> 沿用回滚镜像。普通 <code>up</code> 会构建并尝试切换到当前源码。</p>
+            <p>回滚期间，<code>doctor --prebuilt</code> 只预检回滚镜像。要预检并切换到项目标签对应的新镜像，请用 <code>upgrade --prebuilt</code>。</p>
+            <p>已有容器（包括已停止的容器）时，<code>up --prebuilt</code> 会拒绝启动。仅在容器已移除且原卷中的调度已暂停时用它重建。若只停了服务，请按原 Compose 配置执行 <code>start</code>。详见 docs/deployment.md。</p>
+          </div>
+        </details>
       </div>
       <ol class="setup-guide">
         <li><h4>确认项目名、端口和文件</h4>
           <p>在 Linux 主机使用本机 Docker Engine、支持 up --wait 的 Compose 和 flock。若 demo 已占用端口，请先在原目录停止 demo，或为实仓另选空闲端口。</p>
-          <p id="setup-new-project"><strong>仅全新安装</strong>使用独立目录和未被占用的项目名。在新目录的 .env 中分别设置 <code>COMPOSE_PROJECT_NAME=fp-prod</code> 和 <code>FORGEPILOT_PORT=8080</code>，按需调整示例值。</p>
+          <p id="setup-new-project"><strong>仅全新安装</strong>使用独立目录和未被占用的项目名。在新目录的 .env 中分别设置 <code>COMPOSE_PROJECT_NAME=fp-prod</code> 和 <code>FORGEPILOT_PORT=8080</code>，按需调整示例值。终端导出的同名变量优先，请清除演示环境遗留的覆盖值。</p>
           <p>将下载的 config.json 放在 compose.yaml 同级，允许容器用户 UID 10001 读取。先备份已有文件，不要覆盖原配置。</p>
           <p>提前准备以下测试镜像，包含 /bin/sh、tar 和离线依赖。执行器不会自动拉取。</p>
           <pre id="setup-prepare" aria-label="测试镜像清单" tabindex="0"></pre>
@@ -192,6 +204,7 @@
             <pre id="setup-provider-files" tabindex="0"></pre>
           </div>
           <p>限制 secrets/ 目录和密钥文件的读取权限，只允许管理者和容器用户 UID 10001 访问。将以下变量写入权限为 0600 的 .env，移除对应的明文变量。不要提交密钥。</p>
+          <p id="setup-model-secret">将默认模型的主密钥写入 <code>model-key</code>。使用备用密钥时必须提供主密钥。默认网关无需密钥且未配置默认备用密钥时，跳过该文件，从 .env 和终端环境中移除 <code>FORGEPILOT_MODEL_KEY</code> 和 <code>FORGEPILOT_MODEL_KEY_FILE</code>，复制示例时也请省略对应行。</p>
           <pre id="setup-env" tabindex="0" aria-label=".env 文件示例"></pre>
         </li>
         <li><h4>在部署目录预检并启动</h4>
@@ -410,7 +423,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     const images = [...new Set(repos.map(repo => repo.test_image))];
     // Keep repository inputs in a plain inventory, outside shell commands.
     show('prepare', images.join('\n'));
-    const common = '使用密钥管理工具，在项目 secrets/ 目录准备 dashboard-token（至少 24 字节的随机看板令牌）、model-key（模型服务密钥）和 ';
+    const common = '使用密钥管理工具，在项目 secrets/ 目录准备 dashboard-token（至少 24 个随机可打印 ASCII 字符，首尾不能有空格）和 ';
     show('secrets', common + (app
       ? 'app.pem（GitHub App 的 PEM 私钥）。为目标仓库启用 Checks 和 Commit statuses 读取权限。安装 App 后将下方两个占位符换成实际的 App ID 和安装 ID。请清除旧的 GitHub 令牌变量。'
       : 'github-token（有指定仓库权限的访问令牌）。细粒度 PAT 无法读取私仓 Checks，建议改用 GitHub App。使用令牌时请清除旧的 App 变量。'));
@@ -467,10 +480,14 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       get('build').setAttribute('aria-pressed', String(!prebuilt));
       get('prebuilt').setAttribute('aria-pressed', String(prebuilt));
       get('source-hint').textContent = prebuilt
-        ? '需 Python 3.8+ 和支持 !reset 的 Compose。请核验并导入同版本、同架构的可信镜像，按新项目名标记，如 fp-prod-forgepilot:latest 和 fp-prod-runner:latest。不会构建或拉取服务镜像。'
+        ? '需 Python 3.8+ 和支持 !reset 的 Compose。请核验并导入同版本、同架构的可信镜像。已有部署沿用原项目名。新装示例标签为 fp-prod-forgepilot:latest 和 fp-prod-runner:latest。不会构建或拉取服务镜像。'
         : '服务器需启用 BuildKit，能拉取基础镜像。预检和启动均会构建服务镜像，可能更新本地标签。';
-      get('doctor').textContent = prebuilt ? 'sh scripts/deploy.sh live doctor --prebuilt --secrets' : 'sh scripts/deploy.sh live doctor --secrets';
-      get('up').textContent = prebuilt ? 'sh scripts/deploy.sh live up --prebuilt --secrets' : 'sh scripts/deploy.sh live up --secrets';
+      get('upgrade-hint').textContent = prebuilt
+        ? '离线升级请同步同版本的脚本和 Compose 文件，核验并导入控制服务和执行器镜像，按原项目名打标签。升级命令会预检并切换到这两个标签对应的镜像。'
+        : '先将工作目录切到已核验的发布版本。升级命令会构建并预检新镜像。';
+      for (const action of ['doctor','up','upgrade']) {
+        get(action).textContent = 'sh scripts/deploy.sh live ' + action + (prebuilt ? ' --prebuilt' : '') + ' --secrets';
+      }
     }
     get('build').onclick = () => installation(false);
     get('prebuilt').onclick = () => installation(true);
@@ -795,7 +812,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     function move(to) {
       if (step === 3 && to !== 3) {
         preview = undefined;
-        for (const id of ['summary', 'preview', 'prepare', 'secrets', 'provider-files', 'env', 'source-hint', 'doctor', 'up']) get(id).textContent = '';
+        for (const id of ['summary', 'preview', 'prepare', 'secrets', 'provider-files', 'env', 'source-hint', 'doctor', 'up', 'upgrade-hint', 'upgrade']) get(id).textContent = '';
       }
       step = to;
       error.hidden = true;

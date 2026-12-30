@@ -54,9 +54,11 @@ module.exports = async function setupDraft({page, url, snap}) {
     const flags = local ? "--prebuilt --secrets" : "--secrets";
     assert.equal(await page.getAttribute("#setup-build","aria-pressed"),String(!local));
     assert.equal(await page.getAttribute("#setup-prebuilt","aria-pressed"),String(local));
-    for (const action of ["doctor","up"]) {
+    for (const action of ["doctor","up","upgrade"]) {
       assert.equal(await page.textContent("#setup-"+action),"sh scripts/deploy.sh live "+action+" "+flags);
     }
+    assert.equal(await page.textContent("#setup-reload"),"sh scripts/deploy.sh live reload --secrets");
+    assert.match(await page.textContent("#setup-upgrade-hint"),local ? /原项目名.*预检并切换/ : /发布版本.*构建并预检/);
     const [status,health,ready,...extra] = (await page.textContent("#setup-verify")).split("\n");
     assert.equal(status,"sh scripts/deploy.sh live status --secrets");
     assert.deepEqual(extra,[]);
@@ -66,7 +68,9 @@ module.exports = async function setupDraft({page, url, snap}) {
     const hint = await page.innerText("#setup-source-hint");
     if (local) {
       assert.match(hint,/!reset/);
+      assert.match(hint,/已有部署沿用原项目名.*新装示例标签/);
       assert.match(hint,/fp-prod-forgepilot:latest.*fp-prod-runner:latest/);
+      assert.match(hint,/不会构建或拉取服务镜像/);
       assert.doesNotMatch(await page.innerText(".setup-guide"),/docker pull/);
     } else assert.match(hint,/BuildKit/);
   };
@@ -84,6 +88,28 @@ module.exports = async function setupDraft({page, url, snap}) {
   page.on("dialog", handle);
   await page.route(endpoint, intercept);
   try {
+    const maintenance=async selector=>{
+      await page.locator(selector+" > summary").press("Enter");
+      const guide=page.locator(selector);
+      const text=await guide.innerText();
+      assert.match(text,/原项目名.*\.env.*COMPOSE_PROJECT_NAME.*终端导出的同名变量优先/);
+      assert.match(text,/暂停调度.*等待.*备份/);
+      assert.match(text,/保留原容器运行.*未挂载密钥目录.*省略 --secrets/);
+      assert.match(text,/离线升级.*同版本的脚本和 Compose 文件.*控制服务和执行器.*原项目名/);
+      assert.match(text,/upgrade --prebuilt --secrets/);
+      assert.match(text,/reload --secrets/);
+      assert.match(text,/回滚成功后，服务已启动/);
+      assert.match(text,/doctor --prebuilt.*up --prebuilt.*reload.*沿用回滚镜像.*普通 up.*当前源码/);
+      assert.match(text,/doctor --prebuilt 只预检回滚镜像.*项目标签.*upgrade --prebuilt/);
+      assert.match(text,/已停止的容器.*up --prebuilt 会拒绝启动.*容器已移除.*调度已暂停/);
+      assert.match(text,/只停了服务.*原 Compose 配置执行 start/);
+      assert.ok(await guide.evaluate(el=>el.scrollWidth<=el.clientWidth+1),selector+" overflow");
+      await guide.evaluate(el=>el.scrollIntoView({block:el.id==="setup-maintenance"?"start":"center"}));
+    };
+    await maintenance("#pref-maintenance");
+    await snap("deployment-maintenance");
+    await page.click("#pref-maintenance > summary");
+    assert.equal(await guarded(),false);
     await open();
     await page.click("#setup-add-repo");
     assert.equal(await guarded(), true);
@@ -124,9 +150,14 @@ module.exports = async function setupDraft({page, url, snap}) {
     assert.deepEqual(JSON.parse(json),validated);
     assert.doesNotMatch(json,/prebuilt|COMPOSE_PROJECT_NAME|FORGEPILOT_PORT|fp-prod/);
     assert.match(await page.innerText("#setup-new-project"),/仅全新安装.*COMPOSE_PROJECT_NAME=.*FORGEPILOT_PORT=/);
+    assert.match(await page.innerText("#setup-new-project"),/终端导出的同名变量优先/);
+    assert.match(await page.innerText("#setup-secrets"),/dashboard-token.*至少 24 个随机可打印 ASCII 字符.*首尾不能有空格/);
+    assert.match(await page.innerText("#setup-model-secret"),/无需密钥且未配置默认备用密钥.*移除 FORGEPILOT_MODEL_KEY 和 FORGEPILOT_MODEL_KEY_FILE.*省略/);
+    assert.match(await page.textContent("#setup-env"),/^FORGEPILOT_MODEL_KEY_FILE=\/run\/secrets\/forgepilot\/model-key$/m);
     assert.doesNotMatch(await page.textContent("#setup-env"),/COMPOSE_PROJECT_NAME|FORGEPILOT_PORT/);
     assert.equal(await page.textContent("#setup-prepare"),validated.repositories[0].test_image);
     await install(false);
+    assert.equal(await page.isHidden("#setup-upgrade"),true);
     await page.locator("#setup-install").evaluate(el=>el.scrollIntoView({block:"start"}));
     await snap("setup-build");
     const viewport=page.viewportSize();
@@ -134,9 +165,18 @@ module.exports = async function setupDraft({page, url, snap}) {
       await page.setViewportSize({width:320,height:640});
       await page.locator("#setup-prebuilt").press("Enter");
       await install(true);
+      await maintenance("#setup-maintenance");
+      const heading=page.locator("#setup-maintenance > summary");
+      const bounds=await page.locator("#setup-wizard .body").boundingBox();
+      const title=await heading.boundingBox();
+      assert.ok(title.y>=bounds.y-1 && title.y+title.height<=bounds.y+bounds.height+1,"maintenance heading clipped");
+      await snap("mobile-setup-maintenance");
+      await page.locator("#setup-maintenance").evaluate(el=>el.scrollIntoView({block:"end"}));
+      await snap("mobile-setup-maintenance-end");
       for (const selector of ["#setup-wizard .body","#setup-install",".setup-guide","#setup-verify"]) {
         assert.ok(await page.locator(selector).evaluate(el=>el.scrollWidth<=el.clientWidth+1),selector+" overflow");
       }
+      await page.click("#setup-maintenance > summary");
       await page.locator("#setup-doctor").scrollIntoViewIfNeeded();
       await snap("mobile-setup-prebuilt");
     } finally { await page.setViewportSize(viewport); }
@@ -153,7 +193,7 @@ module.exports = async function setupDraft({page, url, snap}) {
     assert.equal(requests,checked,"switching installation guidance requested revalidation");
     assert.equal(await guarded(),false,"installation choice changed the deployment draft");
     await page.click("#setup-back");
-    for (const key of ["preview","prepare","env","provider-files","doctor","up"]) {
+    for (const key of ["preview","prepare","env","provider-files","doctor","up","upgrade-hint","upgrade"]) {
       assert.equal(await page.textContent("#setup-"+key), "");
     }
     await page.click("#setup-workflow-panel > summary");

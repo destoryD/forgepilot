@@ -41,7 +41,7 @@
     routes:["模型路由","按仓库、任务来源和复杂度选择主 Agent 或审查模型，可为每条规则设置每轮费用上限。保存后从下次领取生效。"],
     repos:["仓库管理","启用或停用已部署的仓库。仓库和测试环境由部署配置指定。"],
     "repo-policies":["仓库策略","选择仓库即可调整审批、返修和附加指令。修改会自动加入草稿，保存设置后生效。"],
-    deploy:["部署信息","查看当前服务使用的部署参数。修改部署文件后需要重启服务。"],
+    deploy:["部署信息","以下是当前服务的启动参数。修改部署文件后需重载服务。"],
     checks:["状态与诊断","检查运行环境及已保存的连接配置。不会创建任务或提交 PR。"],
     history:["变更历史","查看已保存的设置与部署默认值的差异，以及近期的变更记录。"]
   };
@@ -197,6 +197,15 @@
       "repo-policies":'<div id="pref-policies"></div>',
       deploy: `<div class="pf-setup"><div><h4>实仓配置向导</h4><p>生成用于连接 GitHub、模型和测试环境的配置。</p></div>
         <button type="button" class="btn" id="pref-wizard">打开向导 ${svg("arrow")}</button></div>` +
+        `<details class="pf-note" id="pref-maintenance"><summary>已有实仓的维护命令（Linux）</summary>
+          <p>沿用原部署目录和数据卷，将原项目名保存在 .env 的 <code>COMPOSE_PROJECT_NAME</code>。终端导出的同名变量优先，请先排除冲突。</p>
+          <p>先暂停调度，等待任务、扫描和模型调用结束，备份数据、配置和密钥。保留原容器运行，由脚本停机重建。原部署未挂载密钥目录时，省略 <code>--secrets</code>。</p>
+          <p><strong>离线升级</strong> · 同步同版本的脚本和 Compose 文件，核验并导入控制服务和执行器镜像，按原项目名打标签。<br><code>sh scripts/deploy.sh live upgrade --prebuilt --secrets</code></p>
+          <p><strong>仅轮换密钥</strong> · 替换同路径的密钥文件后，用当前镜像重载。<br><code>sh scripts/deploy.sh live reload --secrets</code></p>
+          <p><strong>回滚成功后，服务已启动。</strong>请保留回滚记录和镜像标签。<code>doctor --prebuilt</code>、<code>up --prebuilt</code> 和 <code>reload</code> 沿用回滚镜像。普通 <code>up</code> 会构建并尝试切换到当前源码。</p>
+          <p>回滚期间，<code>doctor --prebuilt</code> 只预检回滚镜像。要预检并切换到项目标签对应的新镜像，请用 <code>upgrade --prebuilt</code>。</p>
+          <p>已有容器（包括已停止的容器）时，<code>up --prebuilt</code> 会拒绝启动。仅在容器已移除且原卷中的调度已暂停时用它重建。若只停了服务，请按原 Compose 配置执行 <code>start</code>。核对服务健康后再恢复调度。</p>
+        </details>` +
         block("服务信息",facts([["当前版本",rt.version], ["启动时间",when(rt.started_at)],
           ["监听地址",cfg.listen], ["数据目录",cfg.data_dir],["执行环境",rt.runner]])) +
         block("连接与凭据",facts([["看板认证",rt.auth ? "已启用" : "未启用"],["GitHub",rt.github],
