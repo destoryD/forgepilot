@@ -30,7 +30,8 @@
 - [x] P0 修复新增文件行数，保留旧审批差异并检查现在的上限。
 - [x] P0 校验已发布 PR 的合并状态、CI 身份与审查时效，阻止退避期内已合并的 PR 继续自动付费，重查同时出现的人工处理信号。
 - [x] P0 实仓还原要求管理员核对远端写入、费用与队列，隔离旧事件，刷新审批，单独暂停已尝试的任务。
-- [ ] P0 在 Linux 容器运行格式 7、8、9、10 升级、实仓还原和显式旧版回退演练，确认部署脚本与旧版镜像配合。
+- [x] P0 AMD64 离线 Docker 演练通过格式 7、8、9、10 的演示升级和旧版回退。另以假凭据完成 live 同版升级、回退和还原核对。
+- [ ] P0 对格式 7、8、9 的 live 检查点复核跨版本还原的审批保护和旧版启动。
 - [x] P0 持久保存 GitHub 仓库和 PR 数字身份，阻止同名替换，处理限流后的派发与事件重试。实仓行为仍待独立验收。
 - [x] P0 记录 GitHub 发布阶段、验证身份和精确提交。中断恢复覆盖已关闭、合并和第三方同分支 PR。
 - [x] P1 按仓库控制审批、测试和补丁上限，按仓库追加角色模板，核对提示词及工作流试算。
@@ -48,8 +49,9 @@
 
 - [x] P1 侧栏页面支持直接定位与历史回退，管理员可查看执行器状态和部署上限。
 - [x] P0 在控制服务内按部署槽位排队测试，避免常规并发直接撞上独立执行器的硬上限。
-- [ ] P0 在恢复分支和创建或更新 PR 前再次核对 Issue 来源，保留已有写入的只读核对能力。
-- [ ] P0 在旧服务停机前完整预检升级目标，故障时保留原服务。
+- [x] P0 在恢复分支和创建或更新 PR 前再次核对 Issue 来源，保留已有写入的只读核对能力。
+- [x] P0 在旧服务停机前预检候选版本，预检失败时保留原服务。
+- [ ] P1 目标拆分支持从当前知识库选择文件路径，复查报价、权限和用户确认。
 
 ### 可复查的构建
 
@@ -107,6 +109,8 @@
 
 1.29.0 在 Windows 通过 Go 全量、三轮专项、全量竞态、两轮回环 TCP、84 项维护和 545 次离线命令检查。Edge 验证 20 个侧栏入口、滚动焦点、取消离开、权限页、执行器断连和窄屏。Linux 两架构均完成非特权启动、状态锁和重启，AMD64 单核与双核离线 Docker 复验见[执行器与页面保护](docs/testing.md#执行器与页面保护)。未运行远程 CI 或使用第三方生成与发布凭据。
 
+1.30.0 通过 Go 全量、vet、三轮专项及竞态、两轮回环传输、89 项运维与 545 次命令检查。Edge 验证了 Issue 来源提示、20 个侧栏页面、窄屏与登录隔离。两架构 Linux 命令行验证和 AMD64 离线 Docker 演练见[发布授权与升级预检](docs/testing.md#发布授权与升级预检)。尚未推送，未使用真实 GitHub 或模型凭据。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -119,6 +123,8 @@
 | 测试槽位 | 控制并发任务的测试请求 | 已有 | 执行器页展示部署槽位 | 两种模式先等待、可取消 | 使用部署配置 | 沿用执行器协议 | 并发与取消 | 等待计入超时，外部竞争仍可拒绝 | P0 | 在线调整并发不提高槽位 | TestDeploymentTesterSlots、TestClientAndHandler |
 | Issues 页面 | 按来源跟踪工作 | 已有 | 检索、筛选、分页与详情 | 授权、脱敏、缓存 | 从任务计算 | GET /api/issues | 角色、缓存与 Edge | 仅含本地任务 | P1 | 同一 Issue 重扫分别列出，越权记录不参与匹配与统计 | TestIssueQueryHTTP、TestIssueQueryGroupsAndVisibility、test-issues.cjs |
 | 审批后复核来源 | 过期授权或重启 | 已有 | 任务详情与重新审批 | 核对未写入补丁，轮换批准 | 沿用格式 10 | decide、任务详情 | 撤销、并发、限流与恢复 | ref 及后续沿用原恢复规则 | P0 | 失效补丁可退回，原批准失效，无模型重写 | TestIssuePublicationWithdrawAndReapprove、TestIssuePublicationFailureAndRejection、TestPublicationProofRecovery |
+| Issue 发布授权 | 执行期间关闭或撤销标签 | 本地已验 | 来源提示、审批和恢复操作 | 核对分支和 PR 写入，保护已封存请求 | 沿用格式 10 的摘要和进度 | approve、retry、tasks/{id} | 模拟 GitHub、回环竞态、重启、Edge | 外部读取和写入之间仍有竞争窗口 | P0 | 未发送补丁可重新审批，已建分支不重写，封存请求只读核对 | TestIssuePublicationWriteBoundaries、TestLostResponseGitHubPublication、test-issue-source.cjs |
+| 升级前验证 | 防止错误配置中断旧服务 | 本地已验 | 部署命令 | 核对控制服务、执行器与候选镜像 | 原卷、备份与回退凭据 | 两端 doctor | 维护夹具、AMD64 离线 Docker | 在线构建、ARM64 Docker 尚待实测 | P0 | 预检失败保持原容器和原卷，成功后保持暂停，降级前验证快照 | test-maintenance.py、test-upgrade.sh、[离线演练](docs/testing.md#发布授权与升级预检) |
 | 部署预检 | 首次安装或运行环境变更 | 本地已验 | 向导显式单核 | 控制服务与执行器共用 Docker 检查 | 格式 10 不变 | readyz、metrics、两端 CLI | Windows、Linux 双架构服务、AMD64 容器 | ARM64 实机、镜像在线构建和端口回环待验 | P0 | 缺密钥、缺测试镜像或 CPU 超配阻止启动，掉线不领取任务，恢复后可用 | TestLocalDockerProbeGate、TestControlDoctor、TestRunnerDoctor、test-linux.sh、test-deploy.sh、TestRunnerDocker |
 | 发布文件重叠 | 同仓多个草稿 | 已有 | 手动核对、异常关闭、移动端 | 重新校验全部路径，串行授权 | 格式 9 原发布记录及审计 | tasks/{id}、decide | 双审批、并发、重启、Edge、回滚 | 本卷可知路径，外部 PR 须另查 | P0 | 相同待审补丁和目录冲突禁止批准，普通重叠须额外确认，其他任务无法抢在授权发布前写入 | TestPublicationOverlapConcurrentReviewAndRecovery、TestPublicationOverlapBusyPatchStopsPaidRetries、TestPublicationOverlapHTTP、test-overlap-volume.cjs |
 | 未写入返修 | 返修期间原 PR 已合并或关闭 | 已有 | 任务状态和历史摘要 | 只读复核身份、终态、进度 | 同次清理未发布记录，保留原路径和费用 | 沿用同步与重试 | 模拟、故障、重启 | 不能自动解除不确定写入 | P0 | 已尝试写入、身份异常或查询失败时保留原发布记录 | TestUnsentCorrectionTerminal、TestUnsentCorrectionPreservesJournal、TestUnsentCorrectionReleasesOverlappingApproval |

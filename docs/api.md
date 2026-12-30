@@ -104,6 +104,8 @@
 
 重新派发已批准且未写分支的 Issue 补丁前会额外读取一次来源。复核失败时任务可从 `running` 或 `publishing` 返回 `awaiting_approval`，必须读取新的 `approval_id` 再决定批准或退回。`/api/decide` 返回后仍须以实际任务状态为准。
 
+从 `ref` 继续执行的 Issue 任务如需写分支或准备 PR 请求，会在相应操作前重新读取 Issue。撤权时保留 `ref` 和失败原因。再次派发同一发布记录不会重新生成代码。`create` 与 `patch` 阶段只读核对，查询任务详情不会访问 GitHub。
+
 `GET /api/tasks/{id}` 对可见、具有正编号且尚无 PR 与发布记录的实仓 Issue 任务附加 `issue_guard: "preflight"`。它表示后续模型请求适用[来源复查](discovery.md#调用模型前核对-issue)，不表示已查询或通过，也不授予执行权限。界面使用 repo 和 issue_number 构造本站支持的 GitHub 链接。查询详情不访问 GitHub。
 
 实仓 `POST /api/settings` 修改 issue_label 时仅接受单个标签。既有的旧设置仍能加载，含英文逗号的无效值需要更正。重试原任务仍须通过核对。

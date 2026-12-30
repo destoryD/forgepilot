@@ -2,6 +2,25 @@
 
 每次验收都记录提交、系统、测试数据来源与边界。不能将离线模拟、回环 HTTP 协议验证、真实容器执行和生产第三方调用等同。当前版本及缺口见[功能矩阵](../TASKS.md)。工作流入口为 [CI](../.github/workflows/ci.yml) 和 [Compose](../.github/workflows/compose.yml)。
 
+## 发布授权与升级预检
+
+在临时回环服务上运行 `FORGEPILOT_TEST_LOOPBACK=1 go test -race -count=3 -run 'TestLostResponseGitHubPublication|TestPublicationGuard|TestIssuePublication|TestIssueConcurrency' ./internal/forge ./internal/pilot`。记录分支与 PR 写入次数、提交证明、模型费用和重启后的只读核对。覆盖撤权、返修、丢响应及错误作者。测试不使用 GitHub 凭据或商业模型。
+
+`scripts/test-maintenance.py` 覆盖两端预检故障、镜像替换、配置变更及旧版回退。标准容器测试增加短令牌和缺镜像的失败路径。未在实际服务更换凭据或停止用户部署。
+
+1.30.0 本地复核使用无外网、无主机目录挂载的 AMD64 Linux 虚拟机，内核 6.18.60，Docker 29.10.2，Compose 5.8.1，Python 3.12.16。将 Alpine 和交叉编译的程序导入容器镜像，叠加 Compose 覆盖文件取消构建、端口映射和网络。在虚拟机内调用实际的 `scripts/maintenance.py` 和容器内 HTTP。该方法单独验证运维和卷恢复流程，不覆盖 Dockerfile 在线构建、宿主端口映射或完整的 `scripts/test-upgrade.sh`。
+
+| 原版本 | 原格式 | 切换到 1.30 后的检查 |
+|---|---|---|
+| 1.18.0 · `815a7de` | 7 | 拒绝直接降级，显式还原后回退成功 |
+| 1.19.0 · `10b2d69` | 8 | 拒绝直接降级，显式还原后回退成功 |
+| 1.23.0 · `4c42a8f` | 9 | 拒绝直接降级，显式还原后回退成功 |
+| 1.29.0 · `fbbe8b7` | 10 | 同格式直接回退成功 |
+
+四组演示各创建一条模拟 PR 并暂停。候选令牌过短时，升级在停机前失败，容器 ID、原镜像和卷文件字节不变，未创建升级备份。有效配置升级后逐字节比对备份与原状态，检查格式 10、原任务编号、`pr_open` 和暂停标志。回退后复查原镜像、原格式和同一条任务。
+
+同一环境单核、双核各跑一轮演示和 live 模式。live 使用不可达的占位域名、假令牌及禁用扫描的独立 live.json 文件。验证侧车执行命令成功、测试失败、越权拒绝，停机和重启后的就绪变化。暂停后指定本地不存在的测试镜像，候选执行器预检失败，旧服务和执行器 ID、卷内容均保持不变。有效配置下完成同版本升级、回退、离线还原和重新启动，核对 `/api/v1/restore-review` 的确认编号、备份 SHA-256 和暂停状态。没有发起外部调用。
+
 ## 执行器与页面保护
 
 1.29 在下述 AMD64 离线 Linux 环境分别用 1 个和 2 个虚拟 CPU 复验。独立执行器停机时 `/api/v1/runner` 返回 `unavailable`、`unreachable`，重新启动后为 `ready`。两次 Prometheus 连续失败数均从 0 变为 2 再归零，累计失败数保留。测试容器的通过、命令失败和禁止命令分别得到 200、422、403。控制服务内的 `TestDeploymentTesterSlots` 使用阻塞测试函数验证两种部署方式的等待与取消，未通过外部模型并行生成补丁。
