@@ -540,7 +540,7 @@ func (e *Engine) stageLocked(ctx context.Context, id, status, msg string, p *age
 		t.Files = files
 		t.Diff = diff
 	}
-	if status == "publishing" && t.Number == 0 && !t.ReservedPR {
+	if status == "publishing" && e.needsNewPRSlot(t) {
 		if e.db.PRs >= e.cfg.PRs {
 			return errNewPRLimit
 		}

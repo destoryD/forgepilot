@@ -8,7 +8,25 @@ import (
 
 // The task and the quota counter must be from the same UTC day.
 func (e *Engine) newPRLimitReached(t *Task) bool {
-	return t.Number == 0 && !t.ReservedPR && e.db.PRs >= e.cfg.PRs
+	return e.db.PRs >= e.cfg.PRs && e.needsNewPRSlot(t)
+}
+
+// A sealed create checkpoint can only read the original receipt. After
+// UTC rollover it has neither a local PR number nor today's reservation.
+// A ready or ref checkpoint, however, can still send the create request.
+func (e *Engine) needsNewPRSlot(t *Task) bool {
+	if t.Number != 0 || t.ReservedPR {
+		return false
+	}
+	q := e.db.Proofs[t.ID]
+	if e.db.Mode != "live" || q.Stage != "create" {
+		return true
+	}
+	p, ok := e.db.Pending[t.ID]
+	readOnly := ok && t.ApprovalID == "" && t.Head == "" && t.PR == "" &&
+		q.Digest == t.JournalDigest && p.ExpectedPR == 0 && p.Repo == t.Repo &&
+		p.Base == t.Base && p.Branch == t.Branch && e.db.Bindings[t.ID].admits(p, q) && q.Validate(p) == nil
+	return !readOnly
 }
 
 var errNewPRLimit = errors.New("今日新 PR 额度已用完")
