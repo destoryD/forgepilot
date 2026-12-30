@@ -1,5 +1,15 @@
 # 测试与验收
 
+## 离线回退验证
+
+`test-maintenance.py` 覆盖回退后镜像选择、原卷缺失、记录不匹配、部分服务、切换中断和再次升级。`test-prebuilt.sh` 对两个独立的控制服务镜像执行回退、离线预检、重载、停机后重启和显式升级，每次核对实际镜像和任务。`test-setup-draft.cjs` 在部署信息和接入向导中验证维护命令、凭据选项、保存保护与窄屏显示。
+
+`TestControlVersion` 和 `TestRunnerVersion` 验证两个入口可独立查看版本，并且拒绝与其他参数混用。用 `-version` 核对版本号后，仍需比对镜像 ID 与校验和。
+
+1.55.0 在 Windows 用 Go 1.27.5 完成 `go vet`、全量测试、三轮专项和全量 `-race`，本机回环接口另跑两轮。150 项维护测试、616 次离线命令校验和部署脚本模拟通过。Edge 验证已有部署的维护命令、接入向导和全站流程，并复查 320 像素宽度及桌面截图。
+
+两种架构的控制器、执行器都已检查 ELF 类型。隔离的 AMD64 和 ARM64 Linux 系统均以 UID 10001 完成任务并重启核对。两套系统中另用真实 Docker Engine 和 Compose 对照 1.54 与 1.55 的镜像 ID，确认回退、`reload --secrets` 重建和移除容器后的离线重启仍使用回退的控制器和执行器。模拟模型及 GitHub，未连接外部仓库或付费模型，未在 ARM64 物理机上验证。 ARM64 还验证了再次显式升级切换到 1.55。AMD64 预检时将项目标签暂时改成没有程序的镜像，确认 `doctor --prebuilt` 仍使用固定的旧镜像，而且没有替换容器或改写项目标签。
+
 ## 执行器启动验证
 
 `TestServeStartupLinux` 使用离线临时命令和实际 Unix 套接字覆盖首次镜像检查超时后恢复、两次超时、取消、权限、CPU、镜像、监听和日常单次检查，确认命令不重叠、未就绪时不监听。`TestServeStartupFailureReason` 与 `TestRunnerFailureLog` 检查错误类型、结构化日志和诊断脱敏。
@@ -322,13 +332,13 @@ Linux AMD64 与 ARM64 在断网虚拟机以 UID 10001 运行，通过卷锁、�
 
 1.23 执行 `go test -count=3 -run 'PublicationOverlap|WorkflowScanPublishAndSync|UnsentCorrection' ./internal/pilot ./internal/web`。检查并发批准、活动任务争用、文件与目录冲突、发布中断、路径隐藏、角色撤销、存储失败及重启。浏览器主脚本使用 [界面用例](../scripts/test-publication-overlap.cjs) 注入权限与边界响应，另由[临时卷用例](../scripts/test-overlap-volume.cjs) 在暂停的实仓进程中提交真实 HTTP 审批，核实重叠变化、旧确认失效、审计与重启后的阻止状态。该临时卷不派发任务，不调用 GitHub 或模型。
 
-1.22 使用 `go test -count=3 -run TestGoalContext ./internal/agent ./internal/pilot ./internal/web` 核对同分优先、窗口、主备计数、合并后新快照、间接依赖排除、路径撤权、配置冻结与权限。模拟传输捕获真实组装的请求。浏览器主脚本调用 [test-goal-context.cjs](../scripts/test-goal-context.cjs)，在临时后端验证向导、保存拒绝、开关与双任务依赖，用本地响应补测非空路径及调用计数。Compose CI 增加 1.21 至 1.22 同格式回退保护。
+1.22 使用 `go test -count=3 -run TestGoalContext ./internal/agent ./internal/pilot ./internal/web` 核对同分优先、窗口、主备计数、合并后新快照、间接依赖排除、路径撤权、配置冻结与权限。模拟传输捕获真实组装的请求。浏览器主脚本调用 [test-goal-context.cjs](../scripts/test-goal-context.cjs)，在临时后端验证向导、保存拒绝、开关与双任务依赖，用本地响应补测非空路径及调用计数。1.21 至 1.22 的同格式回退保护现由维护人员按需演练。
 
 1.21 可执行 `go test -count=3 -run 'TestReviewRetry|TestReviewCandidate' ./internal/pilot ./internal/web`。模型和 GitHub 使用进程内适配器。核对审查专用计价及上限、首次与返修条件、复测和完整重审、强制审批、过期报价、并发提交、并行拒绝、停止与重启、损坏快照、满容量及还原撤权。另运行 `go test -race -count=1 ./...`。
 
 浏览器主脚本包含 [重审交互](../scripts/test-review-retry.cjs) 和 [临时卷重启](../scripts/test-review-volume.cjs)。前者用模拟响应验证角色、手机、过期和断网。后者用隔离的暂停实仓夹具，实际修改设置并确认过期报价被拒，提交新报价、拒绝重放、核对审计，再重启确认单次排队和预估金额。期间不调用外部模型，不创建 PR。使用真实 Go 进程不代表已验证 Linux Docker。
 
-1.20 使用 `go test -count=3 -run 'TestRateLimitRetries|TestAgentRateLimit' ./...`。测试覆盖三种协议、换钥上限、取消、超时、备用模型、已发送但结果未知、价格与调用次数、返修期间状态变化、历史配置及重启。将 `FORGEPILOT_TEST_LOOPBACK=1` 用于 Go 测试可在回环端口运行本机模型夹具。Edge 的 `scripts/test-rate-limit-retries.cjs` 验证角色导入导出、保存、回滚、工作流试算与手机布局，任务历史中的非零重试次数由本地响应夹具注入。Go 测试另行验证调用结算、日志与服务商统计。Compose 脚本增加备份前后试算与旧镜像拒绝检查。
+1.20 使用 `go test -count=3 -run 'TestRateLimitRetries|TestAgentRateLimit' ./...`。测试覆盖三种协议、换钥上限、取消、超时、备用模型、已发送但结果未知、价格与调用次数、返修期间状态变化、历史配置及重启。将 `FORGEPILOT_TEST_LOOPBACK=1` 用于 Go 测试可在回环端口运行本机模型夹具。Edge 的 `scripts/test-rate-limit-retries.cjs` 验证角色导入导出、保存、回滚、工作流试算与手机布局，任务历史中的非零重试次数由本地响应夹具注入。Go 测试另行验证调用结算、日志与服务商统计。1.19 至 1.20 的同格式演练保留备份前后试算与旧镜像拒绝检查，现按需运行。
 
 1.19 使用 `go test -count=3 -run 'Identity|Binding|RateLimit|Cooldown' ./...` 检查旧审批、并发确认、损坏卷、变更身份、限流与已付费调用。设置 `FORGEPILOT_TEST_LOOPBACK=1` 后运行 `go test -count=2 -run TestPullIdentityHTTP ./internal/web`，真实处理器和 GitHub 适配器会读取本机模拟 PR。检查超过 JavaScript 安全整数的 ID、授权、重读冲突及重启审计。Edge 套件的 `scripts/test-pr-identity.cjs` 拦截预览和确认接口验证交互，`scripts/test-publication-volume.cjs` 读取真实临时卷验证已核对和旧 PR 的操作限制。
 
@@ -338,7 +348,7 @@ Linux AMD64 与 ARM64 在断网虚拟机以 UID 10001 运行，通过卷锁、�
 
 1.16 使用 `go test -count=3 -run 'Tracked|PublicationProof' ./internal/forge ./internal/pilot`。测试用内存模拟 GitHub 验证首次发布、返修、身份和时间、多个写入断点以及禁止重复提交。另以 `FORGEPILOT_TEST_LOOPBACK=1 go test -count=2 -run TestLostResponseGitHubPublication ./internal/pilot` 经本机 TCP 核对磁盘落盘时点，再由模拟服务断开 PR 创建请求，重启验证合并、查无记录和作者不符。浏览器分别用[本机响应样例](../scripts/test-publication.cjs)和[暂停的临时卷](../scripts/test-publication-volume.cjs)验证详情及权限。无真实 GitHub 写入或模型扣费。
 
-1.15 使用 `go test -count=3 -run 'RepoPolicy|Approval' ./...`。三仓并发测试通过本地模拟模型核对主备请求，另测超时、反馈、热更新、待审批旧补丁及缩小路径范围。[界面用例](../scripts/test-repo-policies.cjs)覆盖两仓审批提示、指令预览、版本回滚和移动端。Compose 脚本从固定 1.14.0 升级，检查格式 5 下当前或历史策略阻止不兼容切换。远程结果按[提交](../TASKS.md)记录。
+1.15 使用 `go test -count=3 -run 'RepoPolicy|Approval' ./...`。三仓并发测试通过本地模拟模型核对主备请求，另测超时、反馈、热更新、待审批旧补丁及缩小路径范围。[界面用例](../scripts/test-repo-policies.cjs)覆盖两仓审批提示、指令预览、版本回滚和移动端。手动运行 1.15 的升级脚本，从固定 1.14.0 升级，检查格式 5 下当前或历史策略阻止不兼容切换。远程结果按[提交](../TASKS.md)记录。
 
 1.14 使用 `go test -count=3 -run 'Provider|Catalog|ConfigCredential|BudgetAfterSeat|Cancelled' ./...` 覆盖三种目录协议、错误响应、分页、异步轮换、跨服务商凭据隔离、权限、超额登记及取消去重。[浏览器测试](../scripts/test-providers.cjs)由主脚本调用，检查打开页面不访问网关、点击检查的实际请求数、冷却、费用、重启和移动布局。Linux Compose 使用虚拟凭据和不可解析的域名，仅读取本地汇总并检查配置错误不会回显密钥。
 
@@ -348,7 +358,9 @@ Linux AMD64 与 ARM64 在断网虚拟机以 UID 10001 运行，通过卷锁、�
 
 1.13 使用 `go test -count=3 -run TestAccount ./internal/pilot ./internal/web` 验证并发激活、撤权、登录限流、会话上限、过期、改密、编辑版本冲突、审计、重启、格式 4 原件备份及实时连接关闭。浏览器脚本 [test-accounts.cjs](../scripts/test-accounts.cjs) 由主脚本调用，在管理员和普通用户的独立浏览器环境核对桌面、手机、跨页面冲突、重新登录与撤权。只使用随机临时密码和本机演示。
 
-Compose CI 以固定的 1.5、1.8、1.11、1.12、1.14、1.15、1.16、1.17、1.18、1.19、1.20、1.21、1.22、1.23 提交分别创建旧卷，目标是迁移至格式 10 并验证旧程序拒读。保留 1.11 至 1.12、1.14 至 1.15、1.19 至 1.20 和 1.21 至 1.22 的同格式升级与回退演练。维护脚本单测覆盖邀请、账户和发布进度校验。容器测试包括普通升级保留用户、服务重启使会话过期、还原后清除旧授权、实仓还原核对及配套旧版回退。实际执行结果见[功能矩阵](../TASKS.md)。
+Compose 只运行 `smoke`，与 CI 中的浏览器、Linux、Windows 测试共 4 个作业。`smoke` 使用固定提交创建 1.5、1.8、1.11、1.12、1.18 的旧卷，覆盖格式 2、3、4、7 升至 10，以及 1.11 至 1.12 的同格式升级与回退。1.18 演练额外检查候选版本的凭据无效时，原服务未重启、配置和数据卷未变。
+
+格式 5、6、8、9 不再各自启动历史镜像作业。日常检查仍保留 Go、Python 和命令行兼容用例，发布前可按[手动升级演练](upgrade-test.md)检验指定旧卷。维护脚本单测覆盖邀请、账户和发布进度校验。容器测试包括普通升级保留用户、服务重启使会话过期、还原后清除旧授权、实仓还原核对及配套旧版回退。实际执行结果见[功能矩阵](../TASKS.md)。
 
 1.12 的普通测试用内存连接运行真实 HTTP 客户端与服务端。Linux 和 Windows CI 还会运行本机 TCP 断连、超时、取消、已返回用量和备用模型测试。可在 Linux 复现。
 

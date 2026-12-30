@@ -141,7 +141,7 @@ sh scripts/deploy.sh live logs --secrets
 - 初次启动应看到两个健康容器。若执行器失联，主服务会在探测失败后停止领取新任务，连接恢复后继续。探测周期约 10 秒，已开始的任务仍可能失败。手动暂停不影响健康状态。
 - 登录后打开 **系统设置 → 状态与诊断**，检查实仓模式、仓库基准分支、执行器和模型目录。只对授权测试仓库的一个小 Issue 加标签，手动扫描。在 **待审批** 中检查补丁，批准后再核对 GitHub 草稿。
 - runner 启动失败时，检查 `docker image inspect 镜像名`、套接字组号、配置可读权限和 0700 的 IPC 目录。确认镜像不需要在运行时下载依赖。禁止为解决权限问题挂载整个宿主机或改用 privileged。
-- 令牌错误时检查是否误把变量名也粘贴进输入框。更换文件密钥或配置后请按下节停止并重新创建容器，单独 restart 不会重新解析 Compose 环境变量。
+- 令牌错误时检查是否误把变量名也粘贴进输入框。更换密钥或同一路径的部署配置前，先暂停调度，等待空闲并备份。请保留原容器运行。由下一节的 `reload` 负责停机和重建，单独 `restart` 不会重新解析 Compose 环境变量。
 
 ## 使用预构建镜像
 
@@ -149,25 +149,27 @@ sh scripts/deploy.sh live logs --secrets
 
 ```sh
 set -e
-docker build --target server -t forgepilot-server:1.54.0 .
-docker build --target runner -t forgepilot-runner:1.54.0 .
-docker image save -o ../forgepilot-1.54.0.tar forgepilot-server:1.54.0 forgepilot-runner:1.54.0
-(cd .. && sha256sum forgepilot-1.54.0.tar > forgepilot-1.54.0.tar.sha256)
+docker build --target server -t forgepilot-server:1.55.0 .
+docker build --target runner -t forgepilot-runner:1.55.0 .
+docker image save -o ../forgepilot-1.55.0.tar forgepilot-server:1.55.0 forgepilot-runner:1.55.0
+(cd .. && sha256sum forgepilot-1.55.0.tar > forgepilot-1.55.0.tar.sha256)
 ```
 
 将镜像归档和对应版本的项目文件传到目标机，独立核实来源及校验值。项目的 Linux 源码压缩包与 `docker image load` 所需的镜像归档格式不同。以下假设镜像与校验文件位于项目上一级目录。**已有部署沿用原项目名**，否则 Compose 会使用不同的数据卷。新环境为演示和实仓各用独立目录及项目名，之后的每次操作保持一致。
 
 ```sh
 set -e
-(cd .. && sha256sum -c forgepilot-1.54.0.tar.sha256)
-docker image load -i ../forgepilot-1.54.0.tar
+(cd .. && sha256sum -c forgepilot-1.55.0.tar.sha256)
+docker image load -i ../forgepilot-1.55.0.tar
 export COMPOSE_PROJECT_NAME=fp-demo
-docker image tag forgepilot-server:1.54.0 fp-demo-forgepilot:latest
+docker image tag forgepilot-server:1.55.0 fp-demo-forgepilot:latest
 sh scripts/deploy.sh demo up --prebuilt
 sh scripts/deploy.sh demo status
 ```
 
 演示首次启动可自动创建仅属主可读写的 `.env`。从中读取令牌登录。已有容器时会拒绝再次执行 `up --prebuilt`。停过但尚未移除的容器可用原 Compose 项目的 `docker compose start` 启动。正常升级请按[预构建升级流程](deployment.md#预构建升级与回退)操作。
+
+首次启动后，在演示目录的 `.env` 保存实际项目名，例如 `COMPOSE_PROJECT_NAME=fp-demo`。不要覆盖令牌等已有设置。实仓请在独立目录的 `.env` 固定实仓项目名。仅在终端里 `export` 会在重新登录后失效，当前终端中的同名变量又会覆盖文件中的值。从演示切换到实仓或执行维护前，先检查并清除冲突的覆盖值。已有部署一律使用原项目名，核对原卷和镜像标签，避免指向新的空卷。
 
 **切换前先确认宿主机端口。** 示例中的演示和实仓都默认绑定 `127.0.0.1:8080`。在上述演示目录仍选中 `fp-demo` 时执行 `sh scripts/deploy.sh demo down`，保留卷。希望同时运行两套服务时，改在另一个部署目录和独立终端设置 `COMPOSE_PROJECT_NAME=fp-prod`，并在实仓 `.env` 指定不同端口，例如 `FORGEPILOT_PORT=9090`，对应调整隧道和健康检查地址。请确保终端没有环境变量覆盖所选端口。
 
@@ -178,8 +180,8 @@ sh scripts/deploy.sh demo status
 ```sh
 set -e
 export COMPOSE_PROJECT_NAME=fp-prod
-docker image tag forgepilot-server:1.54.0 fp-prod-forgepilot:latest
-docker image tag forgepilot-runner:1.54.0 fp-prod-runner:latest
+docker image tag forgepilot-server:1.55.0 fp-prod-forgepilot:latest
+docker image tag forgepilot-runner:1.55.0 fp-prod-runner:latest
 sh scripts/deploy.sh live doctor --prebuilt --secrets
 sh scripts/deploy.sh live up --prebuilt --secrets
 sh scripts/deploy.sh live status --secrets
@@ -191,11 +193,27 @@ sh scripts/deploy.sh live status --secrets
 
 ## 4. 更新、备份、回滚
 
+1.55 的维护脚本会保留已经确认的回退版本。回退后离线启动用 `up --prebuilt`，重新部署项目标签用 `upgrade --prebuilt`。普通 `up` 重新构建源码。请保留原卷、两份回退记录和回退镜像。详见[回退后如何重启](deployment.md#回退后如何重启)。
+
+要核对已导入的控制服务与执行器程序版本，可[离线读取镜像版本](deployment.md#离线核对镜像版本)。
+
 实仓 Compose 从 1.54 起默认直接查询本机 Docker 引擎，执行沙箱仍需 Docker CLI。兼容配置见[执行器启动失败](deployment.md#执行器启动失败)。独立执行器在开始监听前检查 Docker。当内部五秒时限耗尽时，会等检查结束后复查一次。日常健康检查保持单次。日志分类见[事件和级别](logging.md#事件和级别)。
 
-只替换了挂载目录中的密钥或同一路径的部署配置时，普通 `up` 可能保留已加载的旧值。先暂停、等待空闲、备份，再按[同路径更新密钥和配置](deployment.md#同路径更新密钥和配置)执行 `reload`。镜像已更新则走下方升级流程。
+只替换了挂载目录中的密钥或同一路径的部署配置时，普通 `up` 可能保留已加载的旧值。先暂停、等待空闲、备份，再按[同路径更新密钥和配置](deployment.md#同路径更新密钥和配置)执行 `reload`。镜像已更新则按原部署方式在下方选择一种升级流程。
 
 详见[生产部署与恢复手册](deployment.md)。下面以文件凭证为例。环境变量模式省略 `--secrets`。演示改用 `demo`。切换模式前先用**原模式**执行 down，确保不会留下旧执行器。
+
+**预构建镜像升级**
+
+暂停调度，等现有任务、扫描和模型调用全部结束。保留现有服务运行，备份原配置、密钥和数据。核对原项目名与原卷。按上节校验并导入下一版的两个镜像，标记到原项目的服务标签，同步该版本的维护脚本与 Compose 文件。此路径不需要拉取 Git 仓库或在目标机编译源码。
+
+```sh
+sh scripts/deploy.sh live backup --secrets
+sh scripts/deploy.sh live upgrade --prebuilt --secrets
+sh scripts/deploy.sh live status --secrets
+```
+
+**源码升级**
 
 ```sh
 # 在看板暂停调度，等待执行中的任务完成
