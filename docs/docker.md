@@ -149,20 +149,20 @@ sh scripts/deploy.sh live logs --secrets
 
 ```sh
 set -e
-docker build --target server -t forgepilot-server:1.55.0 .
-docker build --target runner -t forgepilot-runner:1.55.0 .
-docker image save -o ../forgepilot-1.55.0.tar forgepilot-server:1.55.0 forgepilot-runner:1.55.0
-(cd .. && sha256sum forgepilot-1.55.0.tar > forgepilot-1.55.0.tar.sha256)
+docker build --target server -t forgepilot-server:1.56.0 .
+docker build --target runner -t forgepilot-runner:1.56.0 .
+docker image save -o ../forgepilot-1.56.0.tar forgepilot-server:1.56.0 forgepilot-runner:1.56.0
+(cd .. && sha256sum forgepilot-1.56.0.tar > forgepilot-1.56.0.tar.sha256)
 ```
 
 将镜像归档和对应版本的项目文件传到目标机，独立核实来源及校验值。项目的 Linux 源码压缩包与 `docker image load` 所需的镜像归档格式不同。以下假设镜像与校验文件位于项目上一级目录。**已有部署沿用原项目名**，否则 Compose 会使用不同的数据卷。新环境为演示和实仓各用独立目录及项目名，之后的每次操作保持一致。
 
 ```sh
 set -e
-(cd .. && sha256sum -c forgepilot-1.55.0.tar.sha256)
-docker image load -i ../forgepilot-1.55.0.tar
+(cd .. && sha256sum -c forgepilot-1.56.0.tar.sha256)
+docker image load -i ../forgepilot-1.56.0.tar
 export COMPOSE_PROJECT_NAME=fp-demo
-docker image tag forgepilot-server:1.55.0 fp-demo-forgepilot:latest
+docker image tag forgepilot-server:1.56.0 fp-demo-forgepilot:latest
 sh scripts/deploy.sh demo up --prebuilt
 sh scripts/deploy.sh demo status
 ```
@@ -180,8 +180,8 @@ sh scripts/deploy.sh demo status
 ```sh
 set -e
 export COMPOSE_PROJECT_NAME=fp-prod
-docker image tag forgepilot-server:1.55.0 fp-prod-forgepilot:latest
-docker image tag forgepilot-runner:1.55.0 fp-prod-runner:latest
+docker image tag forgepilot-server:1.56.0 fp-prod-forgepilot:latest
+docker image tag forgepilot-runner:1.56.0 fp-prod-runner:latest
 sh scripts/deploy.sh live doctor --prebuilt --secrets
 sh scripts/deploy.sh live up --prebuilt --secrets
 sh scripts/deploy.sh live status --secrets
@@ -192,6 +192,8 @@ sh scripts/deploy.sh live status --secrets
 单独执行 `doctor` 需要已有管理员令牌。预检会创建临时容器及命名卷。缺少镜像、文件权限不符或 Compose 无法移除构建配置时，命令停止并报告原因。可在各命令中省略 `--secrets` 使用原有环境变量配置。不要向未知来源的镜像提供凭据或 Docker 套接字。
 
 ## 4. 更新、备份、回滚
+
+更新仓库清单或部署策略时先保留原配置和备份，用原子重命名替换文件后再重载。避免原地覆盖单文件挂载，详见[更换部署配置](deployment.md#更换部署配置)。
 
 1.55 的维护脚本会保留已经确认的回退版本。回退后离线启动用 `up --prebuilt`，重新部署项目标签用 `upgrade --prebuilt`。普通 `up` 重新构建源码。请保留原卷、两份回退记录和回退镜像。详见[回退后如何重启](deployment.md#回退后如何重启)。
 
