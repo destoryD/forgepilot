@@ -414,13 +414,15 @@ sh scripts/deploy.sh live status --secrets</pre>
     const uri = URL.createObjectURL(new Blob([json + '\n'], {type: 'application/json'}));
     a.href = uri;
     a.download = 'config.json';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(uri), 1000);
+    try { a.click(); }
+    finally { setTimeout(() => URL.revokeObjectURL(uri), 1000); }
   }
 
   window.openSetupWizard = function openSetupWizard() {
-    if (document.getElementById('setup-wizard')) return;
+    if (!window.pilotIsAdmin?.() || document.getElementById('setup-wizard')) return;
     const dlg = dialogShell();
+    const session = new AbortController();
+    const {signal} = session;
     const get = id => dlg.querySelector('#setup-' + id);
     const all = selector => Array.from(dlg.querySelectorAll(selector));
     const value = key => get(key).value.trim();
@@ -437,6 +439,44 @@ sh scripts/deploy.sh live status --secrets</pre>
     let initialized = false;
     let agentEditor, workflowEditor, policyEditor;
     let initialAgents, initialWorkflow;
+    let original, exported, preview;
+
+    // Compare raw fields even if they are incomplete. Embedded editors own
+    // their drafts, including policies for repositories outside the current
+    // selector. Folding a card or changing the GitHub setup guide is UI only.
+    function signature() {
+      const values = all('#setup-panels :is(input, textarea, select)')
+        .filter(el => el.id !== 'setup-auth' && !el.closest('.setup-embedded'))
+        .map(el => [el.name || el.id, el.type === 'checkbox' ? el.checked : el.value, el.validity.badInput]);
+      return JSON.stringify([values, agentEditor?.getValue(), workflowEditor?.getValue(), policyEditor?.getValue(),
+        all('.setup-embedded input[type="number"]').some(el => el.validity.badInput)]);
+    }
+    function dirty() {
+      if (!initialized) return false;
+      const current = signature();
+      return current !== original && current !== exported;
+    }
+    function dispose() {
+      if (signal.aborted) return;
+      session.abort();
+      initialized = false;
+      original = exported = preview = promptCache = undefined;
+      initialAgents = initialWorkflow = agentEditor = workflowEditor = policyEditor = undefined;
+      const toast = dlg.querySelector('#toast');
+      if (toast) document.body.append(toast);
+      if (dlg.open) dlg.close();
+      dlg.remove();
+      dlg.replaceChildren();
+    }
+    function current(err) {
+      if (!signal.aborted && dlg.open && dlg.isConnected && window.pilotIsAdmin?.() &&
+          err?.status !== 401 && err?.status !== 403) return true;
+      dispose();
+      return false;
+    }
+    function requestClose() {
+      if (current() && (!dirty() || window.confirm('接入配置尚未导出。放弃本次修改并关闭向导？'))) dispose();
+    }
 
     function refreshRepos() {
       const list = all('.setup-repo');
@@ -710,6 +750,10 @@ sh scripts/deploy.sh live status --secrets</pre>
         : step === 1 ? '每次预留 ' + get('reserve').textContent : '临时编辑，关闭后清除';
     }
     function move(to) {
+      if (step === 3 && to !== 3) {
+        preview = undefined;
+        for (const id of ['summary', 'preview', 'prepare', 'secrets', 'provider-files', 'env']) get(id).textContent = '';
+      }
       step = to;
       error.hidden = true;
       draw();
@@ -729,8 +773,8 @@ sh scripts/deploy.sh live status --secrets</pre>
       next.disabled = true;
       error.hidden = true;
       try {
-        const {config, runtime} = await window.pilotAPI('/api/settings');
-        if (!dlg.open) return;
+        const {config, runtime} = await window.pilotAPI('/api/settings', undefined, signal);
+        if (!current()) return;
         const live = config.mode === 'live';
         const draft = live ? config : {
           ...config, repositories: [{}], require_approval: true, workers: 1,
@@ -780,12 +824,14 @@ sh scripts/deploy.sh live status --secrets</pre>
             disabled_repos:all('.setup-repo').filter(row=>!row.querySelector('[name="enabled"]').checked)
               .map(row=>row.querySelector('[name="name"]').value.trim())})
         });
+        updateHints();
+        original = signature();
+        initialized = true;
         get('loading').hidden = true;
         get('panels').hidden = false;
-        initialized = true;
-        updateHints();
         move(0);
       } catch (e) {
+        if (!current(e)) return;
         report(e);
         next.disabled = false;
         next.textContent = '重新读取';
@@ -809,41 +855,58 @@ sh scripts/deploy.sh live status --secrets</pre>
     };
     dlg.querySelector('form').onsubmit = async event => {
       event.preventDefault();
-      if (busy || next.disabled) return;
+      if (!current() || busy || next.disabled) return;
       if (!initialized) return load();
       error.hidden = true;
       try {
         if (step === 3) {
-          download(get('preview').textContent);
+          if (!preview || signature() !== preview.signature || get('preview').textContent !== preview.json) {
+            move(2);
+            throw new Error('配置已变化，请重新校验后下载。');
+          }
+          download(preview.json);
+          exported = preview.signature;
           note.textContent = '已请求下载';
         } else if (step < 2) {
           validate(step);
           move(step + 1);
         } else {
           const config = buildConfig();
+          const submitted = signature();
           busy = true;
           draw();
-          await window.pilotAPI('/api/config/validate', config);
-          if (!dlg.open) return;
+          await window.pilotAPI('/api/config/validate', config, signal);
+          if (!current()) return;
+          if (submitted !== signature()) throw new Error('校验期间配置已变化，请重新校验。');
           showPreview(dlg, config, value('auth') === 'app');
+          preview = {signature: submitted, json: get('preview').textContent};
           busy = false;
           move(3);
         }
       } catch (e) {
+        if (!current(e)) return;
         busy = false;
         draw();
         report(e);
       }
     };
-    const close = () => dlg.close();
-    get('close').onclick = close;
-    window.addEventListener('forgepilot:logout', close);
-    dlg.onclose = () => {
-      window.removeEventListener('forgepilot:logout', close);
-      const toast = dlg.querySelector('#toast');
-      if (toast) document.body.append(toast);
-      dlg.remove();
+    get('close').onclick = requestClose;
+    dlg.oncancel = event => {
+      if (event.target !== dlg) return;
+      event.preventDefault();
+      requestClose();
     };
+    window.addEventListener('beforeunload', event => {
+      if (event.defaultPrevented || !current() || !dirty()) return;
+      event.preventDefault();
+      event.returnValue = true;
+    }, {signal});
+    // Session loss, parent-page teardown and BFCache eviction cannot wait
+    // for consent. Abort pending reads so a later login starts cleanly.
+    window.addEventListener('forgepilot:logout', dispose, {signal});
+    window.addEventListener('pagehide', dispose, {signal});
+    document.getElementById('settings')?.addEventListener('close', dispose, {signal});
+    dlg.addEventListener('close', dispose, {signal});
     document.body.append(dlg);
     dlg.showModal();
     load();

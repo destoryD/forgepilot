@@ -1,0 +1,148 @@
+"use strict";
+const assert = require("node:assert/strict");
+
+// Run on the disposable demo's Deployment tab, before the existing end-to-end
+// configuration download. Stub only the local validation endpoint.
+module.exports = async function setupDraft({page, url}) {
+  assert.equal(new URL(url).hostname, "127.0.0.1");
+  assert.equal(new URL(page.url()).origin, url);
+  const endpoint = url + "/api/config/validate";
+  const name = '.setup-repo [name="name"]';
+  const close = () => page.click("#setup-close");
+  const escape = () => page.keyboard.press("Escape");
+  const next = () => page.click("#setup-next");
+  const guarded = () => page.evaluate(() => !dispatchEvent(new Event("beforeunload", {cancelable:true})));
+  const gone = async () => {
+    await page.waitForSelector("#setup-wizard", {state:"detached"});
+    assert.equal(await guarded(), false, "wizard left a stale unload guard");
+  };
+  const open = async () => {
+    await page.click("#pref-wizard");
+    await page.waitForSelector(name);
+    assert.equal(await page.inputValue(name), "");
+    assert.equal(await guarded(), false, "untouched wizard asked to discard changes");
+  };
+  let accept = false, dialogs = 0;
+  const handle = d => {
+    dialogs++;
+    return accept ? d.accept() : d.dismiss();
+  };
+  const prompt = async (action, yes = false, type = "confirm") => {
+    const before = dialogs;
+    accept = yes;
+    const [d] = await Promise.all([page.waitForEvent("dialog"), action()]);
+    accept = false;
+    assert.equal(d.type(), type);
+    if (type === "confirm") assert.match(d.message(), /尚未导出.*放弃/);
+    assert.equal(dialogs, before + 1, "duplicate wizard confirmation");
+  };
+  let validation = "failed";
+  const intercept = async route => {
+    assert.equal(route.request().method(), "POST");
+    if (validation === "failed") return route.fulfill({status:409, json:{error:"本地校验未通过"}});
+    if (validation === "forbidden") return route.fulfill({status:403, json:{error:"权限已失效"}});
+    if (validation === "changed") {
+      // A delayed editor import can finish after a validation has started.
+      await page.locator("#setup-issue_label").evaluate(el => { el.value += "-changed"; });
+    }
+    return route.fulfill({json:{message:"校验通过"}});
+  };
+  const configure = async () => {
+    await page.fill(name, "demo/draft");
+    await page.fill('.setup-repo [name="paths"]', "src/");
+    await next();
+    await page.fill("#setup-model_endpoint", "https://model.invalid/v1");
+    await page.fill("#setup-model", "draft-model");
+    await page.fill("#setup-input_per_million_usd", "1");
+    await page.fill("#setup-output_per_million_usd", "2");
+    await next();
+    await page.waitForSelector("#setup-require_approval");
+  };
+  page.on("dialog", handle);
+  await page.route(endpoint, intercept);
+  try {
+    await open();
+    await page.click("#setup-add-repo");
+    assert.equal(await guarded(), true);
+    await page.locator(".setup-repo .setup-remove").last().click();
+    await page.fill(name, "partial");
+    await page.fill(name, "");
+    assert.equal(await guarded(), false, "reverted inputs were treated as edits");
+    await escape();
+    await gone();
+    assert.equal(dialogs, 0);
+
+    await open();
+    await page.fill(name, "incomplete");
+    await prompt(escape);
+    await prompt(close);
+    await prompt(() => page.evaluate(() => location.reload()), false, "beforeunload");
+    assert.equal(await page.inputValue(name), "incomplete");
+    await configure();
+    await page.click("#setup-back");
+    assert.equal(await page.inputValue("#setup-model"), "draft-model");
+    await page.click("#setup-wizard nav button:first-child");
+    assert.equal(await page.inputValue(name), "demo/draft");
+    await next();
+    await next();
+    await next();
+    await page.waitForSelector("#setup-error:not([hidden])");
+    assert.match(await page.innerText("#setup-error"), /本地校验未通过/);
+    assert.equal(await guarded(), true);
+    validation = "changed";
+    await next();
+    await page.waitForFunction(() => document.querySelector("#setup-error")?.textContent.includes("校验期间配置已变化"));
+    assert.equal(await page.isVisible("#setup-preview"), false);
+    validation = "ok";
+    await next();
+    await page.waitForSelector("#setup-preview");
+    assert.equal(await guarded(), true, "preview discarded the draft guard");
+    await prompt(close);
+    const [file] = await Promise.all([page.waitForEvent("download"), next()]);
+    assert.equal(file.suggestedFilename(), "config.json");
+    await file.delete();
+    assert.equal(await guarded(), false, "exported version still prompts");
+    await page.click("#setup-back");
+    assert.equal(await page.textContent("#setup-preview"), "");
+    await page.click("#setup-workflow-panel > summary");
+    const field = '#setup-workflow [data-work="branch_group"]';
+    const original = await page.inputValue(field);
+    await page.fill(field, "new-draft");
+    assert.equal(await guarded(), true, "embedded editor ignored");
+    await page.fill(field, original);
+    assert.equal(await guarded(), false);
+    await page.click("#setup-wizard nav button:first-child");
+    await page.selectOption("#setup-auth", "token");
+    await close();
+    await gone();
+    assert.equal(dialogs, 4, "step changes, deployment guide or download prompted");
+
+    await open();
+    await page.fill(name, "discard-me");
+    await prompt(escape, true);
+    await gone();
+    await open();
+    await configure();
+    validation = "forbidden";
+    await next();
+    await gone();
+    await open();
+    await page.fill(name, "previous-session");
+    await page.evaluate(() => {
+      document.getElementById("setup-wizard").append(document.getElementById("toast"));
+      dispatchEvent(new Event("forgepilot:logout"));
+    });
+    await gone();
+    assert.equal(await page.locator("body > #toast").count(), 1);
+    assert.equal(dialogs, 5, "revocation or logout asked for confirmation");
+  } finally {
+    page.off("dialog", handle);
+    await page.unroute(endpoint, intercept);
+  }
+  // Restore the parent demo with its existing test login and saved settings.
+  await page.reload();
+  await page.click('#nav-panel [data-nav="deploy"]');
+  await page.waitForSelector("#pref-wizard");
+  assert.equal(await guarded(), false);
+  console.log("Setup wizard draft, download, stale validation and session cleanup verified");
+};

@@ -13,7 +13,7 @@
   const by = id => document.getElementById("inbox-"+id);
   const open = by("open");
   open.innerHTML = bell+'<span id="inbox-count" hidden></span>';
-  const dialog = document.createElement("dialog");
+  const dialog = document.createElement("section");
   dialog.id = "inbox-dialog";
   dialog.setAttribute("aria-labelledby","inbox-title");
   dialog.innerHTML = `
@@ -42,7 +42,7 @@
       </section>
     </div>
     <footer>仅显示当前系统提醒及未归档任务的最新状态，最多 100 条。状态解除后提醒会消失。</footer>`;
-  document.body.append(dialog);
+  window.ForgePages.register(dialog);
 
   // One preference fetch per authenticated session. The state feed already
   // has the public events. Re-renders and feed pulses must never fetch or save.
@@ -171,7 +171,7 @@
   }
   open.onclick = () => {
     if (!dashboard || dialog.open) return;
-    dialog.showModal();
+    window.ForgePages.open(dialog);
     changeView("all");
   };
   by("close").onclick = () => dialog.close();

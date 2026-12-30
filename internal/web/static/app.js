@@ -62,7 +62,7 @@ const preciseMoney = n => n>0 && n<1e-9 ? "< $0.000000001" :
   (n??0).toLocaleString("en-US",{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:9});
 const source = t => sources.get(t.source) || t.source || "其他";
 
-let state, token = "";
+let state, token = "", restoring, accessIdentity = "";
 // Browsers that block sessionStorage can still use an in-memory session.
 try { token = sessionStorage.getItem(tokenKey) || ""; } catch {}
 let page = 1, group = 0, selected, mutating = false;
@@ -99,7 +99,7 @@ function notify(message, isError = false) {
   toastTimer = setTimeout(() => toast.hidden = true, 4200);
 }
 
-function lock(message="",bad=false) {
+function lock(message="",bad=false,keepCredential=false) {
   clearTimeout(toastTimer);
   noticeToast.hidden = true;
   document.body.append(noticeToast);
@@ -109,7 +109,7 @@ function lock(message="",bad=false) {
   clearDetail();
   requestID++;
   sessionID++;
-  accessRole=accessName="";
+  accessRole=accessName=accessIdentity="";
   scopedAccess=false;
   $("scope-notice").hidden=true;
   $("task-page-context").hidden=true;
@@ -126,7 +126,9 @@ function lock(message="",bad=false) {
   $("goals-open").disabled = true;
   $("knowledge-open").hidden = true;
   token = "";
-  try { sessionStorage.removeItem(tokenKey); } catch {}
+  if (!keepCredential) {
+    try { sessionStorage.removeItem(tokenKey); } catch {}
+  }
   state = lastRows = lastDetail = selected = lastSync = readiness = lastProbe = probing = undefined;
   page = 1;
   group = 0;
@@ -148,13 +150,19 @@ function lock(message="",bad=false) {
   accounts.reset(message,bad);
   renderSystem();
   if (!$("login").open) $("login").showModal();
-  window.ForgeNavigation?.refresh({state,role:accessRole});
   window.ForgeInbox?.refresh(state);
+  window.ForgeNavigation?.refresh({state,role:accessRole});
 }
 
 // Keep representation validators separate from the SSE change token. A
 // summary and a detail can describe the same revision with different bytes.
 async function resource(path, body, signal, cache) {
+  // Page modules may request a refresh from their pageshow listeners.
+  // Hold those reads behind reauthentication and never defer a write.
+  const session = sessionID;
+  if (restoring && (body || path!=="access/me")) {
+    if (body || !(await restoring.check) || restoring || session!==sessionID) throw new Error("请等待会话重新验证。");
+  }
   // Recheck at submission in case a confirmation or estimate outlived the
   // summary it was opened from. The server enforces the same restrictions.
   if (state?.restore_required && body && (["scan","sync","decide","goals/plan"].includes(path) ||
@@ -162,7 +170,6 @@ async function resource(path, body, signal, cache) {
     /^tasks\/[^/]+\/review-retry$/.test(path))) {
     throw Object.assign(new Error("请先由管理员在看板核对还原记录。"),{status:409});
   }
-  const session = sessionID;
   const headers = {Accept: "application/json"};
   if(cache?.etag && cache.data) headers["If-None-Match"]=cache.etag;
   if (token) headers.Authorization = "Bearer " + token;
@@ -174,7 +181,7 @@ async function resource(path, body, signal, cache) {
   });
   if (res.status === 401) {
     const reason="会话或令牌已失效，请重新登录。";
-    if (session === sessionID) lock(token?reason:"",!!token);
+    if (session === sessionID) lock(token?reason:"",!!token,!!restoring && !sameStoredCredential());
     throw Object.assign(new Error(reason),{status:401});
   }
   const etag=res.headers.get("ETag") || "";
@@ -241,8 +248,8 @@ function updateButtons() {
   $("environment").disabled = !state && !token;
   $("environment").title = token ? "运行环境与退出登录" : "查看运行环境";
   $("refresh").disabled = mutating;
-  window.ForgeNavigation?.refresh({state,role:accessRole});
   window.ForgeInbox?.refresh(state);
+  window.ForgeNavigation?.refresh({state,role:accessRole});
 }
 
 // The runner check has a separate lifecycle. A slow probe must not hold up
@@ -283,6 +290,7 @@ function updateHealth() {
 }
 
 async function refresh(login = false) {
+  if (restoring) return;
   if (!login && ($("login").open || mutating || pendingRead === requestID)) return;
   const id = ++requestID;
   pendingRead = id;
@@ -294,6 +302,7 @@ async function refresh(login = false) {
     if (!accessRole || login) {
       const who=await api("access/me");
       if(requestID!==id) return;
+      accessIdentity=JSON.stringify(who);
       accessRole=who.role;
       accessName=who.name;
       scopedAccess=who.scope==="selected";
@@ -1160,6 +1169,7 @@ $("create-form").onsubmit = event => {
 };
 
 const accounts=window.ForgeAccounts.mount({api,lock,connect:async credential=>{
+  if (restoring) return false;
   token=credential;
   await refresh(true);
   return token===credential && !!state && !$("login").open;
@@ -1182,7 +1192,7 @@ function stopEvents() {
   eventStream=undefined;
 }
 async function startEvents() {
-  if(eventStream || streamTimer || !state || document.hidden || $("login").open || !window.TextDecoderStream) return;
+  if(restoring || eventStream || streamTimer || !state || document.hidden || $("login").open || !window.TextDecoderStream) return;
   const session=sessionID, controller=new AbortController();
   eventStream=controller;
   let connected=false;
@@ -1223,6 +1233,51 @@ async function startEvents() {
     }
   }
 }
+// In the back/forward cache the document retains its old bearer and its
+// entire workspace, while sessionStorage can change in the same tab.
+window.addEventListener("pagehide",event=>{
+  if (!event.persisted) return;
+  document.documentElement.hidden=true;
+  restoring={};
+  stopEvents();
+  requestID++;
+  sessionID++;
+  mutating=false;
+  probing=undefined;
+});
+function sameStoredCredential() {
+  try { return (sessionStorage.getItem(tokenKey) || "")===token; }
+  catch { return false; }
+}
+async function restoreSession(entry) {
+  try {
+    if (state && sameStoredCredential()) {
+      const who=await api("access/me");
+      if (entry!==restoring) return false;
+      if (sameStoredCredential() && JSON.stringify(who)===accessIdentity) {
+        restoring=undefined;
+        document.documentElement.hidden=false;
+        void refresh();
+        return true;
+      }
+    }
+    // Drop the old workspace, including dirty forms and native dialogs.
+    // A newer login in this tab owns its stored credential.
+    lock("",false,true);
+    location.reload();
+  } catch {
+    if (entry!==restoring) return false;
+    // A 401 already locked the session. Other failures must not reveal
+    // cached content or erase credentials belonging to another document.
+    if (state) lock("无法重新验证会话，请重新登录。",true,true);
+    restoring=undefined;
+    document.documentElement.hidden=false;
+  }
+  return false;
+}
+window.addEventListener("pageshow",event=>{
+  if (event.persisted && restoring && !restoring.check) restoring.check=restoreSession(restoring);
+});
 refresh();
 setInterval(() => {
   if (!document.hidden && !mutating && !$("login").open &&

@@ -95,6 +95,11 @@
 #page-workspace #knowledge select {text-overflow:ellipsis}
 #page-workspace #knowledge-results li bdi {overflow-wrap:anywhere}
 #page-workspace #inbox-dialog > footer {display:block}
+#page-workspace #inbox-empty {padding-block:60px}
+#page-workspace #inbox-warning {border-inline:var(--page-rule)}
+#page-workspace #inbox-refresh {flex:none}
+#page-workspace #inbox-dialog .ib-controls {flex-wrap:wrap}
+#page-workspace #inbox-dialog [role=group] {flex-wrap:wrap}
 #page-workspace #inbox-empty {padding-block:52px}
 
 /* The report already provides its own metric, chart and table sections. */

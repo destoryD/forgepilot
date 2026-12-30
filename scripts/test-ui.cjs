@@ -364,6 +364,7 @@ async function liveCatalog(page,config,data,token,snap) {
     assert.deepEqual(requests,[catalogPath,catalogPath]);
     console.log("Live configuration round trip, provider isolation and catalog switching verified");
     if(await page.locator("#settings").isVisible()) await page.click("#pref-close");
+    if(native) await require("./test-plan-index.cjs")({page,url,snap});
     await page.click("#goals-open");
     await page.click("#goal-new");
     await page.fill("#goal-title","整理历史任务");
@@ -523,8 +524,21 @@ async function liveCatalog(page,config,data,token,snap) {
     }
     await require("./test-providers.cjs").providerLive({page,url,headers,plans,requests,catalogPath,native,receipt,providerKey,standbyKey,snap});
     if (native) {
+      // Keep the original planner charge for provider and dependency tests.
+      // The path-selection test has its own volume and generates a second call.
+      await page.goto("about:blank");
+      await stop(live);
+      const planData=fs.mkdtempSync(path.join(data,"index-"));
+      const planVolume=path.join(planData,"live.json");
+      fs.copyFileSync(path.join(data,"live.json"),planVolume);
+      await startControl();
+      await page.goto(url);
+      await page.waitForSelector("#settings-open:enabled");
       await require("./test-goal-context.cjs").settings({page,url,repo:config.repositories[0].name,headers,snap});
       assert.equal(plans.length,1);
+      assert.deepEqual(requests,Array(3).fill(catalogPath));
+      await require("./test-plan-index-volume.cjs")({page,url,repo:config.repositories[0],volume:planVolume,
+        headers,plans,startControl:()=>startControl(planData),stopControl:()=>stop(live),snap});
       assert.deepEqual(requests,Array(3).fill(catalogPath));
     }
     if (!native) {
@@ -755,6 +769,7 @@ async function main() {
     await page.getByText("任务存储",{exact:true}).first().waitFor();
     await snap("checks");
     await click("#pref-tab-deploy");
+    await require("./test-setup-draft.cjs")({page,url});
     await click("#pref-wizard");
     await fill('.setup-repo [name="name"]',"demo/sample");
     await fill('.setup-repo [name="paths"]',"internal/");
@@ -1038,6 +1053,8 @@ async function main() {
     assert.ok(cached.headers().etag);
     await click("#inbox-open");
     await visible("#inbox-list [data-inbox-task]");
+    await page.waitForSelector('#nav-panel [data-nav="inbox"][aria-current="page"]');
+    await page.evaluate(()=>Promise.all([...document.querySelectorAll("#nav-panel button")].flatMap(el=>el.getAnimations().map(a=>a.finished.catch(()=>{})))));
     await snap("inbox");
     await click("#inbox-read-all");
     await gone("#inbox-count");
@@ -1438,6 +1455,7 @@ async function main() {
     await page.setViewportSize({width:1360,height:880});
     await click("#environment");
     await click("#access-open");
+    await require("./test-token-draft.cjs")({page});
     await fill("#access-name","审计查看演示");
     await page.selectOption("#access-role","viewer");
     assert.equal(await page.inputValue("#access-scope"),"selected");
@@ -1452,6 +1470,7 @@ async function main() {
     assert.equal(await page.inputValue("#access-token"),"");
     await visible("#access-list [data-revoke]");
     await snap("access");
+    await require("./test-session-restore.cjs")({browser,url,token,viewerToken});
     const viewer=await browser.newPage({viewport:{width:375,height:800}});
     try {
       await viewer.goto(url);

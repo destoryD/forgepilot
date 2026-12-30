@@ -45,6 +45,7 @@
     {id:"knowledge",title:"项目知识库",icon:"book",trigger:"knowledge-open",modal:"knowledge",privilege:"operator",keywords:"搜索 代码 符号 历史"},
     {id:"logs",title:"运行日志",icon:"logs",open:window.ForgeLogs?.open,modal:"logs-dialog",privilege:"operator",keywords:"日志 执行记录 Agent 模型调用 logs"},
     {id:"reports",title:"运行报告",icon:"report",trigger:"report-open",modal:"pilot-report",keywords:"报表 费用 统计"},
+    {id:"inbox",title:"站内通知",icon:"bell",trigger:"inbox-open",modal:"inbox-dialog",keywords:"订阅 消息 未读"},
     {id:"agents",title:"Agent 控制台",icon:"agents",settings:true,keywords:"智能体 角色"},
     {id:"prompts",title:"提示词库",icon:"prompts",settings:true,keywords:"提示词 模板 指令 prompt library"},
     {id:"workflow",title:"工作流",icon:"workflow",settings:true,keywords:"重试 流程"},
@@ -59,7 +60,6 @@
     {id:"access",title:"权限与审计",icon:"user",trigger:"access-open",modal:"access",privilege:"admin",keywords:"用户 令牌 RBAC"},
     {id:"system",title:"运行环境",icon:"cpu",trigger:"environment",modal:"system",keywords:"执行器 退出 账号"},
     {id:"archive",title:"已归档任务",icon:"box",tab:"归档",launcher:true},
-    {id:"inbox",title:"站内通知",icon:"bell",trigger:"inbox-open",modal:"inbox-dialog",keywords:"订阅 消息 未读",launcher:true},
     {id:"queue",title:"排队中",icon:"tasks",tab:"排队中",launcher:true},
     {id:"running",title:"执行中",icon:"play",tab:"执行中",launcher:true},
     {id:"ended",title:"已结束任务",icon:"tasks",tab:"已结束",launcher:true},
@@ -270,11 +270,6 @@
     if (drawer.open) drawer.close();
     if (launcher.open) launcher.close();
     if (document.querySelector("dialog[open]")) return;
-    if (view.id==="inbox") {
-      by(view.trigger).click();
-      if (location.hash==="#/inbox") route(shown,false);
-      return;
-    }
     if (!param && pages.current && shown===view.id) {
       window.scrollTo(0,0);
       return;
@@ -310,7 +305,12 @@
       position=entryPosition();
       return;
     }
-    if (document.querySelector("dialog[open]")) return undoTraversal();
+    // Back closes the mobile drawer first and leaves the current editor
+    // untouched. A second Back follows normal draft and permission checks.
+    if (document.querySelector("dialog[open]")) {
+      if (drawer.open) drawer.close();
+      return undoTraversal();
+    }
     const view = items.get(location.hash.slice(2));
     if (!location.hash.startsWith("#/") || !ready(view)) {
       route(shown,false);
@@ -325,7 +325,7 @@
   });
   // Dashboard shortcuts, system menus and sidebar links share the same
   // transition guard and history, even when entered via a keyboard shortcut.
-  const shortcuts=new Map(views.filter(v=>v.trigger && v.id!=="inbox").map(v=>[v.trigger,v]));
+  const shortcuts=new Map(views.filter(v=>v.trigger).map(v=>[v.trigger,v]));
   shortcuts.set("settings-open",items.get("jobs"));
   for (const [id,view] of shortcuts) {
     const button=by(id);

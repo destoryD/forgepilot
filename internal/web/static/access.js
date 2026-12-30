@@ -28,10 +28,10 @@
   dialog.id = "access";
   dialog.setAttribute("aria-labelledby","access-title");
   dialog.innerHTML = `
-    <div class="dialog-title">
+    <header class="dialog-title">
       <h2 id="access-title">访问权限</h2>
       <button type="button" class="plain square" id="access-close" aria-label="关闭访问权限">×</button>
-    </div>
+    </header>
     <div class="body">
       <div class="access-bar">
         <div class="access-switch">
@@ -341,8 +341,18 @@
       issued.select();
     });
   };
+  function tokenDraft() {
+    if (!data?.managed) return false;
+    return [...form.querySelectorAll("input,select")].some(field=>{
+      if (field.tagName==="SELECT") return field.selectedIndex!==0;
+      if (field.type==="checkbox") return field.checked!==field.defaultChecked;
+      return field.value!==field.defaultValue || field.validity.badInput;
+    });
+  }
   function close(event) {
-    if(busy || userView && !users.canLeave() || (issued.value && !window.confirm("关闭后将无法再次查看完整令牌，确定关闭吗？"))) {
+    if(busy || userView && !users.canLeave() ||
+        (issued.value && !window.confirm("关闭后将无法再次查看完整令牌，确定关闭吗？")) ||
+        (tokenDraft() && !window.confirm("访问令牌尚未创建，放弃已填写的授权设置？"))) {
       event.preventDefault();
       return;
     }
@@ -361,7 +371,7 @@
   });
   window.addEventListener("forgepilot:logout",() => {wipe(); dialog.close()});
   window.addEventListener("beforeunload",event=>{
-    if (!dialog.open || !(issued.value || writing || users.hasDraft())) return;
+    if (!dialog.open || !(issued.value || writing || users.hasDraft() || tokenDraft())) return;
     event.preventDefault();
     event.returnValue=true;
   });

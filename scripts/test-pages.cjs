@@ -8,7 +8,7 @@ module.exports = async ({page,url,snap}) => {
   const sections = {
     goals:"goals-dialog",prs:"pulls-dialog",knowledge:"knowledge",logs:"logs-dialog",
     issues:"issues-dialog",reports:"pilot-report",providers:"providers-dialog",runner:"runner-page",
-    schedules:"schedules-dialog",access:"access",system:"system"
+    schedules:"schedules-dialog",access:"access",system:"system",inbox:"inbox-dialog"
   };
   const settings = new Set(["jobs","agents","prompts","workflow","repos","repo-policies","models","routes","deploy","scan","policy","checks","history"]);
   const opened = "#page-workspace > section.workspace-page[open]";
@@ -82,7 +82,7 @@ module.exports = async ({page,url,snap}) => {
     }
     for (const id of ids) {
       await visit(id);
-      if (["goals","approvals","failed","system","agents","issues","prs","reports","workflow","logs"].includes(id)) await snap("page-"+id);
+      if (["goals","approvals","failed","system","agents","issues","prs","reports","workflow","logs","inbox"].includes(id)) await snap("page-"+id);
     }
 
     await visit("tasks");
@@ -202,8 +202,27 @@ module.exports = async ({page,url,snap}) => {
     }),"narrow settings page has no usable scroll container");
     await drawer();
     await visit("goals");
+    // A phone's first Back dismisses the drawer without changing pages.
+    // The previous and next workspace entries must remain reachable.
+    await drawer();
+    await page.evaluate(()=>history.back());
+    await page.waitForFunction(()=>!document.querySelector("dialog[open]") && location.hash==="#/goals");
+    await check("goals");
+    await page.evaluate(()=>history.back());
+    await check("workflow");
+    await page.evaluate(()=>history.forward());
+    await check("goals");
     await drawer();
     await visit("tasks");
+    await drawer();
+    await visit("inbox");
+    await click("#inbox-subscriptions");
+    await layout("#inbox-options");
+    await page.reload({waitUntil:"domcontentloaded"});
+    await check("inbox");
+    await visible("#inbox-all[aria-pressed=true]");
+    await click("#inbox-close");
+    await check("tasks");
     await page.setViewportSize(desktop);
     await visible('#nav-panel [data-nav="tasks"]');
     if (await page.getAttribute("#nav-toggle","aria-expanded")==="false") await click("#nav-toggle");
