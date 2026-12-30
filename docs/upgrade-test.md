@@ -1,10 +1,13 @@
-# 在 Linux 上演练从 1.5 升级到当前版本
+# 在 Linux 上演练旧卷升级
 
 在独立的 Linux 测试机或 CI 上使用本地 Docker Engine、Compose v2、Bash、Git、Python 3、`flock`、`tar` 和 `cmp`。构建可能拉取基础镜像和 Alpine 软件包。演练使用 demo 模式，无需 GitHub 或模型凭据。
 
-准备两个 Git 工作树。当前目录为待测版本，另一个工作树检出 1.5.0 的固定提交 `c0efffa56e334fa7d34ddead93fe463f6f8d1061`。Compose 工作流已准备好两次检出。手动运行时传入旧版工作树目录。
+Compose 的 `smoke` 作业会自动演练 1.5、1.8、1.11、1.12 和 1.18 的升级。要手动验证格式 5、6、8 或 9，请在 [test-upgrade.sh](../scripts/test-upgrade.sh) 开头查找对应版本的固定提交。格式 5 对应 1.14 至 1.15，格式 6 对应 1.16 至 1.17，格式 8 对应 1.19 至 1.20，格式 9 对应 1.21 至 1.23。
+
+以下以 1.5 为例。准备两个 Git 工作树。当前目录为待测版本，另一个目录检出固定提交。演练其他版本时，同时替换下方的提交和路径。
 
 ```bash
+git worktree add --detach .baseline/1.5 c0efffa56e334fa7d34ddead93fe463f6f8d1061
 bash scripts/test-upgrade.sh .baseline/1.5
 ```
 
@@ -13,8 +16,10 @@ bash scripts/test-upgrade.sh .baseline/1.5
 演练通过须同时满足以下条件。
 
 1. 真实的 1.5.0 服务创建旧版操作员令牌。用该令牌新建任务，单独暂停并打上两个标签。全局调度也已暂停。
-2. 使用新版 `sh scripts/deploy.sh demo upgrade` 接管同一卷。状态从格式 2 升到 8，旧令牌仍能登录，身份和角色不变，原有全仓库权限明确记录为 `scope=all`。原任务 ID、暂停状态、标签顺序和零次执行均保留。
+2. 使用新版 `sh scripts/deploy.sh demo upgrade` 接管同一卷。状态从格式 2 升到 10，旧令牌仍能登录，身份和角色不变，原有全仓库权限明确记录为 `scope=all`。原任务 ID、暂停状态、标签顺序和零次执行均保留。
 3. 主机上的升级备份通过 `demo verify`，与卷内 `demo.json.v2.bak` 逐字节相同。
 4. `demo rollback` 因数据版本不匹配而拒绝，升级后的容器仍可访问。旧版二进制在断网、未挂载数据卷的容器内可校验原备份，并明确拒绝新版状态。
 
 该演练覆盖正常升级和误回滚保护。显式恢复历史备份另有安全规则，会清空委派令牌。测试不在生产卷上执行恢复。
+
+要复查历史同格式回退，请检出对应的两个版本。可复查的版本对包括 1.14 到 1.15、1.19 到 1.20、1.21 到 1.22。使用版本对中较新版本的脚本，例如在两个工作树已就绪后执行 `bash .baseline/1.22/scripts/test-upgrade.sh .baseline/1.21`。

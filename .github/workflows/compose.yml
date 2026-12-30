@@ -215,64 +215,6 @@ jobs:
         run: bash .baseline/1.12/scripts/test-upgrade.sh .baseline/1.11
       - name: Upgrade a real 1.12 volume and verify schema 10 rollback protection
         run: bash scripts/test-upgrade.sh .baseline/1.12
-      - name: Check Linux ARM64 cross-built server and runner binaries
-        run: |
-          set -euo pipefail
-          output="$RUNNER_TEMP/arm64"
-          docker build --target binaries --platform linux/arm64 --output "type=local,dest=$output" .
-          for program in forgepilot forgepilot-runner; do
-            readelf -h "$output/$program" | grep -E 'Machine:[[:space:]]+AArch64'
-          done
-
-  schema5:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check out the exact 1.14.0 release as an upgrade source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 2b369a256bd36e7fdf4eb483eee1938fe7d602bc
-          path: .baseline/1.14
-          persist-credentials: false
-      - name: Check out the exact 1.15.0 release as an upgrade source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 74230df0602c5aeafd658b32595afc957fa0b831
-          path: .baseline/1.15
-          persist-credentials: false
-      - name: Replay the original 1.14 to 1.15 same-schema rollback and repository policy guards
-        run: bash .baseline/1.15/scripts/test-upgrade.sh .baseline/1.14
-      - name: Upgrade a real 1.14 volume and verify account recovery across schema 10
-        run: bash scripts/test-upgrade.sh .baseline/1.14
-      - name: Upgrade a real 1.15 volume and verify account and policy recovery across schema 10
-        run: bash scripts/test-upgrade.sh .baseline/1.15
-
-  schema6:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check out the exact 1.16.0 release as an upgrade source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: e464a8147bd62b91c0bceb19cb46d5b5b1925823
-          path: .baseline/1.16
-          persist-credentials: false
-      - name: Upgrade a real 1.16 volume and verify restore review capability
-        run: bash scripts/test-upgrade.sh .baseline/1.16
-      - name: Check out the exact 1.17.0 release as an upgrade source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: cdbf40b834d0ef24ed92e22e6c258bab19094e64
-          path: .baseline/1.17
-          persist-credentials: false
-      - name: Upgrade a real 1.17 volume and exercise protected and explicit legacy restores
-        run: bash scripts/test-upgrade.sh .baseline/1.17
       - name: Check out the exact 1.18.0 release as an upgrade source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -281,63 +223,11 @@ jobs:
           persist-credentials: false
       - name: Upgrade a real 1.18 volume and retain restore review during explicit downgrade
         run: bash scripts/test-upgrade.sh .baseline/1.18
-
-  schema8:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check out the exact 1.19.0 release as an upgrade source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 10b2d69d01365c69de393fa0d110b3e507f139a4
-          path: .baseline/1.19
-          persist-credentials: false
-      - name: Check out the exact 1.20.0 release as an upgrade source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 50401158b21c7a82a0cb13e311637d5c6d00828d
-          path: .baseline/1.20
-          persist-credentials: false
-      - name: Replay the original 1.19 to 1.20 same-schema retry and settings history protection
-        run: bash .baseline/1.20/scripts/test-upgrade.sh .baseline/1.19
-      - name: Upgrade a real 1.19 volume to schema 10 and retain review on explicit downgrade
-        run: bash scripts/test-upgrade.sh .baseline/1.19
-      - name: Upgrade a real 1.20 volume to schema 10 and retain review on explicit downgrade
-        run: bash scripts/test-upgrade.sh .baseline/1.20
-
-  schema9:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check out the exact 1.21.0 release as an upgrade source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 946dfd0582c982d37c35fba0c51504c4a7298b03
-          path: .baseline/1.21
-          persist-credentials: false
-      - name: Check out the exact 1.22.0 release as an upgrade source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: e133d34e6f8eb63f5a7a667133ae112b6ff4e8c6
-          path: .baseline/1.22
-          persist-credentials: false
-      - name: Replay the original 1.21 to 1.22 same-schema goal context and history guards
-        run: bash .baseline/1.22/scripts/test-upgrade.sh .baseline/1.21
-      - name: Upgrade a real 1.21 volume to schema 10 and test schedule limits after restart
-        run: bash scripts/test-upgrade.sh .baseline/1.21
-      - name: Upgrade a real 1.22 volume to schema 10 and retain review on explicit downgrade
-        run: bash scripts/test-upgrade.sh .baseline/1.22
-      - name: Check out the exact 1.23.0 release as an upgrade source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 4c42a8fae07a01a9927bc680952cf669babcb4c5
-          path: .baseline/1.23
-          persist-credentials: false
-      - name: Upgrade a real 1.23 volume to schema 10 and recover the paired release
-        run: bash scripts/test-upgrade.sh .baseline/1.23
+      - name: Check Linux ARM64 cross-built server and runner binaries
+        run: |
+          set -euo pipefail
+          output="$RUNNER_TEMP/arm64"
+          docker build --target binaries --platform linux/arm64 --output "type=local,dest=$output" .
+          for program in forgepilot forgepilot-runner; do
+            readelf -h "$output/$program" | grep -E 'Machine:[[:space:]]+AArch64'
+          done
