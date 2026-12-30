@@ -272,8 +272,10 @@ func modelJSON(data []byte, kind modelDocument) bool {
 	plan := kind == goalSteps
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
-	var walk func(int) bool
-	walk = func(depth int) bool {
+	// Keep provider error signals separate from user text and arbitrary
+	// nested metadata. The transport may have already billed this result.
+	var walk func(int, bool) bool
+	walk = func(depth int, result bool) bool {
 		if depth > 32 || plan && depth > 4 {
 			return false
 		}
@@ -292,6 +294,15 @@ func modelJSON(data []byte, kind modelDocument) bool {
 					return false
 				}
 				seen[normalized] = true
+				if !plan && (depth == 0 || result) {
+					switch normalized {
+					case "ERROR", "ERRORS", "SUCCESS", "TYPE", "OBJECT":
+						if !validModelSignal(d, normalized) {
+							return false
+						}
+						continue
+					}
+				}
 				// Ordinary chat already handles malformed cache counters by
 				// discarding the discount. Keep that compatibility for usage
 				// details, while still rejecting duplicate usage objects.
@@ -302,7 +313,9 @@ func modelJSON(data []byte, kind modelDocument) bool {
 					}
 					continue
 				}
-				if !walk(depth + 1) {
+				isResult := depth == 0 && (normalized == "CHOICES" || normalized == "CANDIDATES") ||
+					result && depth == 2 && normalized == "MESSAGE"
+				if !walk(depth+1, isResult) {
 					return false
 				}
 			}
@@ -310,7 +323,7 @@ func modelJSON(data []byte, kind modelDocument) bool {
 			n := 0
 			for d.More() {
 				n++
-				if plan && n > goalStepLimit || !walk(depth+1) {
+				if plan && n > goalStepLimit || !walk(depth+1, result) {
 					return false
 				}
 			}
@@ -320,11 +333,38 @@ func modelJSON(data []byte, kind modelDocument) bool {
 		_, err = d.Token()
 		return err == nil
 	}
-	if !walk(0) {
+	if !walk(0, false) {
 		return false
 	}
 	_, err := d.Token()
 	return err == io.EOF
+}
+
+// A provider error code inside an HTTP 200 response is not a retry
+// instruction. Never propagate its contents into task history.
+func validModelSignal(d *json.Decoder, key string) bool {
+	v, err := d.Token()
+	if err != nil {
+		return false
+	}
+	switch key {
+	case "ERROR":
+		return v == nil
+	case "ERRORS":
+		if v == nil {
+			return true
+		}
+		if v != json.Delim('[') || d.More() {
+			return false
+		}
+		end, err := d.Token()
+		return err == nil && end == json.Delim(']')
+	case "SUCCESS":
+		return v == true
+	default: // type or object
+		s, ok := v.(string)
+		return v == nil || ok && !strings.EqualFold(strings.TrimSpace(s), "error")
+	}
 }
 
 func (c *Client) validGoalSteps(steps []GoalStep) bool {
