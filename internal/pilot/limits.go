@@ -102,13 +102,23 @@ func (e *Engine) repoLoadWithFiles(busy busyFiles) map[string]repoLoad {
 // claim refreshes repoLoad immediately before iterating over candidates.
 // A journal replay needs a worker but incurs no additional model cost.
 func (e *Engine) canDispatchRepo(t *Task, amount float64) bool {
-	load, ok := e.repoLoad[t.Repo]
+	return repoGate(e.repoLoad, t, amount) == ""
+}
+
+func repoGate(loads map[string]repoLoad, t *Task, amount float64) string {
+	load, ok := loads[t.Repo]
 	if !ok {
 		// Let execute fail removed repositories using its existing terminal
 		// error instead of stranding queued tasks after a deployment change.
-		return true
+		return ""
 	}
-	return load.Running < load.Workers && (amount == 0 || canReserveDaily(load.Spent+load.Reserved, amount, load.Budget))
+	if load.Running >= load.Workers {
+		return "repo_workers"
+	}
+	if amount != 0 && !canReserveDaily(load.Spent+load.Reserved, amount, load.Budget) {
+		return "repo_budget"
+	}
+	return ""
 }
 
 func validCost(v float64) bool { return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0) }

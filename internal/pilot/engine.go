@@ -209,7 +209,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.day()
-	if e.fault != nil || e.runnerDown || e.db.Paused || ctx.Err() != nil || e.runningCount() >= e.cfg.Workers || e.githubLimit() != nil {
+	if ctx.Err() != nil || e.schedulerGate() != "" || e.githubLimit() != nil {
 		return nil, Task{}, false
 	}
 	busy := busyFiles{}
@@ -219,10 +219,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 	blocks := map[roleDispatch]string{}
 	for i := len(e.db.Tasks) - 1; i >= 0; i-- {
 		t := e.db.Tasks[i]
-		if t.Status != "queued" || t.Paused || e.unbound(t) || e.disabled(t.Repo) || e.active[t.ID] != nil || t.Next.After(now()) || !e.dependenciesMet(t) || busy.conflicts(t) {
-			continue
-		}
-		if e.hiddenGoal(t.GoalID, checked) {
+		if t.Status != "queued" || e.taskGate(t, busy, checked, now()) != "" {
 			continue
 		}
 		if e.newPRLimitReached(t) {
@@ -251,7 +248,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			continue
 		}
 		amount := choice.AttemptUSD
-		if !e.canDispatchRepo(t, amount) || amount > 0 && !canReserveDaily(e.db.Spent+e.reserved, amount, e.cfg.Budget) {
+		if e.spendGate(e.repoLoad, t, amount) != "" {
 			continue
 		}
 		key := t.roleDispatch(choice.Route)

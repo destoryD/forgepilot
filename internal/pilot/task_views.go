@@ -286,7 +286,7 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	stage := e.db.Proofs[t.ID].Stage
 	identity := e.identityStage(&task)
 	issueGuard := e.issueGuard(t)
-	budgetSlot := e.taskBudgetSlot(actor, t)
+	queue := e.queueDetails(actor, t)
 	canCheck := (actor.Role == "admin" || actor.Role == "operator") && e.canCheckFailedPR(t, nil) && e.canSyncTaskLocked(actor, t)
 	if task.JournalDigest == "" || stage == "ready" {
 		stage = ""
@@ -303,8 +303,8 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 		Overlap          *PublicationOverlap `json:"publication_overlap,omitempty"`
 		CanCheckFailedPR bool                `json:"can_check_failed_pr,omitempty"`
 		IssueGuard       string              `json:"issue_guard,omitempty"`
-		BudgetSlot       string              `json:"role_budget_slot,omitempty"`
-	}{task, stage, identity, review, goal, overlap, canCheck, issueGuard, budgetSlot})
+		queueDiagnosis
+	}{task, stage, identity, review, goal, overlap, canCheck, issueGuard, queue})
 	if err != nil {
 		return TaskView{}, err
 	}

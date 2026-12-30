@@ -51,6 +51,17 @@ type RoleAllowance struct {
 	Blocked              int     `json:"blocked"`
 }
 
+func knownGitHubDeadline(cooldown error, at time.Time) string {
+	var limit *forge.RateLimitError
+	if errors.As(cooldown, &limit) && limit != nil {
+		until := limit.RetryAt.UTC()
+		if until.After(at) && until.Year() <= 9999 {
+			return until.Format(time.RFC3339Nano)
+		}
+	}
+	return ""
+}
+
 func (e *Engine) AllowanceStatus() AllowanceStatus {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -84,24 +95,12 @@ func (e *Engine) AllowanceStatus() AllowanceStatus {
 	// The scheduler's fallback delay for an undated error is not a known
 	// deadline. Never expose an adapter's error text or guess a retry time.
 	cooldown := e.githubLimit()
-	var limit *forge.RateLimitError
-	if errors.As(cooldown, &limit) && limit != nil {
-		until := limit.RetryAt.UTC()
-		if until.After(at) && until.Year() <= 9999 {
-			out.GitHubRetryAt = until.Format(time.RFC3339Nano)
-		}
-	}
+	out.GitHubRetryAt = knownGitHubDeadline(cooldown, at)
 
 	// Keep the same priority as the global checks at the start of claim.
-	switch {
-	case e.fault != nil:
-		out.QueueStatus = "storage"
-	case e.runnerDown:
-		out.QueueStatus = "runner"
-	case e.db.Paused:
-		out.QueueStatus = "paused"
-	case out.Running >= out.Workers:
-		out.QueueStatus = "workers"
+	switch gate := e.schedulerGate(); {
+	case gate != "":
+		out.QueueStatus = gate
 	case cooldown != nil:
 		out.QueueStatus = "github"
 	default:
@@ -164,8 +163,7 @@ func (e *Engine) countAllowanceBlocks(view *Engine, at time.Time, out *Allowance
 	blocks := map[roleDispatch]string{}
 	for i := len(e.db.Tasks) - 1; i >= 0; i-- {
 		t := e.db.Tasks[i]
-		if t.Status != "queued" || t.Paused || e.unbound(t) || e.disabled(t.Repo) || e.active[t.ID] != nil ||
-			t.Next.After(at) || !e.dependenciesMet(t) || busy.conflicts(t) || e.hiddenGoal(t.GoalID, checked) {
+		if t.Status != "queued" || e.taskGate(t, busy, checked, at) != "" {
 			continue
 		}
 		reservedPR := e.db.Day == out.Day && t.ReservedPR
@@ -207,35 +205,4 @@ func (e *Engine) countAllowanceBlocks(view *Engine, at time.Time, out *Allowance
 			}
 		}
 	}
-}
-
-// Task details show a cost estimate even if a different gate (for example
-// a paused scheduler) has priority. Keep the stable slot private to admins.
-func (e *Engine) taskBudgetSlot(actor AccessEntry, t *Task) string {
-	if !e.showPlanning(actor) || t.Status != "queued" || e.disabled(t.Repo) ||
-		e.allowance.claims[t.ID] != nil || e.hideTaskContent(t, nil) {
-		return ""
-	}
-	if _, ok := e.cfg.repo(t.Repo); !ok {
-		return ""
-	}
-	if _, replay := e.db.Pending[t.ID]; replay {
-		return ""
-	}
-	if t.ReviewSource != 0 {
-		draft := e.db.ReviewCandidates[t.ID]
-		if !e.reviewReady(t, draft) || draft.AuthorizedRevision != e.revision() {
-			return ""
-		}
-	}
-	choice := e.cfg.routeEstimates().forTask(t, false)
-	if choice.Blocked || choice.AttemptUSD <= 0 {
-		return ""
-	}
-	cfg, err := e.cfg.withModelRoute(choice.Route).withRepoPolicy(e.cfg.effectivePolicy(t.Repo))
-	if err != nil {
-		return ""
-	}
-	_, slot := e.roleReservation(t, cfg)
-	return slot
 }
