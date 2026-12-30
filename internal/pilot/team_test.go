@@ -178,11 +178,8 @@ func TestTeamDispatchReviewVetoAndRepair(t *testing.T) {
 	for i, r := range job.Calls {
 		w := want[i]
 		total += w.microUSD
-		status := "ok"
-		if i == len(first)-1 {
-			status = "failed"
-		}
-		if r.Status != status || r.Attempt != 1+i/len(first) || r.Name != w.name || r.Model != w.model ||
+		if r.Status != "ok" || bool(r.ReviewRejected) != (i == len(first)-1) ||
+			r.Attempt != 1+i/len(first) || r.Name != w.name || r.Model != w.model ||
 			r.Provider != w.provider || r.Stage != w.stage || r.Usage != (agent.Usage{Input: 100, Output: 10}) ||
 			math.Abs(r.Cost*1e6-float64(w.microUSD)) > 1e-8 {
 			t.Fatalf("bad trace or charge at %d: %+v", i, r)

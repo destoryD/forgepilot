@@ -332,6 +332,7 @@ func (e *Engine) clientFor(cfg Config, p agent.Profile) (Models, error) {
 }
 
 type CallRecord struct {
+	ReviewRejected   reviewDecision   `json:"review_rejected,omitempty"`
 	GoalContextFiles goalFileCount    `json:"goal_context_files,omitempty"`
 	RateLimitRetries agent.RetryCount `json:"rate_limit_retries,omitempty"`
 	Estimated        bool             `json:"estimated,omitempty"`
@@ -493,7 +494,14 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 	rec.Cost, rec.CacheReadUSD, rec.CacheWriteUSD = r.charges(usage)
 	rec.Status = "ok"
 	if err != nil {
-		rec.Status = "failed"
+		// An explicit verdict is a completed generation. Keep the refusal
+		// for the workflow, but release any unused fallback reservation.
+		// Wrapped or joined failures cannot establish a clean verdict.
+		if refusal, ok := err.(*reviewRefusal); ok && refusal != nil && r.stage == "review" && refusal.role == r.name {
+			rec.ReviewRejected = true
+		} else {
+			rec.Status = "failed"
+		}
 	}
 	if agent.UncertainResult(err) {
 		return e.holdLostResponse(intent, rec)

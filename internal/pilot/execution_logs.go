@@ -25,6 +25,7 @@ type LogQuery struct {
 }
 
 type logEvent struct {
+	ReviewRejected   bool      `json:"review_rejected,omitempty"`
 	GoalContextFiles int       `json:"goal_context_files,omitempty"`
 	RateLimitRetries int       `json:"rate_limit_retries,omitempty"`
 	Time             time.Time `json:"time"`
@@ -135,6 +136,7 @@ func (r logRow) event(engine *Engine) logEvent {
 	e.Status = engine.logText(call.Status)
 	e.Duration, e.Cost = &call.Duration, &call.Cost
 	e.Estimated = call.Estimated
+	e.ReviewRejected = bool(call.ReviewRejected)
 	e.RateLimitRetries = int(call.RateLimitRetries)
 	e.GoalContextFiles = int(call.GoalContextFiles)
 	if call.Estimated && call.Usage.Input == 0 && call.Usage.Output == 0 {
@@ -157,6 +159,9 @@ func callLogMessage(call CallRecord) string {
 	msg := fmt.Sprintf("第 %d 轮 · %s", call.Attempt, stage)
 	if call.Fallback {
 		msg += " · 备用模型"
+	}
+	if call.ReviewRejected {
+		msg += " · 审查要求修改"
 	}
 	if call.GoalContextFiles > 0 {
 		msg += fmt.Sprintf(" · 前置任务文件 %d 个", call.GoalContextFiles)

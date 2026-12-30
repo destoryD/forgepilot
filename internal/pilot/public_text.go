@@ -72,6 +72,7 @@ func hiddenCalls(calls []CallRecord) []CallRecord {
 	for i := range out {
 		c := &out[i]
 		c.GoalContextFiles = 0
+		c.ReviewRejected = false
 		c.Name, c.Provider, c.Model, c.Stage = privateText, privateText, privateText, ""
 		switch c.Status {
 		case "ok", "failed", "simulated":

@@ -75,6 +75,9 @@ func (e *Engine) validateState() error {
 		}
 		seen[t.ID] = true
 		for _, c := range t.Calls {
+			if c.ReviewRejected && (s.Schema < 10 || s.Mode != "live" || c.Stage != "review" || c.Status != "ok") {
+				return errReviewDecision
+			}
 			if c.GoalContextFiles != 0 && (s.Schema < 9 || s.Mode != "live" || t.Source != "goal" || len(t.DependsOn) == 0 ||
 				c.GoalContextFiles > maxGoalContext || (c.Status != "ok" && c.Status != "failed") || (c.Stage != "plan" && c.Stage != "code")) {
 				return errors.New("unexpected goal context file count")
