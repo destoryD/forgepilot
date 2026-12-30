@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -152,6 +153,7 @@ type Engine struct {
 	active          map[string]context.CancelFunc
 	reserved        float64
 	fault           error
+	syncStateDir    func(string) error
 	runnerProbe     *runnerProbe
 	localProbe      bool
 	runnerDown      bool
@@ -183,6 +185,13 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 		return nil, fmt.Errorf("lock state (already running?): %w", err)
 	}
 	e.dirlock, e.path = guard, filepath.Join(c.Data, c.Mode+".json")
+	if err := checkStateCommit(e.path); err != nil {
+		guard.Close()
+		return nil, err
+	}
+	if runtime.GOOS != "windows" {
+		e.syncStateDir = syncParent
+	}
 	e.defaults, e.started, e.changed = c, now(), make(chan struct{})
 	e.accountKDF = make(chan struct{}, 2)
 	b, err := os.ReadFile(e.path)
@@ -287,7 +296,7 @@ func (e *Engine) save() error {
 		return e.fault
 	}
 	e.refreshPauseLocked()
-	err := replace(e.path, e.db)
+	err := writeSnapshot(e.path, e.db, e.syncStateDir)
 	if err != nil {
 		observability.Record(observability.StorageFailed)
 		e.fault = err
@@ -302,6 +311,10 @@ func (e *Engine) save() error {
 	return err
 }
 func replace(path string, db any) error {
+	return writeSnapshot(path, db, nil)
+}
+
+func writeSnapshot(path string, db any, syncDir func(string) error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".state-")
 	if err != nil {
 		return err
@@ -316,6 +329,9 @@ func replace(path string, db any) error {
 	}
 	if err != nil {
 		return err
+	}
+	if syncDir != nil {
+		return commitSnapshot(f.Name(), path, syncDir)
 	}
 	if err = os.Rename(f.Name(), path); err != nil {
 		return err

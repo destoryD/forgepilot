@@ -99,10 +99,11 @@
   let snapshot, page, generation = 0, busy = false, checking = false;
   let fields = [], values = {}, edits = {}, errors = {};
   let editors = {}, initialValues = {}, templates, allowance;
-  let confirmation;
+  let confirmation, denied = false;
   const isDemo = () => snapshot.config.mode === "demo";
   const dirty = () => Object.keys(edits).length > 0;
   const current = id => id === generation && modal.open;
+  const writeLocked = () => !snapshot || snapshot.runtime.storage_fault || denied || !window.pilotIsAdmin();
   const setting = (key, cfg = snapshot.config) => {
     if (key === "agents" || key === "workflow") return cfg[key] || {};
     if (["scanners","disabled_repos","model_routes","prompt_templates","repo_policies"].includes(key)) return cfg[key] || [];
@@ -336,9 +337,25 @@
 
   function message(text, error = false) {
     const box = byId("message");
+    // Editing a local field clears transient errors, never a confirmed fault.
+    if (denied) {
+      text = "当前账号无权管理设置，请使用管理员账号重新登录。";
+      error = true;
+    } else if (snapshot?.runtime.storage_fault) {
+      text = "任务存储异常，已禁止写入设置。" + (dirty() ? "本地草稿已保留。" : "") +
+        "请修复存储后重新加载设置，核对服务端状态。" + (error ? text : "");
+      error = true;
+    }
     box.textContent = text;
     box.classList.toggle("pf-warn",error);
     box.hidden = !text;
+  }
+
+  function accessDenied(err) {
+    if (err?.status !== 403 && window.pilotIsAdmin()) return false;
+    denied = true;
+    message("");
+    return true;
   }
 
   function modified() {
@@ -416,14 +433,18 @@
     };
     choose(page);
     evaluate();
-    const rt = data.runtime;
+    readiness();
+    message(status);
+  }
+
+  function readiness() {
+    const rt = snapshot.runtime;
     byId("readiness").innerHTML = facts([
-      ["服务状态",rt.ready ? "已就绪" : "暂不可用"],
+      ["服务状态",rt.ready && !rt.storage_fault ? "已就绪" : "暂不可用"],
       ["任务存储",rt.storage_fault ? "写入失败" : "正常"],
       ["执行环境",rt.runner],["GitHub",rt.github],
       ["模型密钥",isDemo() ? "演示模式无需密钥" : rt.model_key ? "已配置" : "未配置"]
     ]);
-    message(rt.storage_fault ? "任务存储异常。修复后请重新加载设置。" : status,rt.storage_fault);
   }
 
   function read(key) {
@@ -521,7 +542,7 @@
   }
 
   function updateControls() {
-    const locked = busy || !snapshot || snapshot.runtime.storage_fault;
+    const locked = busy || writeLocked();
     byId("editor").disabled = busy;
     byId("reload").disabled = busy;
     byId("close").disabled = busy && !!snapshot;
@@ -530,7 +551,7 @@
     byId("save").disabled = locked || !dirty();
     byId("mobile").disabled = !snapshot;
     for (const tab of all("[data-page]")) tab.disabled = !snapshot;
-    if (byId("run")) byId("run").disabled = checking;
+    if (byId("run")) byId("run").disabled = checking || denied;
     for (const b of all("[data-rollback]")) b.disabled = locked;
   }
 
@@ -568,11 +589,14 @@
     message(snapshot ? "正在重新加载…" : "");
     try {
       const next = await window.pilotAPI("/api/settings");
-      if (current(id)) apply(next);
+      if (current(id) && !accessDenied()) {
+        denied = false;
+        apply(next);
+      }
     } catch (err) {
       if (!current(id)) return;
       if (!snapshot) byId("editor").innerHTML = note("无法读取系统设置。请检查连接后，点击右上角的重新加载按钮。");
-      message(err.message,true);
+      if (!accessDenied(err)) message(err.message,true);
     } finally {
       if (current(id)) {
         busy = false;
@@ -582,14 +606,15 @@
   }
 
   async function diagnose() {
-    if (checking || busy) return;
+    if (checking || busy || denied) return;
     const id = generation;
+    const runtime = snapshot.runtime;
     checking = true;
     updateControls();
     byId("results").textContent = "正在检查服务和连接…";
     try {
       const {checks} = await window.pilotAPI("/api/diagnostics",{});
-      if (!current(id)) return;
+      if (!current(id) || snapshot.runtime !== runtime) return;
       const labels = {ok:"通过",warn:"注意",error:"失败"};
       byId("results").innerHTML = (checks || []).map(item => {
         const status = Object.hasOwn(labels,item.status) ? item.status : "warn";
@@ -597,7 +622,7 @@
           <div><b>${escape(item.name)}</b><p>${escape(item.message)}</p></div></div>`;
       }).join("") || "未返回检查结果。";
     } catch (err) {
-      if (current(id)) byId("results").textContent = err.message;
+      if (current(id) && snapshot.runtime === runtime) byId("results").textContent = err.message;
     } finally {
       if (current(id)) {
         checking = false;
@@ -616,7 +641,7 @@
   }
 
   function save() {
-    if (!snapshot || busy || byId("prompt").open || snapshot.runtime.storage_fault) return;
+    if (busy || writeLocked() || byId("prompt").open) return;
     evaluate();
     const invalid = Object.keys(errors)[0];
     if (invalid) {
@@ -649,11 +674,11 @@
   // A live impact preview authorizes only the exact patch and queue it saw.
   // Keep it local to this attempt, including when the user cancels or edits.
   async function prepare(body, dialog) {
-    if (busy || byId("prompt").open || snapshot.runtime.storage_fault) return;
+    if (busy || writeLocked() || byId("prompt").open) return;
     const id = generation;
     const draft = serialized(fields.map(read));
     function unchanged() {
-      if (!current(id) || snapshot.revision !== body.revision) return false;
+      if (!current(id) || writeLocked() || snapshot.revision !== body.revision) return false;
       if (draft === serialized(fields.map(read))) return true;
       evaluate();
       message("草稿已变化，未保存。请重新核对后再试。",true);
@@ -701,13 +726,23 @@
   }
 
   async function failedChange(err,body,id) {
+    if (accessDenied(err)) return;
     message(err.message,true);
-    if (err.status !== 409 && err.status !== 412) return;
+    if (![409,412,503].includes(err.status)) return;
     try {
       const latest = await window.pilotAPI("/api/settings");
-      if (current(id) && latest.revision !== snapshot.revision) conflict(latest,body.reset || body.rollback);
-    } catch {
-      if (current(id)) message("无法读取最新设置。请检查连接后再试。",true);
+      if (!current(id) || accessDenied()) return;
+      const changed = latest.revision !== snapshot.revision;
+      // A failed durable write rolls the revision back but leaves storage
+      // faulted. Keep the original draft and its base revision together.
+      if (latest.runtime.storage_fault) {
+        snapshot = {...snapshot,runtime:latest.runtime};
+        readiness();
+        byId("results").replaceChildren();
+        message(changed ? "服务端设置版本也已变化。" : err.message,true);
+      } else if (changed) conflict(latest,body.reset || body.rollback);
+    } catch (readError) {
+      if (current(id) && !accessDenied(readError)) message("无法读取最新设置。请检查连接并核对服务端状态。",true);
     }
   }
 
@@ -754,11 +789,11 @@
       if (!current(id)) return;
       window.refreshPilot();
       const next = await window.pilotAPI("/api/settings");
-      if (current(id)) apply(next,result.message || "设置已保存。");
+      if (current(id) && !accessDenied()) apply(next,result.message || "设置已保存。");
     } catch (err) {
       if (!current(id)) return;
       if (result) {
-        message("保存已完成，但无法重新获取设置。请重新加载后确认。",true);
+        if (!accessDenied(err)) message("保存已完成，但无法重新获取设置。请重新加载后确认。",true);
       } else await failedChange(err,body,id);
     } finally {
       if (current(id)) {
@@ -775,7 +810,7 @@
     templates=undefined;
     generation++;
     snapshot = confirmation = null;
-    busy = checking = false;
+    busy = checking = denied = false;
     values = edits = errors = {};
     editors = initialValues = {};
     byId("prompt")?.close();
@@ -811,7 +846,7 @@
     else page = id;
   };
   trigger.addEventListener("click",() => {
-    if (modal.open) return;
+    if (modal.open || !window.pilotIsAdmin()) return;
     page = window.ForgeNavigation?.pendingSetting() || "jobs";
     shell();
     window.ForgePages.open(modal);

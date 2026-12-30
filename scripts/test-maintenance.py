@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -541,6 +542,156 @@ def invalid_account_snapshots():
                   [dict(active, password_digest="a")], [dict(active, password_scheme="unknown")],
                   [dict(active, salt="")], [dict(active, invite_digest="a"*64)]):
         yield dict(state, access=dict(access, users=users), inbox={})
+
+
+@unittest.skipUnless(shutil.which("sh"), "requires a local POSIX shell")
+class StateFiles(unittest.TestCase):
+    """Exercise the actual helper scripts in a temporary directory, without Docker."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.file = self.root / "live.json"
+        self.marker = self.root / "live.json.precommit"
+        self.archive = self.root / "live.json.before-restore-test"
+        self.previous = self.root / (self.archive.name + ".precommit")
+        self.file.write_bytes(b"candidate")
+        self.d = object.__new__(ops.Deployment)
+        self.d.mode = "live"
+        self.d.offline = Mock(return_value=["/bin/sh", "-ec"])
+        self.d.containers = Mock(return_value={"forgepilot": "controller"})
+        self.d.require_data_volume = Mock()
+        self.readers = (self.d.current, self.d.read_offline, lambda: self.d.initial_state("old-image"))
+
+        def local(*args):
+            if args[:3] == ("docker", "exec", "controller"):
+                args = args[3:]
+            self.assertEqual(args[:2], ("/bin/sh", "-ec"))
+            return ops.subprocess.check_output(["sh", "-ec", args[2].replace(ops.DATA, "."), *args[3:-1],
+                                                args[-1].replace(ops.DATA, ".")], cwd=self.root, stderr=ops.subprocess.PIPE)
+
+        fake = patch.object(ops, "output", local)
+        fake.start()
+        self.addCleanup(fake.stop)
+
+    def test_unmarked_old_and_empty_volumes(self):
+        (self.root / "demo.json.precommit").write_bytes(b"other mode")
+        for read in self.readers:
+            self.assertEqual(read(), b"candidate")
+        self.file.unlink()
+        self.assertEqual(self.d.initial_state("old-image"), b"")
+        with self.assertRaises(ops.subprocess.CalledProcessError):
+            self.d.read_offline()
+        self.file.touch()
+        with self.assertRaises(ops.subprocess.CalledProcessError):
+            self.d.initial_state("old-image")
+
+    def test_interrupted_write_blocks_all_readers_even_without_main_file(self):
+        os.link(self.file, self.marker)
+        for phase in ("linked", "replaced", "missing"):
+            if phase != "linked":
+                self.file.unlink()
+                if phase == "replaced":
+                    self.file.write_bytes(b"replacement")
+            for read in self.readers:
+                with self.subTest(phase=phase, reader=read.__name__):
+                    with self.assertRaises(ops.subprocess.CalledProcessError) as err:
+                        read()
+                    self.assertIn(b"precommit", err.exception.stderr)
+                    self.assertEqual(err.exception.output, b"")
+            self.assertEqual(self.marker.read_bytes(), b"candidate")
+
+    def test_online_read_rechecks_marker_and_open_file(self):
+        opened = 'exec 8< "$file"'
+        for hook, reason in (('ln "$file" "$file.precommit"', b"precommit"),
+                             ('echo prior > old; mv old "$file"', b"State changed")):
+            script = ops.READ_STATE.replace(opened, opened + "\n" + hook)
+            with self.subTest(hook=hook), patch.object(ops, "READ_STATE", script):
+                with self.assertRaises(ops.subprocess.CalledProcessError) as err:
+                    self.d.current()
+                self.assertIn(reason, err.exception.stderr)
+                self.assertEqual(err.exception.output, b"")
+            self.marker.unlink(missing_ok=True)
+
+    def restore(self, *, checker="-check-restore-review", hooks=""):
+        # Only stub the image's validator, the kernel lock and host-wide sync.
+        stubs = 'flock() { test "$*" = "-n 9"; }\nforgepilot() { cat >/dev/null; }\nsync() { :; }\n'
+        script = stubs + hooks + "\n" + ops.RESTORE.replace("cd " + ops.DATA, "cd .")
+        raw = b'{"mode":"live","paused":true}\n'
+        return ops.subprocess.run(["sh", "-ec", script, "restore", "live", ops.digest(raw), self.archive.name,
+                                   checker, "5", str(ops.CURRENT_SCHEMA)], cwd=self.root, input=raw, capture_output=True)
+
+    def test_explicit_recovery_preserves_both_files(self):
+        self.marker.write_bytes(b"previous")
+        result = self.restore()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.archive.read_bytes(), b"candidate")
+        self.assertEqual(self.previous.read_bytes(), b"previous")
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.d.read_offline(), b'{"mode":"live","paused":true}\n')
+
+    def test_recovery_without_hard_links_preserves_private_copies(self):
+        self.marker.write_bytes(b"previous")
+        result = self.restore(hooks="ln() { return 1; }")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.archive.read_bytes(), b"candidate")
+        self.assertEqual(self.previous.read_bytes(), b"previous")
+        self.assertFalse(self.marker.exists())
+        if os.name == "posix":
+            for path in (self.archive, self.previous):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_recovery_with_missing_main_file_never_overwrites_evidence(self):
+        self.file.rename(self.marker)
+        self.previous.write_bytes(b"existing archive")
+        self.assertNotEqual(self.restore().returncode, 0)
+        self.assertEqual(self.previous.read_bytes(), b"existing archive")
+        self.assertEqual(self.marker.read_bytes(), b"candidate")
+        self.assertFalse(self.file.exists())
+        self.previous.unlink()
+        self.assertEqual(self.restore().returncode, 0)
+        self.assertEqual(self.previous.read_bytes(), b"candidate")
+        self.assertFalse(self.marker.exists())
+        self.assertTrue(json.loads(self.d.read_offline())["paused"])
+
+    def test_legacy_controller_allowed_only_without_marker(self):
+        self.marker.write_bytes(b"previous")
+        result = self.restore(checker="-check-state")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"precommit", result.stderr)
+        self.assertEqual(self.file.read_bytes(), b"candidate")
+        self.assertEqual(self.marker.read_bytes(), b"previous")
+        self.assertFalse(self.archive.exists())
+        self.marker.unlink()
+        self.assertEqual(self.restore(checker="-check-state").returncode, 0)
+        self.assertEqual(self.archive.read_bytes(), b"candidate")
+
+    def test_failed_restore_cannot_clear_a_marker(self):
+        self.marker.write_bytes(b"previous")
+        self.assertNotEqual(self.restore(hooks="forgepilot() { return 1; }").returncode, 0)
+        self.assertEqual(self.file.read_bytes(), b"candidate")
+        self.assertFalse(self.archive.exists())
+        # Force an error after replacement but before confirming the new bytes.
+        result = self.restore(hooks='sync() { if [ -e "$tmp" ]; then return 0; fi; return 1; }')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.archive.read_bytes(), b"candidate")
+        self.assertEqual(self.marker.read_bytes(), b"previous")
+        with self.assertRaises(ops.subprocess.CalledProcessError):
+            self.d.read_offline()
+
+    def test_recovery_rejects_an_invalid_marker(self):
+        self.marker.mkdir()
+        self.assertNotEqual(self.restore().returncode, 0)
+        self.assertTrue(self.marker.is_dir())
+        self.assertEqual(self.file.read_bytes(), b"candidate")
+        if os.name == "posix":
+            self.marker.rmdir()
+            self.marker.symlink_to("missing")
+            with self.assertRaises(ops.subprocess.CalledProcessError):
+                self.d.initial_state("old-image")
+            self.assertNotEqual(self.restore().returncode, 0)
+            self.assertTrue(self.marker.is_symlink())
 
 
 class Snapshots(unittest.TestCase):
@@ -1547,8 +1698,8 @@ class Compatibility(unittest.TestCase):
             if ".Mounts" in args[-2]:
                 self.assertEqual(args[-1], "container")
                 return f"volume {self.mounted} true".encode()
-            if args[-2:] == ("cat", f"{ops.DATA}/{mode}.json"):
-                self.assertEqual(args[:3], ("docker", "exec", "container"))
+            if args[-2:] == ("read", f"{ops.DATA}/{mode}.json"):
+                self.assertEqual(args[:-2], ("docker", "exec", "container", "/bin/sh", "-ec", ops.READ_STATE))
                 return volumes[self.mounted]
             return inspect(*args, stderr=stderr)
 

@@ -1,5 +1,11 @@
 # 测试与验收
 
+## 写入中断验证
+
+`TestStateCommitDirectoryFailure` 在新文件已经可见时注入目录同步错误。分别保存复审授权和设置，验证失败后原文件逐字节恢复、调度暂停、重启后授权与设置一致。`TestStateCommitBoundaries` 覆盖首次创建、写入前同步、重命名、恢复失败及标记清理。`TestStateCommitInterruptedStartup` 同时检查主文件缺失时不得新建队列。
+
+`scripts/test-linux.sh` 在临时内存卷中注入已知的中断副本，核对拒绝启动且两个文件不变。维护脚本测试使用临时文件和本地 Shell 验证读写顺序，模拟卷锁、整机同步和控制器校验。浏览器的 `test-settings-storage.cjs` 使用暂停的临时实例，模拟设置接口及诊断的故障响应，校验草稿保留、锁定写入、重新加载与正常版本合并。
+
 ## 停用角色与重审审批
 
 `TestTeamInactiveModelInheritance` 使用本地实仓测试配置，分别核对停用的规划、返修和自定义审查角色。检查启用后的冲突、停用时明确填写的冲突以及更正模型后派发使用的主备配置。

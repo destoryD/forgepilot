@@ -6,8 +6,8 @@ const {createHash}=require("node:crypto");
 const digest=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 
 // A separate temporary copy of a stopped controller. It stays paused and
-// has no runner. Only the explicit malformed and stale previews below are
-// simulated. The queue, restart and all writes use the actual controller.
+// has no runner. Malformed and stale previews and the dedicated settings
+// failure scenarios are simulated. Queue and restart use the real controller.
 module.exports=async function reviewVolume({page,url,repo,data,headers,snap,startControl,stopControl}) {
   assert.equal(new URL(url).hostname,"127.0.0.1");
   const original=fs.readFileSync(path.join(data,"live.json"));
@@ -209,6 +209,7 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.equal(await schedule.evaluate(el=>el.open),true);
     assert.equal((await get("/api/state?view=summary")).spent_usd,after.spent_usd);
     await settingsImpact({page,url,get,detail,snap});
+    await require("./test-settings-storage.cjs")({page,url,get,snap});
     const revoked=await get(detail);
     assert.equal(revoked.status,"failed");
     assert.equal(revoked.attempt,t.attempt);

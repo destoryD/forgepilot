@@ -151,31 +151,35 @@ const (
 	StorageFailed
 	WebhookFailed
 	GitHubCooldownFailed
+	StateCommitPending
+	StateCleanupSyncFailed
 )
 
 var events = [...]struct {
 	level slog.Level
 	name  string
 }{
-	Starting:             {slog.LevelInfo, "service_started"},
-	Stopped:              {slog.LevelInfo, "service_stopped"},
-	FlagsFailed:          {slog.LevelError, "invalid_flags"},
-	ConfigFailed:         {slog.LevelError, "configuration_failed"},
-	ConfigChecked:        {slog.LevelInfo, "configuration_checked"},
-	StateInvalid:         {slog.LevelError, "state_check_failed"},
-	CredentialsInvalid:   {slog.LevelError, "credentials_invalid"},
-	RuntimeUnavailable:   {slog.LevelError, "runtime_unavailable"},
-	OpenFailed:           {slog.LevelError, "state_open_failed"},
-	ListenFailed:         {slog.LevelError, "listen_failed"},
-	HealthFailed:         {slog.LevelError, "health_probe_failed"},
-	ServiceFailed:        {slog.LevelError, "service_failed"},
-	ScanFailed:           {slog.LevelWarn, "scan_failed"},
-	SyncFailed:           {slog.LevelWarn, "pr_sync_failed"},
-	RunnerUnavailable:    {slog.LevelWarn, "runner_unavailable"},
-	RunnerReady:          {slog.LevelInfo, "runner_ready"},
-	StorageFailed:        {slog.LevelError, "state_write_failed"},
-	WebhookFailed:        {slog.LevelWarn, "webhook_failed"},
-	GitHubCooldownFailed: {slog.LevelWarn, "github_cooldown_failed"},
+	Starting:               {slog.LevelInfo, "service_started"},
+	Stopped:                {slog.LevelInfo, "service_stopped"},
+	FlagsFailed:            {slog.LevelError, "invalid_flags"},
+	ConfigFailed:           {slog.LevelError, "configuration_failed"},
+	ConfigChecked:          {slog.LevelInfo, "configuration_checked"},
+	StateInvalid:           {slog.LevelError, "state_check_failed"},
+	CredentialsInvalid:     {slog.LevelError, "credentials_invalid"},
+	RuntimeUnavailable:     {slog.LevelError, "runtime_unavailable"},
+	OpenFailed:             {slog.LevelError, "state_open_failed"},
+	ListenFailed:           {slog.LevelError, "listen_failed"},
+	HealthFailed:           {slog.LevelError, "health_probe_failed"},
+	ServiceFailed:          {slog.LevelError, "service_failed"},
+	ScanFailed:             {slog.LevelWarn, "scan_failed"},
+	SyncFailed:             {slog.LevelWarn, "pr_sync_failed"},
+	RunnerUnavailable:      {slog.LevelWarn, "runner_unavailable"},
+	RunnerReady:            {slog.LevelInfo, "runner_ready"},
+	StorageFailed:          {slog.LevelError, "state_write_failed"},
+	WebhookFailed:          {slog.LevelWarn, "webhook_failed"},
+	GitHubCooldownFailed:   {slog.LevelWarn, "github_cooldown_failed"},
+	StateCommitPending:     {slog.LevelError, "state_precommit_found"},
+	StateCleanupSyncFailed: {slog.LevelWarn, "state_cleanup_sync_failed"},
 }
 
 func Record(event Event) {

@@ -977,6 +977,31 @@ def compatible_state(state, before):
 
 # Only positional values are passed to the shell. Verify complete input before
 # replacing the file. Keep a hard link to the prior inode even if it was corrupt.
+# Run this check in /bin/sh even when the rollback image predates the
+# controller's commit marker. Never read an unconfirmed replacement as a
+# backup, or mistake a marker without a main file for an unused volume.
+READ_STATE = r"""
+set -eu
+file=$1
+test -x "${file%/*}"
+check_commit() {
+    if [ -e "$file.precommit" ] || [ -L "$file.precommit" ]; then
+        echo 'State write pending (.precommit). Retry after the write. If interrupted, stop services and restore a verified backup.' >&2
+        exit 1
+    fi
+}
+check_commit
+if [ "$0" = initial ] && [ ! -e "$file" ] && [ ! -L "$file" ]; then exit 0; fi
+test -f "$file" && test ! -L "$file" && test -s "$file" || exit 1
+# A running controller holds the lock. Pin the file first, then check for
+# both a pending write and a rollback that already removed its marker.
+exec 8< "$file"
+check_commit
+test "$file" -ef /proc/self/fd/8 || { echo 'State changed during read. Retry.' >&2; exit 1; }
+cat <&8
+"""
+
+
 RESTORE = r"""
 set -eu
 umask 077
@@ -984,14 +1009,34 @@ cd /var/lib/forgepilot
 file="$1.json"
 exec 9>> "$1.lock"
 flock -n 9 || { echo 'Data lock is held' >&2; exit 1; }
+marker="$file.precommit"
+interrupted=
+if [ -e "$marker" ] || [ -L "$marker" ]; then
+    test -f "$marker" && test ! -L "$marker" || { echo 'Invalid .precommit file. Preserve the volume.' >&2; exit 1; }
+    if [ "$1" = live ] && [ "$4" != "-check-restore-review" ]; then
+        echo 'Interrupted write (.precommit). Use restore with a controller supporting live restore review.' >&2
+        exit 1
+    fi
+    interrupted=yes
+fi
 tmp=$(mktemp .restore-XXXXXX)
 trap 'rm -f "$tmp"' EXIT
 cat > "$tmp"
 test "$(sha256sum "$tmp" | cut -d ' ' -f 1)" = "$2"
 forgepilot "$4" "$1" < "$tmp" >/dev/null 2>&1 || { echo 'Image rejected snapshot' >&2; exit 1; }
-if [ -e "$file" ]; then
+# Match the controller on volumes without hard links. Never overwrite an
+# earlier archive. The private copy must compare equal before replacement.
+preserve() {
+    test ! -e "$2" && test ! -L "$2" || exit 1
+    ln "$1" "$2" 2>/dev/null || (set -C; cat "$1" > "$2" && cmp -s "$1" "$2")
+}
+if [ -n "$interrupted" ]; then
+    preserve "$marker" "$3.precommit"
+    echo "Precommit snapshot preserved in the volume as $3.precommit"
+fi
+if [ -e "$file" ] || [ -L "$file" ]; then
     test -f "$file" && test ! -L "$file" || exit 1
-    ln "$file" "$3"
+    preserve "$file" "$3"
     echo "Previous snapshot preserved in the volume as $3"
 fi
 if [ "$4" != "-check-restore-review" ] && [ "$5" -lt "$6" ] && [ -e "$file.v$5.bak" ]; then
@@ -1001,6 +1046,12 @@ fi
 sync
 mv "$tmp" "$file"
 sync
+if [ -n "$interrupted" ]; then
+    # Keep blocking startup until the verified, paused restore is installed.
+    test "$(sha256sum "$file" | cut -d ' ' -f 1)" = "$2"
+    rm "$marker"
+    sync
+fi
 """
 
 
@@ -1108,7 +1159,7 @@ class Deployment:
     def current(self):
         controller = self.containers()["forgepilot"]
         self.require_data_volume(controller)
-        return output("docker", "exec", controller, "cat", f"{DATA}/{self.mode}.json")
+        return output("docker", "exec", controller, "/bin/sh", "-ec", READ_STATE, "read", f"{DATA}/{self.mode}.json")
 
     def offline(self, writable=False, image=None):
         require(not output(*self.compose, "ps", "-q", "forgepilot", stderr=subprocess.PIPE).strip(),
@@ -1263,7 +1314,7 @@ class Deployment:
             print("Restored and verified with scheduling paused. Check GitHub before resuming.")
 
     def read_offline(self, image=None):
-        return output(*self.offline(image=image), 'cat "$1"', "read", f"{DATA}/{self.mode}.json")
+        return output(*self.offline(image=image), READ_STATE, "read", f"{DATA}/{self.mode}.json")
 
     def image_tags(self):
         tags = {"forgepilot": self.helper}
@@ -1494,10 +1545,7 @@ class Deployment:
     def initial_state(self, image):
         # The doctor has created a named volume. An absent mode file is a
         # clean install, but an empty file, symlink or read failure is not.
-        return output(*self.offline(image=image),
-                      'test -x /var/lib/forgepilot; if [ -e "$1" ] || [ -L "$1" ]; then '
-                      'test -f "$1" && test ! -L "$1" && test -s "$1" || exit 1; cat "$1"; fi',
-                      "read", f"{DATA}/{self.mode}.json")
+        return output(*self.offline(image=image), READ_STATE, "initial", f"{DATA}/{self.mode}.json")
 
     def require_unused_project(self):
         # Only inspect the IDs from this Compose project. Never include the

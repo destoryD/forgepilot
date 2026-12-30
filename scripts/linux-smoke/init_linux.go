@@ -271,6 +271,21 @@ func run() {
 	fmt.Printf("SMOKE POST /api/v1/tasks -> GET /api/v1/pulls id=%s status=pr_open simulated=true\n", id)
 	stop(first)
 	checkState(id)
+	// Inject a known interruption before replacement into the isolated tmpfs.
+	// Both names must still refer to the original state when startup refuses it.
+	const path = "/data/demo.json"
+	const marker = path + ".precommit"
+	must(os.Link(path, marker))
+	out, err = oneShot(program, nil, "-listen", "127.0.0.1:18081", "-data", "/data")
+	check(errors.As(err, &exit) && exit.ExitCode() == 1 && strings.Contains(out, "state_precommit_found"), "interrupted save %v %s", err, out)
+	current, err := os.Stat(path)
+	must(err)
+	previous, err := os.Stat(marker)
+	must(err)
+	check(os.SameFile(current, previous), "startup changed an interrupted save")
+	checkState(id)
+	must(os.Remove(marker))
+	fmt.Println("SMOKE interrupted save blocked, both snapshots retained")
 	second := start()
 	check(pull() == id, "PR was not preserved across service restart")
 	stop(second)

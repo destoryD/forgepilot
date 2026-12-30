@@ -1,5 +1,7 @@
 # HTTP 接口参考
 
+设置变更失败后，可调用 `GET /api/v1/settings` 核对 `runtime.storage_fault`。即使 `revision` 仍与提交前相同，存储也可能已故障。应保留未保存输入、停止写入并通知管理员。恢复后重新读取当前设置并执行新的影响预览，勿重放旧授权。
+
 1.68 保留 `POST /api/workflows/preview` 的响应结构。`require_approval` 表示常规执行的审批要求。`review_first` 和 `review_repair` 为单次重审，成功后仍需人工批准才能发布或更新草稿 PR。
 
 1.66 在管理员 `GET /api/schedules` 和 `GET /api/v1/schedules` 中为每个计划增加可选的 `next_group`。只有下次预计与其他计划合并时才返回。`plans` 是参与数，包含当前计划。`effective_limit` 为该次合并后的共同上限，0 表示无额外单次上限。计划本身的 `effective_limit` 仍只合并全局和本计划的限制。预测不会更新 `revision`。 服务器时间回拨时，`next_run` 跳过同一仓库、分支和来源已有领取记录的分钟。
