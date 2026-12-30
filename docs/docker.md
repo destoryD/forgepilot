@@ -147,20 +147,20 @@ sh scripts/deploy.sh live logs --secrets
 
 ```sh
 set -e
-docker build --target server -t forgepilot-server:1.47.0 .
-docker build --target runner -t forgepilot-runner:1.47.0 .
-docker image save -o ../forgepilot-1.47.0.tar forgepilot-server:1.47.0 forgepilot-runner:1.47.0
-(cd .. && sha256sum forgepilot-1.47.0.tar > forgepilot-1.47.0.tar.sha256)
+docker build --target server -t forgepilot-server:1.48.0 .
+docker build --target runner -t forgepilot-runner:1.48.0 .
+docker image save -o ../forgepilot-1.48.0.tar forgepilot-server:1.48.0 forgepilot-runner:1.48.0
+(cd .. && sha256sum forgepilot-1.48.0.tar > forgepilot-1.48.0.tar.sha256)
 ```
 
 将镜像归档和对应版本的项目文件传到目标机，独立核实来源及校验值。项目的 Linux 源码压缩包与 `docker image load` 所需的镜像归档格式不同。以下假设镜像与校验文件位于项目上一级目录。**已有部署沿用原项目名**，否则 Compose 会使用不同的数据卷。新环境为演示和实仓各用独立目录及项目名，之后的每次操作保持一致。
 
 ```sh
 set -e
-(cd .. && sha256sum -c forgepilot-1.47.0.tar.sha256)
-docker image load -i ../forgepilot-1.47.0.tar
+(cd .. && sha256sum -c forgepilot-1.48.0.tar.sha256)
+docker image load -i ../forgepilot-1.48.0.tar
 export COMPOSE_PROJECT_NAME=fp-demo
-docker image tag forgepilot-server:1.47.0 fp-demo-forgepilot:latest
+docker image tag forgepilot-server:1.48.0 fp-demo-forgepilot:latest
 sh scripts/deploy.sh demo up --prebuilt
 sh scripts/deploy.sh demo status
 ```
@@ -174,8 +174,8 @@ sh scripts/deploy.sh demo status
 ```sh
 set -e
 export COMPOSE_PROJECT_NAME=fp-prod
-docker image tag forgepilot-server:1.47.0 fp-prod-forgepilot:latest
-docker image tag forgepilot-runner:1.47.0 fp-prod-runner:latest
+docker image tag forgepilot-server:1.48.0 fp-prod-forgepilot:latest
+docker image tag forgepilot-runner:1.48.0 fp-prod-runner:latest
 sh scripts/deploy.sh live doctor --prebuilt --secrets
 sh scripts/deploy.sh live up --prebuilt --secrets
 sh scripts/deploy.sh live status --secrets
