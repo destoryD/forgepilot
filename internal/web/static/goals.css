@@ -150,6 +150,10 @@
 #goal-plan-status {background:#edf8f4;color:#10614c;padding:9px 12px;border-radius:7px}
 #goal-plan-status.problem {color:#9f3325;background:#fff1ef}
 #goal-plan-list {list-style:none;padding:0;margin:10px 0;max-height:min(320px,42dvh);overflow:auto;overscroll-behavior:contain}
+#goal-plan-list li>span {
+  display:block;padding:10px 4px;border-top:1px solid var(--line);
+  line-height:1.5;overflow-wrap:anywhere;
+}
 #goal-plan-list label {
   display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;padding:10px 4px;
   border-top:1px solid var(--line);gap:10px;line-height:1.5;cursor:pointer;
@@ -187,6 +191,9 @@
   .goal-empty {margin:auto}
   #goal-selected,.goal-controls,#goal-form .body {padding:14px}
   .goal-controls .btn {padding:0 10px;font-size:13px;flex:none}
+  .goal-controls:has(#goal-recover:not([hidden])) {flex-wrap:wrap}
+  .goal-controls:has(#goal-recover:not([hidden])) #goal-summary {flex-basis:100%}
+  #goal-recover {margin-left:auto}
   #goal-guide {padding:10px;gap:7px}
   #goal-next {height:40px;padding-inline:8px}
   #goal-layout button,.goal-refs button {min-height:38px}

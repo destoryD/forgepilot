@@ -5,7 +5,7 @@ window.ForgePlanIndex = function({repo,active,changed,refresh}) {
   const get = name => document.getElementById("goal-index-"+name);
   const root = get("picker");
   root.innerHTML = `
-    <label class="gix-check"><input type="checkbox" id="goal-index-enable" aria-controls="goal-index-panel">
+    <label class="gix-check" id="goal-index-choose"><input type="checkbox" id="goal-index-enable" aria-controls="goal-index-panel">
       <span>从项目知识库选择文件路径 <small>可选 · 最多 8 条</small></span></label>
     <div id="goal-index-panel" hidden>
       <p id="goal-index-note">这里查询的是本地索引，可能与当前代码有差异。只发送你确认的路径，不发送代码或符号。模型生成的草稿可能包含文件名。</p>
@@ -28,13 +28,32 @@ window.ForgePlanIndex = function({repo,active,changed,refresh}) {
           <div id="goal-index-picked" role="group" aria-label="已选文件"></div>
         </div>
       </div>
+    </div>
+    <label class="gix-check" id="goal-index-recover"><input type="checkbox" id="goal-original-enable" aria-controls="goal-index-original">
+      <span>索引已变化，按原路径找回草稿</span></label>
+    <div id="goal-index-original" hidden>
+      <label>原来选中的文件路径
+        <textarea id="goal-original-paths" rows="3" placeholder="每行一条，最多 8 条" spellcheck="false" autocomplete="off" aria-describedby="goal-index-original-note"></textarea>
+      </label>
+      <small id="goal-index-original-note" role="status"></small>
     </div>`;
   get("approval").innerHTML = `
     <div id="goal-index-quote"></div>
     <label class="gix-check"><input type="checkbox" id="goal-index-confirm">
       <span>我已核对以上路径，同意在本次规划中发给所示模型。</span></label>`;
   const enable=get("enable"), consent=get("confirm"), picked=get("picked"), results=get("results"), query=get("q");
+  const manual=document.getElementById("goal-original-enable"), original=document.getElementById("goal-original-paths");
   const selected=new Set(), limit=8;
+  // Use the old paths only to match receipts, never for a quote or a model call.
+  const originals=()=>original.value.split("\n").map(p=>p.trim()).filter(Boolean);
+  function originalIssue() {
+    const list=originals();
+    if (state?.restore_required) return "请先核对还原记录，再找回含路径的草稿。";
+    if (!list.length) return "输入原来的相对路径。这里只查找已保存的草稿，不读取文件或调用模型。";
+    if (list.length>limit) return "最多填写 8 条原路径。";
+    if (new Set(list).size!==list.length) return "路径有重复，请每条只填一次。";
+    return "";
+  }
   let reader, busy=false, page=1, pages=1, term="", snapshot="";
   const paths=()=>[...selected].sort();
   function clearQuote() {
@@ -44,7 +63,14 @@ window.ForgePlanIndex = function({repo,active,changed,refresh}) {
   }
   function update() {
     const locked=busy || !!state?.restore_required;
-    enable.disabled=busy || (!enable.checked && locked);
+    get("choose").hidden=manual.checked;
+    get("recover").hidden=enable.checked;
+    get("original").hidden=!manual.checked;
+    get("original-note").textContent=manual.checked ?
+      originalIssue() || "仅匹配已保存的草稿，仍需当前仓库权限。" : "";
+    manual.disabled=busy || enable.checked || (!manual.checked && locked);
+    original.disabled=locked;
+    enable.disabled=busy || manual.checked || (!enable.checked && locked);
     consent.disabled=locked;
     query.disabled=get("search").disabled=locked;
     get("prev").disabled=locked || !!reader || page<=1;
@@ -149,7 +175,8 @@ window.ForgePlanIndex = function({repo,active,changed,refresh}) {
     reader=undefined;
     snapshot=term=query.value="";
     page=pages=1;
-    enable.checked=false;
+    manual.checked=enable.checked=false;
+    original.value="";
     selected.clear();
     picked.replaceChildren();
     results.replaceChildren();
@@ -158,6 +185,12 @@ window.ForgePlanIndex = function({repo,active,changed,refresh}) {
     clearQuote();
     update();
   }
+  manual.onchange=()=>{
+    original.value="";
+    changed();
+    if (manual.checked) original.focus();
+  };
+  original.oninput=changed;
   enable.onchange=()=>{
     if (!enable.checked) reset();
     else {
@@ -200,9 +233,10 @@ window.ForgePlanIndex = function({repo,active,changed,refresh}) {
   return {
     reset, clearQuote, showQuote,
     setBusy(value) {busy=value;update();},
-    ready:()=>!enable.checked || (!state?.restore_required && !reader && selected.size>0),
+    recovering:()=>manual.checked,
+    ready:()=>manual.checked ? !originalIssue() : !enable.checked || (!state?.restore_required && !reader && selected.size>0),
     confirmed:()=>!enable.checked || (!get("approval").hidden && consent.checked),
-    fields:()=>enable.checked ? {context_paths:paths()} : {},
+    fields:()=>manual.checked ? {context_paths:originals()} : enable.checked ? {context_paths:paths()} : {},
     approval:()=>enable.checked ? {context_confirmed:true} : {}
   };
 };

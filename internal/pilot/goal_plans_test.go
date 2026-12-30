@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -130,6 +131,45 @@ func TestGoalPlanningReceiptRestartAndScope(t *testing.T) {
 	req.Key = "fresh-idempotent-key"
 	if _, err = restored.DecomposeGoal(t.Context(), req); err == nil || f.requests.Load() != 1 {
 		t.Fatal("stale preview")
+	}
+}
+
+func TestGoalLookupAfterTaskQuotaExhaustion(t *testing.T) {
+	f := &planFixture{recorder: &recorder{}}
+	dir := t.TempDir()
+	e := openPlanning(t, dir, f)
+	req := planningRequest(t, e)
+	draft, err := e.DecomposeGoal(t.Context(), req)
+	if err != nil || draft.Replayed || draft.Cost <= 0 || len(draft.Steps) != 2 {
+		t.Fatal(draft, err)
+	}
+	slots := e.GoalBoard().Remaining
+	if slots < 1 {
+		t.Fatal("expected room for manual tasks")
+	}
+	for i := range slots {
+		if err := e.Create(req.Repo, fmt.Sprintf("Independent task %d", i), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restored := openPlanning(t, dir, f)
+	if restored.GoalBoard().Remaining != 0 || restored.Create(req.Repo, "Excess task", "") == nil {
+		t.Fatal("daily task quota must be exhausted")
+	}
+	for range 2 {
+		got, err := restored.LookupPlan(req.PlanInput)
+		if err != nil || !got.Replayed || got.Remaining != 0 || got.Cost != draft.Cost ||
+			len(got.Steps) != 2 || got.Steps[0].Title != "Design" ||
+			len(got.Steps[1].DependsOn) != 1 || got.Steps[1].DependsOn[0] != 1 {
+			t.Fatal(got, err)
+		}
+	}
+	if f.requests.Load() != 1 || restored.db.Spent != draft.Cost || len(restored.db.Plans) != 1 ||
+		len(restored.db.Tasks) != slots || len(restored.db.Goals) != 0 || restored.db.Today != slots {
+		t.Fatal("lookup changed charges, draft history or task admission")
 	}
 }
 

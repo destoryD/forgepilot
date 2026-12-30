@@ -1,5 +1,9 @@
 /* The picker belongs to the goal page, including at phone widths. */
 #goal-index-picker,#goal-index-approval {min-width:0}
+#goal-index-recover {margin-top:8px}
+#goal-index-original {margin-top:8px;min-width:0}
+#goal-original-paths {width:100%;min-width:0;font-family:monospace;overflow-wrap:anywhere}
+#goal-index-original-note {display:block;line-height:1.6;margin-top:5px}
 #goal-plan :is(input,button),#goal-index-quote {scroll-margin-block:80px 92px}
 #goal-plan .gix-check {
   display:grid;grid-template-columns:18px minmax(0,1fr);align-items:start;gap:9px;

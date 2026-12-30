@@ -415,7 +415,10 @@ async function liveCatalog(page,config,data,token,snap) {
     await page.setViewportSize({width:1360,height:880});
     await page.reload();
     await page.click("#goals-open");
+    await require("./test-goal-recovery.cjs")({page,url,snap,plans,receipt,headers,liveState});
     await page.click("#goal-new");
+    await page.waitForSelector("[data-goal-title]");
+    assert.ok(await page.isHidden("#goal-recover-note"));
     await page.fill("#goal-title","整理历史任务");
     await page.fill("#goal-description","识别过期任务，分阶段核对归档与恢复。");
     await page.click("#goal-plan summary");
@@ -424,6 +427,9 @@ async function liveCatalog(page,config,data,token,snap) {
     assert.equal((await (await lookup).json()).replayed,true);
     await page.waitForSelector("#goal-plan-results");
     assert.equal(await page.locator("#goal-plan-list li").count(),2);
+    assert.equal(await page.locator("#goal-plan-list input:checked").count(),2);
+    assert.ok(await page.isVisible("#goal-plan-apply") && await page.isEnabled("#goal-plan-apply"));
+    assert.ok(await page.isVisible("#goal-submit"));
     page.once("dialog",dialog=>dialog.accept());
     await page.click("#goal-close");
     await page.click("#report-open");

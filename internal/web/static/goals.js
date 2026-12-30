@@ -24,6 +24,7 @@
       <div class="goal-controls">
         <span id="goal-summary"></span>
         <button type="button" id="goal-refresh" class="plain square" aria-label="刷新目标">${icon("refresh")}</button>
+        <button type="button" id="goal-recover" class="btn" hidden>找回规划草稿</button>
         <button type="button" id="goal-new" class="btn primary" hidden>${icon("plus")}新建目标</button>
       </div>
       <p id="goal-status" role="status" hidden></p>
@@ -32,15 +33,16 @@
     <form id="goal-form" hidden>
       <div class="body">
         <div class="goal-fields">
-          <label>目标名称<input required id="goal-title" maxlength="120" placeholder="例如，完善结算流程"></label>
+          <label>目标名称<input required id="goal-title" maxlength="240" placeholder="例如，完善结算流程"></label>
           <label>仓库<select required id="goal-repo"></select></label>
         </div>
-        <label>目标说明（可选）<textarea rows="2" maxlength="800" id="goal-description" placeholder="所有任务共享的背景、约束和验收标准"></textarea></label>
-        <div class="goal-caption"><h3>拆分任务</h3><span id="goal-count-steps"></span></div>
+        <label>目标说明（可选）<textarea rows="2" maxlength="1600" id="goal-description" placeholder="所有任务共享的背景、约束和验收标准"></textarea></label>
+        <div id="goal-split" class="goal-caption"><h3>拆分任务</h3><span id="goal-count-steps"></span></div>
         <details id="goal-plan" hidden>
-          <summary>用 AI 拆分目标 <span>先估价，再确认</span></summary>
+          <summary>用 AI 拆分目标 <span id="goal-plan-mode">先估价，再确认</span></summary>
           <div class="goal-plan-body">
-            <p>在 Agent 控制台启用规划角色后即可使用。默认只发送目标名称和说明，不读取下方任务。请勿填写密钥或敏感信息。</p>
+            <p id="goal-recover-note" hidden>今日名额已用完。查看草稿不扣费。名额恢复后，可在“新建目标”中找回并填入建议。</p>
+            <p id="goal-plan-intro">在 Agent 控制台启用规划角色后即可使用。默认只发送目标名称和说明，不读取下方任务。请勿填写密钥或敏感信息。</p>
             <div id="goal-index-picker"></div>
             <div id="goal-plan-tools">
               <button type="button" class="btn" id="goal-plan-preview">查看模型与费用</button>
@@ -60,7 +62,7 @@
             </div>
             <p id="goal-plan-status" role="status" hidden></p>
             <div id="goal-plan-results" hidden>
-              <p>勾选要填入的任务。系统会一并选择前置任务，取消前置任务也会取消依赖它的任务。填入后可编辑，再手动创建目标。</p>
+              <p id="goal-plan-selection">勾选要填入的任务。系统会一并选择前置任务，取消前置任务也会取消依赖它的任务。填入后可编辑，再手动创建目标。</p>
               <ol id="goal-plan-list"></ol>
               <div class="goal-plan-actions">
                 <span id="goal-plan-count" role="status"></span>
@@ -108,6 +110,18 @@
   let lastRender;
   const ai = id => byId("goal-plan"+(id?"-"+id:""));
   const canPlan = () => state?.mode==="live" && board?.mode==="live" && window.pilotIsAdmin() && operate();
+  // Keep lookup independent of the daily creation limit. This mode has
+  // no task editor, submit action, model quote or paid request.
+  const canRecover = () => canPlan() && board.remaining===0 && !board.storage_fault && board.repositories.length>0;
+  let lookupOnly=false;
+  function setLookupOnly(on) {
+    lookupOnly=on;
+    for (const id of ["goal-split","goal-import","goal-steps","goal-add","goal-guidance","goal-submit",
+      "goal-plan-selection","goal-plan-apply"]) byId(id).hidden=on;
+    byId("goal-recover-note").hidden=!on;
+    ai("apply").disabled=on;
+    byId("goal-back").textContent=on?"返回目标列表":"取消";
+  }
   const planningKeys = new Map();
   let quote, suggestion, planning;
   const index = window.ForgePlanIndex({
@@ -120,6 +134,13 @@
     repo:byId("goal-repo").value, title:byId("goal-title").value.trim(),
     description:byId("goal-description").value.trim(), ...index.fields()
   });
+  // HTML maxlength counts UTF-16 units. The service counts Unicode code
+  // points, so allow two units per character and enforce the actual limits here.
+  function briefError({title,description}) {
+    if ([...title].length>120) return "目标名称不能超过 120 个字符。";
+    if ([...description].length>800) return "目标说明不能超过 800 个字符。";
+    return "";
+  }
   const planMoney = n => n>0 && n<1e-8 ? "< $0.00000001" :
     "$"+n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:8});
   let historyRead;
@@ -171,14 +192,21 @@
     ai("status").textContent=text;
     ai("status").hidden=!text;
     ai("status").classList.toggle("problem",error);
+    if (error && ai().open) ai("status").scrollIntoView({block:"nearest"});
   }
   function planBusy(active) {
     ai().setAttribute("aria-busy",String(active));
     index.setBusy(active);
-    ai("preview").disabled=ai("lookup").disabled=active || !index.ready();
-    ai("confirm").disabled=active || !quote || !index.ready() || !index.confirmed() || !!state?.restore_required;
+    ai("lookup").disabled=active || !index.ready();
+    const readOnly=lookupOnly || index.recovering();
+    ai().querySelector("summary").firstChild.textContent=readOnly?"找回规划草稿 ":"用 AI 拆分目标 ";
+    ai("mode").textContent=readOnly?"不调用模型":"先估价，再确认";
+    ai("intro").hidden=readOnly;
+    ai("preview").hidden=readOnly;
+    ai("preview").disabled=readOnly || ai("lookup").disabled;
+    ai("confirm").disabled=readOnly || active || !quote || !index.ready() || !index.confirmed() || !!state?.restore_required;
     ai("restore").hidden=!state?.restore_required;
-    byId("goal-submit").disabled=saving || active;
+    byId("goal-submit").disabled=lookupOnly || saving || active;
   }
   window.addEventListener("forgepilot:restore",()=>planBusy(!!planning));
   function clearPlan() {
@@ -240,6 +268,10 @@
   }
   function planSelection() {
     if (!suggestion) return;
+    if (lookupOnly) {
+      ai("count").textContent="共 "+suggestion.rows.length+" 项建议 · 仅供查看";
+      return;
+    }
     const count=suggestion.rows.filter(row=>row.box.checked).length;
     const existing=draftSize(), room=Math.max(0,suggestion.limit-existing);
     ai("count").textContent="已选 "+count+" 项 · "+
@@ -276,8 +308,11 @@
         desc.textContent=item.description;
         text.append(desc);
       }
-      label.append(box,text);
-      li.append(label);
+      if (lookupOnly) li.append(text);
+      else {
+        label.append(box,text);
+        li.append(label);
+      }
       return li;
     }));
     planStatus((data.replayed?"已取回原结果，未重复调用":"已生成 "+rows.length+" 项建议")+" · "+
@@ -290,9 +325,13 @@
   }
   async function plan(action) {
     if (saving || planning || suggestion || form.hidden || !dialog.open || !canPlan()) return;
+    if (lookupOnly && !canRecover()) return;
+    if ((lookupOnly || index.recovering()) && action!=="lookup") return;
     const paid=action==="confirm", lookup=action==="lookup";
     const input=planInput(),signature=JSON.stringify(input);
     if (!input.title || !input.repo) return planStatus("请先填写目标名称并选择仓库。",true);
+    const error=briefError(input);
+    if (error) return planStatus(error,true);
     if (!index.ready() || (paid && (!quote || quote.signature!==signature || !index.confirmed() || state?.restore_required))) return;
     const request={controller:new AbortController(),paid};
     planning=request;
@@ -362,7 +401,7 @@
   ai("lookup").onclick=()=>plan("lookup");
   ai("confirm").onclick=()=>plan("confirm");
   ai("apply").onclick=()=>{
-    if (saving || !canPlan() || !suggestion || suggestion.signature!==JSON.stringify(planInput())) return;
+    if (lookupOnly || saving || !canPlan() || !suggestion || suggestion.signature!==JSON.stringify(planInput())) return;
     planSelection();
     if (ai("apply").disabled) return;
     const indexes=new Map(), append=draftSize();
@@ -401,6 +440,7 @@
   }
   for(const id of ["goal-outline","goal-order","goal-repo"]) byId(id).addEventListener("input",clearPreview);
   byId("goal-preview").onclick=async()=>{
+    if (lookupOnly) return;
     const outline=byId("goal-outline").value.trim();
     clearPreview();
     if(!outline)return explain("请先粘贴任务清单。");
@@ -429,7 +469,7 @@
     finally{if(ticket===previewGeneration){byId("goal-preview").disabled=false;byId("goal-preview").textContent="预览拆分";}}
   };
   byId("goal-apply").onclick=()=>{
-    if(!preview || saving || !operate() || byId("goal-apply").disabled)return;
+    if(lookupOnly || !preview || saving || !operate() || byId("goal-apply").disabled)return;
     const edited=steps.children.length>1 || [...steps.querySelectorAll("input,textarea")].some(el=>el.type==="checkbox"?el.checked:el.value.trim());
     if(edited && !window.confirm("用预览内容替换当前尚未提交的任务列表？"))return;
     steps.replaceChildren();
@@ -471,6 +511,7 @@
   function reset() {
     taskChoice++;
     layered = false;
+    setLookupOnly(false);
     index.reset();
     clearPlan();
     ai().hidden=true;
@@ -490,7 +531,7 @@
     content.replaceChildren();
     byId("goal-browser").hidden = false;
     byId("goal-heading").textContent = "长期目标";
-    byId("goal-new").hidden = true;
+    byId("goal-new").hidden = byId("goal-recover").hidden = true;
     byId("goal-close").disabled = byId("goal-back").disabled = byId("goal-refresh").disabled = false;
     byId("goal-count").textContent = byId("goal-summary").textContent = "";
     explain("");
@@ -617,6 +658,7 @@
     const {goals,storage_fault,remaining,repositories,paused} = board;
     byId("goal-count").textContent = goals.length + " 个目标";
     byId("goal-new").hidden = !operate();
+    byId("goal-recover").hidden = !canRecover();
     byId("goal-new").disabled = storage_fault || !remaining || !repositories.length;
     byId("goal-summary").textContent = (board.mode === "demo" ? "本地演示" : "正式环境") + " · 今日还可创建 " + remaining + " 个任务";
     status(storage_fault ? "存储异常，暂时无法创建任务。" : !repositories.length ? "没有启用的仓库，请先检查系统设置。" :
@@ -661,6 +703,7 @@
         status("");
         explain("目标同步失败，请刷新重试。" + error.message);
         byId("goal-new").disabled = true;
+        byId("goal-recover").hidden = true;
       }
     } finally {
       if (request === serial) loading = byId("goal-refresh").disabled = false;
@@ -705,8 +748,10 @@
     if(update) dependencies();
     return node;
   }
-  function start() {
-    if (!board || !operate() || saving) return;
+  function start(recover=false) {
+    if (!board || !operate() || saving || !form.hidden) return;
+    if (recover ? !canRecover() || byId("goal-recover").hidden : byId("goal-new").disabled) return;
+    setLookupOnly(recover);
     taskChoice++;
     closeHistory();
     serial++;
@@ -714,18 +759,18 @@
     form.reset();
     index.reset();
     clearPlan();
-    ai().open=false;
+    ai().open=recover;
     ai().hidden=!canPlan();
     clearPreview();
     byId("goal-import").open=false;
     byId("goal-repo").replaceChildren(...board.repositories.map(r => new Option(r,r)));
     byId("goal-browser").hidden = true;
-    byId("goal-heading").textContent = "新建长期目标";
+    byId("goal-heading").textContent = recover?"找回规划草稿":"新建长期目标";
     byId("goal-count").textContent = "";
     explain("");
     form.hidden = false;
     steps.replaceChildren();
-    addStep();
+    if (!recover) addStep();
     dirty = false;
     byId("goal-guidance").textContent = board.mode === "demo" ?
       "本地演示使用固定补丁，不会写入 GitHub。目标和任务将一起保存。" :
@@ -734,6 +779,7 @@
     byId("goal-title").focus();
   }
   function back(nextID) {
+    setLookupOnly(false);
     index.reset();
     clearPlan();
     clearPreview();
@@ -753,7 +799,7 @@
     load();
   }
   form.oninput = event => {
-    if (event.target.id==="goal-index-q") return;
+    if (lookupOnly || event.target.id==="goal-index-q") return;
     dirty = true;
     if (event.target.hasAttribute("data-goal-title")) dependencies();
     else if (steps.contains(event.target)) planSelection();
@@ -770,7 +816,7 @@
   };
   form.onsubmit = async event => {
     event.preventDefault();
-    if (saving || planning || !board || !operate()) return;
+    if (lookupOnly || form.hidden || saving || planning || !board || !operate()) return;
     if (suggestion && !window.confirm("AI 建议尚未填入。仅提交下方已编辑的任务？")) return;
     if(byId("goal-outline").value.trim() && !window.confirm("清单尚未填入任务列表。忽略清单，仅提交下方已编辑的任务？"))return;
     const nodes = [...steps.children];
@@ -783,6 +829,8 @@
       })
     };
     if (!payload.title || payload.steps.some(s=>!s.title)) return explain("请填写目标和每项任务的名称。");
+    const error=briefError(payload);
+    if (error) return explain(error);
     if (new TextEncoder().encode(JSON.stringify(payload)).length>128*1024) return explain("计划总长度超过 128 KiB，请缩短说明或减少任务。");
     if (board.mode === "live" && !window.confirm("在 "+payload.repo+" 创建 "+nodes.length+" 个任务？执行可能产生费用并写入草稿 PR。")) return;
     const request = ++serial;
@@ -857,7 +905,8 @@
       },{once:true});
     }
   };
-  byId("goal-new").onclick = start;
+  byId("goal-new").onclick = () => start();
+  byId("goal-recover").onclick = () => start(true);
   byId("goal-refresh").onclick = load;
   byId("goal-add").onclick = () => {
     const node = addStep();
