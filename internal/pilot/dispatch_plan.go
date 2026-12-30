@@ -9,10 +9,11 @@ import (
 // Do not embed a profile or the editor's draft: both contain operator text.
 type dispatchPlan struct {
 	workflowAttempt
-	Repair      bool   `json:"repair"`
-	ReviewOnly  bool   `json:"review_only"`
-	Approval    string `json:"approval"`
-	TestTimeout int    `json:"test_timeout_seconds"`
+	ContextLimitStage string `json:"context_limit_stage,omitempty"`
+	Repair            bool   `json:"repair"`
+	ReviewOnly        bool   `json:"review_only"`
+	Approval          string `json:"approval"`
+	TestTimeout       int    `json:"test_timeout_seconds"`
 }
 
 func (e *Engine) dispatchPlan(cfg Config, t *Task, choice TaskEstimate) *dispatchPlan {
@@ -46,7 +47,8 @@ func (e *Engine) dispatchPlan(cfg Config, t *Task, choice TaskEstimate) *dispatc
 	}
 	return &dispatchPlan{
 		workflowAttempt: attempt, Repair: repair, ReviewOnly: reviewOnly,
-		Approval: approval, TestTimeout: cfg.Workflow.effective().TestTimeout,
+		ContextLimitStage: contextLimitStage(cfg, repo, t),
+		Approval:          approval, TestTimeout: cfg.Workflow.effective().TestTimeout,
 	}
 }
 

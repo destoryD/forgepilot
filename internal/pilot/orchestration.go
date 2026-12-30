@@ -103,11 +103,17 @@ func runWave(ctx context.Context, wave []role, fn func(role) (string, error)) ([
 	return results, ctx.Err()
 }
 
-func (e *Engine) runAdvisors(ctx context.Context, t Task, roles []role, req *agent.Task) error {
-	waves, err := roleWaves(t, roles)
+func (e *Engine) runAdvisors(ctx context.Context, t Task, path route, req *agent.Task) error {
+	pending, count, err := remainingWaves(t, path, false)
 	if err != nil {
 		return err
 	}
+	// Advice grows after each wave. Recheck only the remaining inputs,
+	// including the writer and reviewers, before starting any more work.
+	if _, err := checkTaskContext(t, *req, nil, pending); err != nil {
+		return err
+	}
+	waves := pending[:count]
 	remaining := 0
 	for _, wave := range waves {
 		remaining += len(wave)
@@ -142,6 +148,10 @@ func (e *Engine) runAdvisors(ctx context.Context, t Task, roles []role, req *age
 			}
 			remaining--
 		}
+		pending = pending[1:]
+		if _, err := checkTaskContext(t, *req, nil, pending); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -152,6 +162,9 @@ func (e *Engine) runReviewers(ctx context.Context, t Task, roles []role, req age
 	}
 	waves, err := roleWaves(t, roles)
 	if err != nil {
+		return "", err
+	}
+	if _, err := checkTaskContext(t, req, &p, waves); err != nil {
 		return "", err
 	}
 	var verdicts []string

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -72,6 +73,12 @@ type request struct {
 }
 
 func taskRequest(t Task) (request, error) {
+	// A manual description may contain 4000 four-byte code points.
+	// Preserve the full instruction, including acceptance criteria at
+	// the end. The serialized request must still fit the chosen profile.
+	if len(t.Description) > 16<<10 || !text(t.Description) {
+		return request{}, ErrTaskContext
+	}
 	// Keep advice as a distinct untrusted data field. Never promote it to
 	// system text or silently discard an expert's evaluation to fit context.
 	if len(t.Advice) > 16<<10 || !text(t.Advice) {
@@ -79,11 +86,67 @@ func taskRequest(t Task) (request, error) {
 	}
 	return request{
 		Title:       clip(t.Title, 1024),
-		Description: clip(t.Description, 6144),
+		Description: t.Description,
 		Feedback:    clip(t.Feedback, 4096),
 		Advice:      t.Advice,
 		Allowed:     t.Allowed,
 	}, nil
+}
+
+// ErrTaskContext marks a local input limit, before any provider request.
+var ErrTaskContext = errors.New("任务内容超出模型上下文限制，请精简任务或补丁，或调大对应角色的上下文上限")
+
+func (p Profile) taskSpec(stage string) (promptSpec, error) {
+	switch stage {
+	case "plan":
+		return p.prepare(planningPrompt, proposalBytes, 2048)
+	case "code":
+		return p.prepare(codingPrompt, proposalBytes, 8192)
+	case "review":
+		return p.prepare(reviewPrompt, reviewBytes, 1536)
+	default:
+		return promptSpec{}, errors.New("unknown task stage")
+	}
+}
+
+// CheckTaskContext accounts for the fixed instructions, effective operator
+// prompt and JSON escaping before an earlier role spends any model budget.
+// A nil patch checks the base request before writing. Once a patch is ready,
+// use the same changed-region and serialization checks as the real review.
+func (p Profile) CheckTaskContext(stage string, t Task, patch *Proposal) error {
+	spec, err := p.taskSpec(stage)
+	if err != nil {
+		return err
+	}
+	if stage == "review" && patch != nil {
+		_, err = reviewInput(t, *patch, spec.userBytes)
+		return err
+	}
+	req, err := taskRequest(t)
+	if err != nil {
+		return err
+	}
+	if stage == "review" {
+		// Even a one-byte addition in a one-byte path needs the JSON
+		// envelope. No actual nonempty change can be smaller than this.
+		req.Changes = []change{{Path: "a", After: "b"}}
+		base, _ := json.Marshal(req)
+		if len(base) > spec.userBytes {
+			return ErrTaskContext
+		}
+		return nil
+	}
+	_, err = excerptBudget(req, spec.userBytes)
+	return err
+}
+
+func excerptBudget(req request, userBytes int) (int, error) {
+	base, _ := json.Marshal(req)
+	left := userBytes - len(base) - 32
+	if left < 1024 {
+		return 0, ErrTaskContext
+	}
+	return left, nil
 }
 
 // Give preferred files precedence, then use filenames, task terms and
@@ -185,12 +248,11 @@ func codingInput(t Task, userBytes int) (request, error) {
 	if err != nil {
 		return req, err
 	}
-	req.Files = make(map[string]string)
-	base, _ := json.Marshal(req)
-	left := userBytes - len(base) - 32
-	if left < 1024 {
-		return req, fmt.Errorf("task exceeds model context budget")
+	left, err := excerptBudget(req, userBytes)
+	if err != nil {
+		return req, err
 	}
+	req.Files = make(map[string]string)
 	names, offsets, priority := rankFiles(t, req)
 	for _, name := range names {
 		if left < 256 || len(req.Files) >= 48 {
@@ -262,13 +324,13 @@ func reviewInput(t Task, p Proposal, userBytes int) (request, error) {
 			trim--
 		}
 		if len(a)+len(b)-2*(start+trim) > userBytes {
-			return req, fmt.Errorf("changed region exceeds review budget")
+			return req, ErrTaskContext
 		}
 		req.Changes = append(req.Changes, change{name, a[start : len(a)-trim], b[start : len(b)-trim]})
 	}
 	encoded, _ := json.Marshal(req)
 	if len(encoded) > userBytes {
-		return req, fmt.Errorf("changes exceed review budget")
+		return req, ErrTaskContext
 	}
 	return req, nil
 }

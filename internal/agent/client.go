@@ -91,7 +91,7 @@ Return only {"approved":true,"feedback":"reason"} or {"approved":false,"feedback
 
 // Plan uses the same source selection as Propose but accepts only advice.
 func (c *Client) Plan(ctx context.Context, t Task) (Plan, error) {
-	spec, err := c.Options.prepare(planningPrompt, proposalBytes, 2048)
+	spec, err := c.Options.taskSpec("plan")
 	if err != nil {
 		return Plan{}, err
 	}
@@ -115,7 +115,7 @@ func (c *Client) Plan(ctx context.Context, t Task) (Plan, error) {
 }
 
 func (c *Client) Propose(ctx context.Context, t Task) (Proposal, error) {
-	spec, err := c.Options.prepare(codingPrompt, proposalBytes, 8192)
+	spec, err := c.Options.taskSpec("code")
 	if err != nil {
 		return Proposal{}, err
 	}
@@ -141,7 +141,7 @@ func (c *Client) Propose(ctx context.Context, t Task) (Proposal, error) {
 }
 
 func (c *Client) Review(ctx context.Context, t Task, p Proposal) (Review, error) {
-	spec, err := c.Options.prepare(reviewPrompt, reviewBytes, 1536)
+	spec, err := c.Options.taskSpec("review")
 	if err != nil {
 		return Review{}, err
 	}

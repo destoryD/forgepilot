@@ -516,7 +516,7 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 }
 
 func (e *Engine) draft(ctx context.Context, t Task, path route, req *agent.Task) (agent.Proposal, error) {
-	if err := e.runAdvisors(ctx, t, path.before, req); err != nil {
+	if err := e.runAdvisors(ctx, t, path, req); err != nil {
 		return agent.Proposal{}, err
 	}
 	var proposal agent.Proposal

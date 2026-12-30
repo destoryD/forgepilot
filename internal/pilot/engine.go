@@ -659,6 +659,9 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		p, err = e.draft(ctx, t, path, &req)
 		req.DependencyPaths = nil // independent review uses only the proposed changes
 		if err != nil {
+			if errors.Is(err, agent.ErrTaskContext) {
+				res.permanent = true
+			}
 			return fmt.Errorf("生成补丁失败: %w", err)
 		}
 	}
@@ -719,6 +722,9 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	}
 	verdict, err := e.inspect(ctx, t, path, req, p)
 	if err != nil {
+		if errors.Is(err, agent.ErrTaskContext) {
+			res.permanent = true
+		}
 		// Cancellation during accounting cannot invalidate an explicit
 		// refusal or an outage already classified by every failing reviewer.
 		rejects, outage := rejectingRoles(err), temporaryReviewFailure(err)
