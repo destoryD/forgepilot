@@ -146,7 +146,7 @@ module.exports = async ({page,url,headers,snap}) => {
     assert.equal(await page.inputValue("#discovery-source"),"");
     const title = '<b data-discovery-mark>示例 & 名称</b>';
     await preview(repo,"",{...all,eligible:0,duplicates:1,limited:0,
-      items:[{...all.items[0],title,status:"duplicate"}]});
+      items:[{...all.items[0],title,status:"duplicate",selectable:false}]});
     assert.equal(await page.locator("#discovery-list [data-discovery-mark]").count(),0);
     await click("#discovery-close");
     await tasks();

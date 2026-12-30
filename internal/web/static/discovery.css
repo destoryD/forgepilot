@@ -33,8 +33,16 @@
 .ds-row {padding:14px var(--page-pad)}
 #discovery-page .ds-row label {display:flex;align-items:center;white-space:nowrap;color:var(--muted)}
 #discovery-page .ds-row select {width:auto;height:34px;min-height:32px;font-size:13px;padding:0 6px}
+.ds-pick {display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap;padding:0 var(--page-pad) 10px}
+.ds-pick .plain {padding:5px 0;color:var(--nav-active);font-size:13px;min-height:30px}
+.ds-pick .plain:disabled {color:var(--muted);cursor:default;opacity:.8}
+#discovery-count {font-size:13px;color:var(--muted);margin-left:auto}
+[data-route=discovery] #confirm-copy {white-space:pre-line;overflow-wrap:anywhere;line-height:1.7}
 #discovery-list {list-style:none;margin:0;padding:0}
-#discovery-list li {display:grid;grid-template-columns:minmax(120px,17%) minmax(0,1fr) auto;align-items:center;gap:14px;padding:15px var(--page-pad);border-top:var(--page-rule)}
+#discovery-list li {display:grid;grid-template-columns:22px minmax(120px,17%) minmax(0,1fr) auto;align-items:center;gap:14px;padding:14px var(--page-pad);border-top:var(--page-rule)}
+#discovery-list li:has(:checked) {background:var(--nav-soft)}
+#discovery-list input {width:18px;height:18px;margin:1px;cursor:pointer;accent-color:var(--nav-active)}
+#discovery-list input:disabled {cursor:default;opacity:.6}
 #discovery-list small {font-size:13px;color:var(--muted)}
 #discovery-list span {font-weight:530;white-space:normal;overflow-wrap:anywhere}
 #discovery-list strong {padding:3px 9px;border-radius:6px;font-size:12px;font-weight:560;color:var(--nav-text);background:var(--nav-hover)}
@@ -48,9 +56,13 @@
 #scan-preview-link {justify-self:start;padding:0;color:var(--nav-active);font-size:13px}
 @media(max-width:700px) {
   #discovery-form {grid-template-columns:minmax(0,1fr);gap:12px}
-  #discovery-list li {grid-template-columns:minmax(0,1fr) auto;gap:6px}
-  #discovery-list span {grid-area:2/1/3/3}
-  #discovery-list strong {grid-area:1/2}
+  #discovery-list li {grid-template-columns:24px minmax(0,1fr) auto;gap:8px}
+  #discovery-list input {grid-area:1/1/3/2;width:21px;height:21px}
+  #discovery-list span {grid-area:2/2/3/4}
+  #discovery-list strong {grid-area:1/3}
+  #discovery-count {margin-left:0}
+  .ds-pick .plain {min-height:38px}
+  .ds-finish #discovery-selected {order:-1}
   .ds-stats {grid-template-columns:repeat(2,minmax(0,1fr));row-gap:18px}
   .ds-stats div:nth-child(3) {border:none}
   .ds-stats dd {font-size:21px}

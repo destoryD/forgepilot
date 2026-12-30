@@ -45,29 +45,54 @@
               <option value="eligible">可入队</option><option value="duplicate">已存在</option><option value="limit">超出名额</option>
             </select></label>
           </div>
+          <div class="ds-pick">
+            <button id="discovery-select-page" class="plain" type="button">全选可用项</button>
+            <button id="discovery-clear" class="plain" type="button">清空选择</button>
+            <span id="discovery-count" role="status"></span>
+          </div>
           <ol id="discovery-list"></ol>
           <p id="discovery-empty" hidden></p>
           <p id="discovery-cap"></p>
         </section>
         <div class="ds-finish">
-          <p>正式扫描会重新读取仓库。筛选只影响当前列表，入队结果可能变化。</p>
-          <button id="discovery-submit" type="button" class="btn" disabled>扫描并入队…</button>
+          <p id="discovery-help"></p>
+          <button id="discovery-submit" type="button" class="btn" disabled>扫描全部匹配项…</button>
+          <button id="discovery-selected" type="button" class="btn primary" disabled>所选入队…</button>
         </div>
       </div>`;
     const get=key=>page.querySelector("#discovery-"+key);
     const repo=get("repo"), source=get("source"), filter=get("filter");
     const submit=get("submit"),preview=get("preview"),status=get("status");
-    let active, result, fingerprint, initialLoad=true;
+    const chosen=new Set(),selected=get("selected"),pick=get("select-page"),clear=get("clear");
+    let active, result, fingerprint, initialLoad=true, pending, quota;
     const allowed=()=>page.open && state && window.pilotCanOperate();
     const canRead=()=>allowed() && !document.getElementById("scan").disabled && repo.value;
+    const visible=row=>!filter.value || row.status===filter.value;
+    const indices=()=>[...chosen].sort((a,b)=>a-b);
     function buttons() {
       preview.disabled=!!active || !canRead();
-      submit.disabled=!canRead() || !result?.eligible || !!active;
+      submit.disabled=preview.disabled || !result?.eligible || chosen.size>0;
+      selected.disabled=preview.disabled || !result || !chosen.size;
+      if (result) {
+        const hidden=indices().filter(i=>!visible(result.items[i-1])).length;
+        const canPick=result.items.some((row,i)=>visible(row) && row.selectable && !chosen.has(i+1));
+        pick.disabled=!canPick || !!pending;
+        clear.disabled=!chosen.size || !!pending;
+        get("count").textContent="已选 "+chosen.size+" 项"+(hidden?" · "+hidden+" 项不在当前筛选中":"");
+        selected.textContent=pending?"核对原提交…":chosen.size?"将 "+chosen.size+" 项加入队列…":"提交所选任务…";
+        get("help").textContent=pending?"上次提交尚未确认。重试将核对同一批任务，已创建的任务不会重复入队。":
+          chosen.size?"仅提交勾选项。切换筛选会保留选择。仓库或名额变化时需重新预览。":
+          "勾选任务可单独入队。扫描全部会重新读取所选仓库和来源，不受列表筛选影响。";
+        for(const box of page.querySelectorAll("input[data-discovery-index]")) {
+          box.disabled=!!pending || !result.items[+box.dataset.discoveryIndex-1].selectable;
+        }
+      }
       get("form").setAttribute("aria-busy",String(!!active));
     }
     function resetResults(message="") {
       active?.abort();
-      active=result=undefined;
+      active=result=pending=undefined;
+      chosen.clear();
       get("result").hidden=true;
       get("list").replaceChildren();
       for(const id of ["eligible","duplicates","limited","remaining","cap"]) get(id).textContent="";
@@ -80,8 +105,12 @@
     function refresh() {
       if (!allowed()) return;
       const repos=state.repositories, choices=scanOptions();
-      const key=JSON.stringify([repos,choices,state.mode,state.restore_required,state.storage_fault,
-        state.today_tasks,state.daily_limit]);
+      const key=JSON.stringify([repos,choices,state.mode,state.restore_required,state.storage_fault]);
+      const balance=JSON.stringify([state.today_tasks,state.daily_limit]);
+      if (key===fingerprint && quota!==balance && result && !pending) {
+        resetResults("可用名额已变化，请重新预览。");
+      }
+      quota=balance;
       if (key!==fingerprint) {
         fingerprint=key;
         const selected=initialLoad ? initial?.repo || document.getElementById("repo-filter").value : repo.value;
@@ -107,29 +136,44 @@
     function render() {
       if (!result) return;
       const list=get("list"),empty=get("empty");
-      const matches=result.items.filter(row=>!filter.value || row.status===filter.value);
-      list.replaceChildren(...matches.map(row=>{
+      const matches=result.items.map((row,i)=>[row,i+1]).filter(([row])=>visible(row));
+      list.replaceChildren(...matches.map(([row,index])=>{
         const li=document.createElement("li");
         li.dataset.discoveryStatus=row.status;
+        const box=document.createElement("input");
+        box.type="checkbox";
+        box.dataset.discoveryIndex=index;
+        box.checked=chosen.has(index);
+        box.disabled=!row.selectable || !!pending;
+        box.setAttribute("aria-label","选择第 "+index+" 项 "+row.title);
+        box.onchange=()=>{
+          if (pending || !row.selectable) return;
+          if (box.checked) chosen.add(index); else chosen.delete(index);
+          buttons();
+        };
         const origin=document.createElement("small"),name=document.createElement("span"),badge=document.createElement("strong");
         origin.textContent=sources.get(row.source)+(row.issue_number?" #"+row.issue_number:"");
         name.textContent=row.title;
-        badge.textContent=kinds.get(row.status);
-        li.append(origin,name,badge);
+        badge.textContent=row.status==="eligible" && !row.selectable?"不可勾选":kinds.get(row.status);
+        li.append(box,origin,name,badge);
         return li;
       }));
       empty.hidden=!!matches.length;
       empty.textContent=result.items.length?"当前筛选没有匹配项。":"没有发现符合条件的任务。";
       get("cap").textContent=(result.truncated?"仅展示前 100 条，统计包含整批候选。":"")+
-        "本次新增上限"+(result.scan_limit?" "+result.scan_limit+" 项":"未单独设置")+"，仍受每日名额限制。";
+        "本次新增上限"+(result.scan_limit?" "+result.scan_limit+" 项":"未单独设置")+"，仍受每日名额限制。"+
+        (result.items.some(row=>row.status==="eligible" && !row.selectable)?"部分候选含隐藏内容，无法勾选。":"");
+      buttons();
     }
     function valid(data,scope) {
       if (data?.mode!==state.mode || data.repo!==scope.repo || data.source!==scope.source ||
+          typeof data.preview_id!=="string" || !/^[a-f0-9]{64}$/.test(data.preview_id) ||
           ![data.eligible,data.duplicates,data.limited,data.remaining,data.scan_limit].every(count) ||
           typeof data.truncated!=="boolean" || !Array.isArray(data.items) || data.items.length>100) return false;
       const total=data.eligible+data.duplicates+data.limited;
       return data.items.length===Math.min(100,total) && data.truncated===(total>100) &&
         data.items.every(row=>row && kinds.has(row.status) && state.scanners.includes(row.source) &&
+          typeof row.selectable==="boolean" && (!row.selectable || row.status==="eligible") &&
           (!scope.source || scope.source===row.source) && typeof row.title==="string" &&
           (row.issue_number===undefined || row.source==="issue" && count(row.issue_number)));
     }
@@ -162,9 +206,9 @@
       if (!canRead() || submit.disabled || !result) return;
       const shown=result, scope={repo:shown.repo,source:shown.source};
       const name=sources.get(scope.source) || "全部已启用来源";
-      ask("扫描并入队","确认扫描",scope.repo+" · "+name+"。将重新扫描所有匹配项，不限于当前筛选结果。"+
+      ask("扫描全部匹配项","确认扫描",scope.repo+" · "+name+"。将重新扫描所有匹配项，不限于当前筛选结果。"+
         (state.mode==="live"?"新任务将自动入队，可能产生模型费用并创建 GitHub 草稿 PR。":"新增任务只在本地模拟执行。"),()=>{
-          if (!canRead() || shown!==result || scope.repo!==repo.value || scope.source!==source.value) {
+          if (!canRead() || chosen.size || shown!==result || scope.repo!==repo.value || scope.source!==source.value) {
             notify("扫描范围已改变，请重新预览。",true);
             return;
           }
@@ -177,6 +221,46 @@
           });
         });
     }
+    function selectQueue() {
+      if (!canRead() || selected.disabled || !result) return;
+      const shown=result, rows=indices();
+      const titles=rows.map(i=>i+". "+shown.items[i-1].title).join("\n");
+      const text=shown.repo+" · "+(sources.get(shown.source)||"全部已启用来源")+
+        "\n"+(pending?"按原提交核对。已成功的请求只返回原结果，未成功时仍会尝试入队。":"将重新核对并仅提交以下 "+rows.length+" 项。")+
+        (state.mode==="live"?"任务运行后可能产生模型费用并发布 GitHub 草稿 PR。":"仅在本地模拟执行。")+"\n\n"+titles;
+      ask(pending?"核对原提交":"确认所选任务",pending?"核对并重试":"确认入队",text,()=>{
+        if (!canRead() || shown!==result || shown.repo!==repo.value || shown.source!==source.value ||
+            rows.join()!==indices().join()) {
+          notify("选择已变化，请重新核对。",true);
+          return;
+        }
+        pending ??= {repo:shown.repo,source:shown.source,preview_id:shown.preview_id,indices:rows,
+          idempotency_key:Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("")};
+        const sent=pending;
+        status.className="";
+        status.textContent="正在核对 "+rows.length+" 项任务…";
+        post("scan/selected",sent,"已确认 "+rows.length+" 项任务入队",()=>{
+          if (allowed() && pending===sent) window.ForgeNavigation.open("tasks");
+        },err=>{
+          if (!allowed() || pending!==sent) return;
+          if ([400,403,409].includes(err.status)) {
+            resetResults(err.message.includes("预览") ? err.message : err.message+" 请重新预览。");
+          } else {
+            status.textContent=err.status===429?"扫描繁忙或请求受限，请稍后核对原提交。":
+              "未能确认入队结果，请核对原提交或到看板检查。重新预览会清除本次提交信息。";
+          }
+          status.className="error";
+          buttons();
+        });
+      });
+    }
+    pick.onclick=()=>{
+      if (!result || pending) return;
+      result.items.forEach((row,i)=>{if(visible(row) && row.selectable) chosen.add(i+1);});
+      render();
+    };
+    clear.onclick=()=>{if (!pending) {chosen.clear();render();}};
+    selected.onclick=selectQueue;
     get("close").onclick=()=>page.close();
     repo.onchange=source.onchange=()=>resetResults();
     filter.onchange=render;
@@ -184,7 +268,8 @@
     submit.onclick=queue;
     page.addEventListener("close",()=>{
       active?.abort();
-      active=result=update=undefined;
+      chosen.clear();
+      active=result=pending=update=undefined;
       page.remove();
     },{once:true});
     window.ForgePages.open(page);

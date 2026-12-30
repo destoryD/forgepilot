@@ -152,7 +152,6 @@ function lock(message="",bad=false,keepCredential=false) {
   if (!$("login").open) $("login").showModal();
   window.ForgeInbox?.refresh(state);
   window.ForgeNavigation?.refresh({state,role:accessRole});
-  window.ForgeDiscovery?.refresh();
 }
 
 // Keep representation validators separate from the SSE change token. A
@@ -166,7 +165,7 @@ async function resource(path, body, signal, cache) {
   }
   // Recheck at submission in case a confirmation or estimate outlived the
   // summary it was opened from. The server enforces the same restrictions.
-  if (state?.restore_required && body && (["scan","scan/preview","sync","decide","goals/plan"].includes(path) ||
+  if (state?.restore_required && body && (["scan","scan/preview","scan/selected","sync","decide","goals/plan"].includes(path) ||
     path==="pause" && !body.paused || path==="batch" && ["retry","resume"].includes(body.action) ||
     /^tasks\/[^/]+\/review-retry$/.test(path))) {
     throw Object.assign(new Error("请先由管理员在看板核对还原记录。"),{status:409});
@@ -174,7 +173,7 @@ async function resource(path, body, signal, cache) {
   const headers = {Accept: "application/json"};
   if(cache?.etag && cache.data) headers["If-None-Match"]=cache.etag;
   if (token) headers.Authorization = "Bearer " + token;
-  const timeout=AbortSignal.timeout(path==="scan" || path==="scan/preview" ? 235000 : body?135000:12000);
+  const timeout=AbortSignal.timeout(path==="scan" || path.startsWith("scan/") ? 235000 : body?135000:12000);
   const res = await fetch("/api/" + path, {
     headers: body ? {...headers, "Content-Type":"application/json"} : headers,
     method: body ? "POST" : "GET", body: body && JSON.stringify(body),
@@ -251,6 +250,7 @@ function updateButtons() {
   $("refresh").disabled = mutating;
   window.ForgeInbox?.refresh(state);
   window.ForgeNavigation?.refresh({state,role:accessRole});
+  window.ForgeDiscovery?.refresh();
 }
 
 // The runner check has a separate lifecycle. A slow probe must not hold up
@@ -1013,7 +1013,10 @@ function paintDetail(task) {
 
 $("confirm").addEventListener("close",()=>{
   // A close event may arrive after the next confirmation has opened.
-  if (!$("confirm").open) $("confirm-action").onclick=null;
+  if (!$("confirm").open) {
+    $("confirm-action").onclick=null;
+    $("confirm-copy").textContent="";
+  }
 });
 function ask(title, action, text, confirm, scan = false) {
   window.ForgePublicationOverlap.reset();
