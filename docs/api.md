@@ -1,5 +1,7 @@
 # HTTP 接口参考
 
+批量提交遇到响应丢失且仓库已停用时，可将冻结的原请求（含 `idempotency_key` 和 `preview_id`）发给 `POST /api/tasks/bulk/preview`。同一身份且仍在访问范围内的匹配回执返回 `replayed: true` 和原 `batch_id`。缺少回执时可能得到新预览。不能据此推断提交从未到达，请先核对任务与审计记录。该预览接口不会创建任务。
+
 实仓的 `POST /api/v1/workflows/preview` 顶层返回 `budget_at`（服务端 UTC 试算时间）和 `budget_day`（实际记账日）。四种执行阶段可以各自返回 `budget_gate`。仓库有效额度不足时为 `repo_budget`，否则全局不足时为 `budget`。该值可以与 `role_budget_slot` 同时出现。已触发固定上限的阶段不重复给出临时判断。返回空值不表示一定有空闲执行器或发布名额。
 
 实仓的 `POST /api/v1/workflows/preview` 与短路径在 `first`、`repair`、`review_first` 和 `review_repair` 中可返回 `role_budget_slot`。值为 `main`、`planner`、`repair`、`reviewer` 或 `specialist:1` 至 `specialist:6`。它表示当前账本下首个每日额度暂不足的角色。固定上限拦截时优先展示原有原因。该字段缺省不能证明可以派发。

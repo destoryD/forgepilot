@@ -2,7 +2,7 @@
   "use strict";
 
   const by = id => document.getElementById(id), el = name => by("bulk-"+name);
-  const dialog = el("dialog"), opener = el("open");
+  const dialog = el("dialog"), opener = el("open"), recover = el("recover");
   const limit = 128*1024, max = 100;
   const bytes = text => new TextEncoder().encode(text).length;
   const splitLabels = text => text.split(/[,，、\n]/).map(s=>s.trim()).filter(Boolean);
@@ -107,6 +107,7 @@
   // Keep drafts and retry payloads solely in this authenticated page. Never
   // send the draft on a state notification or rotate a key on an unknown reply.
   let repos=[], blocked=true, phase="edit", generation=0, request=null, approvalMask="";
+  let lookupOnly=false, identity="";
   const rowField=(node,key)=>node.querySelector('[data-bulk="'+key+'"]');
   const rows=()=>Array.from(el("rows").children);
   const mutable=()=>phase==="edit" || phase==="preview";
@@ -233,25 +234,39 @@
       el("policy").textContent=(state.mode==="demo"?"演示使用固定补丁，不会写入 GitHub。":"")+policy+
         (state.paused?" 调度已暂停，新任务会排队等待。":"")+" 预览不占用名额，费用以实际调用为准。";
     }
-    const editing=mutable(), done=phase==="done", busy=phase==="submitting";
-    const enabled=!blocked && window.pilotCanOperate() && repos.length;
+    const editing=mutable() && repos.length>0, done=phase==="done", busy=phase==="submitting";
+    const enabled=!blocked && window.pilotCanOperate();
+    const lookup=phase==="uncertain" && lookupOnly;
+    el("title").textContent=done?"批量任务回执":lookupOnly?"核对批量结果":"批量创建任务";
+    el("policy").hidden=done;
+    if (lookupOnly) {
+      el("policy").textContent="提交后的仓库范围有变化。核对原回执不会创建任务。";
+      if (lookup) {
+        el("summary").textContent="请保留当前页面。可核对最近 256 个成功批次的回执。";
+      }
+    }
     const unapplied=editing && !!el("paste").value.trim();
     if (unapplied) el("summary").textContent="粘贴内容尚未应用，请在「导入清单」中应用或清空。";
     el("count").textContent=count+" / 100";
     el("tools").disabled=!editing;
-    el("tools").hidden=done;
+    el("tools").hidden=done || lookupOnly;
     el("add").disabled=count>=max;
-    el("reset").disabled=!editing && !done;
+    el("reset").disabled=!repos.length || !editing && !done;
+    el("reset").hidden=lookupOnly || done && !repos.length;
     el("reset").textContent=done?"新建清单":"清空清单";
     el("back").disabled=busy;
+    el("back").textContent=by("create").open?"返回单项":"关闭";
     el("preview").hidden=done || pending();
     el("preview").disabled=!editing || !enabled || !count || targets.length<count || unapplied;
     el("preview").textContent=phase==="previewing" ? "预览中…" : phase==="preview" ? "重新预览" : "预览清单";
     el("submit").hidden=done;
-    el("submit").disabled=!enabled || !request || unapplied || !(phase==="preview" || phase==="uncertain");
-    el("submit").textContent=busy ? "提交中…" : phase==="uncertain" ? "用原请求重试" : "确认创建";
+    el("submit").disabled=!enabled || !request || unapplied || !(phase==="preview" || phase==="uncertain") || !repos.length && !lookup;
+    el("submit").textContent=busy ? (lookupOnly?"核对中…":"提交中…") : lookup ? "仅核对原批次" : phase==="uncertain" ? "用原请求重试" : "确认创建";
     el("done").hidden=!done;
     opener.textContent=phase==="uncertain" ? "核对批量结果" : "批量创建";
+    opener.disabled=!enabled || !repos.length && !lookup;
+    recover.hidden=!lookup || !!repos.length;
+    recover.disabled=!enabled;
     if (pending()) window.addEventListener("beforeunload",warnOnUnload);
     else window.removeEventListener("beforeunload",warnOnUnload);
     dialog.setAttribute("aria-busy",String(["importing","previewing","submitting"].includes(phase)));
@@ -265,6 +280,7 @@
     const clear=phase!=="edit";
     phase="edit";
     request=null;
+    lookupOnly=false;
     error();
     el("summary").textContent="预览后再确认创建。任意一行无效时整批不创建。";
     if (clear || structure) {
@@ -281,6 +297,17 @@
     }
     if (structure) destinations();
     controls();
+  }
+
+  // Options are intentionally frozen while a write is in flight. Rebuild
+  // them from the latest snapshot before returning to an editable draft.
+  function reselect(message) {
+    for (const node of rows()) {
+      const select=rowField(node,"repo");
+      options(select,select.value);
+    }
+    invalidate(true);
+    error(message);
   }
 
   function replace(items) {
@@ -372,7 +399,7 @@
     const valid=done ? ["created","existing","repeated"] : ["ready","invalid","existing","repeated"];
     check(typeof data?.ready==="boolean" && Array.isArray(data.items) && data.items.length===items.length &&
       data.items.every((r,i)=>r.index===i+1 && valid.includes(r.status)) &&
-      (done ? data.batch_id && data.created>0 && data.items.filter(r=>r.status==="created").length===data.created :
+      (done ? data.batch_id && data.created>0 && data.items.every(r=>r.task_id) && data.items.filter(r=>r.status==="created").length===data.created :
         !data.ready || typeof data.preview_id==="string" && data.preview_id),
       "服务返回的批量结果不完整。");
   }
@@ -380,6 +407,7 @@
   function finish(data) {
     phase="done";
     request=null;
+    lookupOnly=false;
     present(data,true);
     window.refreshPilot();
   }
@@ -422,32 +450,49 @@
 
   async function submit() {
     if (blocked || !request || !["preview","uncertain"].includes(phase) || !window.pilotCanOperate()) return;
-    const retry=phase==="uncertain", id=++generation;
+    const retry=phase==="uncertain", lookup=retry && lookupOnly, id=++generation;
+    if (!lookup && request.items.some(item=>!repos.includes(item.repo))) return;
     if (!retry && (el("paste").value.trim() || request.skip_duplicates!==el("skip").checked ||
         JSON.stringify(request.items)!==JSON.stringify(rows().map(read)))) {
       invalidate();
       return error("清单已变化，请重新预览。");
     }
     phase="submitting";
+    for (const node of rows()) {
+      const result=rowField(node,"result");
+      result.hidden=true;
+      result.replaceChildren();
+    }
     error();
     controls();
     el("summary").textContent=retry?"正在用原请求核对批次…":"正在提交整批任务…";
     try {
-      const data=await window.pilotAPI("/api/tasks/bulk",request);
+      const data=await window.pilotAPI(lookup?"/api/tasks/bulk/preview":"/api/tasks/bulk",request);
       if (id!==generation) return;
+      if (lookup && data?.replayed!==true) {
+        validateReply(data,request.items,false);
+        check(data.replayed===false && data.preview_id && !data.batch_id && data.created===0,"回执状态不明。");
+        reselect("未查到原批次回执。本次核对未创建任务，请先在看板核实原提交结果。");
+        return;
+      }
       validateReply(data,request.items,true);
       finish(data);
     } catch(e) {
       if (id!==generation) return;
       // A transport failure, bad response or 5xx could follow a successful
       // write. Keep the exact body (including preview ID and key) for retry.
-      if (e.status===409 || !retry && [400,403,413,422].includes(e.status)) {
-        invalidate();
-        error(e.message+" 请核对后重新预览。");
+      if (e.status===403) {
+        replace([]);
+        error("当前权限无法核对原批次，已清除清单。请联系管理员确认原提交结果。");
+        window.refreshPilot();
+      } else if (e.status===409 || !retry && [400,413,422].includes(e.status)) {
+        reselect(e.message+" 请核对后重新预览。");
+        window.refreshPilot();
       } else {
         phase="uncertain";
         el("summary").textContent="结果待确认。原请求已保留在本页，重试前请勿刷新或退出。";
-        error("无法确认批次是否写入。请在服务恢复后及时用原请求重试。最近 256 个成功批次支持核对。");
+        error(lookupOnly ? (lookup?"本次核对未成功，请稍后再查询原回执。":"提交结果待确认，请核对原批次。") :
+          "无法确认批次是否写入。请在服务恢复后及时用原请求重试。最近 256 个成功批次支持核对。");
       }
     } finally {
       if (id===generation) controls();
@@ -542,6 +587,9 @@
     window.removeEventListener("beforeunload",warnOnUnload);
     phase="edit";
     request=null;
+    lookupOnly=false;
+    identity="";
+    recover.hidden=true;
     repos=[];
     approvalMask="";
     blocked=true;
@@ -554,6 +602,15 @@
   function update(snapshot,disabled) {
     const allowed=window.pilotCanOperate() && snapshot;
     if (!allowed) {clear();return;}
+    // The dashboard retains limits for disabled repositories in the actor's
+    // scope. If a target leaves that scope, discard even a completed receipt
+    // and detach any response still in flight.
+    const lostScope=snapshot.repo_limits && (pending() || phase==="done") && rows().some(node=>{
+      const repo=rowField(node,"repo").value;
+      return !snapshot.repositories.includes(repo) && !own(snapshot.repo_limits,repo);
+    });
+    if (lostScope || identity && identity!==accessIdentity) clear();
+    identity=accessIdentity;
     blocked=disabled;
     opener.hidden=!by("copy-source").hidden;
     opener.disabled=blocked || !snapshot.repositories.length;
@@ -563,14 +620,15 @@
     const approvalChanged=mask!==approvalMask;
     approvalMask=mask;
     if (!el("rows")) return;
+    // Never turn a receipt check into a write if a repo is enabled again
+    // while the original submission or a retry is still unresolved.
+    if (pending() && !lookupOnly && request.items.some(item=>!repos.includes(item.repo))) {
+      lookupOnly=true;
+      error();
+    }
     if (changed && !pending() && phase!=="done") {
       generation++;
-      for (const node of rows()) {
-        const select=rowField(node,"repo");
-        options(select,select.value);
-      }
-      invalidate(true);
-      error("可用仓库已变化，请核对候选清单并重新预览。");
+      reselect("可用仓库已变化，请核对候选清单并重新预览。");
     } else if (approvalChanged && ["preview","previewing"].includes(phase)) {
       generation++;
       invalidate();
@@ -579,8 +637,18 @@
     controls();
   }
 
+  function reopen() {
+    if (blocked || !window.pilotCanOperate() || !request || phase!=="uncertain" || identity!==accessIdentity) return;
+    dialog.showModal();
+    controls();
+    el("submit").focus();
+  }
+
+  recover.onclick=()=>{if (lookupOnly && !repos.length) reopen();};
   opener.onclick=()=>{
-    if (blocked || !repos.length || !window.pilotCanOperate() || !by("copy-source").hidden || !by("create").open) return;
+    if (blocked || !window.pilotCanOperate() || !by("copy-source").hidden || !by("create").open) return;
+    if (phase==="uncertain") return reopen();
+    if (!repos.length) return;
     if (!el("rows")) {
       mount();
       bind();
@@ -593,7 +661,6 @@
     dialog.showModal();
     update(state,blocked);
     if (phase==="edit" && el("rows").firstElementChild) rowField(el("rows"),"title").focus({preventScroll:true});
-    if (phase==="uncertain") el("submit").focus();
   };
 
   window.addEventListener("forgepilot:logout",clear);

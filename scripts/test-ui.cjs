@@ -588,6 +588,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await require("./test-pending-calls.cjs")({page,url,id:task.id,snap});
       await require("./test-review-decisions.cjs")({page,url,id:task.id,snap});
       await require("./test-task-intake.cjs")({page,url,id:task.id,snap});
+      await require("./test-bulk-recovery.cjs")({page,url});
       await require("./test-task-scope.cjs")({page,url,id:task.id,snap});
       await require("./test-rate-limit-retries.cjs")({page,url,id:task.id,snap});
       await require("./test-review-retry.cjs")({page,url,id:task.id,snap});
