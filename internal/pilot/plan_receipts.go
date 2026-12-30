@@ -33,7 +33,7 @@ func (e *Engine) PlanHistory() []PlanRecord {
 	cache := publicTextCache{}
 	for i, p := range e.db.Plans {
 		out[i] = p.PlanRecord
-		out[i].Call = cache.call(p.Call)
+		out[i].Call = cache.call(e, p.Call)
 	}
 	return out
 }

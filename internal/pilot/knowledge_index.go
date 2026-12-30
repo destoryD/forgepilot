@@ -81,7 +81,7 @@ func validSymbol(name string) bool {
 	return len(name) <= 96 && name != "_" && !strings.HasPrefix(name, "fp1_") && indexID.MatchString(name)
 }
 
-func extractSymbols(file, language, text string) ([]Symbol, bool) {
+func (e *Engine) extractSymbols(file, language, text string) ([]Symbol, bool) {
 	if language != "Go" && indexDeclarations[language] == nil {
 		return nil, false
 	}
@@ -91,14 +91,15 @@ func extractSymbols(file, language, text string) ([]Symbol, bool) {
 	var symbols []Symbol
 	skipped := false
 	add := func(name string, line int) {
+		if !validSymbol(name) || e.privateKnowledge(name) {
+			return
+		}
 		if len(symbols) >= symbolLimit {
 			skipped = true
 			return
 		}
-		if validSymbol(name) {
-			// Submatches can otherwise keep an entire source file alive.
-			symbols = append(symbols, Symbol{strings.Clone(name), line})
-		}
+		// Submatches can otherwise keep an entire source file alive.
+		symbols = append(symbols, Symbol{strings.Clone(name), line})
 	}
 	if language == "Go" {
 		set := token.NewFileSet()
@@ -153,7 +154,7 @@ func indexScope(repo Repo) string {
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
-func buildIndex(ctx context.Context, repo Repo, snapshot forge.Snapshot) (RepoIndex, error) {
+func (e *Engine) buildIndex(ctx context.Context, repo Repo, snapshot forge.Snapshot) (RepoIndex, error) {
 	if !knowledgeSHA.MatchString(snapshot.SHA) {
 		return RepoIndex{}, errors.New("仓库快照版本无效")
 	}
@@ -163,7 +164,7 @@ func buildIndex(ctx context.Context, repo Repo, snapshot forge.Snapshot) (RepoIn
 		if err := ctx.Err(); err != nil {
 			return RepoIndex{}, err
 		}
-		if !indexPath(name) || !allowed(repo, name) {
+		if !indexPath(name) || !allowed(repo, name) || e.privateKnowledge(name) {
 			continue
 		}
 		if len(index.Files) == indexFileLimit {
@@ -172,7 +173,7 @@ func buildIndex(ctx context.Context, repo Repo, snapshot forge.Snapshot) (RepoIn
 		}
 		item := IndexFile{Path: name, Language: indexLanguage(name)}
 		var skipped bool
-		item.Symbols, skipped = extractSymbols(name, item.Language, snapshot.Files[name])
+		item.Symbols, skipped = e.extractSymbols(name, item.Language, snapshot.Files[name])
 		index.Truncated = index.Truncated || skipped
 		raw, err := json.Marshal(item)
 		if err != nil {
@@ -244,7 +245,7 @@ func (e *Engine) Reindex(ctx context.Context, name string) error {
 			return errors.New("无法读取仓库快照，请检查权限、基准分支和网络")
 		}
 	}
-	index, err := buildIndex(ctx, repo, snap)
+	index, err := e.buildIndex(ctx, repo, snap)
 	if err != nil {
 		return err
 	}

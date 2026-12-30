@@ -169,7 +169,8 @@ func (e *Engine) SearchKnowledge(name, query, kind string, page int) (KnowledgeP
 			if t.Repo != name || kind == "prs" && (e.cfg.Mode != "live" || t.Number <= 0) || kind == "failures" && t.Status != "failed" {
 				continue
 			}
-			if e.hideTaskContent(t, checked) {
+			// Exclude private rows before the fast path counts unrendered pages.
+			if e.hideTaskContent(t, checked) || e.containsModelCredential(t.Title) || slices.ContainsFunc(t.Files, e.privateKnowledge) {
 				continue
 			}
 			if len(words) == 0 && (out.HistoryMatches < offset || len(out.History) >= limit) {
@@ -201,6 +202,7 @@ func (e *Engine) SearchKnowledge(name, query, kind string, page int) (KnowledgeP
 	}
 	e.mu.Unlock()
 	if indexed && idx.Scope == indexScope(r) {
+		idx = e.filteredKnowledge(idx)
 		out.Indexed = true
 		out.SHA = idx.SHA
 		out.IndexedAt = &idx.IndexedAt

@@ -197,6 +197,7 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 		guard.Close()
 		return nil, err
 	}
+	e.scrubKnowledge()
 	// Settle uncertain model calls before ordinary restart requeueing.
 	e.day()
 	e.recoverCalls()

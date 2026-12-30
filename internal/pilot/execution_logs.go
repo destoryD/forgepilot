@@ -114,25 +114,25 @@ func logAnchor(cursor, binding string) (logRow, error) {
 	return row, nil
 }
 
-func logText(s string) string {
+func (e *Engine) logText(s string) string {
 	if s == "" {
 		return ""
 	}
-	if safe := attemptText(s); safe != "" {
+	if safe := attemptText(e.redactCredential(s)); safe != "" {
 		return safe
 	}
 	return privateText
 }
-func (r logRow) event() logEvent {
+func (r logRow) event(engine *Engine) logEvent {
 	s := r.source
 	e := logEvent{Time: r.Time, Task: r.Task, Repo: s.repo, Title: s.title, Kind: r.Kind}
 	if r.Kind == "log" {
-		e.Message = logText(s.logs[r.Index].Message)
+		e.Message = engine.logText(s.logs[r.Index].Message)
 		return e
 	}
 	call := s.calls[r.Index]
-	e.Agent, e.Provider, e.Model = logText(call.Name), logText(call.Provider), logText(call.Model)
-	e.Status = logText(call.Status)
+	e.Agent, e.Provider, e.Model = engine.logText(call.Name), engine.logText(call.Provider), engine.logText(call.Model)
+	e.Status = engine.logText(call.Status)
 	e.Duration, e.Cost = &call.Duration, &call.Cost
 	e.Estimated = call.Estimated
 	e.RateLimitRetries = int(call.RateLimitRetries)
@@ -171,6 +171,7 @@ func callLogMessage(call CallRecord) string {
 // Cache only within one authorized read. Searches, including counts, are
 // evaluated on the same redacted representation as the response.
 type logMatcher struct {
+	engine *Engine
 	query  LogQuery
 	folded map[string]string
 }
@@ -179,7 +180,7 @@ func (m logMatcher) fold(raw string) string {
 	if text, ok := m.folded[raw]; ok {
 		return text
 	}
-	text := strings.ToLower(logText(raw))
+	text := strings.ToLower(m.engine.logText(raw))
 	if len(m.folded) < 256 && len(raw) <= 512 {
 		m.folded[raw] = text
 	}
@@ -245,7 +246,7 @@ func (e *Engine) QueryLogs(ctx context.Context, actor AccessEntry, q LogQuery, p
 	defer func() { e.mu.Lock(); e.logReaders--; e.mu.Unlock() }()
 	page := logPage{Limit: q.Limit}
 	rows := make([]logRow, 0, q.Limit+1)
-	matcher := logMatcher{query: q, folded: make(map[string]string)}
+	matcher := logMatcher{engine: e, query: q, folded: make(map[string]string)}
 	accept := func(row logRow) {
 		if !matcher.matches(row) {
 			return
@@ -269,7 +270,7 @@ func (e *Engine) QueryLogs(ctx context.Context, actor AccessEntry, q LogQuery, p
 			return TaskView{}, err
 		}
 		s := &sources[i]
-		s.title = logText(s.title)
+		s.title = e.logText(s.title)
 		s.keyMatch = q.Q == "" || strings.Contains(s.id, q.Q) || strings.Contains(strings.ToLower(s.repo), q.Q) || strings.Contains(strings.ToLower(s.title), q.Q)
 		if q.Kind != "call" && q.Agent == "" {
 			for j, entry := range s.logs {
@@ -288,7 +289,7 @@ func (e *Engine) QueryLogs(ctx context.Context, actor AccessEntry, q LogQuery, p
 	}
 	page.Events = make([]logEvent, len(rows))
 	for i, row := range rows {
-		page.Events[i] = row.event()
+		page.Events[i] = row.event(e)
 	}
 	out.Body, err = json.Marshal(page)
 	return out, err

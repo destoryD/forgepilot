@@ -221,11 +221,11 @@ func (e *Engine) StateView(actor AccessEntry, view, prior string) (TaskView, err
 	if report, ok := value.(reportView); ok {
 		cache := publicTextCache{}
 		for i, task := range report.Tasks {
-			report.Tasks[i].Calls = cache.calls(task.Calls)
+			report.Tasks[i].Calls = cache.calls(e, task.Calls)
 		}
 		if report.Planning != nil {
 			for i, p := range *report.Planning {
-				(*report.Planning)[i].Call = cache.call(p.Call)
+				(*report.Planning)[i].Call = cache.call(e, p.Call)
 			}
 		}
 	}
@@ -265,7 +265,7 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	}
 	out := TaskView{StateTag: actor.ViewTag(e.revisionPulse.tag)}
 	e.mu.Unlock()
-	publicTextCache{}.task(&task)
+	publicTextCache{}.task(e, &task)
 	body, err := json.Marshal(struct {
 		Task
 		Stage            string              `json:"publication_stage,omitempty"`

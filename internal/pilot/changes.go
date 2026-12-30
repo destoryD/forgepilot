@@ -53,7 +53,7 @@ func (e *Engine) ViewFor(actor AccessEntry, prior string) (string, []byte, error
 	e.mu.Unlock()
 	cache := publicTextCache{}
 	for _, t := range view.Tasks {
-		cache.task(t)
+		cache.task(e, t)
 	}
 	body, err := json.Marshal(view)
 	return tag, body, err
