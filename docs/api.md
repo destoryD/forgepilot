@@ -1,5 +1,7 @@
 # HTTP 接口参考
 
+1.42 保留现有请求格式。每日新 PR 额度在审查期间耗尽时，实仓任务可从 `reviewing` 进入 `awaiting_approval`。按当前详情提供的 `approval_id` 调用 `POST /api/v1/decide`。批准后任务进入 `queued`，不保证立即发布。只有首次创建且未预留的任务才等待新 PR 名额。参阅[新 PR 名额与审批](task-controls.md#新-pr-名额与审批)。
+
 1.41 沿用管理员接口。向 `POST /api/v1/settings` 的 `values.workflow` 或 `values.repo_policies[]` 提交布尔字段 `manual_unexplained_ci`。须携带最新 `revision` 并完整提交受影响的对象或列表。省略即关闭该层要求。GET 读取时 false 可省略。配置类型不符或版本过旧返回 409。可先通过 `POST /api/v1/workflows/preview` 查看 `policy.manual_unexplained_ci` 和优先适用的 `policy.manual_ci`。命中策略时，PR 同步请求本身可成功，任务为 `failed`，从任务详情读取停止原因。
 
 1.40 无 HTTP 接口变更。接入向导切换构建方式不触发请求。状态核对和恢复建议仅在部署主机的命令行提供，见[首次启动诊断](deployment.md#首次启动失败后检查服务)。

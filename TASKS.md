@@ -77,11 +77,12 @@
 - [x] P0 修正安装说明中覆盖向导配置、缺少密钥挂载和端口复用的风险。
 - [x] P0 首次启动端口被占用后，区分尚未启动的容器与运行中的服务，给出安全恢复步骤。
 - [x] P1 在接入向导选择本机构建或预构建镜像，分开给出启动与检查命令。
-- [ ] P0 核对 1.39.0、1.40.0 GitHub Actions 在分配运行器前失败的注释。恢复条件为能够读取该注释并解决启动阻碍，原提交实际执行远端检查。
+- [ ] P0 核对 1.39.0、1.40.0、1.41.0 GitHub Actions 在分配运行器前失败的注释。恢复条件为能够读取该注释并解决启动阻碍，原提交实际执行远端检查。
 - [x] P1 可按全局和仓库策略要求缺少诊断的 PR 失败检查先人工核对。
 - [x] P0 还原旧版实仓备份时，先确认安装的镜像能够读取当前部署文件和合并后的在线设置。
-- [ ] P0 争用每日最后一个 PR 名额时，保留已通过编码与审查的补丁，避免跨日重新付费。
-- [ ] P1 防止编辑子 Agent 时临时取消并行导致已勾选的依赖丢失。
+- [x] P0 争用每日最后一个 PR 名额时，保留已通过编码与审查的补丁，避免跨日重新付费。
+- [x] P1 防止编辑子 Agent 时临时取消并行导致已勾选的依赖丢失。
+- [ ] P0 重启和同卷升级后继续遵守 GitHub API 限流截止时间，让管理员看到剩余等待。
 
 ### 可复查的构建
 
@@ -161,7 +162,9 @@
 
 1.40.0 完成[首次部署与诊断验证](docs/testing.md#首次部署与诊断)，覆盖模式切换、未启动容器、真实端口冲突与保留卷重新启动。[发布提交](https://github.com/destoryD/forgepilot/commit/f4737451e57b01a589a5e1272684ee8f8d8aaddc) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52690820423) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52690820516) 共 8 项失败。均无运行器和执行步骤，检查标题与摘要为空，各有一条无法通过当前连接读取的注释。
 
-1.41.0 完成[返修策略验证](docs/testing.md#失败检查缺少诊断)，覆盖真实本地 HTTP、回环模拟的 GitHub API、旧格式还原、两种 Linux 架构和生成前的策略变化。
+1.41.0 完成[返修策略验证](docs/testing.md#失败检查缺少诊断)，覆盖真实本地 HTTP、回环模拟的 GitHub API、旧格式还原、两种 Linux 架构和生成前的策略变化。[发布提交](https://github.com/destoryD/forgepilot/commit/313c1aca07e91727ded4b10d0e02242584295f5f) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52694845897) 与 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52694845913) 共 8 项在分配运行器前失败，均为 0 个执行步骤。
+
+1.42.0 完成[并发发布与审批](docs/testing.md#并发发布与审批)验证，覆盖最后一个 PR 名额、跨日、重启、审批与串并行编辑。
 
 ## 功能矩阵
 
@@ -169,6 +172,8 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 并发发布 | 两个任务争用每日最后一个名额 | 本地已验 | 审批详情和确认提示 | 验证后再查名额，识别未发送的已批准补丁 | 一次保存待审补丁和本次结果 | 沿用审批及任务接口 | 并发、跨日、故障恢复、Edge 与 Docker | 基准变化仍可能需要再次生成，远端写入只做模拟 | P0 | 不丢补丁，不越过审批，原 PR 返修不占新名额 | TestPublicationQuotaDocker、TestPublicationQuotaDurableApproval、TestPublicationQuotaInterruptedExclusions、test-overlap-volume.cjs |
+| 编排草稿 | 切换串并行后继续编辑 | 本地已验 | 恢复选项并校验依赖 | 沿用依赖检查 | 仅并行模式保存依赖 | 工作流试算和保存 | 桌面与移动浏览器 | 未保存的选择只在本次编辑中保留 | P1 | 串行试算及提交没有隐藏依赖，切回并行恢复并检查原选择 | scripts/test-ui.cjs |
 | 实仓还原 | 旧卷配合新部署文件 | 本地已验 | 运维命令 | 固定镜像预检、写前复核配置 | 失败时原卷不变 | CLI 还原 | 旧镜像、缺配置、并发替换和有效设置 | 还原期间仍须停止其他写入 | P0 | 不兼容时不写卷，兼容时保留旧文件并暂停 | test_live_restore_old_volume_requires_new_deployment_field_support、test-upgrade.sh |
 | CI 人工跟进 | 失败检查没有可用信息 | 本地已验 | 工作流、仓库、试算、向导 | 比较分页结果、等待后复核与一次性重试 | 配置、历史与任务状态 | settings、workflows/preview、sync | 模拟 GitHub、重启和浏览器 | 无法从标题推断根因，不读取 Actions 注释 | P1 | 默认不变，按仓库收紧，零额外模型调用，人工重试只生效一次 | TestUnexplainedCISyncHTTP、TestManualUnexplainedCIOnlyOnce、test-repo-policies.cjs |
 | 启动诊断 | 预构建首次启动中断 | 本地已验 | 向导两种镜像来源 | 状态、容器与挂载核对 | 原卷不变 | 仅 CLI | Edge、110 项维护、Docker | 无法仅凭容器判断有无业务数据 | P0 | 未启动时不建议升级，不重建已有容器，不输出密钥 | test-setup-draft.cjs、test-prebuilt.sh、test_prebuilt_existing_service_diagnostics |
@@ -206,7 +211,7 @@
 | 部署预检 | 首次安装或运行环境变更 | 本地已验 | 向导显式单核 | 控制服务与执行器共用 Docker 检查 | 格式 10 不变 | readyz、metrics、两端 CLI | Windows、Linux 双架构服务、AMD64 容器 | ARM64 实机、镜像在线构建和端口回环待验 | P0 | 缺密钥、缺测试镜像或 CPU 超配阻止启动，掉线不领取任务，恢复后可用 | TestLocalDockerProbeGate、TestControlDoctor、TestRunnerDoctor、test-linux.sh、test-deploy.sh、TestRunnerDocker |
 | 发布文件重叠 | 同仓多个草稿 | 已有 | 手动核对、异常关闭、移动端 | 重新校验全部路径，串行授权 | 格式 9 原发布记录及审计 | tasks/{id}、decide | 双审批、并发、重启、Edge、回滚 | 本卷可知路径，外部 PR 须另查 | P0 | 相同待审补丁和目录冲突禁止批准，普通重叠须额外确认，其他任务无法抢在授权发布前写入 | TestPublicationOverlapConcurrentReviewAndRecovery、TestPublicationOverlapBusyPatchStopsPaidRetries、TestPublicationOverlapHTTP、test-overlap-volume.cjs |
 | 未写入返修 | 返修期间原 PR 已合并或关闭 | 已有 | 任务状态和历史摘要 | 只读复核身份、终态、进度 | 同次清理未发布记录，保留原路径和费用 | 沿用同步与重试 | 模拟、故障、重启 | 不能自动解除不确定写入 | P0 | 已尝试写入、身份异常或查询失败时保留原发布记录 | TestUnsentCorrectionTerminal、TestUnsentCorrectionPreservesJournal、TestUnsentCorrectionReleasesOverlappingApproval |
-| 实仓备份核对 | 从旧快照还原 | 部分 | 提示、核对、移动端、审计 | 权限、过期保护、事件隔离、单独暂停 | 格式 7，首次迁移前拒绝旧程序 | restore-review 两种版本 | 临时卷、并发、旧程序、Edge、Python | Docker 待测，实际账单和远端写入仍需人工核对 | P0 | 核对前不能派发，确认后仍暂停，已付费阶段不自动重复 | TestRestoreReviewGuardAcrossUpgradeAndRestart、TestRestoreReviewAPI、TestRestoreReviewHoldAlreadyPaidStage、test-publication-volume.cjs |
+| 实仓备份核对 | 从旧快照还原 | 部分 | 提示、核对、移动端、审计 | 权限、过期保护、事件隔离、单独暂停 | 格式 7，首次迁移前拒绝旧程序 | restore-review 两种版本 | 临时卷、并发、旧程序、Edge、Python、Docker 空任务实仓卷 | 实际账单和远端写入仍需人工核对 | P0 | 核对前不能派发，确认后仍暂停，已付费阶段不自动重复 | TestRestoreReviewGuardAcrossUpgradeAndRestart、TestRestoreReviewAPI、TestRestoreReviewHoldAlreadyPaidStage、test-publication-volume.cjs |
 | 服务商中心 | 排查密钥轮换和模型分配 | 已有 | 只读汇总、目录核对、筛选 | 协议识别与计量 | 调用在卷中，检查和轮换统计在内存 | providers、providers/check | 协议、并发、HTTP、Edge、基准 | 目录无法证明生成权限，静默截断不可判定 | P1 | 浏览不联网，跨角色隔离，部分目录不推断缺失，归档及独立规划不重复计费 | TestProviderCenterHTTP、TestInspectCatalogBounds、TestProviderCatalogChangeOfPreferredKey、scripts/test-providers.cjs |
 | 密钥与配置 | 避免误把模型密钥写入可导出字段 | 已有 | 原表单显示错误 | 载入、预览、保存、回滚校验 | 拒绝错误写入 | settings、config/validate、预览 | 启动、HTTP、历史读取 | 仅核对已载入模型密钥 | P0 | 错误、目录和导出无已识别密钥，拒绝覆盖旧状态 | TestConfigCredentialGuardValidationEndpoint、TestConfigCredentialGuardStartupAndHistoricalRotation、TestProviderCatalogCrossPoolFiltering |
 | 取消去重 | 停止返修后保留既有 PR | 已有 | 提示、重试、同步、复制防重 | 限定去重范围并核对 PR | 复用任务、PR、调用和费用 | tasks、tasks/bulk、batch、sync | 取消竞态、中断、归档、重启、Edge | 旧版已生成的重复任务须人工核对 | P0 | 已发布或已计费任务不重复建单，取消后的合并经核实才解锁目标 | TestCancelledPublishedCorrectionRetainsBranch、TestCancelledAmbiguousGenerationSurvivesRescan、TestCancelledGoalWaitsForVerifiedMerge、scripts/test-ui.cjs |

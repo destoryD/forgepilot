@@ -60,7 +60,7 @@
 | repositories | 实仓非空。每项 name 为 owner/repo，base 为基准分支，paths 为相对目录或文件，test_image 和 test_command 指定镜像和参数数组。可附 workers、daily_usd 收紧每仓额度 | 部署 |
 | disabled_repos | 已配置仓库名数组，默认空 | 在线 |
 | workers、model_concurrency | 任务并发 1–64 默认 2，单模型并发 0–64 默认 0，0 不额外限制 | 在线 |
-| daily_tasks、daily_prs | 各 1–1000000，默认 20、5。UTC 零点重置 | 在线 |
+| daily_tasks、daily_prs | 各 1–1000000，默认 20、5。UTC 零点重置。更新原 PR 不占新名额。实仓任务通过审查时若已满额，保留补丁并[等待审批](task-controls.md#新-pr-名额与审批) | 在线 |
 | timeout_minutes、max_retries | 1–180 分钟、0–8 次，默认 20、2 | 在线 |
 | scan_minutes、poll_minutes | 自动扫描 0–525600 默认 0 关闭，PR 轮询 1–525600 默认 5 | 在线 |
 | issue_label、scanners | 默认 forgepilot 与 issue、todo、duplicate、missing_test。实仓使用单个不含英文逗号的标签。关闭 issue 也会阻止已入队 Issue 任务的后续模型调用，见[核对规则](discovery.md#调用模型前核对-issue)。ci、fixme、missing_doc 须主动选择，空数组只接受主动任务 | 在线 |
