@@ -62,13 +62,17 @@
     const signature = JSON.stringify([item.parallel,item.enabled,item.when,item.stage,
       [...candidates].map(([name,v]) => [name,v?.enabled,v?.when,!!v])]);
     box.querySelector("fieldset").hidden = !item.parallel || candidates.size === 0;
+    const held = item.parallel ? 0 : checks(card).filter(el => el.checked).length;
     box.querySelector(".orch-note").textContent = item.parallel ?
       (selected.length ? "依赖完成后进入下一批次。改名或调整顺序时，请核对前置角色。" : "无需等待其他角色，与本阶段的第一批角色同时执行。") :
-      "等待同阶段前面的所有适用角色完成，再按列表顺序执行。";
+      "等待同阶段前面的所有适用角色完成，再按列表顺序执行。" +
+      (held ? `草稿暂留 ${held} 项并行依赖，切回并行可恢复。以串行模式保存后不再保留。` : "");
     if (area.dataset.signature === signature) return;
     area.dataset.signature = signature;
-    area.replaceChildren();
+    // Keep this card's checks until the draft is replaced. read() omits
+    // them in serial mode. The next parallel render rechecks every edge.
     if (!item.parallel) return;
+    area.replaceChildren();
     for (const [name, node] of candidates) {
       const issue = !node ? "请取消已删除、改名、移到后面或跨阶段的依赖。" :
         item.enabled && !node.enabled ? "请先启用前置角色，或取消此依赖。" :
