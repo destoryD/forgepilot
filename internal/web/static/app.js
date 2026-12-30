@@ -980,7 +980,8 @@ function paintDetail(task) {
   const container = $("detail-body");
   const focused = $("detail").contains(document.activeElement) ? document.activeElement : null;
   const scroll = container.scrollTop;
-  const expanded = container.querySelector("details")?.open ?? true;
+  const expanded = $("task-diff")?.open ?? true;
+  const plan = window.ForgeDispatchPlan.panel(t, $("dispatch-plan")?.open);
   const logs = (t.logs || []).map(entry =>
     `<li><time title="${timestamp(entry.time)}">${time(entry.time)}</time><span>${esc(entry.message)}</span></li>`);
   const section = (heading, content) => content ?
@@ -1020,7 +1021,8 @@ function paintDetail(task) {
       ${roleNote && !estimate && roleNote!==reason ? `<p class="muted">${esc(roleNote)}</p>` : ""}
     </section>` : section("排队原因",waiting)}
     ${t.manual_repair ? section("手动返修","本次派发会先核对原 PR。即使失败信号已消失，仍可按人工要求返修。已关闭、合并或分支变更时停止。") : ""}
-    ${estimate ? section("模型路由与预留",hasJournal ? "已有发布记录，无需重新调用模型" :
+    ${plan ? plan+(roleNote && estimate && waiting!==roleNote ? `<p class="muted">${esc(roleNote)}</p>` : "") :
+      estimate ? section("模型路由与预留",hasJournal ? "已有发布记录，无需重新调用模型" :
       window.ForgeAgents.describeRoute(estimate,preciseMoney)+(estimate.blocked?" · 默认角色需 ":" · 预计预留 ")+preciseMoney(attemptUSD)+
       (roleNote && waiting!==roleNote ? "\n"+roleNote : "")) : ""}
     ${window.pilotCanOperate() ? `<div class="task-tools">
@@ -1035,7 +1037,7 @@ function paintDetail(task) {
     ${section("反馈",t.feedback)}
     ${t.files?.length ? `<section><h4>相关文件</h4>${t.files.map(f =>
       `<div class="file-link">${icon("file")}${esc(f)}</div>`).join("")}</section>` : ""}
-    ${t.diff ? `<details ${expanded ? "open" : ""}><summary>代码变更</summary><pre>${diffHTML(t.diff)}</pre></details>` : ""}
+    ${t.diff ? `<details id="task-diff" ${expanded ? "open" : ""}><summary id="task-diff-summary">代码变更</summary><pre>${diffHTML(t.diff)}</pre></details>` : ""}
     ${agentHistory(t)}
     <section><h4>执行记录</h4><ol class="steps">${logs.join("")}</ol></section>
   `;
@@ -1087,7 +1089,7 @@ function paintDetail(task) {
   close.textContent = "关闭";
   close.onclick = () => $("detail").close();
   footer.append(close);
-  if (focused?.closest(".task-tools,#review-retry,#queue-gate") && focused.id) {
+  if (focused?.closest(".task-tools,#review-retry,#queue-gate,#dispatch-plan,#task-diff") && focused.id) {
     ($(focused.id) || close).focus({preventScroll:true});
   } else if (focused?.dataset.action) {
     const action = focused.dataset.action;

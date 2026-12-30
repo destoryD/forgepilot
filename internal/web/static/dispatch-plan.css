@@ -1,0 +1,48 @@
+#dispatch-plan {
+  container-type:inline-size;border:1px solid var(--line);border-radius:12px;background:var(--subtle);
+  min-width:0;color:var(--ink);font-size:13px;line-height:1.55;overflow-wrap:anywhere
+}
+#dispatch-plan-summary {
+  padding:12px 15px;list-style:none;border-radius:11px;font-weight:400;
+  display:grid;gap:4px;grid-template-columns:minmax(0,1fr)
+}
+#dispatch-plan-summary::-webkit-details-marker {display:none}
+#dispatch-plan-summary:focus-visible {outline:2px solid var(--brand);outline-offset:2px}
+#dispatch-plan-summary .icon {width:15px;height:15px;color:var(--brand)}
+#dispatch-plan[open] #dispatch-plan-summary .icon {transform:rotate(90deg)}
+#dispatch-plan-summary strong {display:inline-flex;gap:6px;align-items:center;font-size:14px}
+.dp-line,.dp-model,.dp-step {display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;justify-content:space-between}
+.dp-line .dp-cost {font-size:12px;font-weight:600;white-space:nowrap}
+.dp-lead,.dp-model span,.dp-fallback,.dp-body>p,.dp-step span {color:var(--muted);font-size:12px}
+.dp-lead {padding-left:21px}
+.dp-body {padding:0 15px 14px}
+.dp-body>p {border-top:1px solid var(--line);padding:11px 0 12px}
+.dp-body ol {list-style:none;padding:0;margin:0;counter-reset:stage}
+.dp-body li {counter-increment:stage;position:relative;padding-left:30px;min-height:22px}
+.dp-body li+li {margin-top:15px}
+.dp-body li:not(:last-child)::after {
+  content:"";position:absolute;top:23px;left:10px;bottom:-13px;width:1px;background:var(--line)
+}
+.dp-body li::before {
+  content:counter(stage);display:grid;place-content:center;position:absolute;left:0;top:0;width:21px;height:21px;
+  font:600 11px var(--mono);color:var(--nav-active,#a23f14);background:var(--nav-paper,#fff);border:1px solid var(--line);border-radius:50%
+}
+.dp-step {min-height:21px;align-items:center}
+.dp-step span {line-height:1.5}
+.dp-role {
+  margin-top:7px;background:var(--nav-paper,#fff);border:1px solid var(--line);
+  border-radius:8px;padding:9px 12px
+}
+.dp-role .dp-model {margin-top:3px}
+.dp-role code {font:12px/1.5 var(--mono);color:var(--ink);white-space:normal}
+.dp-fallback {border-top:1px dashed var(--line);margin-top:7px;padding-top:6px}
+@container (max-width:440px) {
+  #dispatch-plan-summary {padding:12px}
+  .dp-lead {padding:0}
+  .dp-body {padding:0 12px 12px}
+  .dp-body li {padding:0}
+  .dp-body li:not(:last-child)::after {display:none}
+  .dp-step {padding-left:28px}
+  .dp-role {padding:8px 10px}
+  .dp-model {display:grid;grid-template-columns:minmax(0,1fr)}
+}

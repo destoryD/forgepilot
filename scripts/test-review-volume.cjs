@@ -61,6 +61,7 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.ok(before.paused && !before.review_candidates && !before.tasks.find(t=>t.id===id).review_retry);
     const candidate=await get(detail),prior=candidate.review_retry;
     assert.equal(prior.wait_until,until);
+    assert.equal(Object.hasOwn(candidate,"dispatch_plan"),false);
     assert.equal(Object.hasOwn(candidate,"github_retry_at"),false);
     assert.equal(Object.hasOwn(candidate,"queue_gate"),false);
     assert.equal((await get("/api/v1/tasks/"+id)).review_retry.wait_until,until);
@@ -74,6 +75,8 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     await page.click(reviewer+" .ag-fold");
     await page.click(reviewer+" .ag-advanced summary");
     await page.fill(reviewer+' [data-key="daily_usd"]',"2");
+    const standby="review-standby-v1";
+    await page.fill(reviewer+' [data-fb="model"]',standby);
     await page.click("#pref-tab-workflow");
     const pause='#pref-workflow [data-work="pause_review_failure"]';
     assert.ok(await page.isChecked(pause));
@@ -89,6 +92,7 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.notEqual(current.revision,prior.revision);
     assert.equal((await submit(prior.revision)).status,409);
     await open();
+    assert.equal(await page.locator("#dispatch-plan").count(),0);
     assert.equal(await page.innerText(wait+" time"),display);
     assert.match(await page.innerText(wait),/提交后先排队/);
     await page.check("#review-retry-checked");
@@ -128,6 +132,18 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.equal(Object.hasOwn(t,"github_retry_at"),false);
     assert.equal(Object.hasOwn(after.tasks.find(item=>item.id===id),"queue_gate"),false);
     assert.equal(Object.hasOwn(after.tasks.find(item=>item.id===id),"review_retry"),false);
+    assert.equal(Object.hasOwn(after.tasks.find(item=>item.id===id),"dispatch_plan"),false);
+    const plan=t.dispatch_plan;
+    assert.equal(plan.review_only,true);
+    assert.equal(plan.approval,"required");
+    assert.equal(plan.attempt_usd,current.estimate_usd);
+    assert.equal(plan.reserved_usd,current.estimate_usd);
+    assert.ok(plan.test_timeout_seconds>0);
+    assert.ok(plan.waves.length>0 && plan.waves.every(w=>w.stage==="review" && w.roles.length>0));
+    const roles=plan.waves.flatMap(w=>w.roles);
+    const backed=roles.find(r=>r.fallback?.model===standby);
+    assert.ok(backed && backed.reserved_usd>backed.fallback.reserved_usd && backed.fallback.reserved_usd>0);
+    assert.ok(Math.abs(roles.reduce((n,r)=>n+r.reserved_usd,0)-plan.reserved_usd)<1e-10);
     assert.equal(t.review_source_attempt,1);
     assert.equal(t.attempt,1);
     assert.equal(t.max_attempts,2);
@@ -138,6 +154,19 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.match(await page.innerText("#review-retry-title"),/单次重审已排队/);
     assert.equal(await page.locator("#review-retry-submit").count(),0);
     assert.equal(await page.getAttribute(wait+" time","datetime"),until);
+    const schedule=page.locator("details#dispatch-plan");
+    assert.equal(await schedule.evaluate(el=>el.open),false);
+    await page.click("#dispatch-plan-summary");
+    assert.deepEqual(await schedule.locator("li[data-stage]").evaluateAll(rows=>rows.map(row=>row.dataset.stage)),
+      ["test",...plan.waves.map(()=>"review"),"approval"]);
+    assert.equal(await schedule.locator(".dp-role").count(),roles.length);
+    const fallback=schedule.locator(".dp-role").nth(roles.indexOf(backed)).locator(".dp-fallback");
+    assert.ok((await fallback.innerText()).includes(standby));
+    assert.match(await fallback.innerText(),/已含/);
+    const retest=await schedule.locator('[data-stage="test"]').innerText();
+    assert.match(retest,/复测/);
+    assert.ok(retest.includes(plan.test_timeout_seconds+" 秒"));
+    assert.match(await schedule.locator('[data-stage="approval"]').innerText(),/人工审批/);
     const body=await page.innerText("#detail-body");
     assert.match(body,/调度已暂停|等待执行环境恢复/);
     const reason=t.queue_gate==="runner" ? /等待执行环境恢复/ : /调度已暂停/;
@@ -148,12 +177,14 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     ]);
     assert.equal(refresh.status(),304);
     await page.waitForSelector("#detail:not([aria-busy]) #queue-gate-refresh");
+    assert.equal(await schedule.evaluate(el=>el.open),true);
     assert.match(await page.innerText("#queue-gate .text"),reason);
     assert.equal(await page.innerText(wait+" time"),display);
     const checked=await get(detail);
     assert.equal(checked.attempt,t.attempt);
     assert.equal(checked.review_retry.queued,true);
     assert.equal(checked.review_retry.wait_until,until);
+    assert.deepEqual(checked.dispatch_plan,plan);
     assert.equal((await get("/api/state?view=summary")).spent_usd,after.spent_usd);
     assert.match(body,/「审查」的今日额度不足/);
     assert.equal(body.split("的今日额度不足").length,2);
