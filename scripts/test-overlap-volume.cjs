@@ -14,6 +14,10 @@ module.exports=async function overlapVolume({page,url,repo,data,headers,snap,sta
   assert.ok(state.mode==="live" && state.schema_version===10 && state.paused &&
     !state.restore_review && !state.inflight_calls && !state.pending && !state.publication_proofs);
   const when=new Date().toISOString().replace(/\.\d{3}Z$/,"Z");
+  const {daily_prs}=JSON.parse(fs.readFileSync(path.join(data,"live-config.json"),"utf8"));
+  assert.ok(Number.isSafeInteger(daily_prs) && daily_prs>0);
+  state.day=when.slice(0,10);
+  state.today_prs=daily_prs;
   const filename="internal/payment_test.go",scope=digest([repo.name,repo.base,repo.paths,repo.exclude_paths]);
   const ids=["ba5e000000012301","ba5e000000012302","ba5e000000012303"];
   const [first,second,third]=ids;
@@ -62,10 +66,12 @@ module.exports=async function overlapVolume({page,url,repo,data,headers,snap,sta
   };
   const button=name=>page.locator("#detail-actions").getByRole("button",{name,exact:true});
   const check="#overlap-checked",ack="#overlap-ack",panel="#publication-overlap";
+  const quota="#approval-quota",waiting=/新 PR 名额已用完.*仍可批准.*不会重新生成.*UTC 零点重置或名额恢复/;
   const approveButton=button("批准发布"),rejectButton=button("退回修改");
   const verifyGate=async()=>{
     await approveButton.click();
     await page.waitForSelector(ack);
+    assert.match(await page.innerText("#confirm-copy"),waiting);
     assert.ok(!await page.isChecked(check) && await page.isDisabled("#confirm-action"));
     await page.check(check);
     await page.waitForSelector("#confirm-action:enabled");
@@ -75,6 +81,8 @@ module.exports=async function overlapVolume({page,url,repo,data,headers,snap,sta
     await startControl(folder);
     const before=await get("state");
     assert.ok(before.paused && !before.pending && !before.publication_proofs);
+    assert.equal(before.pr_limit,daily_prs);
+    assert.equal(before.today_prs,daily_prs);
     const a=await detail(first),b=await detail(second),c=await detail(third);
     assert.equal(a.publication_overlap.total,2);
     assert.match(a.publication_overlap.revision,/^[0-9a-f]{64}$/);
@@ -82,6 +90,9 @@ module.exports=async function overlapVolume({page,url,repo,data,headers,snap,sta
     await decide({id:first,approval_id:a.approval_id,decision:"approve"},409);
     await open(first);
     assert.equal(await page.locator(panel+" li").count(),2);
+    assert.match(await page.innerText(quota),waiting);
+    await page.locator(quota).scrollIntoViewIfNeeded();
+    await snap("approval-quota");
     await verifyGate();
     // The first approval ID stays valid, but its checked list is stale.
     await decide({id:third,approval_id:c.approval_id,decision:"reject",feedback:"请单独提交撤销用例"},200);
@@ -119,6 +130,8 @@ module.exports=async function overlapVolume({page,url,repo,data,headers,snap,sta
     assert.equal(after.spent_usd,before.spent_usd);
     assert.equal(after.today_prs,before.today_prs);
     assert.equal(queued.status,"queued");
+    assert.equal(queued.reserved_pr,false);
+    assert.equal(queued.diff,a.diff);
     assert.equal(queued.attempt,1);
     assert.ok(!queued.approval_id && !queued.publication_overlap);
     assert.equal(blocked.approval_id,b.approval_id);
@@ -127,10 +140,12 @@ module.exports=async function overlapVolume({page,url,repo,data,headers,snap,sta
     await decide(approve(peer),409);
     await open(second);
     assert.match(await page.innerText(panel),/暂不可批准/);
+    assert.equal(await page.locator(quota).count(),0);
     assert.equal(await approveButton.count(),0);
     await page.locator(panel).scrollIntoViewIfNeeded();
     await snap("overlap-volume-blocked");
     await rejectButton.click();
+    assert.doesNotMatch(await page.innerText("#confirm-copy"),/名额/);
     assert.ok(await page.isHidden(ack));
     const feedback="请在已批准的补丁发布后同步修改。";
     await page.fill("#feedback",feedback);

@@ -10,6 +10,8 @@ module.exports=async function publicationOverlapUI({page,url,id,token,snap=async
   assert.ok(await page.evaluate(()=>state.mode==="live" && state.paused && window.pilotIsAdmin()));
   const endpoint=url+"/api/tasks/"+id,board=url+"/api/state?view=summary",who=url+"/api/access/me";
   const panel="#publication-overlap",check="#overlap-checked",confirm="#confirm-action",ack="#overlap-ack";
+  const quota="#approval-quota",copy="#confirm-copy",full={today_prs:835,pr_limit:835};
+  const waiting=/新 PR 名额已用完.*仍可批准.*不会重新生成.*UTC 零点重置或名额恢复.*核验/;
   const button=name=>page.locator("#detail-actions").getByRole("button",{name,exact:true});
   const approve=button("批准发布"),reject=button("退回修改"),original=page.viewportSize();
   const cases=[],unexpected=[],observed=[];
@@ -19,7 +21,7 @@ module.exports=async function publicationOverlapUI({page,url,id,token,snap=async
   const blocked={total:1,blocked:true,items:[{...first,same_patch:true}]};
   const body={id,approval_id:"e".repeat(64),decision:"approve",feedback:""};
   const accepted=revision=>({...body,overlap_confirmed:true,overlap_revision:revision});
-  let role="operator",status="awaiting_approval",overlap,restore=false,extra={},version=1;
+  let role="operator",status="awaiting_approval",overlap,restore=false,extra={},version=1,usage=full;
   const match=u=>u.origin===url && u.pathname.startsWith("/api/");
   const inject=async route=>{
     const req=route.request(),path=req.url();
@@ -40,13 +42,17 @@ module.exports=async function publicationOverlapUI({page,url,id,token,snap=async
     const response=await route.fetch({headers,maxRedirects:0});
     if (response.status()!==200) return route.fulfill({response});
     const json=await response.json();
-    if (path===who) json.role=role;
+    if (path===who) {
+      json.role=role;
+      if (role==="approver") json.scope="selected";
+    }
     if (path===board) {
+      Object.assign(json,usage);
       json.restore_required=restore;
       json.actions[id]=[];
       json.tasks.find(t=>t.id===id).status=status;
     }
-    if (path===endpoint) Object.assign(json,{status,approval_id:body.approval_id,
+    if (path===endpoint) Object.assign(json,{status,approval_id:body.approval_id,pr_number:0,pr_url:"",reserved_pr:false,
       publication_overlap:restore?undefined:overlap,title:"避免重复记录付款状态",agent_calls:[],error:"",logs:[],
       diff:"@@ -11 +11 @@\n-return false\n+return paid",summary:"更新付款状态校验"},extra);
     await route.fulfill({response,json,headers:{...response.headers(),"x-state-tag":"overlap-"+version}});
@@ -94,6 +100,7 @@ module.exports=async function publicationOverlapUI({page,url,id,token,snap=async
       await reload(name);
       await open({...offer,revision:undefined});
       assert.match(await page.innerText(panel),/需额外确认/);
+      assert.equal(await page.locator(quota).count(),0);
       assert.equal(await approve.count()+await reject.count(),0);
       await close();
     }
@@ -106,6 +113,7 @@ module.exports=async function publicationOverlapUI({page,url,id,token,snap=async
       {...offer,items:[{...first,tree_conflict:true},second]}]) {
       await open(invalid);
       assert.match(await page.innerText(panel),/不完整/);
+      assert.equal(await page.locator(quota).count(),0);
       assert.equal(await page.locator(panel+" li").count(),0);
       assert.equal(await approve.count(),0);
       await close();
@@ -114,12 +122,53 @@ module.exports=async function publicationOverlapUI({page,url,id,token,snap=async
       extra=patch;
       await open(offer);
       assert.equal(await page.locator(panel).count(),0);
+      assert.equal(await page.locator(quota).count(),0);
       assert.equal(await approve.count(),0);
       await close();
     }
+    for (const patch of [{reserved_pr:true},{reserved_pr:undefined},{pr_number:73,pr_identity:"verified"},{pr_number:undefined}]) {
+      extra=patch;
+      await open(undefined);
+      assert.equal(await page.locator(quota).count(),0);
+      await approve.click();
+      assert.doesNotMatch(await page.innerText(copy),/名额/);
+      await page.keyboard.press("Escape");
+      await close();
+    }
     extra={};
+    // A new state tag can change only usage. The patch and its approval ID
+    // stay unchanged while the confirmation is open.
+    await open(undefined);
+    assert.match(await page.innerText(quota),waiting);
+    assert.equal(await approve.getAttribute("aria-describedby"),"approval-quota");
+    await approve.click();
+    assert.match(await page.innerText(copy),waiting);
+    assert.doesNotMatch(await page.innerText(copy),/835/);
+    for (const patch of [{today_prs:undefined},{pr_limit:undefined},{today_prs:null},{pr_limit:0},
+      {today_prs:"835"},{pr_limit:834.5},{today_prs:-1}]) {
+      usage={...full,...patch};
+      await refresh();
+      assert.ok(await page.isHidden("#pr-progress"));
+      assert.equal(await page.locator(quota).count(),0);
+      assert.doesNotMatch(await page.innerText(copy),/名额/);
+      assert.ok(await page.isEnabled(confirm));
+    }
+    usage={...full,today_prs:834};
+    await refresh();
+    assert.ok(!await page.isHidden("#pr-progress"));
+    assert.equal(await page.locator(quota).count(),0);
+    assert.doesNotMatch(await page.innerText(copy),/名额/);
+    usage={...full,today_prs:836};
+    await refresh();
+    assert.match(await page.innerText(quota),waiting);
+    assert.match(await page.innerText(copy),waiting);
+    assert.doesNotMatch(await page.innerText(copy),/835|836/);
+    await page.keyboard.press("Escape");
+    await close();
+    usage=full;
     await open({hidden:true,total:0,items:[],blocked:true});
     assert.match(await page.innerText(panel),/不可见/);
+    assert.equal(await page.locator(quota).count(),0);
     assert.doesNotMatch(await page.innerText(panel),/0 项|internal|PR #/);
     assert.equal(await approve.count(),0);
     await close();
@@ -143,16 +192,21 @@ module.exports=async function publicationOverlapUI({page,url,id,token,snap=async
     await page.setViewportSize(original);
     await open(blocked);
     assert.equal(await approve.count(),0);
+    assert.equal(await page.locator(quota).count(),0);
     assert.match(await page.innerText(panel),/相同补丁/);
     await snap("blocked-publication-overlap");
     await reject.click();
+    assert.doesNotMatch(await page.innerText(copy),/名额/);
     assert.ok(await page.isHidden(ack) && await page.isDisabled(confirm));
     await page.fill("#feedback","  请合并相同改动  ");
     await submit({status:200,result:"failed"},{...body,decision:"reject",feedback:"请合并相同改动"});
     await close();
     await reload("approver");
+    await page.waitForSelector("#scope-notice");
     await open(undefined);
     assert.equal(await page.locator(panel).count(),0);
+    assert.match(await page.innerText(quota),waiting);
+    assert.doesNotMatch(await page.innerText(quota),/835/);
     await approve.click();
     assert.ok(await page.isHidden(ack) && await page.isEnabled(confirm));
     await submit({status:409,next:offer},body);
@@ -160,13 +214,26 @@ module.exports=async function publicationOverlapUI({page,url,id,token,snap=async
     assert.equal(await page.locator(panel+" a").count(),0);
     assert.ok(!(await page.innerText(panel)).includes(offer.revision));
     await page.locator(panel).scrollIntoViewIfNeeded();
+    await page.waitForSelector("#toast",{state:"hidden"});
     await snap("publication-overlap");
     await page.setViewportSize({width:375,height:812});
     await page.locator(panel).scrollIntoViewIfNeeded();
     await layout("#detail-body");
     await layout(panel);
+    await layout(quota);
     await snap("mobile-publication-overlap");
     await approve.click();
+    assert.ok(await page.isDisabled(confirm) && !await page.isChecked(check));
+    assert.match(await page.innerText(copy),waiting);
+    await layout("#confirm");
+    await snap("mobile-approval-quota");
+    usage={...full,pr_limit:836};
+    await refresh();
+    assert.doesNotMatch(await page.innerText(copy),/名额/);
+    assert.ok(await page.isDisabled(confirm) && !await page.isChecked(check));
+    usage=full;
+    await refresh();
+    assert.match(await page.innerText(copy),waiting);
     assert.ok(await page.isDisabled(confirm) && !await page.isChecked(check));
     await page.check(check);
     await page.keyboard.press("Escape");
@@ -177,6 +244,7 @@ module.exports=async function publicationOverlapUI({page,url,id,token,snap=async
     await refresh();
     await page.waitForSelector("#confirm[open]",{state:"detached"});
     assert.ok(await approve.isDisabled());
+    assert.equal(await page.locator(quota).count(),0);
     restore=false;
     await refresh();
     await approve.click();
@@ -203,6 +271,7 @@ module.exports=async function publicationOverlapUI({page,url,id,token,snap=async
     await page.check(check);
     await submit({status:200,result:"queued"},accepted(offer.revision));
     assert.equal(await approve.count(),0);
+    assert.equal(await page.locator(quota).count(),0);
     await close();
     await open(offer);
     await approve.click();

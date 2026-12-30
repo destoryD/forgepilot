@@ -382,6 +382,15 @@ function options(id, choices, placeholder) {
   select.dataset.options = key;
 }
 
+function validPRQuota() {
+  return Number.isSafeInteger(state?.today_prs) && state.today_prs>=0 &&
+    Number.isSafeInteger(state.pr_limit) && state.pr_limit>0;
+}
+function waitsForPRSlot(t) {
+  return t.pr_number===0 && !t.pr_url && !t.pr_identity && t.reserved_pr===false &&
+    validPRQuota() && state.today_prs>=state.pr_limit;
+}
+
 function render() {
   const {repositories, paused, mode, running, tasks} = state;
   const demo = mode === "demo";
@@ -412,6 +421,16 @@ function render() {
     ["today_prs","pr_limit","pr-progress",String],
     ["spent_usd","budget_usd","cost-progress",money]
   ]) {
+    if (used==="today_prs") {
+      $(id).hidden=!validPRQuota();
+      if ($(id).hidden) {
+        $(used).textContent="—";
+        $(limit).textContent="";
+        $(id).removeAttribute("max");
+        $(id).removeAttribute("value");
+        continue;
+      }
+    }
     $(used).textContent = format(state[used]);
     $(limit).textContent = "/ " + format(state[limit]);
     $(id).max = state[limit];
@@ -867,6 +886,7 @@ function paintDetail(task) {
   const identity=window.ForgePRIdentity.summary(task);
   const reviewRetry=window.ForgeReviewRetry.panel(task);
   const overlap=window.ForgePublicationOverlap.summary(task);
+  const quota=overlap.blocked ? "" : window.ForgePublicationOverlap.quotaNotice(task);
   let publication=publicationNotes.get(task.publication_stage);
   if (state.mode==="live" && task.source==="issue" && task.publication_stage==="ref") {
     publication={...publication,
@@ -892,10 +912,10 @@ function paintDetail(task) {
     repoLimits && repoLimits.running>=repoLimits.workers ? "仓库执行器已占满" :
     repoLimits && !hasJournal && insufficient(repoLimits.spent_usd,repoLimits.reserved_usd,attemptUSD,repoLimits.daily_usd) ? "仓库可用预算不足" :
     new Date(task.next_run) > new Date() ? "下次尝试 " + timestamp(task.next_run) :
-    !task.pr_number && !task.reserved_pr && state.today_prs >= state.pr_limit ? "今日新 PR 名额已用完，等待 UTC 零点重置" :
+    waitsForPRSlot(task) ? "今日新 PR 名额已用完，等待 UTC 零点重置或名额恢复" :
     !hasJournal && insufficient(state.spent_usd,state.reserved_usd,attemptUSD,state.budget_usd) ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
     roleNote || "等待执行器或相关文件空闲" : "";
-  const key = JSON.stringify([task,waiting,state.actions[task.id],state.repositories,estimate,state.restore_required]);
+  const key = JSON.stringify([task,waiting,quota,state.actions[task.id],state.repositories,estimate,state.restore_required]);
   if (key === lastDetail) return;
   lastDetail = key;
   const t = task;
@@ -936,6 +956,7 @@ function paintDetail(task) {
     </dl>
     ${window.ForgeIssueSource.render(t)}
     ${overlap.note || ""}
+    ${quota ? `<p id="approval-quota" class="banner" role="status">${esc(quota)}</p>` : ""}
     ${section("排队原因",waiting)}
     ${t.manual_repair ? section("手动返修","本次派发会先核对原 PR。即使失败信号已消失，仍可按人工要求返修。已关闭、合并或分支变更时停止。") : ""}
     ${estimate ? section("模型路由与预留",hasJournal ? "已有发布记录，无需重新调用模型" :
@@ -993,7 +1014,8 @@ function paintDetail(task) {
   if (t.status==="awaiting_approval" && ["admin","approver"].includes(accessRole)) {
     control("退回修改",()=>window.ForgePublicationOverlap.decide(t,false),"danger");
     if(!identity.legacy && !overlap.blocked && t.approval_id && t.diff && state.repositories.includes(t.repo)) {
-      control("批准发布",()=>window.ForgePublicationOverlap.decide(t,true),"primary");
+      const approve=control("批准发布",()=>window.ForgePublicationOverlap.decide(t,true),"primary");
+      if (quota) approve.setAttribute("aria-describedby","approval-quota");
     }
   }
   const close = document.createElement("button");
@@ -1086,7 +1108,7 @@ function renderSystem() {
     dispatch + " · " + state.running + " / " + state.workers + " 个执行器占用中" : "—";
   $("sys-scan").textContent = state?.last_scan || "暂无记录";
   $("sys-usage").textContent = state ?
-    `${state.today_tasks} / ${state.daily_limit} 个任务 · ${state.today_prs} / ${state.pr_limit} 个 PR` : "—";
+    `${state.today_tasks} / ${state.daily_limit} 个任务`+(validPRQuota()?` · ${state.today_prs} / ${state.pr_limit} 个 PR`:"") : "—";
   const reserved = state?.reserved_usd ?? 0;
   const available = state ? Math.max(0, state.budget_usd - state.spent_usd - reserved) : 0;
   const limited = state && (available <= 0 || available < state.attempt_usd);

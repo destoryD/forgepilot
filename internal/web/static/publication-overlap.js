@@ -67,6 +67,20 @@
     </section>`};
   }
 
+  // Approval can retain a reviewed patch while the separate publication
+  // queue waits. Do not infer usage from the number of visible tasks.
+  function quotaNotice(t) {
+    if (state.mode!=="live" || t.status!=="awaiting_approval" || !["admin","approver"].includes(accessRole) ||
+        state.restore_required || state.storage_fault || t.archived || !state.repositories.includes(t.repo) ||
+        !t.base || !t.branch || !t.diff || !t.approval_id || t.publication_stage || !waitsForPRSlot(t)) return "";
+    return "今日新 PR 名额已用完。核对后仍可批准，系统会保留已审阅的补丁，不会重新生成。待 UTC 零点重置或名额恢复后，再按原规则核验并尝试创建草稿 PR。";
+  }
+  function approvalCopy(t) {
+    if (state.mode==="demo") return "将生成模拟草稿，不会联系 GitHub。";
+    const note=quotaNotice(t);
+    return note ? t.repo+" · "+note : "将把当前审阅的补丁提交到 "+t.repo+" 的任务分支，创建或更新草稿 PR。";
+  }
+
   // Bind one explicit confirmation to the detail that opened the dialog.
   // A newer summary can arrive over SSE while the user reads this list.
   let pending;
@@ -95,6 +109,10 @@
       notify("审批信息已变化，请重新核对任务与文件。",true);
       return;
     }
+    if (pending.approve && detailReady()) {
+      const text=approvalCopy(detailCache.data);
+      if ($("confirm-copy").textContent!==text) $("confirm-copy").textContent=text;
+    }
     check.disabled=!pending.revision || !ready();
     $("confirm-action").disabled=!ready() || (pending.approve ? Boolean(pending.revision && !check.checked) : !$("feedback").value.trim());
   }
@@ -103,7 +121,7 @@
     const offer=approve ? summary(t) : {};
     if (approve && (offer.blocked || t.pr_identity==="legacy" || !t.approval_id || !t.diff || !state.repositories.includes(t.repo))) return;
     const title=approve?"批准发布":"退回修改";
-    const text=approve?(state.mode==="demo"?"将生成模拟草稿，不会联系 GitHub。":"将把当前审阅的补丁提交到 "+t.repo+" 的任务分支，创建或更新草稿 PR。")
+    const text=approve?approvalCopy(t)
       :"退回后任务标记为失败。重新执行时会附上以下意见。";
     ask(title,"确认"+title,text,submit);
     pending={task:t,approve,revision:offer.revision};
@@ -142,5 +160,5 @@
   check.addEventListener("change",update);
   dialog.addEventListener("close",()=>{ if (!dialog.open) reset(); });
   window.addEventListener("forgepilot:logout",reset);
-  window.ForgePublicationOverlap={summary,decide,update,reset};
+  window.ForgePublicationOverlap={summary,quotaNotice,decide,update,reset};
 })();

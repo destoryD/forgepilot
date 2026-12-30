@@ -1,3 +1,4 @@
+#detail-body #approval-quota {margin:0;line-height:1.65}
 #detail-body section#publication-overlap,#overlap-ack {
   display:grid;gap:10px;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere;font-size:13px;line-height:1.6
 }
