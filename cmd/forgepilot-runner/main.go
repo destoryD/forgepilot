@@ -43,7 +43,7 @@ func run() (result error) {
 	config := flags.String("config", "/etc/forgepilot/config.json", "operator live configuration")
 	health := flags.Bool("healthcheck", false, "probe runner and local test images, then exit")
 	doctor := flags.Bool("doctor", false, "check configuration, Docker CPU capacity and local test images without starting a worker")
-	if help, err := observability.ParseFlags(flags, os.Args[1:]); help || err != nil {
+	if done, err := observability.ParseFlagsWithVersion(flags, os.Args[1:], pilot.SoftwareVersion); done || err != nil {
 		return err
 	}
 	if *doctor {

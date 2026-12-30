@@ -64,7 +64,7 @@ func run() (result error) {
 		decisions = true
 		return nil
 	})
-	if help, err := observability.ParseFlags(flags, os.Args[1:]); help || err != nil {
+	if done, err := observability.ParseFlagsWithVersion(flags, os.Args[1:], pilot.SoftwareVersion); done || err != nil {
 		return err
 	}
 	hint := "do not mix -doctor with other check modes or positional arguments"

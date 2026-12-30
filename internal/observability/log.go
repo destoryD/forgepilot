@@ -92,6 +92,27 @@ func (l *Logger) HTTPErrorLog() *log.Logger {
 	return log.New(redactedWriter{l}, "", 0)
 }
 
+// ParseFlagsWithVersion handles the standalone offline version probe for
+// both commands. Check all arguments first: flag parsing stops at -help,
+// -- or a positional argument, which must never hide a mixed invocation.
+func ParseFlagsWithVersion(fs *flag.FlagSet, args []string, version string) (done bool, err error) {
+	fs.Bool("version", false, "print the software version and exit (use alone)")
+	for _, arg := range args {
+		name, _, assigned := strings.Cut(arg, "=")
+		if name != "-version" && name != "--version" {
+			continue
+		}
+		if assigned || len(args) != 1 {
+			return false, errors.New("use -version alone")
+		}
+		if _, err := fmt.Fprintln(os.Stdout, fs.Name(), version); err != nil {
+			return false, errors.New("cannot report software version")
+		}
+		return true, nil
+	}
+	return ParseFlags(fs, args)
+}
+
 // The standard flag package prints raw arguments on errors. Keep help useful,
 // while preventing invalid values or paths from entering container logs.
 func ParseFlags(fs *flag.FlagSet, args []string) (bool, error) {
