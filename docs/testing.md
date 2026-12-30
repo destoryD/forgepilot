@@ -2,6 +2,23 @@
 
 每次验收都记录提交、系统、测试数据来源与边界。不能将离线模拟、回环 HTTP 协议验证、真实容器执行和生产第三方调用等同。当前版本及缺口见[功能矩阵](../TASKS.md)。工作流入口为 [CI](../.github/workflows/ci.yml) 和 [Compose](../.github/workflows/compose.yml)。
 
+## 目标规划、通知与草稿保护
+
+1.31 在 Windows 运行 `go vet ./...`、全量测试、全量竞态和三轮专项，另以本地回环验证 GitHub 及模型适配器。运行 `go test -count=3 -run 'GoalPlan|GoalIndexPaths|Knowledge|Privacy|ExecutionLog' ./internal/agent ./internal/pilot ./internal/web` 可单独检查 8192 和 8193 字节边界、默认兼容、凭据轮换、权限变化、过时报价、幂等回执和 API 错误。两架构 Linux 通过非特权启动、锁冲突、模拟 PR 与重启恢复。
+
+浏览器套件 `scripts/test-ui.cjs` 使用本地 Edge、临时控制服务和不可用的执行器套接字。独立控制服务上的异常就绪响应属于预期的离线场景。
+
+- `test-plan-index.cjs` 在浏览器内拦截测试接口，验证搜索、翻页、8 条上限、删除、同意状态、409 和 320 / 375 像素深色布局。
+- `test-plan-index-volume.cjs` 为已停机的临时服务单独准备格式 10 索引卷，不拦截接口。检查真实控制服务发给回环模型的消息和字节数，确认仅传所选路径、说明和标题。反向顺序重选后，重启找回不增加请求和费用，服务商统计保留原调用与路径规划两笔。
+- `test-pages.cjs` 检查 21 个侧栏入口、通知直达、前进后退、抽屉及窄屏。令牌草稿、接入向导和历史恢复分别见 `test-token-draft.cjs`、`test-setup-draft.cjs`、`test-session-restore.cjs`。缓存恢复使用合成的持久化页面事件，服务端鉴权使用临时令牌。实际是否进入浏览器后退缓存取决于浏览器策略。
+- 不调用商业模型、不向 GitHub 写入，不使用用户服务或生产数据。
+
+### 跨版本 live 还原
+
+在下述无外网的 AMD64 环境中，用 1.18、1.19 和 1.23 的实际控制器分别启动格式 7、8 和 9。各组共用本次构建的独立执行器，空任务、扫描关闭、假凭据，未接入外部仓库。先暂停并升级至 1.31，检查升级备份与迁移前的卷逐字节相同。旧控制器拒绝直接打开格式 10。跨格式回退失败时，当前容器 ID 和新卷内容不变。
+
+三组均拒绝与升级记录不配对的备份。使用原快照分别完成新版还原和明确选择旧版的还原回退，控制器启动后检查还原摘要和管理员确认编号。未核对时禁止恢复调度，缺少账单确认、编号错误及重复提交均被拒绝。正确提交仅写一笔审计，调度仍暂停。未覆盖已有真实写入、第三方账单或异构硬件上的故障恢复。
+
 ## 发布授权与升级预检
 
 在临时回环服务上运行 `FORGEPILOT_TEST_LOOPBACK=1 go test -race -count=3 -run 'TestLostResponseGitHubPublication|TestPublicationGuard|TestIssuePublication|TestIssueConcurrency' ./internal/forge ./internal/pilot`。记录分支与 PR 写入次数、提交证明、模型费用和重启后的只读核对。覆盖撤权、返修、丢响应及错误作者。测试不使用 GitHub 凭据或商业模型。

@@ -22,8 +22,8 @@
 | POST /api/tasks/{id}/identity | 仅部署管理员。传 `{"revision":"预览返回的64位摘要","confirmed":true}`。再次读取 GitHub，校验通过后保存并审计。返回 message。未核对、记录变化或已绑定返回 409，委派身份返回 403 |
 | GET /api/logs | 管理员和操作员。按 repo、task、agent、kind、q 过滤，使用 limit 和 cursor 翻页。返回 events、total、limit、next_cursor，支持 ETag，游标失效返回 409。[完整参数](execution-logs.md) |
 | GET /api/state | 模式、已启用仓库、并发、UTC 配额、任务、日志、补丁、各任务可用操作和最近扫描 |
-| POST /api/goals/plan/preview | 仅管理员。传 repo、title、description。只读返回 revision、provider、model、estimate_usd 和 remaining。详见[规划调用](goal-planning-ui.md) |
-| POST /api/goals/plan | 仅管理员。携带预览输入、revision、confirm 为 true 和 idempotency_key。可能产生费用，返回 steps、provider、model、cost_usd、estimated、remaining 及 replayed，不创建任务 |
+| POST /api/goals/plan/preview | 仅管理员。传 repo、title、description。只读返回 revision、provider、model、estimate_usd 和 remaining。可选 context_paths 为 1–8 个不同的当前索引路径。附带时额外返回按 UTF-8 字节排序的 context_paths、indexed_at、truncated 和 prompt_bytes。详见[规划调用](goal-planning-ui.md) |
+| POST /api/goals/plan | 仅管理员。携带预览输入、revision、confirm 为 true 和 idempotency_key。包含 context_paths 时还要传 context_confirmed 为 true。选择变化、权限收紧或报价失效时请求被拒绝。可能产生费用，返回 steps、provider、model、cost_usd、estimated、remaining 及 replayed，不创建任务 |
 | POST /api/goals/plan/lookup | 仅管理员。使用完全相同的预览输入查找近期最近一条成功草稿，响应同上。无匹配时返回 404，不调用模型 |
 | GET /api/goals/plan/history | 仅管理员。返回 plans 数组，包含 repo、estimate_usd、estimated 和 call，不返回输入、草稿或幂等键 |
 | GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |

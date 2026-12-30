@@ -85,7 +85,7 @@
 ## 凭据与服务器
 
 - `FORGEPILOT_LOG_FORMAT` 可选 text 或 json，`FORGEPILOT_LOG_LEVEL` 可选 debug、info、warn、error、off。默认 text 和 info，重建服务后生效。详见[日志说明](logging.md)。
-- [独立目标规划](goal-planning-ui.md)要求正式环境启用 `agents.planner.enabled`。使用该角色的服务商、主模型、价格和预算。使用固定的任务拆解指令，输入限制 8 KiB，输出最多 4096 Token，超时最多 90 秒。角色配置更低的输出或超时上限时按较低值执行。该入口不应用附加提示、备用模型或轮换密钥，只使用主密钥。
+- [独立目标规划](goal-planning-ui.md)要求正式环境启用 `agents.planner.enabled`。使用该角色的服务商、主模型、价格和预算。使用固定的任务拆解指令。可对单次预览勾选 1–8 个索引文件名，不能通过配置默认开启。系统指令与 JSON 用户内容合计限制 8 KiB，输出最多 4096 Token，超时最多 90 秒。角色配置更低的输出或超时上限时按较低值执行。该入口不应用附加提示、备用模型或轮换密钥，只使用主密钥。
 
 实仓如需事件驱动扫描，设置独立的 FORGEPILOT_WEBHOOK_SECRET 或 FORGEPILOT_WEBHOOK_SECRET_FILE。32–256 字节，禁止空白和控制字符，密钥须与其他用途分开。默认不启用，部署前请阅读 [Webhook](webhooks.md)。
 
