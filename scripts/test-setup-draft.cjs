@@ -23,15 +23,20 @@ module.exports = async function setupDraft({page, url, snap}) {
     assert.equal(await page.inputValue(name), "");
     assert.equal(await guarded(), false, "untouched wizard asked to discard changes");
   };
-  let accept = false, dialogs = 0;
+  let accept = false, dialogs = 0, handled;
   const handle = d => {
     dialogs++;
-    return accept ? d.accept() : d.dismiss();
+    handled = accept ? d.accept() : d.dismiss();
+    return handled;
   };
   const prompt = async (action, yes = false, type = "confirm") => {
     const before = dialogs;
     accept = yes;
     const [d] = await Promise.all([page.waitForEvent("dialog"), action()]);
+    // The dialog event fires before the browser acknowledges the native
+    // response. Wait for the renderer to resume before the next gesture.
+    await handled;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
     accept = false;
     assert.equal(d.type(), type);
     if (type === "confirm") assert.match(d.message(), /尚未导出.*放弃/);
@@ -124,7 +129,15 @@ module.exports = async function setupDraft({page, url, snap}) {
     await open();
     await page.fill(name, "incomplete");
     await prompt(escape);
+    assert.equal(await page.inputValue(name), "incomplete");
+    assert.equal(await guarded(), true, "escape dismissal lost the draft");
+    await page.hover("#setup-close");
     await prompt(close);
+    // Keep the draft and ensure Chromium has observed a gesture in this
+    // document after two dismissed confirmations, before requesting reload.
+    await page.click(name);
+    assert.equal(await guarded(), true, "dirty wizard lost its unload guard");
+    assert.equal(await page.evaluate(() => navigator.userActivation.hasBeenActive), true);
     await prompt(() => page.evaluate(() => location.reload()), false, "beforeunload");
     assert.equal(await page.inputValue(name), "incomplete");
     await configure();
