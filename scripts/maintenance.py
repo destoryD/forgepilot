@@ -1295,9 +1295,11 @@ class Deployment:
         write_private(self.switch_path, json.dumps(dict(project=self.project, mode=self.mode, volume=self.volume,
                                                        secrets=self.secrets, images=images, phase=phase)).encode())
 
-    def verify_switch(self, images, config):
+    def verify_switch(self, images, config, *, prepared=None):
         self.check_volume()
-        require(self.attached_images(self.containers()) == images and self.config_bytes(mounted=True) == config,
+        running = self.containers()
+        require(prepared is None or running == prepared, "Deployment changed during startup")
+        require(self.attached_images(running) == images and self.config_bytes(mounted=True) == config,
                 "Image switch not confirmed. Check status, mounted configuration, data volume and both image IDs.")
 
     def restart_deployment(self, *, restore=False):
@@ -1371,8 +1373,7 @@ class Deployment:
                 "Deployment changed before source switch")
         self.check_volume()
         self.mark_switch("switching", images)
-        self.start_prebuilt(images, config, raw, upgrade=True)
-        self.verify_switch(images, config)
+        self.start_checked(images, config, raw, upgrade=True)
         self.switch_path.unlink()
 
     def local_images(self):
@@ -1465,9 +1466,10 @@ class Deployment:
         return {name: output("docker", "inspect", "-f", "{{.Image}}", cid).decode().strip()
                 for name, cid in containers.items()}
 
-    def start_prebuilt(self, images, config, raw, *, upgrade=False):
-        # Use the normal Compose files for long-lived services. Check both
-        # image IDs and the data mount before letting either process start.
+    def start_checked(self, images, config, raw, *, upgrade=False):
+        # A successful local build does not freeze project tags or bind mounts.
+        # Create without starting, check the selected images and stopped data,
+        # then start only the prepared containers and confirm the running pair.
         require(self.local_images() == images and self.config_bytes() == config,
                 "Local images or configuration changed before container creation")
         self.check_volume()
@@ -1475,14 +1477,15 @@ class Deployment:
         run(*command, "create", "--no-build", "--pull", "never",
             "--force-recreate" if upgrade else "--no-recreate", **overlay)
         prepared = self.containers(created=True)
-        require(self.attached_images(prepared) == images and self.local_images() == images,
-                "Prepared prebuilt images changed")
-        require(self.config_bytes() == config and self.initial_state(images["forgepilot"]) == raw,
-                "Configuration or data changed before startup")
+        require(self.attached_images(prepared) == images, "Prepared service images changed")
+        require(self.initial_state(images["forgepilot"]) == raw, "Deployment data changed before startup")
+        # Reading a large stopped volume can take time. Check mutable tags and
+        # host configuration after that probe, immediately before starting.
         self.check_volume()
+        require(self.local_images() == images, "Local service images changed before startup")
+        require(self.config_bytes() == config, "Deployment configuration changed before startup")
         self.start(command, recreate=False, **overlay)
-        require(self.containers() == prepared and self.config_bytes(mounted=True) == config,
-                "Deployment changed during startup")
+        self.verify_switch(images, config, prepared=prepared)
 
     def initial_state(self, image):
         # The doctor has created a named volume. An absent mode file is a
@@ -1579,7 +1582,7 @@ class Deployment:
             require(state["paused"], "Existing data must be paused before a prebuilt start")
             validate_image(images["forgepilot"], self.mode, raw, state, config)
         self.require_unused_project()
-        self.start_prebuilt(images, config, raw)
+        self.start_checked(images, config, raw)
 
     def reload(self):
         return self.restart_deployment().reload_running()
@@ -1714,13 +1717,8 @@ class Deployment:
             require(self.switch_record() == active, "Rollback selection changed after shutdown")
             self.mark_switch("switching", local)
             write_private(self.release, json.dumps(release).encode())
-        if prebuilt:
-            self.start_prebuilt(local, config, raw, upgrade=True)
-        else:
-            self.check_volume()
-            self.start(self.compose)
+        self.start_checked(local, config, raw, upgrade=True)
         if active is not None:
-            self.verify_switch(local, config)
             self.switch_path.unlink()
         print("Upgrade healthy. Scheduling remains paused until operator review.")
 

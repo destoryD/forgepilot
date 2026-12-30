@@ -27,6 +27,8 @@ cd forgepilot
 
 ## 1. 启动演示
 
+下面以默认端口 8080 为例。如需指定端口，将第一条命令替换为 `FORGEPILOT_PORT=9090 sh scripts/deploy.sh demo`，并把就绪检查和隧道的服务端端口改成 9090。首次自动生成 `.env` 时会保存所选端口和明确指定的项目名，离线演示 `demo up --prebuilt` 同样适用。已有 `.env` 时，临时传入的值只影响当前命令。设为 0 会让 Docker 自动分配宿主机端口，重新创建容器后请用 `docker compose -f compose.yaml port forgepilot 8080` 查询。
+
 ```sh
 sh scripts/deploy.sh demo
 sh scripts/deploy.sh demo status
@@ -149,27 +151,27 @@ sh scripts/deploy.sh live logs --secrets
 
 ```sh
 set -e
-docker build --target server -t forgepilot-server:1.62.0 .
-docker build --target runner -t forgepilot-runner:1.62.0 .
-docker image save -o ../forgepilot-1.62.0.tar forgepilot-server:1.62.0 forgepilot-runner:1.62.0
-(cd .. && sha256sum forgepilot-1.62.0.tar > forgepilot-1.62.0.tar.sha256)
+docker build --target server -t forgepilot-server:1.63.0 .
+docker build --target runner -t forgepilot-runner:1.63.0 .
+docker image save -o ../forgepilot-1.63.0.tar forgepilot-server:1.63.0 forgepilot-runner:1.63.0
+(cd .. && sha256sum forgepilot-1.63.0.tar > forgepilot-1.63.0.tar.sha256)
 ```
 
 将镜像归档和对应版本的项目文件传到目标机，独立核实来源及校验值。项目的 Linux 源码压缩包与 `docker image load` 所需的镜像归档格式不同。以下假设镜像与校验文件位于项目上一级目录。**已有部署沿用原项目名**，否则 Compose 会使用不同的数据卷。新环境为演示和实仓各用独立目录及项目名，之后的每次操作保持一致。
 
 ```sh
 set -e
-(cd .. && sha256sum -c forgepilot-1.62.0.tar.sha256)
-docker image load -i ../forgepilot-1.62.0.tar
+(cd .. && sha256sum -c forgepilot-1.63.0.tar.sha256)
+docker image load -i ../forgepilot-1.63.0.tar
 export COMPOSE_PROJECT_NAME=fp-demo
-docker image tag forgepilot-server:1.62.0 fp-demo-forgepilot:latest
+docker image tag forgepilot-server:1.63.0 fp-demo-forgepilot:latest
 sh scripts/deploy.sh demo up --prebuilt
 sh scripts/deploy.sh demo status
 ```
 
 演示首次启动可自动创建仅属主可读写的 `.env`。从中读取令牌登录。已有容器时会拒绝再次执行 `up --prebuilt`。停过但尚未移除的容器可用原 Compose 项目的 `docker compose start` 启动。正常升级请按[预构建升级流程](deployment.md#预构建升级与回退)操作。
 
-首次启动后，在演示目录的 `.env` 保存实际项目名，例如 `COMPOSE_PROJECT_NAME=fp-demo`。不要覆盖令牌等已有设置。实仓请在独立目录的 `.env` 固定实仓项目名。仅在终端里 `export` 会在重新登录后失效，当前终端中的同名变量又会覆盖文件中的值。从演示切换到实仓或执行维护前，先检查并清除冲突的覆盖值。已有部署一律使用原项目名，核对原卷和镜像标签，避免指向新的空卷。
+1.63 起，上例若由脚本新建 `.env`，会自动保存 `COMPOSE_PROJECT_NAME=fp-demo`。已有环境文件时，请核对实际项目名并按需手工补入。不要覆盖令牌等已有设置。实仓请在独立目录的 `.env` 固定实仓项目名。仅在终端里 `export` 会在重新登录后失效，当前终端中的同名变量又会覆盖文件中的值。从演示切换到实仓或执行维护前，先检查并清除冲突的覆盖值。已有部署一律使用原项目名，核对原卷和镜像标签，避免指向新的空卷。
 
 **切换前先确认宿主机端口。** 示例中的演示和实仓都默认绑定 `127.0.0.1:8080`。在上述演示目录仍选中 `fp-demo` 时执行 `sh scripts/deploy.sh demo down`，保留卷。希望同时运行两套服务时，改在另一个部署目录和独立终端设置 `COMPOSE_PROJECT_NAME=fp-prod`，并在实仓 `.env` 指定不同端口，例如 `FORGEPILOT_PORT=9090`，对应调整隧道和健康检查地址。请确保终端没有环境变量覆盖所选端口。
 
@@ -180,8 +182,8 @@ sh scripts/deploy.sh demo status
 ```sh
 set -e
 export COMPOSE_PROJECT_NAME=fp-prod
-docker image tag forgepilot-server:1.62.0 fp-prod-forgepilot:latest
-docker image tag forgepilot-runner:1.62.0 fp-prod-runner:latest
+docker image tag forgepilot-server:1.63.0 fp-prod-forgepilot:latest
+docker image tag forgepilot-runner:1.63.0 fp-prod-runner:latest
 sh scripts/deploy.sh live doctor --prebuilt --secrets
 sh scripts/deploy.sh live up --prebuilt --secrets
 sh scripts/deploy.sh live status --secrets

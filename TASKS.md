@@ -230,6 +230,8 @@
 
 1.62.0 的[路由等额验证](docs/testing.md#路由等额验证)覆盖预估、回退、费用结算、历史批量回执、并行预留和升降级时的重审授权。
 
+1.63.0 的[首装和升级验证](docs/testing.md#首装和升级验证)覆盖首次生成环境文件、指定项目名、动态端口、离线部署和源码构建后的容器校验。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -237,6 +239,7 @@
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 执行器启动 | Docker 响应缓慢时仍要检查完毕再监听，失败可排查 | 本地已验 | 沿用执行器状态页面 | Compose 直接查询引擎，启动检查超时最多复查一次 | 仅服务日志 | 日常就绪检查保持单次 | Linux 进程、Unix 套接字、日志 | 旧版没有错误分类 | P0 | 未就绪时不监听，不重叠执行，不记录底层输出 | TestServeStartupLinux、TestRunnerFailureLog、TestCheckEngineDocker |
+| 首装端口与源码升级 | 重启沿用指定项目名和演示端口，源码升级只启动核对过的服务 | 验收中 | 沿用部署指引 | 部署脚本与维护工具 | 本地环境文件、原卷与回退记录 | 命令行 | Shell、Python、Compose | 其他终端导出的变量可覆盖环境文件 | P0 | 项目名与端口写入一次且可复用，容器与预检不一致时阻止启动 | test-deploy.sh、test-prebuilt.sh、test-maintenance.py |
 | 路由等额判断 | 单轮上限恰好覆盖主模型和审查成本时仍可派发 | 验收中 | 模型路由、工作流 | 首选和回退报价、并行预留、重审授权、付费前复查 | 保留原始账本和已有回执 | 任务、批量、工作流试算 | Go、Node、Edge | 模型返回的实际用量仍可能超出预留 | P0 | 相同额度不被误拦，确实超限仍阻止后续调用 | TestRouteCapPrecision、test-report-data.cjs、test-review-budget.cjs |
 | 执行设置差异 | 识别领取时与当前不同的全局在线设置 | 验收中 | 执行历史内只读展开 | 复用预览的字段比较 | 只读投影，沿用格式 10 | attempts 的 settings_comparison | Go、HTTP、Edge | 全局变更不证明本任务使用过某字段 | P1 | 只返回字段名，空数组表示与当前一致，不可核对则省略 | TestAttemptComparison、TestAttemptSettingsHTTP、test-attempt-volume.cjs |
 | 执行设置追溯 | 管理员核对一次派发使用的配置 | 验收中 | 执行历史、变更历史 | 按版本号和指纹精确匹配 | 格式 10 可选的版本引用 | attempts 的 settings_snapshot | Go、HTTP、Edge、CLI、维护脚本 | 旧记录不补写，历史可能已清理 | P1 | 只展示可核对的版本及状态，不返回指纹或旧配置 | TestAttemptSettings、test-attempt-volume.cjs |

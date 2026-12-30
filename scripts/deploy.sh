@@ -18,6 +18,13 @@ usage() {
   exit 2
 }
 
+valid_demo_port() {
+  # Bound the decimal string before the shell's numeric comparison.
+  # Docker accepts 0 to allocate a host port dynamically.
+  case "$1" in ''|*[!0123456789]*|??????*) return 1 ;; esac
+  [ "$1" -le 65535 ]
+}
+
 mode=${1:-}
 action=${2:-up}
 file=
@@ -64,9 +71,25 @@ esac
 docker compose version >/dev/null
 if [ "$action" = up ] && [ "$mode" = demo ] && [ -z "$secrets" ] &&
    [ ! -e .env ] && [ -z "${FORGEPILOT_TOKEN:-}" ] && [ -z "${FORGEPILOT_TOKEN_FILE:-}" ]; then
+  # Keep the selected port and project for maintenance from a new shell.
+  demo_port=${FORGEPILOT_PORT:-8080}
+  valid_demo_port "$demo_port" || { echo 'FORGEPILOT_PORT must be a decimal port from 0 to 65535.' >&2; exit 1; }
+  demo_project=${COMPOSE_PROJECT_NAME:-}
+  # Match maintenance.py. Leave the directory-based default to Compose.
+  case "$demo_project" in
+    [-_]*|*[!abcdefghijklmnopqrstuvwxyz0123456789_-]*)
+      echo 'COMPOSE_PROJECT_NAME must start with a lowercase letter or digit and use only a-z, 0-9, _ or -.' >&2
+      exit 1 ;;
+  esac
   token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
   [ "${#token}" -eq 64 ] || { echo 'Unable to generate dashboard token' >&2; exit 1; }
-  ( set -C; printf 'FORGEPILOT_TOKEN=%s\nFORGEPILOT_PORT=8080\n' "$token" > .env )
+  (
+    set -C
+    {
+      printf 'FORGEPILOT_TOKEN=%s\nFORGEPILOT_PORT=%s\n' "$token" "$demo_port"
+      if [ -n "$demo_project" ]; then printf 'COMPOSE_PROJECT_NAME=%s\n' "$demo_project"; fi
+    } > .env
+  )
   unset token
   echo 'Created a local .env (0600). Read FORGEPILOT_TOKEN there to sign in.'
 fi

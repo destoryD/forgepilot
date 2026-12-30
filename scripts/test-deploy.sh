@@ -99,9 +99,21 @@ deploy ok demo --prebuilt
 expect "${header[@]}" "$base config --quiet" \
   "python3 -I scripts/maintenance.py demo prebuilt-up  -f compose.yaml" "$base $port"
 grep -qE '^FORGEPILOT_TOKEN=[a-f0-9]{64}$' .env || fail 'prebuilt up did not bootstrap a token'
+grep -qx 'FORGEPILOT_PORT=8080' .env || fail 'wrong prebuilt default port'
+if grep -q '^COMPOSE_PROJECT_NAME=' .env; then fail 'unexpected prebuilt project name'; fi
 if grep -qE '[a-f0-9]{64}' trace output; then fail 'generated token exposed'; fi
 if [[ $(uname -s) == Linux ]]; then [[ $(stat -c %a .env) == 600 ]] || fail '.env permissions'; fi
 mv .env first-prebuilt
+for selected in 18082 0; do
+  vars=("FORGEPILOT_PORT=$selected")
+  deploy ok demo up --prebuilt
+  expect "${header[@]}" "$base config --quiet" \
+    "python3 -I scripts/maintenance.py demo prebuilt-up  -f compose.yaml" "$base $port"
+  grep -qx "FORGEPILOT_PORT=$selected" .env || fail 'prebuilt up lost the selected port'
+  if grep -qE '[a-f0-9]{64}' trace output; then fail 'generated token exposed'; fi
+  mv .env "first-prebuilt-$selected"
+done
+vars=()
 deploy ok demo reload
 expect "${header[@]}" "$base config --quiet" "python3 -I scripts/maintenance.py demo reload  -f compose.yaml"
 [[ ! -e .env ]] || fail 'reload created credentials'
@@ -109,15 +121,90 @@ deploy ok demo up --secrets
 mounted="$base -f compose.secrets.yaml"
 expect "${header[@]}" "$mounted config --quiet" "$mounted build" "$mounted $run $api" "$mounted $up" "$mounted $port"
 [[ ! -e .env ]] || fail 'mounted-secret mode created credentials'
+
+# Validate before generating credentials. A malformed port must never add
+# other settings to the new file or print the rejected value.
+for invalid in -1 +80 65536 999999999999999999999999 '80:8080' ' 80' '80 ' forbidden-value $'80\nX=forbidden-value'; do
+  vars=("FORGEPILOT_PORT=$invalid")
+  deploy reject demo up
+  expect "${header[@]}"
+  [[ ! -e .env ]] || fail 'invalid port created credentials'
+  grep -Fq 'FORGEPILOT_PORT' output || fail 'missing port diagnostic'
+done
+vars=('FORGEPILOT_PORT=65536')
+deploy reject demo up --prebuilt
+expect "${header[@]}"
+[[ ! -e .env ]] || fail 'invalid prebuilt port created credentials'
+
+# The shell that chose a project may go away even during the first up.
+# Keep explicit names alongside the port. Omit empty names so Compose
+# can continue to choose its normal directory-based default.
+for kind in source prebuilt; do
+  flags=()
+  if [[ $kind == prebuilt ]]; then flags=(--prebuilt); fi
+  for name in fp-demo 7_team-2 ''; do
+    vars=("COMPOSE_PROJECT_NAME=$name" 'FORGEPILOT_PORT=18082')
+    deploy ok demo up "${flags[@]}"
+    grep -qx 'FORGEPILOT_PORT=18082' .env || fail 'project selection changed the port'
+    if [[ -n $name ]]; then
+      [[ $(grep '^COMPOSE_PROJECT_NAME=' .env) == "COMPOSE_PROJECT_NAME=$name" ]] ||
+        fail "$kind up lost the selected Compose project"
+    elif grep -q '^COMPOSE_PROJECT_NAME=' .env; then
+      fail 'empty project name should use the Compose default'
+    fi
+    mv .env "first-$kind-project-${name:-empty}"
+  done
+  for invalid in -demo _demo Demo 'demo.team' 'a b' 'demo=forbidden-value' $'demo\nX=forbidden-value'; do
+    vars=("COMPOSE_PROJECT_NAME=$invalid")
+    deploy reject demo up "${flags[@]}"
+    expect "${header[@]}"
+    [[ ! -e .env ]] || fail 'invalid project name created credentials'
+    grep -Fq 'COMPOSE_PROJECT_NAME' output || fail 'missing project name diagnostic'
+  done
+done
+
+# A failed startup must leave the original project available for diagnosis.
+vars=('COMPOSE_PROJECT_NAME=fp-first')
+fail_at="$base config --quiet"
+deploy reject demo up --prebuilt
+expect "${header[@]}" "$base config --quiet"
+grep -qx 'COMPOSE_PROJECT_NAME=fp-first' .env || fail 'failed startup lost the project'
+fail_at=
+cp .env original
+vars=('COMPOSE_PROJECT_NAME=temporary')
+deploy ok demo up
+expect "${demo[@]}" "$base $up" "$base $port"
+deploy ok demo up --prebuilt
+expect "${header[@]}" "$base config --quiet" \
+  "python3 -I scripts/maintenance.py demo prebuilt-up  -f compose.yaml" "$base $port"
+mv .env project-on-first-failure
+mv original original-project-on-first-failure
+
+# Zero requests dynamic allocation. Empty and unset values default to 8080.
+for selected in 9090 0 65535 ''; do
+  vars=("FORGEPILOT_PORT=$selected")
+  deploy ok demo up
+  expect "${demo[@]}" "$base $up" "$base $port"
+  grep -qx "FORGEPILOT_PORT=${selected:-8080}" .env || fail 'demo up lost the selected port'
+  if grep -qE '[a-f0-9]{64}' trace output; then fail 'generated token exposed'; fi
+  mv .env "first-${selected:-empty}"
+done
+vars=()
 deploy ok demo
 expect "${demo[@]}" "$base $up" "$base $port"
 grep -qE '^FORGEPILOT_TOKEN=[a-f0-9]{64}$' .env || fail 'missing generated token'
+grep -qx 'FORGEPILOT_PORT=8080' .env || fail 'wrong default port'
+if grep -q '^COMPOSE_PROJECT_NAME=' .env; then fail 'unexpected project name'; fi
 if grep -qE '[a-f0-9]{64}' trace output; then fail 'generated token exposed'; fi
 if [[ $(uname -s) == Linux ]]; then [[ $(stat -c %a .env) == 600 ]] || fail '.env permissions'; fi
 cp .env original
 deploy ok demo up
 expect "${demo[@]}" "$base $up" "$base $port"
 grep -Fq 'Dashboard: http://127.0.0.1:18080' output || fail 'missing dashboard address'
+vars=('FORGEPILOT_PORT=9090')
+deploy ok demo up
+expect "${demo[@]}" "$base $up" "$base $port"
+vars=()
 
 cat >.env <<'ENV'
 FORGEPILOT_TOKEN=forbidden-value

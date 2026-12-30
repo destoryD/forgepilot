@@ -1481,9 +1481,15 @@ class Compatibility(unittest.TestCase):
         d.current = Mock(return_value=self.raw)
         d.read_offline = Mock(return_value=self.raw)
         d.start = Mock()
-        # These offline fixtures do not create containers. The switch tests
-        # below install a running pair and exercise the real post-start check.
-        d.verify_switch = Mock()
+        # Exercise the real startup check for every prepared deployment.
+        # Legacy rollback fixtures don't simulate the containers after rollback.
+        verify = d.verify_switch
+
+        def verify_prepared(images, config, *, prepared=None):
+            if prepared is not None:
+                verify(images, config, prepared=prepared)
+
+        d.verify_switch = verify_prepared
         self.run = self.fake("run", Mock())
         self.fake("output", self.output)
         self.probe = self.fake("probe", Mock(side_effect=self.inspect))
@@ -1519,7 +1525,10 @@ class Compatibility(unittest.TestCase):
         return b""
 
     def upgrade(self):
+        original = self.d.containers.return_value
+        self.prepared_fixture()
         self.d.upgrade()
+        self.d.containers.return_value = original
         self.running = self.new
         self.d.start.reset_mock()
         self.run.reset_mock()
@@ -2368,18 +2377,23 @@ class Compatibility(unittest.TestCase):
         d = self.d
         if live:
             self.live_candidates()
+        self.prepared_fixture()
         tags = d.image_tags()
-        self.images = d.local_images()
-        self.prepared = {name: "fresh-" + name for name in tags}
-        self.created = {cid: self.images[name] for name, cid in self.prepared.items()}
-        self.existing = b""
-        self.mounted = d.volume = "project_data"
         self.merged = {"name": d.project,
                        "services": {name: {"image": tag, "pull_policy": "never"} for name, tag in tags.items()},
                        "volumes": {"data": {"name": d.volume}}}
         for name, service in self.merged["services"].items():
             service["volumes"] = [dict(v) for v in self.composed["services"][name]["volumes"]]
         self.render = self.fake_render()
+        d.initial_state = Mock(return_value=b"")
+
+    def prepared_fixture(self):
+        d = self.d
+        self.images = d.local_images()
+        self.prepared = {name: "fresh-" + name for name in self.images}
+        self.created = {cid: self.images[name] for name, cid in self.prepared.items()}
+        self.existing = b""
+        self.mounted = d.volume
         inspect = ops.output
 
         def local(*args, stderr=None):
@@ -2398,7 +2412,7 @@ class Compatibility(unittest.TestCase):
 
         self.fake("output", local)
         self.run.side_effect = recreate
-        d.initial_state = Mock(return_value=b"")
+        d.initial_state = d.read_offline
 
     def fake_render(self):
         # No Compose or Docker process is ever launched here.
@@ -2678,7 +2692,7 @@ class Compatibility(unittest.TestCase):
             d.prebuilt("up")
         self.mounted = d.volume
         self.created["fresh-runner"] = self.old
-        with self.assertRaisesRegex(ValueError, "Prepared prebuilt images"):
+        with self.assertRaisesRegex(ValueError, "Prepared service images"):
             d.prebuilt("up")
         d.start.assert_not_called()
 
@@ -3149,17 +3163,180 @@ class Compatibility(unittest.TestCase):
 
     def test_upgrade_doctors_use_built_services_and_rollback_skips_doctors(self):
         checks = self.live_candidates()
+        self.prepared_fixture()
         self.d.upgrade()
         compose = self.d.compose
         commands = [c.args for c in self.run.call_args_list if c.args[:2] == ("docker", "compose")]
-        self.assertEqual(commands, [(*compose, "build"), *checks, (*compose, "stop")])
-        self.d.start.assert_called_once_with(compose)
+        self.assertEqual(commands, [(*compose, "build"), *checks, (*compose, "stop"),
+                                    (*compose, "create", "--no-build", "--pull", "never", "--force-recreate")])
+        self.d.containers.assert_any_call(created=True)
+        self.d.start.assert_called_once_with(compose, recreate=False)
         self.d.start.reset_mock()
         self.run.reset_mock()
         self.running = self.new
         self.d.rollback()
         self.run.assert_called_once_with(*compose, "stop")
         self.d.start.assert_called_once()
+
+    def test_source_demo_upgrade_checks_prepared_image_before_start(self):
+        self.prepared_fixture()
+        d = self.d
+        d.start = ops.Deployment.start
+        d.upgrade()
+        commands = [c.args for c in self.run.call_args_list if c.args[:2] == ("docker", "compose")]
+        self.assertEqual(commands, [
+            (*d.compose, "build"),
+            (*d.compose, "run", "--rm", "--no-deps", "-T", "--pull", "never",
+             "forgepilot", "-doctor", "-listen", ":8080"),
+            (*d.compose, "stop"),
+            (*d.compose, "create", "--no-build", "--pull", "never", "--force-recreate"),
+            (*d.compose, "up", "-d", "--no-build", "--pull", "never", "--no-recreate",
+             "--wait", "--wait-timeout", "120")])
+        d.containers.assert_any_call(created=True)
+        self.assertEqual(d.upgrade_backup(d.read_release())[0], self.raw)
+
+    def test_source_upgrade_rechecks_prepared_services_before_start(self):
+        self.live_candidates()
+        self.prepared_fixture()
+        d = self.d
+        original = d.containers.return_value
+        config = d.config_bytes.return_value
+        raw = d.read_offline.return_value
+        runner = self.candidate_runner
+        for failure, expected in (("tag", "images changed"), ("controller", "images changed"),
+                                  ("runner", "images changed"), ("volume", "Unexpected data volume"),
+                                  ("config", "configuration changed"), ("state", "data changed"),
+                                  ("project", "Compose project"), ("before-create", "configuration changed")):
+            self.run.reset_mock()
+            d.containers.return_value = original
+            d.config_bytes.return_value = config
+            d.read_offline.return_value = raw
+            self.mounted = d.volume
+            self.composed["name"] = d.project
+            self.candidate_runner = runner
+            self.created = {cid: self.images[name] for name, cid in self.prepared.items()}
+
+            def change(*args, **kwargs):
+                if args[-1] == "stop" and failure == "before-create":
+                    d.config_bytes.return_value = config + b" "
+                if "create" not in args:
+                    return
+                d.containers.return_value = self.prepared
+                if failure == "tag":
+                    self.candidate_runner = self.old
+                elif failure in ("controller", "runner"):
+                    name = "forgepilot" if failure == "controller" else "runner"
+                    self.created[self.prepared[name]] = self.old
+                elif failure == "volume":
+                    self.mounted = "other_data"
+                elif failure == "config":
+                    d.config_bytes.return_value = config + b" "
+                elif failure == "state":
+                    d.read_offline.return_value = raw + b" "
+                elif failure == "project":
+                    self.composed["name"] = "different_project"
+
+            self.run.side_effect = change
+            with self.subTest(failure=failure), self.assertRaisesRegex(ValueError, expected):
+                d.upgrade()
+            self.run.assert_any_call(*d.compose, "stop")
+            self.assertEqual(any("create" in c.args for c in self.run.call_args_list), failure != "before-create")
+            d.start.assert_not_called()
+            release = d.read_release()
+            self.assertEqual(release["images"], {"forgepilot": self.old, "runner": "sha256:" + "3"*64})
+            self.assertEqual(release["config_sha256"], ops.digest(config))
+            self.assertEqual(d.upgrade_backup(release)[0], raw)
+
+    def test_source_upgrade_confirms_running_pair_before_success(self):
+        self.live_candidates()
+        self.prepared_fixture()
+        d = self.d
+        original = d.containers.return_value
+        config = d.config_bytes.return_value
+        for failure in ("containers", "mounted-config", "runner"):
+            d.start.reset_mock()
+            d.containers.return_value = original
+            d.config_bytes.return_value = config
+            self.created = {cid: self.images[name] for name, cid in self.prepared.items()}
+
+            def start(*args, **kwargs):
+                if failure == "containers":
+                    d.containers.return_value = original
+                elif failure == "mounted-config":
+                    d.config_bytes.return_value = config + b" "
+                else:
+                    self.created[self.prepared["runner"]] = self.old
+
+            d.start.side_effect = start
+            with self.subTest(failure=failure), patch("builtins.print") as messages, \
+                    self.assertRaisesRegex(ValueError, "not confirmed|changed during startup"):
+                d.upgrade()
+            d.start.assert_called_once_with(d.compose, recreate=False)
+            self.assertFalse(any("Upgrade healthy" in str(c) for c in messages.call_args_list))
+            self.assertEqual(d.upgrade_backup(d.read_release())[0], d.read_offline.return_value)
+
+    def test_source_upgrade_rechecks_edits_during_stopped_data_probe(self):
+        self.live_candidates()
+        self.prepared_fixture()
+        d = self.d
+        original = d.containers.return_value
+        config = d.config_bytes.return_value
+        runner = self.candidate_runner
+        for field, expected in (("config", "configuration changed"), ("runner", "images changed")):
+            d.containers.return_value = original
+            d.config_bytes.return_value = config
+            self.candidate_runner = runner
+
+            def inspect(image):
+                self.assertEqual(image, self.new)
+                if field == "config":
+                    d.config_bytes.return_value = config + b" "
+                else:
+                    self.candidate_runner = self.old
+                return d.read_offline.return_value
+
+            d.initial_state = Mock(side_effect=inspect)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, expected):
+                d.upgrade()
+            d.initial_state.assert_called_once_with(self.new)
+            d.start.assert_not_called()
+            self.assertEqual(d.upgrade_backup(d.read_release())[0], d.read_offline.return_value)
+
+    def test_source_upgrade_after_rollback_requires_verified_running_pair(self):
+        previous = self.active_pair()
+        d = self.d
+        self.created = {cid: self.images[name] for name, cid in self.prepared.items()}
+        recreate = self.run.side_effect
+
+        def check_guard(*args, **kwargs):
+            if "create" in args or "up" in args:
+                self.assertEqual(d.switch_record()["phase"], "switching")
+                self.assertEqual(d.read_release()["images"], previous)
+            recreate(*args, **kwargs)
+
+        self.run.side_effect = check_guard
+        d.upgrade()
+        self.run.assert_any_call(*d.compose, "build")
+        self.run.assert_any_call(*d.compose, "create", "--no-build", "--pull", "never", "--force-recreate")
+        self.assertFalse(d.switch_path.exists())
+        self.assertEqual(d.read_release()["images"], previous)
+        self.assertEqual(d.attached_images(d.containers()), self.images)
+
+    def test_source_upgrade_with_active_rollback_keeps_guard_on_wrong_prepared_runner(self):
+        previous = self.active_pair()
+        d = self.d
+        self.created[self.prepared["forgepilot"]] = self.images["forgepilot"]
+        # The prepared runner still uses the old image.
+        with self.assertRaisesRegex(ValueError, "images changed"):
+            d.upgrade()
+        self.assertEqual(d.switch_record()["phase"], "switching")
+        self.assertEqual(d.read_release()["images"], previous)
+        self.assertEqual(d.upgrade_backup(d.read_release())[0], d.read_offline.return_value)
+        self.assertFalse(any("up" in c.args for c in self.run.call_args_list))
+        self.run.reset_mock()
+        with self.assertRaisesRegex(ValueError, "Unconfirmed"):
+            d.upgrade()
+        self.run.assert_not_called()
 
     def test_failed_candidate_doctor_preserves_running_services_and_previous_checkpoint(self):
         checks = self.live_candidates()
@@ -3496,7 +3673,7 @@ class Compatibility(unittest.TestCase):
         self.live_candidates()
         prior = b' {"mode":"live","repositories":[{"name":"private/A"},{"name":"private/B"}]}\n'
         candidate = b'{"mode":"live","repositories":[{"name":"private/A"}]}'
-        self.d.config_bytes.side_effect = lambda mounted=False: prior if mounted else candidate
+        self.d.config_bytes.side_effect = lambda mounted=False: prior if mounted and not self.d.start.called else candidate
         values = {"disabled_repos": ["private/B"]}
         base = "e"*64
         self.change(mode="live", schema_version=ops.CURRENT_SCHEMA, tasks=[], settings={
@@ -3594,6 +3771,8 @@ class Compatibility(unittest.TestCase):
 
     def test_upgrade_running_base_check_requires_exact_evidence(self):
         self.live_candidates()
+        self.prepared_fixture()
+        original = self.d.containers.return_value
         self.change(mode="live", schema_version=ops.CURRENT_SCHEMA, tasks=[], settings={"base": "a"*64})
         def inspector(image, command, data=None):
             if "-settings-base" in command:
@@ -3608,6 +3787,7 @@ class Compatibility(unittest.TestCase):
             with self.subTest(reply=reply):
                 self.probe.reset_mock()
                 self.d.start.reset_mock()
+                self.d.containers.return_value = original
                 self.d.upgrade()
                 self.assertEqual(sum("-settings-base" in call.args[1] for call in self.probe.call_args_list), 1)
                 self.d.start.assert_called_once()
@@ -3620,7 +3800,7 @@ class Compatibility(unittest.TestCase):
         candidate = b'{"mode":"live","repositories":[{"name":"active/A"}]}\n'
         self.change(mode="live", schema_version=ops.CURRENT_SCHEMA, tasks=[],
                     settings={"base": base, "values": {"disabled_repos": ["old/B"]}})
-        self.d.config_bytes.side_effect = lambda mounted=False: prior if mounted else candidate
+        self.d.config_bytes.side_effect = lambda mounted=False: prior if mounted and not self.d.start.called else candidate
         checked = []
 
         def inspector(image, command, data=None):
@@ -3901,6 +4081,7 @@ class Compatibility(unittest.TestCase):
         self.d.start.assert_not_called()
 
     def test_failed_upgrade_can_restore_exact_checkpoint_with_previous_image(self):
+        self.prepared_fixture()
         self.d.start.side_effect = RuntimeError("new image failed")
         with self.assertRaisesRegex(RuntimeError, "new image failed"):
             self.d.upgrade()

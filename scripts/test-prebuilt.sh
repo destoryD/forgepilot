@@ -19,9 +19,10 @@ cp "$repo/compose.yaml" "$tmp/"
 cp "$tmp/compose.yaml" "$tmp/base.yaml"
 cp "$repo"/scripts/{deploy.sh,maintenance.py,state-fields.json} "$tmp/scripts/"
 cd "$tmp"
+port_override=(FORGEPILOT_PORT=0)
 isolated() {
   env -i HOME="$tmp/home" PATH="$tmp/bin:$PATH" DOCKER_HOST=unix:///var/run/docker.sock \
-    COMPOSE_PROJECT_NAME="$project" FORGEPILOT_PORT=0 FP_DOCKER="$client" "$@"
+    COMPOSE_PROJECT_NAME="$project" "${port_override[@]}" FP_DOCKER="$client" "$@"
 }
 local_docker() { isolated "$client" "$@"; }
 compose() { local_docker compose -f compose.yaml "$@"; }
@@ -136,6 +137,13 @@ deploy down
 deploy up --prebuilt
 [[ $(stat -c %a .env) == 600 ]]
 grep -Eq '^FORGEPILOT_TOKEN=[a-f0-9]{64}$' .env
+grep -Fxq 'FORGEPILOT_PORT=0' .env
+grep -Fxq "COMPOSE_PROJECT_NAME=$project" .env
+# Verify a fresh shell sees the exact same running controller. Keep all
+# mutations and cleanup explicitly bound to our disposable project.
+port_override=()
+controller=$(compose ps -q forgepilot)
+[[ -n $controller && $(isolated env -u COMPOSE_PROJECT_NAME "$client" compose -f compose.yaml ps -q forgepilot) == "$controller" ]]
 cp .env original.env
 
 exercise() {
