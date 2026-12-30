@@ -6,6 +6,8 @@
 
 `TestShutdownBeforeAdviceSettlement` 让第四个规划角色在最后一次结算时触发停机。全部有效结果合计超限时，重启后不再重复派发。恰好容纳、未完成和人工取消的情况按原规则处理。
 
+本地运行完整 Go 测试、三轮专项测试、竞态检测、两轮回环接口测试、部署模拟、161 项维护测试及 616 次离线命令检查。Edge 第一次进入页面时超时，原用例复跑通过。AMD64 与 ARM64 离线 Linux 虚拟机使用预构建镜像，验证非 root 运行、建议交接、沙箱、1.56.0 升级、备份还原和重启。ARM64 首轮沙箱探测超时，同一镜像和超时设置复跑通过。全程使用本地模型和 GitHub 替身，未核对真实第三方计费，未在远端运行该版 Actions。
+
 ## 配置指纹验证
 
 `TestSettingsBaseMatchesStartupAfterRepositoryRemoval` 复现在线停用 B 后从部署列表删掉 B 的场景，核对真实启动、在线覆盖、暂停与历史。`TestSettingsBaseRejectsUncertainInputs` 和 `TestSettingsBaseCLI` 检查畸形参数、不读密钥、不写状态、旧指纹以及标准输出。维护脚本覆盖新旧镜像、移除仓库、校验超时、原地覆盖、原子替换以及回退记录。
