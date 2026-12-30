@@ -304,6 +304,12 @@ func (p routeEstimates) selectStage(repo, source, complexity string, repair, rev
 }
 
 func (p routeEstimates) forRepo(repo string) float64 {
+	// Keep existing full-task configuration valid. A conditional review
+	// can exceed a day's budget and must be checked at confirmation.
+	return p.repoMaximum(repo, false)
+}
+
+func (p routeEstimates) repoMaximum(repo string, includeReview bool) float64 {
 	// Even when a cap blocks every dispatch, validate the unmodified team.
 	base := p.prices[0]
 	amount := max(base.first, base.repair)
@@ -316,8 +322,14 @@ func (p routeEstimates) forRepo(repo string) float64 {
 				continue
 			}
 			amount = max(amount, p.selectRoute(repo, source, complexity, false).AttemptUSD)
+			if includeReview {
+				amount = max(amount, p.selectStage(repo, source, complexity, false, true).AttemptUSD)
+			}
 		}
 		amount = max(amount, p.selectRoute(repo, source, "complex", true).AttemptUSD)
+		if includeReview {
+			amount = max(amount, p.selectStage(repo, source, "complex", true, true).AttemptUSD)
+		}
 	}
 	include("") // legacy or unknown sources
 	for _, source := range modelSources {
@@ -327,9 +339,17 @@ func (p routeEstimates) forRepo(repo string) float64 {
 }
 
 func (p routeEstimates) maximum(repos []Repo) float64 {
+	return p.maxFor(repos, false)
+}
+
+func (p routeEstimates) displayMaximum(repos []Repo) float64 {
+	return p.maxFor(repos, true)
+}
+
+func (p routeEstimates) maxFor(repos []Repo, includeReview bool) float64 {
 	var amount float64
 	for _, repo := range repos {
-		amount = max(amount, p.forRepo(repo.Name))
+		amount = max(amount, p.repoMaximum(repo.Name, includeReview))
 	}
 	return amount
 }

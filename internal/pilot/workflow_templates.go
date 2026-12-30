@@ -154,14 +154,17 @@ type WorkflowPreview struct {
 		Kind    string `json:"kind"`
 		Timeout int    `json:"timeout_seconds"`
 	} `json:"test"`
-	Approval bool            `json:"require_approval"`
-	First    workflowAttempt `json:"first"`
-	Repair   workflowAttempt `json:"repair"`
+	Approval     bool             `json:"require_approval"`
+	First        workflowAttempt  `json:"first"`
+	Repair       workflowAttempt  `json:"repair"`
+	ReviewFirst  *workflowAttempt `json:"review_first,omitempty"`
+	ReviewRepair *workflowAttempt `json:"review_repair,omitempty"`
 }
 type workflowAttempt struct {
 	TaskEstimate
-	Reserved float64        `json:"reserved_usd"`
-	Waves    []workflowWave `json:"waves"`
+	BlockedReason string         `json:"blocked_reason,omitempty"`
+	Reserved      float64        `json:"reserved_usd"`
+	Waves         []workflowWave `json:"waves"`
 }
 type workflowWave struct {
 	Stage string         `json:"stage"`
@@ -321,6 +324,31 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 	out.Repair, err = previewAttempt(cfg, true, repair)
 	if err != nil {
 		return WorkflowPreview{}, err
+	}
+	if cfg.Mode == "live" {
+		// An existing patch can outlive a change to the review-pause
+		// setting. Always quote both review-only paths independently.
+		previewReview := func(isRepair bool) (*workflowAttempt, error) {
+			choice := prices.selectStage(req.Repo, req.Source, req.Complexity, isRepair, true)
+			attempt, err := previewStages(cfg.withModelRoute(choice.Route), isRepair, true, choice)
+			if err != nil {
+				return nil, err
+			}
+			if choice.Blocked {
+				attempt.BlockedReason = "重审预留超过模型路由的单轮上限"
+			} else {
+				attempt.BlockedReason = cfg.reviewBudgetBlock(req.Repo, isRepair, choice)
+			}
+			return &attempt, nil
+		}
+		out.ReviewFirst, err = previewReview(false)
+		if err != nil {
+			return WorkflowPreview{}, err
+		}
+		out.ReviewRepair, err = previewReview(true)
+		if err != nil {
+			return WorkflowPreview{}, err
+		}
 	}
 	return out, nil
 }

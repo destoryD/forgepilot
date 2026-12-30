@@ -400,7 +400,7 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 		RestoreRequired: e.db.needsReview(),
 		State:           public, RepoLimits: loads, Workers: e.cfg.Workers, Running: e.runningCount(),
 		Daily: e.cfg.Daily, Limit: e.cfg.PRs, Budget: e.cfg.Budget, Repos: repos,
-		StorageFault: e.fault != nil, Reserved: e.reserved, AttemptUSD: prices.maximum(visible),
+		StorageFault: e.fault != nil, Reserved: e.reserved, AttemptUSD: prices.displayMaximum(visible),
 		Scanners: e.cfg.Scanners, Approval: e.cfg.Approval, Actions: actions,
 		InboxEvents: e.visibleInboxLocked(actor), TaskEstimates: estimates,
 	}
