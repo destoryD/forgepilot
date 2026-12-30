@@ -15,7 +15,7 @@ import (
 )
 
 func TestLostResponseStopsPaidRetries(t *testing.T) {
-	for _, mode := range []string{"disconnect", "truncated", "fallback", "cancel", "shutdown", "usage", "partial-usage"} {
+	for _, mode := range []string{"disconnect", "truncated", "fallback", "cancel", "shutdown", "usage", "partial-usage", "ambiguous", "ambiguous-unmetered", "conflicting-tokens"} {
 		t.Run(mode, func(t *testing.T) {
 			e, f := liveHarness(t)
 			applyPolicy(t, e, `{"agents":{"main":{"fallback":{"model":"standby"}}}}`)
@@ -41,6 +41,20 @@ func TestLostResponseStopsPaidRetries(t *testing.T) {
 						return
 					}
 					conn.Close()
+					return
+				}
+				if mode == "conflicting-tokens" {
+					_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"content":"simulated-private-reply"}}],"usage":{"prompt_tokens":150000,"prompt_tokens":1,"completion_tokens":20}}`)
+					return
+				}
+				if mode == "ambiguous" || mode == "ambiguous-unmetered" {
+					// This HTTP transaction completes normally. Its contradictory
+					// completion signals cannot authorize edits or another paid call.
+					usage := ""
+					if mode == "ambiguous" {
+						usage = `"usage":{"prompt_tokens":320,"completion_tokens":20},`
+					}
+					_, _ = io.WriteString(w, "{"+usage+`"choices":[{"finish_reason":"length","finish_reason":"stop","message":{"content":"simulated-private-reply"}}]}`)
 					return
 				}
 				w.Header().Set("Content-Length", "4096")
@@ -117,11 +131,12 @@ func TestLostResponseStopsPaidRetries(t *testing.T) {
 				t.Fatal("missing operator warning", current.Error)
 			}
 			rec := current.Calls[count-1]
-			if rec.Estimated != (mode != "usage") || rec.Fallback != (mode == "fallback") || rec.Status != "failed" || rec.Model != writer.profile.Model {
+			metered := mode == "usage" || mode == "ambiguous"
+			if rec.Estimated == metered || rec.Fallback != (mode == "fallback") || rec.Status != "failed" || rec.Model != writer.profile.Model {
 				t.Fatal("incorrect interrupted record", rec)
 			}
 			want := writer.callEstimate()
-			if mode == "usage" {
+			if metered {
 				want = .00034
 				if rec.Usage.Input != 320 || rec.Usage.Output != 20 || strings.Contains(current.Error, "估算") {
 					t.Fatal("lost confirmed counters", rec)
@@ -133,6 +148,12 @@ func TestLostResponseStopsPaidRetries(t *testing.T) {
 					t.Fatal("partial usage lost or mislabelled", rec)
 				}
 			}
+			if mode == "conflicting-tokens" {
+				want = .15002
+				if rec.Usage.Input != 150000 || rec.Usage.Output != 20 || !strings.Contains(current.Error, "估算") {
+					t.Fatal("charged a conflicting total as confirmed", rec)
+				}
+			}
 			checkCallSpend(t, want, current.Cost, rec.Cost, e.db.Spent, e.db.RoleSpend["main"], e.db.RepoSpend[current.Repo])
 			raw := callSnapshot(t, e)
 			if bytes.Contains(raw, []byte(partial)) {
@@ -142,7 +163,7 @@ func TestLostResponseStopsPaidRetries(t *testing.T) {
 			if x.step(t.Context()) || x.db.Spent != want || len(x.db.Tasks[0].Calls) != count || len(xf.requested) != 0 {
 				t.Fatal("restart duplicated an interrupted call")
 			}
-			if mode == "disconnect" {
+			if mode == "disconnect" || mode == "ambiguous" {
 				if err := x.Action(job.ID, "retry"); err != nil {
 					t.Fatal(err)
 				}
@@ -151,5 +172,12 @@ func TestLostResponseStopsPaidRetries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLegacyModelInterruptionWarning(t *testing.T) {
+	task := Task{Calls: []CallRecord{{Status: "failed"}}, Error: "模型请求已发送但未能完整接收响应，按已收到的用量计入 $0.000340。"}
+	if !task.interruptedCall() {
+		t.Fatal("older billing warning would be sent as technical feedback")
 	}
 }

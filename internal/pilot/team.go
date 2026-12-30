@@ -396,7 +396,7 @@ type planner interface {
 }
 
 var errAdapterPanic = errors.New("模型适配器异常")
-var errModelReplyLost = errors.New("模型请求已发送但未能完整接收响应")
+var errModelReplyLost = errors.New(unconfirmedReply)
 
 // Restrict recovery to the adapter callback, including parallel role calls.
 // Never format the panic value or intercept engine, accounting or storage faults.

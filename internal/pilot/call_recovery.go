@@ -17,10 +17,12 @@ const maxInflightCalls = 64 * 7
 
 const interruptedCallPrefix = "进程中断，"
 const adapterPanicPrefix = "模型适配器异常，"
-const lostResponsePrefix = "模型请求已发送但未能完整接收响应，"
+const legacyLostResponsePrefix = "模型请求已发送但未能完整接收响应，"
+const unconfirmedReply = "模型请求已发送，但无法确认响应完整有效"
+const lostResponsePrefix = unconfirmedReply + "，"
 
 func (t *Task) interruptedCall() bool {
-	return len(t.Calls) > 0 && (strings.HasPrefix(t.Error, lostResponsePrefix) ||
+	return len(t.Calls) > 0 && (strings.HasPrefix(t.Error, lostResponsePrefix) || strings.HasPrefix(t.Error, legacyLostResponsePrefix) ||
 		t.Calls[len(t.Calls)-1].Estimated &&
 			(strings.HasPrefix(t.Error, interruptedCallPrefix) || strings.HasPrefix(t.Error, adapterPanicPrefix)))
 }
@@ -295,7 +297,7 @@ func (e *Engine) settleInterruptedCalls(worker *Task, prefix string) bool {
 		failure := "模型调用结算前中断，费用按估算记录"
 		if !estimated {
 			msg = fmt.Sprintf("%s按已收到的用量计入 $%.6f。", prefix, total)
-			failure = "模型响应中断，已保留返回的用量"
+			failure = "模型响应未能确认，已保留返回的用量"
 		}
 		if t.Status == "cancelled" {
 			t.move("cancelled", msg+"任务保持取消，请核对服务商账单。")

@@ -41,15 +41,15 @@ func (c *cacheCount) UnmarshalJSON(raw []byte) error {
 // Never decode a protocol response into the persisted Usage type. In
 // particular, undocumented flat fields cannot assign a cache discount.
 type chatUsage struct {
-	Input   int             `json:"prompt_tokens"`
-	Output  int             `json:"completion_tokens"`
+	Input   meterCount      `json:"prompt_tokens"`
+	Output  meterCount      `json:"completion_tokens"`
 	Details json.RawMessage `json:"prompt_tokens_details"`
 	Hit     cacheCount      `json:"prompt_cache_hit_tokens"`
 	Miss    cacheCount      `json:"prompt_cache_miss_tokens"`
 }
 
 func (m chatUsage) tokens() Usage {
-	u := Usage{Input: m.Input, Output: m.Output}.Normalized()
+	u := Usage{Input: m.Input.value, Output: m.Output.value}.Normalized()
 	var d struct {
 		Read  cacheCount `json:"cached_tokens"`
 		Write cacheCount `json:"cache_write_tokens"`
@@ -84,11 +84,11 @@ func tokenSum(a, b int) int {
 }
 
 // Anthropic input_tokens excludes both cache categories.
-func messageTokens(input *int, output int, read, created cacheCount) Usage {
-	u := Usage{Output: output, Input: tokenSum(read.value, created.value)}
-	if input != nil {
-		u.Input = tokenSum(u.Input, *input)
-		if *input >= 0 && !read.invalid && !created.invalid {
+func messageTokens(input, output, read, created meterCount) Usage {
+	u := Usage{Output: output.value, Input: tokenSum(read.value, created.value)}
+	if input.present {
+		u.Input = tokenSum(u.Input, input.value)
+		if input.value >= 0 && !read.malformed && !created.malformed {
 			u.CacheRead, u.CacheWrite = read.value, created.value
 		}
 	}

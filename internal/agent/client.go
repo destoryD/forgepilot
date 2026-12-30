@@ -205,16 +205,26 @@ func (c *Client) chat(ctx context.Context, model string, spec promptSpec, input 
 		if UncertainResult(err) && len(b) != 0 {
 			// The envelope can arrive before a trailing I/O failure.
 			// Keep actual counters only, leaving missing usage to pilot.
-			_, u, _ = wire.answer(b)
+			_, u, _ = spec.meteredAnswer(wire, b)
 			u = u.Normalized()
 		}
 		u.RateLimitRetries = retries
 		u.GoalContextFiles = input.goalContextFiles
 		return u, err
 	}
-	content, u, err := wire.answer(b)
+	content, u, err := spec.meteredAnswer(wire, b)
 	u.RateLimitRetries = retries
 	u.GoalContextFiles = input.goalContextFiles
+	// Check the outer envelope before using the decoded verdict. A later
+	// finish reason, message or refusal can overwrite an earlier rejection.
+	// Never resend an ambiguous paid request. As with a lost HTTP response,
+	// preserve actual counters and leave missing usage to pilot.
+	if UncertainResult(err) {
+		return u.Normalized(), err
+	}
+	if !modelJSON(b, chatEnvelope) {
+		return u.Normalized(), &uncertainResultError{errIncomplete}
+	}
 	// Preserve reported usage even on truncated or malformed completions.
 	u.Estimated = u.Input <= 0 || u.Output <= 0
 	if u.Input <= 0 {

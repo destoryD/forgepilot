@@ -116,6 +116,9 @@ func (openAI) answer(b []byte) (string, Usage, error) {
 	}
 	err := json.Unmarshal(b, &wire)
 	u := wire.Usage.tokens()
+	if countErr := checkCounts(wire.Usage.Input, wire.Usage.Output); countErr != nil {
+		return "", u, countErr
+	}
 	if err != nil || len(wire.Choices) != 1 {
 		return "", u, errors.New("expected one chat completion")
 	}
@@ -156,14 +159,20 @@ func (anthropic) answer(b []byte) (string, Usage, error) {
 		Stop    string `json:"stop_reason"`
 		Content []struct{ Type, Text string }
 		Usage   struct {
-			Input   *int       `json:"input_tokens"`
-			Output  int        `json:"output_tokens"`
-			Created cacheCount `json:"cache_creation_input_tokens"`
-			Read    cacheCount `json:"cache_read_input_tokens"`
+			Input   meterCount `json:"input_tokens"`
+			Output  meterCount `json:"output_tokens"`
+			Created meterCount `json:"cache_creation_input_tokens"`
+			Read    meterCount `json:"cache_read_input_tokens"`
 		}
 	}
 	decodeErr := json.Unmarshal(b, &wire)
-	u := messageTokens(wire.Usage.Input, wire.Usage.Output, wire.Usage.Read, wire.Usage.Created)
+	m := wire.Usage
+	u := messageTokens(m.Input, m.Output, m.Read, m.Created)
+	// Cache reads and writes are additive input counters on Messages.
+	m.Input.repeated = m.Input.repeated || m.Read.repeated || m.Created.repeated
+	if countErr := checkCounts(m.Input, m.Output); countErr != nil {
+		return "", u, countErr
+	}
 	if decodeErr != nil {
 		return "", u, errIncomplete
 	}
@@ -232,16 +241,21 @@ func (gemini) answer(b []byte) (string, Usage, error) {
 			}
 		}
 		UsageMetadata struct {
-			PromptTokenCount, CandidatesTokenCount, ThoughtsTokenCount int
+			PromptTokenCount, CandidatesTokenCount, ThoughtsTokenCount meterCount
 			CachedContentTokenCount                                    cacheCount
 		}
 	}
 	decodeErr := json.Unmarshal(b, &wire)
 	m := wire.UsageMetadata
-	u := Usage{Input: m.PromptTokenCount, Output: tokenSum(m.CandidatesTokenCount, m.ThoughtsTokenCount)}
+	u := Usage{Input: m.PromptTokenCount.value, Output: tokenSum(m.CandidatesTokenCount.value, m.ThoughtsTokenCount.value)}
 	if !m.CachedContentTokenCount.invalid {
 		u.CacheRead = m.CachedContentTokenCount.value
 		u = u.Normalized()
+	}
+	m.CandidatesTokenCount.repeated = m.CandidatesTokenCount.repeated || m.ThoughtsTokenCount.repeated
+	m.CandidatesTokenCount.malformed = m.CandidatesTokenCount.malformed || m.ThoughtsTokenCount.malformed
+	if countErr := checkCounts(m.PromptTokenCount, m.CandidatesTokenCount); countErr != nil {
+		return "", u, countErr
 	}
 	if decodeErr != nil || len(wire.Candidates) != 1 {
 		return "", u, errIncomplete

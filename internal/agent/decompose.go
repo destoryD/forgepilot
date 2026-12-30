@@ -199,8 +199,9 @@ func (c *Client) Decompose(ctx context.Context, req GoalBrief) (GoalDraft, error
 		return draft, sendErr
 	}
 
-	content, u, err := wire.answer(raw)
+	content, u, err := spec.meteredAnswer(wire, raw)
 	draft.Usage = u.Normalized()
+	draft.Estimated, draft.Usage.Estimated = u.Estimated, false
 	missingInput, missingOutput := draft.Usage.Input == 0, draft.Usage.Output == 0
 	// A nonzero aggregate can still be a partial count. In particular,
 	// cache reads or thinking tokens alone do not establish the total.
@@ -239,7 +240,7 @@ func (c *Client) Decompose(ctx context.Context, req GoalBrief) (GoalDraft, error
 	if err != nil {
 		return draft, err
 	}
-	if !goalJSON(raw, false) || !goalJSON([]byte(content), true) {
+	if !modelJSON(raw, goalEnvelope) || !modelJSON([]byte(content), goalSteps) {
 		return draft, errGoalAnswer
 	}
 	var reply struct {
@@ -254,13 +255,21 @@ func (c *Client) Decompose(ctx context.Context, req GoalBrief) (GoalDraft, error
 	return draft, nil
 }
 
-// A dedicated validator avoids relaxing the ordinary chat schema to allow
-// dependency arrays or underscores. Inspect decoded keys, including escapes.
-// Duplicate fields in the outer envelope could otherwise mask a tool call.
-func goalJSON(data []byte, plan bool) bool {
+type modelDocument int
+
+const (
+	chatEnvelope modelDocument = iota
+	goalEnvelope
+	goalSteps
+)
+
+// Inspect decoded keys, including escapes and case aliases. Goal steps
+// additionally constrain the depth, field names and dependency arrays.
+func modelJSON(data []byte, kind modelDocument) bool {
 	if !utf8.Valid(data) {
 		return false
 	}
+	plan := kind == goalSteps
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.UseNumber()
 	var walk func(int) bool
@@ -283,6 +292,16 @@ func goalJSON(data []byte, plan bool) bool {
 					return false
 				}
 				seen[normalized] = true
+				// Ordinary chat already handles malformed cache counters by
+				// discarding the discount. Keep that compatibility for usage
+				// details, while still rejecting duplicate usage objects.
+				if kind == chatEnvelope && depth == 0 && (normalized == "USAGE" || normalized == "USAGEMETADATA") {
+					var counters json.RawMessage
+					if d.Decode(&counters) != nil {
+						return false
+					}
+					continue
+				}
 				if !walk(depth + 1) {
 					return false
 				}
