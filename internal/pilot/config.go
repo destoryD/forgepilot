@@ -90,6 +90,16 @@ func ReadConfig(path string) (Config, error) {
 	}
 	return c, c.Validate()
 }
+
+// TestSlots must be called on the deployment configuration, before applying
+// saved task concurrency overrides. Both sides of the IPC boundary use it.
+func (c Config) TestSlots() int {
+	if c.Sandbox != nil && c.Sandbox.Slots > 0 {
+		return c.Sandbox.Slots
+	}
+	return c.Workers
+}
+
 func (c Config) Validate() error {
 	if c.Mode != "demo" && c.Mode != "live" {
 		return errors.New("mode must be demo or live")

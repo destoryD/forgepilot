@@ -52,6 +52,9 @@ func NewClient(path string) *Client {
 }
 
 func (c *Client) Ping(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return transportFailure(err)
+	}
 	ctx, cancel := context.WithTimeout(ctx, pilot.RunnerProbeTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/healthz", nil)
@@ -60,12 +63,18 @@ func (c *Client) Ping(ctx context.Context) error {
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("runner unavailable: %w", err)
+		return transportFailure(err)
 	}
 	defer res.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(res.Body, 16))
-	if err != nil || res.StatusCode != http.StatusOK || string(b) != "ok\n" {
-		return errors.New("runner or Docker images not ready")
+	if ctx.Err() != nil {
+		return transportFailure(ctx.Err())
+	}
+	if err != nil {
+		return transportFailure(err)
+	}
+	if res.StatusCode != http.StatusOK || string(b) != "ok\n" {
+		return &probeError{reason: responseReason(res)}
 	}
 	return nil
 }

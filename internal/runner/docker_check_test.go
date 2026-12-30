@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -118,6 +119,13 @@ func TestCheckDocker(t *testing.T) {
 		if raw, err := os.ReadFile(log); err != nil || string(raw) != tc.calls {
 			t.Fatalf("unexpected commands %q want %q: %v", raw, tc.calls, err)
 		}
+	}
+	t.Setenv("PROBE_CPU", "1\n")
+	t.Setenv("PROBE_FAIL", "")
+	if err := CheckDeployment(t.Context(), fixture("local:1")); !errors.Is(err, ErrSandboxCPU) || DeploymentHint(err) == "" {
+		t.Fatalf("direct probe lost deployment hint: %v", err)
+	} else {
+		wantReason(t, err, "cpu")
 	}
 	t.Setenv("PROBE_CPU", "2\n")
 	t.Setenv("PROBE_WAIT", "info")

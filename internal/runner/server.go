@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,7 +40,7 @@ func newService(c pilot.Config) *service {
 	if c.Sandbox != nil {
 		sandbox = *c.Sandbox
 	}
-	slots := cmp.Or(sandbox.Slots, c.Workers)
+	slots := c.TestSlots()
 	return &service{repos: c.Repos, slots: make(chan struct{}, slots),
 		timeout: min(time.Duration(c.Timeout)*time.Minute, 15*time.Minute), test: sandbox.Test,
 		check: func(ctx context.Context) error { return checkDocker(ctx, sandbox, images) },
@@ -59,7 +58,10 @@ func CheckDeployment(ctx context.Context, c pilot.Config) error {
 	}
 	s := newService(c)
 	defer s.probe.stop()
-	return s.ready(ctx)
+	if err := s.ready(ctx); err != nil {
+		return &probeError{dockerReason(err), err}
+	}
+	return nil
 }
 
 // Serve binds a Unix socket only. The caller supplies the exact same
@@ -120,7 +122,8 @@ func (s *service) serve(ctx context.Context, l net.Listener) error {
 func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
-		if s.ready(r.Context()) != nil {
+		if err := s.ready(r.Context()); err != nil {
+			w.Header().Set(reasonHeader, dockerReason(err))
 			http.Error(w, "runner unavailable", http.StatusServiceUnavailable)
 			return
 		}

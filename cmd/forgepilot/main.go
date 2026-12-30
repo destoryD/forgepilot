@@ -109,8 +109,8 @@ func run() (result error) {
 	gh := &forge.Client{}
 	var hookSecret string
 	ai := &agent.Client{}
-	test := c.Sandbox.Test
 	var sidecar *runner.Client
+	var remote pilot.Tester
 	if *socket != "" {
 		hint = "a dedicated runner requires a live configuration"
 		if c.Mode != "live" {
@@ -118,13 +118,7 @@ func run() (result error) {
 			return errors.New("-runner-socket requires live configuration")
 		}
 		sidecar = runner.NewClient(*socket)
-		test = sidecar.Test
-	} else if c.Mode == "live" {
-		slots := c.Workers
-		if c.Sandbox != nil && c.Sandbox.Slots > 0 {
-			slots = c.Sandbox.Slots
-		}
-		test = limitTests(test, slots)
+		remote = sidecar.Test
 	}
 	if c.Mode == "live" {
 		hint = "check the GitHub token or App identifiers and the readable private key file"
@@ -202,6 +196,7 @@ func run() (result error) {
 		return nil
 	}
 	failure = observability.OpenFailed
+	test := deploymentTester(c, c.Sandbox.Test, remote)
 	e, err := pilot.OpenWithProviderKeys(c, gh, ai, test, keys, pools)
 	if err != nil {
 		if errors.Is(err, pilot.ErrConfigCredential) {
@@ -257,14 +252,28 @@ func run() (result error) {
 	return err
 }
 
-// Keep the same deployment ceiling when using Docker directly. Increasing
-// online task concurrency must not raise the sidecar or local sandbox limit.
+// Freeze the same capacity as the runner before restoring online settings.
+// Wait locally so normal contention does not turn into a busy sidecar
+// response and an unnecessary new attempt at generating the patch.
+func deploymentTester(c pilot.Config, local, remote pilot.Tester) pilot.Tester {
+	if c.Mode != "live" {
+		return local
+	}
+	if remote != nil {
+		local = remote
+	}
+	return limitTests(local, c.TestSlots())
+}
+
 func limitTests(test pilot.Tester, limit int) pilot.Tester {
 	slots := make(chan struct{}, limit)
 	return func(ctx context.Context, image string, cmd []string, files map[string]string) (string, error) {
 		select {
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
 			return test(ctx, image, cmd, files)
 		case <-ctx.Done():
 			return "", ctx.Err()
