@@ -73,6 +73,8 @@ func TestControlDoctor(t *testing.T) {
 	collision := config("collision.json")
 	keyFile := write("bad.pem", []byte(private+"not-a-private-key"))
 	tokenFile := write("dashboard", []byte(token+"\r\n"))
+	nonASCIIFile := write("non-ascii", []byte(token+"é\n"))
+	patFile := write("github", []byte(private+"github\n"))
 	malformed := write("bad.json", []byte(`{"secret":"`+private+`"}`))
 	// A missing runner socket, no docker executable and no state directory:
 	// local input checks must not require any of them.
@@ -89,11 +91,22 @@ func TestControlDoctor(t *testing.T) {
 		{"live-local-model", live, map[string]string{"FORGEPILOT_MODEL_KEY": ""}, ""},
 		{"live-direct-no-docker", []string{"-config", liveFile}, nil, "local Docker client"},
 		{"file-token", live, map[string]string{"FORGEPILOT_TOKEN": "", "FORGEPILOT_TOKEN_FILE": tokenFile}, ""},
+		{"printable-ascii-token", demo, map[string]string{"FORGEPILOT_TOKEN": "0123456789 abcdef+_!$/=~"}, ""},
+		{"non-ascii-token", demo, map[string]string{"FORGEPILOT_TOKEN": strings.Repeat("测", 8)}, "printable ASCII"},
+		{"latin1-token-file", live, map[string]string{"FORGEPILOT_TOKEN": "", "FORGEPILOT_TOKEN_FILE": nonASCIIFile}, "printable ASCII"},
+		{"invalid-header-byte", live, map[string]string{"FORGEPILOT_TOKEN": token + "\x07x"}, "printable ASCII"},
+		{"delete-byte", demo, map[string]string{"FORGEPILOT_TOKEN": token + "\x7fx"}, "printable ASCII"},
 		{"missing-token", demo, map[string]string{"FORGEPILOT_TOKEN": ""}, "FORGEPILOT_TOKEN"},
 		{"short-token", live, map[string]string{"FORGEPILOT_TOKEN": private}, "24 bytes"},
 		{"conflicting-token", live, map[string]string{"FORGEPILOT_TOKEN_FILE": tokenFile}, "never both"},
 		{"missing-token-file", live, map[string]string{"FORGEPILOT_TOKEN": "", "FORGEPILOT_TOKEN_FILE": missing}, "FORGEPILOT_TOKEN_FILE"},
 		{"missing-github", live, map[string]string{"FORGEPILOT_GITHUB_TOKEN": ""}, "GitHub"},
+		{"pat-file-no-app", live, map[string]string{"FORGEPILOT_GITHUB_TOKEN": "", "FORGEPILOT_GITHUB_TOKEN_FILE": patFile}, ""},
+		{"pat-inactive-app", live, map[string]string{"FORGEPILOT_APP_ID": " ", "FORGEPILOT_INSTALLATION_ID": "", "FORGEPILOT_PRIVATE_KEY_FILE": "\t"}, ""},
+		{"pat-and-app", live, map[string]string{"FORGEPILOT_APP_ID": "234", "FORGEPILOT_INSTALLATION_ID": "972", "FORGEPILOT_PRIVATE_KEY_FILE": missing}, "never both"},
+		{"pat-and-app-id", live, map[string]string{"FORGEPILOT_APP_ID": private + "app"}, "never both"},
+		{"pat-and-installation", live, map[string]string{"FORGEPILOT_INSTALLATION_ID": "972"}, "never both"},
+		{"pat-file-and-app-key", live, map[string]string{"FORGEPILOT_GITHUB_TOKEN": "", "FORGEPILOT_GITHUB_TOKEN_FILE": patFile, "FORGEPILOT_PRIVATE_KEY_FILE": missing}, "never both"},
 		{"invalid-app-key", live, map[string]string{"FORGEPILOT_GITHUB_TOKEN": "", "FORGEPILOT_APP_ID": "234", "FORGEPILOT_INSTALLATION_ID": "972", "FORGEPILOT_PRIVATE_KEY_FILE": keyFile}, "GitHub"},
 		{"model-file", live, map[string]string{"FORGEPILOT_MODEL_KEY_FILE": missing, "FORGEPILOT_MODEL_KEY": ""}, "primary model"},
 		{"shared-hook", live, map[string]string{"FORGEPILOT_WEBHOOK_SECRET": token}, "webhook"},
@@ -132,4 +145,22 @@ func TestControlDoctor(t *testing.T) {
 			}
 		})
 	}
+	// Direct Compose startup must enforce the same rules as -doctor. A
+	// regular file as the data directory prevents any accidental listen
+	// should the startup guard regress.
+	t.Run("startup", func(t *testing.T) {
+		prior := os.Args
+		defer func() { os.Args = prior }()
+		os.Args = []string{"forgepilot", "-config", liveFile, "-data", liveFile, "-runner-socket", missing}
+		t.Setenv("FORGEPILOT_GITHUB_TOKEN", private+"github")
+		t.Setenv("FORGEPILOT_TOKEN_FILE", nonASCIIFile)
+		if err := run(); err == nil || !strings.Contains(err.Error(), "printable ASCII") || strings.Contains(err.Error(), private) {
+			t.Fatal("startup failed to reject an unusable dashboard token safely")
+		}
+		t.Setenv("FORGEPILOT_TOKEN_FILE", tokenFile)
+		t.Setenv("FORGEPILOT_PRIVATE_KEY_FILE", missing)
+		if err := run(); err == nil || !strings.Contains(err.Error(), "never both") || strings.Contains(err.Error(), private) {
+			t.Fatal("startup failed to reject conflicting GitHub credentials safely")
+		}
+	})
 }

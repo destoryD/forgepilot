@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -102,6 +103,12 @@ func run() (result error) {
 	if err != nil {
 		return err
 	}
+	// Browser Fetch headers are byte strings. Non-ASCII input may be
+	// rejected or arrive as bytes different from the server's UTF-8 token.
+	if strings.IndexFunc(token, func(r rune) bool { return r < ' ' || r > '~' }) >= 0 {
+		hint = "use printable ASCII for FORGEPILOT_TOKEN or its file"
+		return errors.New(hint)
+	}
 	host, _, _ := net.SplitHostPort(c.Listen)
 	if (*doctor || c.Mode == "live" || !pilot.IsLocal(host)) && len(token) < 24 {
 		return errors.New("set FORGEPILOT_TOKEN (at least 24 bytes) for live or non-loopback listeners")
@@ -126,7 +133,16 @@ func run() (result error) {
 		if err != nil {
 			return err
 		}
-		if gh.Token == "" {
+		if gh.Token != "" {
+			// Compose exports the unused App variables as empty strings.
+			// Do not silently prefer a PAT over any configured App input.
+			for _, name := range []string{"FORGEPILOT_APP_ID", "FORGEPILOT_INSTALLATION_ID", "FORGEPILOT_PRIVATE_KEY_FILE"} {
+				if strings.TrimSpace(os.Getenv(name)) != "" {
+					hint = "configure a GitHub token or a GitHub App, never both"
+					return errors.New(hint)
+				}
+			}
+		} else {
 			gh.AppID = os.Getenv("FORGEPILOT_APP_ID")
 			gh.InstallationID = os.Getenv("FORGEPILOT_INSTALLATION_ID")
 			if gh.AppID == "" || gh.InstallationID == "" {

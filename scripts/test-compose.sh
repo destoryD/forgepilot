@@ -609,6 +609,12 @@ fi
 for marker in private-test-file "$FORGEPILOT_GITHUB_TOKEN" "$FORGEPILOT_TOKEN" "$FORGEPILOT_MODEL_KEY" "$TEST_CRITIC_KEY"; do
   [[ $diagnostic != *"$marker"* ]]
 done
+if diagnostic=$(FORGEPILOT_APP_ID=908172635 "${dc[@]}" "${preflight[@]}" "${control[@]}" 2>&1); then
+  echo 'Accepted a GitHub token alongside App credentials' >&2
+  exit 1
+fi
+[[ $diagnostic == *'Control preflight: '* && $diagnostic == *'GitHub App, never both'* ]]
+[[ $diagnostic != *908172635* && $diagnostic != *"$FORGEPILOT_GITHUB_TOKEN"* ]]
 "${dc[@]}" "${preflight[@]}" "${control[@]}"
 "${dc[@]}" "${preflight[@]}" runner -doctor -config /etc/forgepilot/config.json
 "${dc[@]}" up -d --no-build --wait --wait-timeout 120

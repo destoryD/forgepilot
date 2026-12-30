@@ -15,6 +15,9 @@ import (
 )
 
 func TestConfigCredentialGuardWiredBeforeOpeningState(t *testing.T) {
+	for _, key := range []string{"FORGEPILOT_APP_ID", "FORGEPILOT_INSTALLATION_ID", "FORGEPILOT_PRIVATE_KEY_FILE"} {
+		t.Setenv(key, "")
+	}
 	for name, value := range map[string]string{
 		"FORGEPILOT_TOKEN":                "offline-dashboard-credential",
 		"FORGEPILOT_GITHUB_TOKEN":         "offline-github",

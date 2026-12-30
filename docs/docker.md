@@ -41,7 +41,7 @@ ssh -N -L 18080:127.0.0.1:8080 user@server
 
 访问 [http://127.0.0.1:18080](http://127.0.0.1:18080)，点击 **扫描仓库 → 全部样例**。三个任务均应生成模拟草稿。服务端端口被占用时，在 `.env` 里设置 `FORGEPILOT_PORT=9090` 并重新启动，隧道右侧的端口也要改为 9090。若使用 HTTPS 反向代理，保留原始 Host 和端口，转发 Authorization，避免记录敏感请求头。不建议把管理接口直接暴露在公网。
 
-也可直接使用 Compose，启动前先准备非空令牌（至少 24 字节）。
+也可直接使用 Compose，启动前先准备非空令牌（至少 24 个可打印 ASCII 字符）。
 
 ```sh
 docker compose up -d --build --wait
@@ -106,7 +106,7 @@ sh scripts/deploy.sh live status --secrets
 
 `doctor` 先校验 Compose 并构建镜像，然后用 [`compose run --rm --no-deps -T`](https://docs.docker.com/reference/cli/docker/compose/run/) 启动一次性检查。它可能拉取构建依赖、更新本地标签、创建卷和网络。程序不打开状态文件，不生成 `.env`，不发布端口或执行仓库代码。演示用 `demo doctor`，已有管理员令牌才会通过。首次演示可直接 `demo up` 自动生成令牌。
 
-- `Control preflight` 提示配置、文件读取权限、令牌冲突、GitHub App 签名或服务商密钥问题。管理员令牌至少 24 字节。默认模型可使用无密钥网关。不会联网验证 GitHub 权限、模型额度或连通性。
+- `Control preflight` 提示配置、文件读取权限、令牌冲突、GitHub App 签名或服务商密钥问题。管理员令牌至少 24 个可打印 ASCII 字符。使用 GitHub 令牌时，任何一项非空 App 配置都会令检查失败。`-check` 只校验配置文件，不检查运行时凭据。默认模型可使用无密钥网关。不会联网验证 GitHub 权限、模型额度或连通性。
 - `Runner preflight` 提示 Docker 权限、`sandbox.cpu` 或 `test_image` 问题。用 `docker info --format '{{.NCPU}}'` 检查核数，显式设置不超过该值的 CPU 配额。使用 `docker pull` 准备每个测试镜像。在 `.env` 使用自定义 `FORGEPILOT_DOCKER_SOCKET` 时同时填写数字 `FORGEPILOT_DOCKER_GID`。执行器不应收到应用凭据。
 - `up` 只有在两端适用检查通过后才会启动服务并等待就绪。预检不证明服务端口可用、卷可写或沙箱内测试命令正确。仍应检查 `/readyz` 并运行首个任务。
 

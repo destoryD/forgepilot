@@ -66,7 +66,7 @@ export FORGEPILOT_INSTALLATION_ID=12345
 export FORGEPILOT_PRIVATE_KEY_FILE=/run/secrets/forgepilot-app.pem
 ```
 
-**也可注入单个 GitHub 令牌** `FORGEPILOT_GITHUB_TOKEN`。它优先于 App 配置，程序不会自动续期。私仓建议使用 GitHub App 并授予 Checks 和 Commit statuses 读取权限。[细粒度 PAT 的限制](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)包含不支持 Checks API。[私仓读取检查运行](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference)要求传统 PAT 具备范围较大的 `repo` 权限。只读分支诊断成功不能证明能读取检查。读取检查失败时，开放 PR 的同步会报错，自动返修在调用模型前停止。不要将 GitHub 令牌填入控制台或模型配置。
+**也可注入单个 GitHub 令牌** `FORGEPILOT_GITHUB_TOKEN`。程序不会自动续期。从 1.32 起，令牌和 App 配置互斥。选择令牌或其 `_FILE` 时，请清空 `FORGEPILOT_APP_ID`、`FORGEPILOT_INSTALLATION_ID`、`FORGEPILOT_PRIVATE_KEY_FILE` 三项。选择 App 时清空两个令牌变量。私仓建议使用 GitHub App 并授予 Checks 和 Commit statuses 读取权限。[细粒度 PAT 的限制](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)包含不支持 Checks API。[私仓读取检查运行](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference)要求传统 PAT 具备范围较大的 `repo` 权限。只读分支诊断成功不能证明能读取检查。读取检查失败时，开放 PR 的同步会报错，自动返修在调用模型前停止。不要将 GitHub 令牌填入控制台或模型配置。
 
 ## 第一次验证
 
