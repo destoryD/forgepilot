@@ -116,6 +116,7 @@ func (c Config) validateRoleBudgets() error {
 
 type roleHold struct {
 	slot               string
+	order              int
 	remaining, charged float64
 }
 
@@ -250,8 +251,8 @@ func (e *Engine) reserveRoles(t *Task, cfg Config) (bool, string) {
 // the reason for rejection. Invalid roles and per-attempt limits differ.
 func (e *Engine) roleReservation(t *Task, cfg Config) (map[string]*roleHold, string) {
 	claim := map[string]*roleHold{}
-	for _, r := range cfg.chargeableRoles(t) {
-		hold := &roleHold{slot: cfg.roleSlot(r.name), remaining: r.estimate()}
+	for i, r := range cfg.chargeableRoles(t) {
+		hold := &roleHold{slot: cfg.roleSlot(r.name), order: i, remaining: r.estimate()}
 		if hold.slot == "" {
 			return nil, ""
 		}
@@ -266,11 +267,38 @@ func (e *Engine) roleReservation(t *Task, cfg Config) (map[string]*roleHold, str
 	return claim, ""
 }
 
-func (e *Engine) releaseRoles(id string) { delete(e.allowance.claims, id) }
+func (e *Engine) releaseRoles(id string) {
+	delete(e.allowance.claims, id)
+	e.refreshReserved()
+}
 
-// recordCall already owns the lock and persists this ledger alongside the
-// ordinary task and global counters. Return the same amount to release from
-// the task and global reservations, including an unused fallback on success.
+// Sum in the original quote order, including after partial settlement.
+// A task has one writer, a planner, a reviewer and up to six specialists.
+func reservedForTask(claim map[string]*roleHold) float64 {
+	var ordered [9]float64
+	for _, hold := range claim {
+		ordered[hold.order] = hold.remaining
+	}
+	var total float64
+	for _, amount := range ordered {
+		total += amount
+	}
+	return total
+}
+
+// Sum active reservations (including planning) instead of subtracting
+// successive releases. Those rounding errors otherwise survive UTC rollover.
+func (e *Engine) refreshReserved() {
+	var amounts [64]float64
+	costs := amounts[:0]
+	for _, claim := range e.allowance.claims {
+		costs = append(costs, reservedForTask(claim))
+	}
+	e.reserved = sumCosts(costs)
+}
+
+// recordCall owns the lock and persists this ledger alongside the ordinary
+// task and global counters. A successful primary releases its unused fallback.
 func (e *Engine) settleRole(id string, rec CallRecord, estimate float64) float64 {
 	if rec.Status == "simulated" {
 		return 0

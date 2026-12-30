@@ -232,7 +232,7 @@ func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req P
 	}
 	e.allowance.seats[offer.seat] = true
 	e.planCancel = cancel
-	e.reserved += offer.Estimate
+	e.refreshReserved()
 	return offer, result, nil
 }
 
@@ -287,10 +287,6 @@ func (e *Engine) DecomposeGoal(ctx context.Context, req PlanRequest) (PlanResult
 	e.releaseRoles(planClaim)
 	e.releaseModelLocked(offer.seat)
 	e.planCancel = nil
-	e.reserved = max(0, e.reserved-p.Estimate)
-	if len(e.active) == 0 {
-		e.reserved = 0
-	}
 	if e.save() != nil {
 		return PlanResult{}, errors.New("规划结果未能写入，调度已暂停。请核对服务商账单，切勿换键重复提交")
 	}

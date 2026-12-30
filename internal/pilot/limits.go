@@ -64,18 +64,20 @@ func (e *Engine) repoLoadWithFiles(busy busyFiles) map[string]repoLoad {
 			out[p.Repo] = v
 		}
 	}
+	// Keep the same compensated sum as the global reservation ledger.
+	costs := map[string][]float64{}
 	if e.planCancel != nil {
 		p := e.db.Plans[0]
 		usage := out[p.Repo]
 		usage.Running++
-		usage.Reserved += p.Estimate
+		costs[p.Repo] = []float64{p.Estimate}
 		out[p.Repo] = usage
 	}
 	remaining := len(e.active)
-	if remaining == 0 {
-		return out
-	}
 	for _, t := range e.db.Tasks {
+		if remaining == 0 {
+			break
+		}
 		if _, ok := e.active[t.ID]; !ok {
 			continue
 		}
@@ -84,13 +86,15 @@ func (e *Engine) repoLoadWithFiles(busy busyFiles) map[string]repoLoad {
 		}
 		if load, ok := out[t.Repo]; ok {
 			load.Running++
-			load.Reserved += t.reservation
+			costs[t.Repo] = append(costs[t.Repo], t.reservation)
 			out[t.Repo] = load
 		}
 		remaining--
-		if remaining == 0 {
-			break
-		}
+	}
+	for repo, amounts := range costs {
+		load := out[repo]
+		load.Reserved = sumCosts(amounts)
+		out[repo] = load
 	}
 	return out
 }

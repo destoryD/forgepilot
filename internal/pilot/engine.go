@@ -278,8 +278,8 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		}
 		sub, stop := context.WithTimeout(ctx, time.Duration(e.cfg.Timeout)*time.Minute)
 		e.active[t.ID] = stop
-		e.reserved += amount
 		t.reservation = amount
+		e.refreshReserved()
 		t.Attempt++
 		t.Error = ""
 		message := fmt.Sprintf("第 %d 次执行 · 获取 %s 快照", t.Attempt, t.Base)
@@ -302,7 +302,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			stop()
 			delete(e.active, t.ID)
 			e.releaseRoles(t.ID)
-			e.reserved -= amount
+			t.reservation = 0
 			return nil, Task{}, false
 		}
 		job := *t
@@ -358,14 +358,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	delete(e.active, t.ID)
 	e.releaseRoles(t.ID)
 	current := e.find(t.ID)
-	e.reserved = max(0, e.reserved-current.reservation)
 	current.reservation = 0
-	if len(e.active) == 0 {
-		e.reserved = 0
-		if e.planCancel != nil {
-			e.reserved = e.db.Plans[0].Estimate
-		}
-	}
 	// All parallel roles have now returned. Settle only this task's remaining
 	// intents, even if the worker's context was cancelled during the request.
 	if len(e.db.Inflight) > 0 {
