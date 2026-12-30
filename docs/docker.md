@@ -99,6 +99,8 @@ FORGEPILOT_PRIVATE_KEY_FILE=/run/secrets/forgepilot/app.pem
 
 ## 部署预检
 
+1.51 的一次性预检只在内部 Docker 探测超时时重新检查一次。两轮各有五秒时限，前一轮进程退出后才会启动下一轮。第二次仍失败时中止，请先排查主机压力。CPU 限额、镜像缺失、权限或配置错误不触发复查。
+
 ```sh
 # 只运行预检可停在第一条命令。up 会自动重复检查。
 sh scripts/deploy.sh live doctor --secrets
@@ -147,20 +149,20 @@ sh scripts/deploy.sh live logs --secrets
 
 ```sh
 set -e
-docker build --target server -t forgepilot-server:1.50.0 .
-docker build --target runner -t forgepilot-runner:1.50.0 .
-docker image save -o ../forgepilot-1.50.0.tar forgepilot-server:1.50.0 forgepilot-runner:1.50.0
-(cd .. && sha256sum forgepilot-1.50.0.tar > forgepilot-1.50.0.tar.sha256)
+docker build --target server -t forgepilot-server:1.51.0 .
+docker build --target runner -t forgepilot-runner:1.51.0 .
+docker image save -o ../forgepilot-1.51.0.tar forgepilot-server:1.51.0 forgepilot-runner:1.51.0
+(cd .. && sha256sum forgepilot-1.51.0.tar > forgepilot-1.51.0.tar.sha256)
 ```
 
 将镜像归档和对应版本的项目文件传到目标机，独立核实来源及校验值。项目的 Linux 源码压缩包与 `docker image load` 所需的镜像归档格式不同。以下假设镜像与校验文件位于项目上一级目录。**已有部署沿用原项目名**，否则 Compose 会使用不同的数据卷。新环境为演示和实仓各用独立目录及项目名，之后的每次操作保持一致。
 
 ```sh
 set -e
-(cd .. && sha256sum -c forgepilot-1.50.0.tar.sha256)
-docker image load -i ../forgepilot-1.50.0.tar
+(cd .. && sha256sum -c forgepilot-1.51.0.tar.sha256)
+docker image load -i ../forgepilot-1.51.0.tar
 export COMPOSE_PROJECT_NAME=fp-demo
-docker image tag forgepilot-server:1.50.0 fp-demo-forgepilot:latest
+docker image tag forgepilot-server:1.51.0 fp-demo-forgepilot:latest
 sh scripts/deploy.sh demo up --prebuilt
 sh scripts/deploy.sh demo status
 ```
@@ -176,8 +178,8 @@ sh scripts/deploy.sh demo status
 ```sh
 set -e
 export COMPOSE_PROJECT_NAME=fp-prod
-docker image tag forgepilot-server:1.50.0 fp-prod-forgepilot:latest
-docker image tag forgepilot-runner:1.50.0 fp-prod-runner:latest
+docker image tag forgepilot-server:1.51.0 fp-prod-forgepilot:latest
+docker image tag forgepilot-runner:1.51.0 fp-prod-runner:latest
 sh scripts/deploy.sh live doctor --prebuilt --secrets
 sh scripts/deploy.sh live up --prebuilt --secrets
 sh scripts/deploy.sh live status --secrets

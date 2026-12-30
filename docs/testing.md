@@ -1,5 +1,19 @@
 # 测试与验收
 
+## 停机结算验证
+
+`TestShutdownAfterReviewOutage`、`TestShutdownAfterRepeatedFailure` 和 `TestShutdownAfterTighterPatchLimit` 在执行返回、释放当前工作线程时停止调度器。重载保存的状态后，核对停止原因、重审候选、历史、已记费用和无新增模型请求。不同补丁、不同失败阶段和已关闭连续失败保护时仍按对应策略处理。
+
+`TestShutdownBeforeReviewSettlement` 和 `TestShutdownBeforeTestSettlement` 在调用返回和计费之间停止，区分明确退回、已确认的暂时故障、测试失败、真实取消与超时。`TestShutdownDuringReview` 在模拟 HTTP 响应交回前中断，核对主动取消优先。
+
+`TestShutdownAfterReviewSnapshotLimit` 和 `TestShutdownBeforeReviewSnapshotLimit` 覆盖快照请求直接限流和成功下载耗尽最后一次额度。前者验证已完成预检在释放时停机仍能取回原补丁、重新报价并拒绝旧确认，后者确保未完成预检的迟到错误不能恢复候选。
+
+`TestDoctorFreshCheckAfterTimeout` 与父上下文用例覆盖内部超时后恢复、再次超时、失败或停机。Linux 的 `TestDoctorRechecksCPUAfterImageTimeout` 使用隔离目录内的模拟 Docker 命令，在首次镜像检查故意阻塞，核对实际的五秒取消以及第二轮完整的 CPU 与镜像命令顺序。
+
+1.51.0 本地完成 Go 全量测试、vet、重点用例三轮、两轮回环 TCP、Edge、138 项维护测试和 616 次离线 CLI 断言。Windows 首次全量竞态检测中 `TestCheckDocker` 的模拟子进程未写出预期命令，原因未确定。原样定向重跑六轮和全量竞态重跑均通过。保留原断言，持续观察。
+
+AMD64 和 ARM64 均完成 Linux 非 root 冒烟，以及断网 QEMU 中的停机结算、五秒超时复查、Docker Compose 双服务和沙箱验证。覆盖从 1.50.0 升级、回退、备份还原、新主机恢复、确认与重启。GitHub 和模型使用隔离模拟服务。
+
 ## 独立审查决定验证
 
 `TestReviewDecisionSettlementAndRecovery` 覆盖正常计量、重启、连续拒绝和路径权限收窄。并行与备用用例分别组合审查要求修改、503、限流和混合错误，验证各次用量与预留释放。只有明确返回的角色决定能设置标记。非法字段、目标规划、演示模式和旧格式由存储校验拒绝。
