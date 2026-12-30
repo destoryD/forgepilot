@@ -225,7 +225,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		if e.hiddenGoal(t.GoalID, checked) {
 			continue
 		}
-		if t.Number == 0 && !t.ReservedPR && e.db.PRs >= e.cfg.PRs {
+		if e.newPRLimitReached(t) {
 			continue
 		}
 		if estimates.prices == nil {
@@ -334,7 +334,7 @@ type result struct {
 	obsoleteJournal bool
 	pr              forge.Pull
 	permanent       bool
-	waiting         *forge.Publication
+	approvalFinal   bool
 }
 
 func (e *Engine) step(ctx context.Context) bool {
@@ -359,6 +359,12 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	e.releaseRoles(t.ID)
 	current := e.find(t.ID)
 	current.reservation = 0
+	if res.approvalFinal {
+		// The approval, its payload and its completed attempt were saved as a
+		// unit. Only the in-memory worker and budget holds changed here.
+		e.invalidateView()
+		return
+	}
 	// All parallel roles have now returned. Settle only this task's remaining
 	// intents, even if the worker's context was cancelled during the request.
 	if len(e.db.Inflight) > 0 {
@@ -394,10 +400,12 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	}
 	retryAt := githubRetryAt(err)
 	attempt := e.openAttempt(t.ID)
-	// Only roll back an unpaid preflight. Once a model has been called or a
-	// publication checkpoint exists, the normal attempt and replay rules apply.
-	deferred := !retryAt.IsZero() && !res.permanent && current.Status == "running" &&
-		attempt != nil && !attempt.Replay && attempt.Calls == 0 && current.Cost == t.Cost
+	// Roll back only an unpaid preflight. For a journal replay the only
+	// exception is losing the last slot before entering publishing.
+	unpaid := !res.permanent && current.Status == "running" && attempt != nil &&
+		attempt.Calls == 0 && current.Cost == t.Cost
+	waitForPR := err == errNewPRLimit && unpaid && ctx.Err() == nil && e.unsentNewPR(t, current, attempt)
+	deferred := waitForPR || unpaid && !attempt.Replay && !retryAt.IsZero()
 	issueStop := issueStopReason(err, attempt)
 	if issueStop != nil {
 		err, res.permanent, deferred = issueStop, true, false
@@ -422,11 +430,6 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		current.fail(err.Error())
 	case res.observed != "" && err == nil:
 		e.finishRepairObservation(current, res.observed)
-	case res.waiting != nil:
-		e.db.Pending[t.ID] = *res.waiting
-		current.JournalDigest = digest(res.waiting)
-		current.ApprovalID = digest([]any{res.waiting, t.Attempt, t.ID, now()})
-		current.move("awaiting_approval", "检查已通过，等待操作员审阅补丁并批准发布")
 	case err == nil:
 		delete(e.db.Pending, t.ID)
 		delete(e.db.Proofs, t.ID)
@@ -458,7 +461,12 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		current.Attempt--
 		current.ManualRepair = t.ManualRepair
 		current.Next = retryAt
-		current.move("queued", "GitHub API 限流，已延后预检，未调用模型")
+		if waitForPR {
+			// claim checks quota on each scan, including after a limit increase.
+			current.move("queued", "今日新 PR 额度已用完，保留原补丁和发布授权，额度可用后自动重试")
+		} else {
+			current.move("queued", "GitHub API 限流，已延后预检，未调用模型")
+		}
 	case ctx.Err() != nil && current.Status != "publishing":
 		interrupted = true
 		// A paid model request consumes its attempt even if graceful shutdown
@@ -480,6 +488,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		}
 	}
 	e.finishAttempt(current, err, interrupted)
+	if waitForPR {
+		attempt.Failure = "等待新 PR 额度"
+	}
 	e.save()
 }
 func (e *Engine) retry(t *Task, msg string) {
@@ -519,7 +530,7 @@ func (e *Engine) stageLocked(ctx context.Context, id, status, msg string, p *age
 	}
 	if status == "publishing" && t.Number == 0 && !t.ReservedPR {
 		if e.db.PRs >= e.cfg.PRs {
-			return errors.New("今日新 PR 额度已用完")
+			return errNewPRLimit
 		}
 		e.db.PRs++
 		t.ReservedPR = true
@@ -711,7 +722,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 			pub.Original[path] = original
 		}
 	}
-	if err = e.preparePublication(ctx, t, verdict, pub, changed, res); err != nil || res.waiting != nil {
+	if err = e.preparePublication(ctx, t, verdict, pub, changed, res); err != nil || res.approvalFinal {
 		return err
 	}
 	if err = wait(); err != nil {
@@ -735,29 +746,47 @@ func (e *Engine) preparePublication(ctx context.Context, t Task, verdict string,
 		return err
 	}
 	e.reviewedAttempt(t.ID, verdict)
-	// The successful verdict can be persisted before the final approval
-	// transition. A restart in that window must not revive an old refusal.
-	e.find(t.ID).Repetition = repeatState{}
+	// A successful verdict supersedes prior refusals.
+	current := e.find(t.ID)
+	current.Repetition = repeatState{}
 	if err := e.verifyPublicationLimits(t.Repo, len(pub.Changes), changed, res); err != nil {
 		return err
 	}
-	if t.reviewDraft != nil || t.dispatch.Approval || e.cfg.effectivePolicy(t.Repo).Approval ||
-		e.publicationOverlapLocked(AccessEntry{}, e.find(t.ID), pub) != nil {
-		if err := e.stageLocked(ctx, t.ID, "reviewing", verdict, nil, ""); err != nil {
-			return err
+	// A concurrent publication or a lower cap can consume the last slot
+	// after claim. Preserve the reviewed patch instead of retrying generation.
+	e.day()
+	quotaFull := e.db.Mode == "live" && e.newPRLimitReached(current)
+	if quotaFull || t.reviewDraft != nil || t.dispatch.Approval || e.cfg.effectivePolicy(t.Repo).Approval ||
+		e.publicationOverlapLocked(AccessEntry{}, current, pub) != nil {
+		if ctx.Err() != nil || current.Status == "cancelled" {
+			return context.Canceled
 		}
-		res.waiting = &pub
-		return nil
+		// Never persist a successful review while its patch still exists only
+		// on the worker's stack. A crash at that point used to rerun coding.
+		current.move("reviewing", verdict)
+		e.db.Pending[t.ID] = pub
+		current.JournalDigest = digest(pub)
+		current.ApprovalID = digest([]any{pub, t.Attempt, t.ID, now()})
+		message := "检查已通过，等待操作员审阅补丁并批准发布"
+		if quotaFull {
+			message = "检查通过时今日新 PR 额度已用完，已保留补丁。请人工审批，有可用额度后才能发布"
+		}
+		current.move("awaiting_approval", message)
+		e.finishAttempt(current, nil, false)
+		// On a write fault save() halts dispatch. Do not convert a failed
+		// checkpoint into a new paid attempt or discard its in-memory data.
+		res.approvalFinal = true
+		return e.save()
 	}
 	if e.cfg.Mode == "live" {
 		e.db.Pending[t.ID] = pub
-		e.find(t.ID).JournalDigest = digest(pub)
-		e.readyPublication(e.find(t.ID))
+		current.JournalDigest = digest(pub)
+		e.readyPublication(current)
 	}
 	if err := e.stageLocked(ctx, t.ID, "publishing", verdict, nil, ""); err != nil {
 		delete(e.db.Pending, t.ID)
 		delete(e.db.Proofs, t.ID)
-		e.find(t.ID).JournalDigest = ""
+		current.JournalDigest = ""
 		return err
 	}
 	return nil

@@ -203,10 +203,17 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 		return nil, err
 	}
 	e.scrubKnowledge()
+	waitingForPR := e.interruptedQuotaWaits()
 	// Settle uncertain model calls before ordinary restart requeueing.
 	e.day()
 	e.recoverCalls()
 	for _, t := range e.db.Tasks {
+		if t.Status == "running" && waitingForPR[t.ID] {
+			t.Attempt--
+			t.Next = time.Time{}
+			t.move("queued", "重启时恢复未发送的已批准补丁，等待新 PR 额度")
+			continue
+		}
 		switch t.Status {
 		case "running", "testing", "reviewing", "publishing":
 			if t.Attempt >= t.Max {
