@@ -56,6 +56,14 @@ func run() (result error) {
 		scanMode = mode
 		return nil
 	})
+	var decisions bool
+	flags.Func("check-review-decisions", "validate live state from stdin and require a recorded review rejection", func(mode string) error {
+		if decisions || mode != "live" {
+			return errors.New("expected one mode: live")
+		}
+		decisions = true
+		return nil
+	})
 	if help, err := observability.ParseFlags(flags, os.Args[1:]); help || err != nil {
 		return err
 	}
@@ -68,7 +76,7 @@ func run() (result error) {
 				fmt.Fprintln(os.Stderr, result)
 			}
 		}()
-		if *validate || *checkReview != "" || *checkState != "" || scanMode != "" || *health || flags.NArg() != 0 {
+		if *validate || *checkReview != "" || *checkState != "" || scanMode != "" || decisions || *health || flags.NArg() != 0 {
 			return errors.New("conflicting doctor flags")
 		}
 	}
@@ -78,6 +86,13 @@ func run() (result error) {
 		}
 		failure = observability.StateInvalid
 		return pilot.CheckScanReceipts(scanMode, os.Stdin)
+	}
+	if decisions {
+		if flags.NFlag() != 1 || flags.NArg() != 0 {
+			return errors.New("conflicting review decision check flags")
+		}
+		failure = observability.StateInvalid
+		return pilot.CheckReviewDecisions("live", os.Stdin)
 	}
 	if *checkReview != "" {
 		failure = observability.StateInvalid

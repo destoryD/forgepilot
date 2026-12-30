@@ -524,6 +524,17 @@ for index, data in enumerate(fixtures["invalid_scan_receipt_snapshots"]()):
     check(data, 1, ("invalid scan selection", index), scan_flag)
 print("Offline checker validated scan selection receipts and rejected missing or corrupt bindings")
 
+decision_flag = "-check-review-decisions"
+decision = fixtures["review_decision_snapshot"]()
+check(decision, 0, "recorded review decision")
+check(decision, 0, "review decision support", decision_flag)
+del decision["tasks"][0]["agent_calls"][0]["review_rejected"]
+check(decision, 0, "unmarked historical review")
+check(decision, 1, "missing review decision", decision_flag)
+for index, data in enumerate(fixtures["invalid_review_decision_snapshots"]()):
+    check(data, 1, ("invalid review decision", index))
+print("Offline checker validated review decisions and older unmarked calls")
+
 retry_state = fixtures["retry_snapshot"]()
 for stage in ("plan", "code", "review"):
     for status in ("ok", "failed"):

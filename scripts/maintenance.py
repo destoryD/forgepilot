@@ -133,6 +133,13 @@ def model_calls(state):
         yield None, plan["call"]
 
 
+def review_decisions(state):
+    # Goal planning uses the same stored call type but cannot reject a patch.
+    for task, call in model_calls(state):
+        if "review_rejected" in call:
+            yield task, call
+
+
 def retry_records(state):
     # Profiles are embedded in optional roles and specialists. The workflow's
     # retry_delay_seconds controls task scheduling and has different bounds.
@@ -615,6 +622,9 @@ def snapshot(raw, mode):
                     for plan in plans), "Invalid goal planning receipts")
     check_model_retries(state)
     check_goal_context(state, version)
+    for task, call in review_decisions(state):
+        require(task is not None and mode == "live" and version >= 10 and call["review_rejected"] is True
+                and call.get("stage") == "review" and call.get("status") == "ok", "Invalid review decision")
     # Lightweight checks for offline verify. The installed binary checks the
     # full attempt history, role and fallback constraints before replacement.
     calls = state.get("inflight_calls", [])
@@ -737,6 +747,13 @@ def validate_image(image, mode, raw, state, config):
             probe(image, f"exec forgepilot -check-scan-receipts {mode}", raw)
         except ValueError as exc:
             raise ValueError("Cannot verify scan receipt support in the target image") from exc
+    if any(review_decisions(state)):
+        # A schema-10 reader can accept the state, then erase the distinction
+        # between an approved review and a request for changes on startup.
+        try:
+            probe(image, "exec forgepilot -check-review-decisions live", raw)
+        except ValueError as exc:
+            raise ValueError("Cannot verify review decision support in the target image") from exc
     check = "umask 077; cat > /tmp/config.json; exec forgepilot -check -config /tmp/config.json"
     if any(retry_records(state)):
         # Check even when only old settings or task metrics use the feature.
@@ -896,6 +913,10 @@ def covers_data(path):
     return target == DATA or target.startswith(DATA + "/")
 
 
+class RestoreVolumeError(ValueError):
+    """A failed inspect alone cannot distinguish a missing volume from a daemon error."""
+
+
 class Deployment:
     def compose_config(self):
         # Errors from Compose may include an offending line of .env.
@@ -992,15 +1013,46 @@ class Deployment:
         return output("docker", "exec", controller, "cat", f"{DATA}/{self.mode}.json")
 
     def offline(self, writable=False, image=None):
-        require(not output(*self.compose, "ps", "-q", "forgepilot").strip(),
+        require(not output(*self.compose, "ps", "-q", "forgepilot", stderr=subprocess.PIPE).strip(),
                 "Stop ForgePilot before restoring data")
         # Avoid silently creating a new volume for a misspelled project.
-        output("docker", "volume", "inspect", self.volume)
+        try:
+            output("docker", "volume", "inspect", self.volume, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError:
+            if not writable:
+                raise
+            raise RestoreVolumeError("Cannot inspect the restore volume. Check Docker access and the original "
+                                     "Compose project and volume.") from None
         return ["docker", "run", "--rm", "-i", "--network=none", "--read-only",
                 "--pull=never", "--cap-drop=ALL", "--security-opt=no-new-privileges",
                 "--user=10001:10001", "--entrypoint=/bin/sh",
                 "--mount", f"type=volume,src={self.volume},dst={DATA}" + ("" if writable else ",readonly"),
                 image or self.helper, "-ec"]
+
+    def restore_mount(self, image, raw, legacy):
+        try:
+            return self.offline(writable=True, image=image)
+        except RestoreVolumeError as exc:
+            if legacy:
+                raise  # A downgrade must keep its original upgrade volume.
+            # Docker name filters may also match a prefix or a similar name.
+            # Only a successful listing without the exact name proves absence.
+            try:
+                names = output("docker", "volume", "ls", "--quiet", "--filter", "name=" + self.volume,
+                               stderr=subprocess.PIPE).splitlines()
+            except subprocess.CalledProcessError:
+                raise exc from None
+            if self.volume.encode() in names or any(not re.fullmatch(rb"[A-Za-z0-9][A-Za-z0-9_.-]*", n) for n in names):
+                raise
+            if self.mode == "demo":
+                # Normally the locked restore helper checks these final bytes.
+                probe(image or self.helper, "exec forgepilot -check-state demo", raw)
+            flags = " --secrets" if self.secrets else ""
+            raise ValueError("Restore data volume not found. Verify the original Compose project and volume. "
+                             "Do not replace an existing deployment's volume. Only on a new host, after preparing "
+                             "the matching local images, configuration and credentials, run "
+                             f"'sh scripts/deploy.sh {self.mode} doctor --prebuilt{flags}' to prepare the volume. "
+                             "Retry restore before starting any services.") from None
 
     def recovery_image(self, source):
         # The new image may be unusable after a failed switch. An exact
@@ -1101,7 +1153,7 @@ class Deployment:
         if legacy:
             self.check_volume()
         previous = f"{self.mode}.json.before-restore-{secrets.token_hex(6)}"
-        run(*self.offline(writable=True, image=image), RESTORE, "restore", self.mode, digest(raw), previous,
+        run(*self.restore_mount(image, raw, legacy), RESTORE, "restore", self.mode, digest(raw), previous,
             checker, str(source_schema(state)), str(CURRENT_SCHEMA), data=raw)
         require(self.read_offline(image) == raw, "Restored bytes did not match")
         if state.get("access") is not None:

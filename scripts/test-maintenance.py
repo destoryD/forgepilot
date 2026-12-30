@@ -149,6 +149,32 @@ def retry_plan():
                      "provider": "default", "model": "offline", "attempt": 1, "rate_limit_retries": 0}}
 
 
+def review_decision_snapshot():
+    """The provider succeeded, but the reviewer requested changes."""
+    state = dict(retry_snapshot(), schema_version=10)
+    call = state["tasks"][0]["agent_calls"][0]
+    del call["rate_limit_retries"]
+    call.update(name="Reviewer", stage="review", status="ok", review_rejected=True)
+    return state
+
+
+def invalid_review_decision_snapshots():
+    state = review_decision_snapshot()
+    yield dict(state, mode="demo")
+    old = dict(state, schema_version=9)
+    yield old
+    yield json.loads(ops.restore_bytes(old, json.dumps(old).encode()))
+    task, = state["tasks"]
+    call, = task["agent_calls"]
+    for change in ({"stage": "code"}, {"stage": "plan"}, {"status": "failed"}, {"status": "interrupted"},
+                   {"REVIEW_REJECTED": True}, {"goal_context_files": 1},
+                   *[{"review_rejected": x} for x in (False, None, 1, 0, "true")]):
+        yield dict(state, tasks=[dict(task, agent_calls=[dict(call, **change)])])
+    plan = retry_plan()
+    plan["call"].update(review_rejected=True)
+    yield dict(state, goal_plans=[plan])
+
+
 def invalid_retry_snapshots():
     state = retry_snapshot()
     for role in ("main", "reviewer", "repair", "planner", "specialists"):
@@ -756,6 +782,19 @@ class Snapshots(unittest.TestCase):
         for index, state in enumerate(invalid_scan_receipt_snapshots()):
             raw = json.dumps(state).encode()
             d.mode = state["mode"]
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                ops.backup(raw, d.mode)
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                d.restore(self.external_snapshot(raw))
+        self.assertFalse(self.path.exists())
+        d.offline.assert_not_called()
+
+    def test_invalid_review_decisions_rejected_before_backup_or_restore(self):
+        d = object.__new__(ops.Deployment)
+        d.offline = Mock()
+        for index, state in enumerate(invalid_review_decision_snapshots()):
+            d.mode = state["mode"]
+            raw = json.dumps(state).encode()
             with self.subTest(index=index), self.assertRaises(ValueError):
                 ops.backup(raw, d.mode)
             with self.subTest(index=index), self.assertRaises(ValueError):
@@ -1836,6 +1875,70 @@ class Compatibility(unittest.TestCase):
             raise ValueError("unsupported command")
         return self.inspect(image, command, data)
 
+    def reject_review_decisions(self, image, command, data=None):
+        if "-check-review-decisions" in command:
+            raise ValueError("unsupported command")
+        return self.inspect(image, command, data)
+
+    def test_review_decision_upgrade_requires_target_support_even_after_stop(self):
+        self.prebuilt_fixture()
+        self.probe.side_effect = self.reject_review_decisions
+        unmarked = self.d.current.return_value
+        raw = json.dumps(review_decision_snapshot()).encode()
+        self.d.current.return_value = self.d.read_offline.return_value = raw
+        with self.assertRaisesRegex(ValueError, "review decision support"):
+            self.d.prebuilt("upgrade")
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-review-decisions live", raw)
+        self.assertFalse(any("stop" in c.args for c in self.run.call_args_list))
+        self.d.read_offline.assert_not_called()
+        # A decision recorded during shutdown must block start without losing the checkpoint.
+        self.d.current.return_value = unmarked
+        with self.assertRaisesRegex(ValueError, "review decision support"):
+            self.d.prebuilt("upgrade")
+        self.run.assert_any_call(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.assertEqual(self.d.upgrade_backup(self.d.read_release())[0], raw)
+
+    def test_review_decision_restore_checks_before_writable_mount_and_retains_marker(self):
+        state = review_decision_snapshot()
+        state["tasks"][0]["agent_calls"][0].update(fallback=True)
+        path, _ = self.live_checkpoint(state)
+        self.probe.side_effect = self.reject_review_decisions
+        with self.assertRaisesRegex(ValueError, "review decision support"):
+            self.d.restore(path)
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-review-decisions live", path.read_bytes())
+        self.d.offline.assert_not_called()
+        self.run.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.d.restore(path)
+        restored = self.d.read_offline.return_value
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-restore-review live", restored)
+        self.assertEqual(ops.snapshot(restored, "live")["tasks"], state["tasks"])
+
+    def test_review_decision_rollback_checks_before_and_after_stop_only_when_present(self):
+        previous = review_decision_snapshot()
+        del previous["tasks"][0]["agent_calls"][0]["review_rejected"]
+        path, _ = self.live_checkpoint(previous)
+        self.running = self.new
+        self.run.side_effect = None
+        self.probe.side_effect = self.reject_review_decisions
+        current = json.dumps(review_decision_snapshot()).encode()
+        self.d.current.return_value = self.d.read_offline.return_value = current
+        with self.assertRaisesRegex(ValueError, "review decision support"):
+            self.d.rollback()
+        self.probe.assert_called_with(ops.rollback_tag(self.old), "exec forgepilot -check-review-decisions live", current)
+        self.run.assert_not_called()
+        self.d.current.return_value = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "review decision support"):
+            self.d.rollback()
+        self.run.assert_called_once_with(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.probe.reset_mock()
+        self.d.read_offline.return_value = path.read_bytes()
+        self.d.rollback()
+        self.d.start.assert_called_once()
+        self.assertFalse(any("-check-review-decisions" in c.args[1] for c in self.probe.call_args_list))
+
     def test_scan_receipts_require_compatible_image_before_rollback_and_after_stop(self):
         previous = dict(STATE, mode="live", schema_version=10, tasks=[])
         self.live_checkpoint(previous)
@@ -2809,6 +2912,102 @@ class Compatibility(unittest.TestCase):
         d.release.write_text(json.dumps(release))
         self.run.side_effect = lambda *args, data: setattr(d.read_offline, "return_value", data)
         return path, release
+
+    def restore_volume_checks(self, *, exists=False, listing=b""):
+        d = self.d
+        self.running = None
+        checks = []
+
+        def query(*args, stderr=None):
+            if args[:2] != ("docker", "volume"):
+                return self.output(*args, stderr=stderr)
+            self.assertEqual(stderr, ops.subprocess.PIPE)
+            checks.append(args[2])
+            if args[2] == "inspect":
+                self.assertEqual(args[3:], (d.volume,))
+                if exists:
+                    return b"private-inspect-result"
+            else:
+                self.assertEqual(args[2:], ("ls", "--quiet", "--filter", "name=" + d.volume))
+                if listing is not None:
+                    return listing
+            raise ops.subprocess.CalledProcessError(1, args, stderr=b"private-daemon-message")
+
+        self.fake("output", query)
+        return checks
+
+    def test_restore_missing_volume_guidance_after_validation(self):
+        d = self.d
+        for mode in ("demo", "live"):
+            state = review_decision_snapshot() if mode == "live" else schedule_snapshot("demo")
+            path = ops.backup(json.dumps(state).encode(), mode)
+            d.mode = mode
+            d.config_bytes = Mock(return_value=json.dumps({"mode": mode}).encode())
+            for secrets in (False, True):
+                d.secrets = secrets
+                self.probe.reset_mock()
+                checks = self.restore_volume_checks(listing=b"project_data_copy\n" if secrets else b"")
+                with self.subTest(mode=mode, secrets=secrets), self.assertRaisesRegex(ValueError, "volume not found") as err:
+                    d.restore(path)
+                self.assertEqual(checks, ["inspect", "ls"])
+                msg = str(err.exception)
+                flags = " --secrets" if secrets else ""
+                self.assertIn(f"'sh scripts/deploy.sh {mode} doctor --prebuilt{flags}'", msg)
+                self.assertIn("original Compose project and volume", msg)
+                self.assertIn("Only on a new host", msg)
+                self.assertNotIn(" up ", msg)
+                self.assertNotIn("private-", msg)
+                self.assertNotIn("project_data", msg)
+                if mode == "live":
+                    self.probe.assert_any_call(self.new, "exec forgepilot -check-review-decisions live", path.read_bytes())
+                    self.assertEqual(self.probe.call_args.args[1], "exec forgepilot -check-restore-review live")
+                else:
+                    self.probe.assert_called_once_with(d.helper, "exec forgepilot -check-state demo", ops.restore_bytes(state))
+        self.run.assert_not_called()
+        d.read_offline.assert_not_called()
+
+    def test_restore_volume_diagnosis_never_guesses_or_mounts(self):
+        path = ops.backup(json.dumps(schedule_snapshot("demo")).encode(), "demo")
+        for listing in (None, b"project_data_copy\nproject_data\n", b"private-daemon-message: invalid response\n"):
+            checks = self.restore_volume_checks(listing=listing)
+            with self.subTest(listing=listing), self.assertRaisesRegex(ValueError, "Check Docker access") as err:
+                self.d.restore(path)
+            self.assertEqual(checks, ["inspect", "ls"])
+            self.assertNotIn("doctor", str(err.exception))
+            self.assertNotIn("private-", str(err.exception))
+        self.probe.assert_not_called()
+        checks = self.restore_volume_checks()
+        self.probe.side_effect = ValueError("target image unavailable")
+        with self.assertRaisesRegex(ValueError, "^target image unavailable$"):
+            self.d.restore(path)
+        self.assertEqual(checks, ["inspect", "ls"])
+        self.run.assert_not_called()
+
+    def test_existing_restore_volume_requires_no_listing_or_extra_probe(self):
+        state = schedule_snapshot("demo")
+        path = ops.backup(json.dumps(state).encode(), "demo")
+        checks = self.restore_volume_checks(exists=True)
+        self.d.read_offline.return_value = ops.restore_bytes(state)
+        self.d.restore(path)
+        self.assertEqual(checks, ["inspect"])
+        self.probe.assert_not_called()
+        self.run.assert_called_once()
+        self.assertIn(f"type=volume,src={self.d.volume},dst={ops.DATA}", self.run.call_args.args)
+        self.assertEqual(self.run.call_args.kwargs["data"], ops.restore_bytes(state))
+
+    def test_legacy_restore_and_offline_read_never_suggest_new_volume(self):
+        path, release = self.live_checkpoint(schedule_snapshot(version=9))
+        d = self.d
+        d.release.write_text(json.dumps(dict(release, volume=d.volume)))
+        del d.offline
+        checks = self.restore_volume_checks()
+        with self.assertRaisesRegex(ValueError, "Check Docker access") as err:
+            d.restore(path, legacy=True)
+        self.assertNotIn("doctor", str(err.exception))
+        with self.assertRaises(ops.subprocess.CalledProcessError):
+            d.offline(image=self.old)
+        self.assertEqual(checks, ["inspect", "inspect"])
+        self.run.assert_not_called()
 
     def test_live_restore_requires_bind_configuration_before_probes_or_write(self):
         path, _ = self.live_checkpoint()
