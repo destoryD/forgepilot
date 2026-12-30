@@ -29,6 +29,36 @@ type rateWindow struct {
 	mu      sync.Mutex
 	until   time.Time
 	backoff time.Duration
+	changed func(time.Time)
+}
+
+// SetRateLimitWindow restores the later deadline without notifying changed.
+// A nil callback detaches future observations without lifting the cooldown.
+// The callback runs synchronously after the response and credential locks
+// are released. Concurrent requests can deliver notices out of order, so
+// keep the latest deadline. Drain requests before closing a detached sink.
+func (c *Client) SetRateLimitWindow(until time.Time, changed func(time.Time)) {
+	w := &c.limits
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if until.After(w.until) {
+		w.until = until.UTC()
+	}
+	w.changed = changed
+}
+
+type rateNotice struct {
+	until   time.Time
+	changed func(time.Time)
+}
+
+func (n *rateNotice) notify() {
+	if n.changed != nil {
+		// A local observer failure must never turn an acknowledged write
+		// into an ambiguous result or disclose its diagnostic.
+		defer func() { _ = recover() }()
+		n.changed(n.until)
+	}
 }
 
 // RateLimit checks the shared deadline locally, without waiting or probing GitHub.
@@ -55,10 +85,20 @@ func rateMessage(body io.Reader) bool {
 // https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
 // Reset is present even on ordinary permission failures. Only use it when
 // the primary bucket is empty. Respect both deadlines if both limits apply.
-func (c *Client) observeLimit(resp *http.Response, now time.Time) error {
-	ok := resp.StatusCode/100 == 2
+func (c *Client) observeLimit(resp *http.Response, now time.Time) (rateNotice, error) {
+	return c.observeResponse(resp, now, false)
+}
+
+// A permitted archive redirect is a successful GitHub API response. Only
+// explicit exhaustion matters on that hop; leave ordinary redirects alone.
+func (c *Client) observeResponse(resp *http.Response, now time.Time, archiveRedirect bool) (rateNotice, error) {
+	ok := resp.StatusCode/100 == 2 || archiveRedirect
 	if !ok && resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusForbidden {
-		return nil
+		return rateNotice{}, nil
+	}
+	empty := strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")) == "0"
+	if archiveRedirect && !empty {
+		return rateNotice{}, nil
 	}
 	var until time.Time
 	if raw := strings.TrimSpace(resp.Header.Get("Retry-After")); !ok && raw != "" {
@@ -68,7 +108,6 @@ func (c *Client) observeLimit(resp *http.Response, now time.Time) error {
 			until = date
 		}
 	}
-	empty := strings.TrimSpace(resp.Header.Get("X-RateLimit-Remaining")) == "0"
 	if empty {
 		raw := strings.TrimSpace(resp.Header.Get("X-RateLimit-Reset"))
 		if epoch, err := strconv.ParseUint(raw, 10, 32); err == nil {
@@ -78,7 +117,7 @@ func (c *Client) observeLimit(resp *http.Response, now time.Time) error {
 		}
 	}
 	if resp.StatusCode == http.StatusForbidden && !empty && until.IsZero() && !rateMessage(resp.Body) {
-		return nil
+		return rateNotice{}, nil
 	}
 	w := &c.limits
 	w.mu.Lock()
@@ -87,7 +126,7 @@ func (c *Client) observeLimit(resp *http.Response, now time.Time) error {
 		if !now.Before(w.until) {
 			w.backoff = 0
 		}
-		return nil
+		return rateNotice{}, nil
 	}
 	if until.IsZero() {
 		// One backoff increase per expired window, not per concurrent worker.
@@ -98,12 +137,14 @@ func (c *Client) observeLimit(resp *http.Response, now time.Time) error {
 			until = now.Add(time.Minute)
 		}
 	}
+	var notice rateNotice
 	if until.After(w.until) {
 		w.until = until.UTC()
+		notice = rateNotice{w.until, w.changed}
 	}
 	if ok {
 		// This response spent the last request. Preserve its full result.
-		return nil
+		return notice, nil
 	}
-	return &RateLimitError{RetryAt: w.until}
+	return notice, &RateLimitError{RetryAt: w.until}
 }

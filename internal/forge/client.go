@@ -106,6 +106,9 @@ func (c *Client) credential(ctx context.Context) (string, error) {
 	if c.AppID == "" || c.InstallationID == "" || strings.Trim(c.InstallationID, "0123456789") != "" {
 		return "", errors.New("GitHub token or App credentials required")
 	}
+	// Release the token lock before any notification, even on failure.
+	var notice rateNotice
+	defer notice.notify()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
@@ -120,7 +123,7 @@ func (c *Client) credential(ctx context.Context) (string, error) {
 		Token   string
 		Expires time.Time `json:"expires_at"`
 	}
-	if err = c.request(ctx, "POST", "/app/installations/"+c.InstallationID+"/access_tokens", jwt, struct{}{}, &reply); err != nil {
+	if err = c.requestWithNotice(ctx, "POST", "/app/installations/"+c.InstallationID+"/access_tokens", jwt, struct{}{}, &reply, &notice); err != nil {
 		return "", err
 	}
 	if reply.Token == "" || !reply.Expires.After(now) {
@@ -169,6 +172,12 @@ func (e *apiStatusError) Error() string {
 const maxArchive = 50 << 20
 
 func (c *Client) request(ctx context.Context, method, path, token string, body, dst any) error {
+	var notice rateNotice
+	defer notice.notify()
+	return c.requestWithNotice(ctx, method, path, token, body, dst, &notice)
+}
+
+func (c *Client) requestWithNotice(ctx context.Context, method, path, token string, body, dst any, notice *rateNotice) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -211,6 +220,9 @@ func (c *Client) request(ctx context.Context, method, path, token string, body, 
 		}
 		r.Header.Del("Authorization")
 		r.Header.Del("Referer")
+		// Do returns only codeload's response. Remember the API deadline
+		// even if downloading fails, but defer notification until close.
+		*notice, _ = c.observeResponse(r.Response, time.Now(), true)
 		return nil
 	}}
 	resp, err := client.Do(req)
@@ -222,7 +234,11 @@ func (c *Client) request(ctx context.Context, method, path, token string, body, 
 		return fmt.Errorf("GitHub %s transport failed", method)
 	}
 	defer resp.Body.Close()
-	if err := c.observeLimit(resp, time.Now()); err != nil {
+	final, err := c.observeLimit(resp, time.Now())
+	if final.until.After(notice.until) {
+		*notice = final
+	}
+	if err != nil {
 		return err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
