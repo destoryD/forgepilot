@@ -111,6 +111,8 @@
 - [ ] P1 停用角色不参与模型继承校验，单次重审试算显示人工审批。
 - [ ] P0 保护目录同步失败后的任务与设置，拒绝从不确定的状态启动，保留草稿和恢复副本。
 - [ ] P0 升级前同步旧状态副本，重试保护原始备份并拒绝异常目标。
+- [ ] P0 拦截已报告用量的错误响应，停止自动重发并保全计量。
+- [ ] P1 让工作流试算在不同阶段说明角色的临时额度限制。
 
 ### 可复查的构建
 
@@ -248,6 +250,8 @@
 
 1.69.0 的[写入中断验证](docs/testing.md#写入中断验证)核对保存报错后的任务与设置、启动拦截、备份读写和设置草稿。
 
+1.70.0 的[迁移备份验证](docs/testing.md#迁移备份验证)覆盖写入失败、原名冲突、重试和 Linux 临时卷升级。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -255,6 +259,7 @@
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 执行器启动 | Docker 响应缓慢时仍要检查完毕再监听，失败可排查 | 本地已验 | 沿用执行器状态页面 | Compose 直接查询引擎，启动检查超时最多复查一次 | 仅服务日志 | 日常就绪检查保持单次 | Linux 进程、Unix 套接字、日志 | 旧版没有错误分类 | P0 | 未就绪时不监听，不重叠执行，不记录底层输出 | TestServeStartupLinux、TestRunnerFailureLog、TestCheckEngineDocker |
+| 迁移备份 | 首次升级遇到写入中断或同名文件 | 验收中 | 启动日志与运维说明 | 先同步再独占创建备份 | 原始字节与已有备份保留 | 启动时执行，接口不变 | Go、Linux | 不支持硬链接时需预留两份副本空间 | P0 | 同名异内容或异常目标拒绝迁移，同内容重试保留备份 | TestLegacyBackupPublication、TestLegacyBackupRejectsSymlink、test-linux.sh |
 | 写入中断与恢复 | 保存失败后重启，或恢复中断的状态卷 | 验收中 | 设置草稿和故障诊断 | 目录同步失败后尝试恢复，遗留副本阻止启动 | 同目录暂存旧快照 | settings、readyz、维护脚本 | Go、浏览器、Python、Linux | 需管理员核对后恢复，旧版直启不识别标记 | P0 | 报错的批准不得在重启后生效，恢复保留证据 | TestStateCommit、test-settings-storage.cjs、test-maintenance.py |
 | 停用角色与重审审批 | 更换主模型后保存设置并试算工作流 | 验收中 | 向导、角色库、试算图 | 沿用实际启用路径与发布规则 | 设置历史与角色导入导出 | settings、workflows/preview | 浏览器、角色规则 | 仍需满足显式模型与服务商限制 | P1 | 继承仅约束启用角色，重审审批与流程图相符 | test-inactive-agents.cjs、test-review-budget.cjs |
 | 部署项目与回退核对 | 维护多套环境及切回上一组镜像 | 验收中 | 命令行诊断 | 先创建后启动并复核 | 复用 switching、active 与升级备份 | 部署命令，HTTP 不变 | Python、Shell、Compose | 无显式项目名或插值交由 Compose | P0 | 冲突不调用 Docker，容器未核对不启动，失败后原记录可查 | test_rollback_rechecks_prepared_services_before_start、test-deploy.sh、test-prebuilt.sh |

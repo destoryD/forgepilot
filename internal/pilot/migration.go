@@ -199,19 +199,50 @@ func (e *Engine) validateState() error {
 // previous backup, even on retry after an interrupted migration.
 func backupLegacy(path string, version int, raw []byte) error {
 	backup := fmt.Sprintf("%s.v%d.bak", path, version)
-	f, err := os.OpenFile(backup, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if errors.Is(err, os.ErrExist) {
-		b, readErr := os.ReadFile(backup)
-		if readErr == nil && bytes.Equal(raw, b) {
-			return syncParent(path)
-		}
-		return fmt.Errorf("existing .v%d.bak differs, preserve it separately before retrying", version)
+	if err := ensureLegacyBackup(backup, raw, (*os.File).Sync); err != nil {
+		return err
 	}
+	return syncParent(backup)
+}
+
+func ensureLegacyBackup(backup string, raw []byte, syncFile func(*os.File) error) error {
+	info, err := os.Lstat(backup)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return errors.New("legacy backup must be a regular file")
+		}
+		f, err := os.Open(backup)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		b, err := io.ReadAll(f)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(raw, b) {
+			return fmt.Errorf("existing %s differs, preserve it separately before retrying", filepath.Base(backup))
+		}
+		// A previous attempt may have failed to sync these bytes. Windows
+		// cannot flush a read-only handle.
+		if runtime.GOOS == "windows" {
+			return nil
+		}
+		return syncFile(f)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	// Sync a private file before publishing it exclusively. The caller syncs
+	// the directory after the temporary name has been removed.
+	f, err := os.CreateTemp(filepath.Dir(backup), ".migration-")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(f.Name())
 	if _, err = f.Write(raw); err == nil {
-		err = f.Sync()
+		err = syncFile(f)
 	}
 	if closed := f.Close(); err == nil {
 		err = closed
@@ -219,7 +250,7 @@ func backupLegacy(path string, version int, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	return syncParent(path)
+	return preserveSnapshot(f.Name(), backup)
 }
 
 func syncParent(path string) error {

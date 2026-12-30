@@ -1,5 +1,11 @@
 # 测试与验收
 
+## 迁移备份验证
+
+`TestLegacyBackupPublication` 在同步临时文件前后检查目标名，并注入写入失败和同名冲突。Linux 上还会模拟重试时原文件同步失败。`TestLegacyBackupRejectsDirectory` 和 `TestLegacyBackupRejectsSymlink` 分别验证目录和链接不能被作为正常备份。
+
+`scripts/test-linux.sh` 在隔离的 Linux 内存卷中给出最早格式的演示数据。先把备份名指向内容相同的主文件，确认服务拒绝启动且未写入。移走测试链接后升级两次，两次均须产出格式 10，保留完全相同的原始备份字节和 inode。
+
 ## 写入中断验证
 
 `TestStateCommitDirectoryFailure` 在新文件已经可见时注入目录同步错误。分别保存复审授权和设置，验证失败后原文件逐字节恢复、调度暂停、重启后授权与设置一致。`TestStateCommitBoundaries` 覆盖首次创建、写入前同步、重命名、恢复失败及标记清理。`TestStateCommitInterruptedStartup` 同时检查主文件缺失时不得新建队列。

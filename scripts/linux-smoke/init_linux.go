@@ -162,7 +162,11 @@ func ready() error {
 }
 
 func start() *exec.Cmd {
-	c := command(context.Background(), program, "-listen", addr, "-data", "/data")
+	return startWithData("/data")
+}
+
+func startWithData(dir string) *exec.Cmd {
+	c := command(context.Background(), program, "-listen", addr, "-data", dir)
 	c.Stdout, c.Stderr = os.Stdout, os.Stderr
 	must(c.Start())
 	until := time.Now().Add(20 * time.Second)
@@ -291,4 +295,51 @@ func run() {
 	stop(second)
 	checkState(id)
 	fmt.Println("SMOKE restart preserved task and simulated PR")
+	checkLegacyBackup()
+}
+
+// Run separately from the original install. A migration retry must keep
+// the original backup even if the two source files have identical contents.
+func checkLegacyBackup() {
+	const dir = "/data/legacy"
+	const path = dir + "/demo.json"
+	const backup = path + ".v0.bak"
+	raw := []byte("{\"mode\":\"demo\"}\n")
+	must(os.Mkdir(dir, 0700))
+	must(os.Chown(dir, userID, userID))
+	must(os.WriteFile(path, raw, 0600))
+	must(os.Chown(path, userID, userID))
+	must(os.Symlink(path, backup))
+	out, err := oneShot(program, nil, "-listen", "127.0.0.1:18081", "-data", dir)
+	var exit *exec.ExitError
+	check(errors.As(err, &exit) && exit.ExitCode() == 1 && strings.Contains(out, "state_open_failed"), "backup symlink %v %s", err, out)
+	target, err := os.Readlink(backup)
+	must(err)
+	before, err := os.ReadFile(path)
+	must(err)
+	check(target == path && bytes.Equal(before, raw), "source or backup link changed")
+	must(os.Remove(backup))
+	var first os.FileInfo
+	for round := 0; round < 2; round++ {
+		if round == 1 {
+			// Replay the same legacy input after a completed migration.
+			must(os.WriteFile(path, raw, 0600))
+		}
+		stop(startWithData(dir))
+		info, err := os.Lstat(backup)
+		must(err)
+		saved, err := os.ReadFile(backup)
+		must(err)
+		check(info.Mode().IsRegular() && info.Mode().Perm() == 0600 && bytes.Equal(saved, raw), "bad migration backup")
+		check(first == nil || os.SameFile(first, info), "migration retry replaced the original backup")
+		first = info
+		current, err := os.ReadFile(path)
+		must(err)
+		var state struct {
+			Schema int `json:"schema_version"`
+		}
+		must(json.Unmarshal(current, &state))
+		check(state.Schema == 10, "legacy state not migrated")
+	}
+	fmt.Println("SMOKE legacy backup rejected symlink, preserved bytes and inode across migration retry")
 }
