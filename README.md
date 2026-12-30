@@ -14,7 +14,11 @@
 - **运行报告**按仓库和时间查看任务趋势、PR 状态、失败分布与费用。可按筛选导出不含源码和日志的 JSON 摘要。
 - 默认 `demo` 完全离线。启动 `live` 需要明确选择目标仓库、允许修改的路径、模型和测试环境。
 
-### 1.31 使用指南
+### 1.32 使用指南
+
+**核对今日额度。** 管理员从左侧进入「模型与预算」或直接打开 `#/models`，可查看每个角色的已记账费用、在途预留、剩余金额和调用并发。「刷新额度」保留正在编辑的配置。排队任务在详情中标出预计额度不足的角色。[如何定位排队原因](docs/allowance.md#核对今日额度)
+
+**升级前检查凭据。** GitHub 令牌与 App 只保留一组。控制台管理员令牌须为可打印 ASCII 字符。请先完成[升级前检查](docs/deployment.md#版本兼容与索引)。
 
 **选取规划所需的文件名。** 在「长期目标 → 新建目标 → 用 AI 拆分目标」中，可以从项目知识库勾选至多 8 条文件路径。默认关闭。先检查路径、模型和费用，确认后才调用模型。文件名也可能含有内部信息，请先看[发送范围与草稿找回](docs/goal-planning-ui.md#选择项目文件)。
 
@@ -143,10 +147,10 @@ go run ./cmd/forgepilot -config config.json
 
 | 环境变量 | 用途 |
 |---|---|
-| `FORGEPILOT_TOKEN` | 控制台 Bearer 令牌。真实模式或非本地监听时至少 24 字节。使用独立高熵值 |
+| `FORGEPILOT_TOKEN` | 控制台 Bearer 令牌。真实模式或非本地监听时至少 24 个可打印 ASCII 字符。使用独立高熵值 |
 | `FORGEPILOT_MODEL_KEY` | 模型服务密钥，支持无密钥的本地服务 |
 | `FORGEPILOT_APP_ID`、`FORGEPILOT_INSTALLATION_ID`、`FORGEPILOT_PRIVATE_KEY_FILE` | GitHub App 认证三项 |
-| `FORGEPILOT_GITHUB_TOKEN` | 备选 GitHub 令牌。设置后优先于 App |
+| `FORGEPILOT_GITHUB_TOKEN` | 备选 GitHub 令牌。与三项 App 配置互斥 |
 
 模型接口使用 `POST {model_endpoint}/chat/completions`。地址应包含服务需要的版本前缀，如 `/v1`。每个角色可选用 `max_tokens` 或 `max_completion_tokens`，也可省略 `response_format` 请求字段。输出始终需要符合角色的 JSON 格式。旧配置默认只调用编码和审查，省略 `review_model` 时两次请求使用相同模型。服务不会执行模型返回的任意命令。详见 [服务商、密钥和参数说明](docs/agents.md)。
 

@@ -2,6 +2,14 @@
 
 每次验收都记录提交、系统、测试数据来源与边界。不能将离线模拟、回环 HTTP 协议验证、真实容器执行和生产第三方调用等同。当前版本及缺口见[功能矩阵](../TASKS.md)。工作流入口为 [CI](../.github/workflows/ci.yml) 和 [Compose](../.github/workflows/compose.yml)。
 
+## 角色预算与部署验证
+
+1.32 在 Windows 完成全量 Go 测试、vet、竞态、三轮专项、两轮回环、全部前端脚本语法、89 项维护测试和 545 次离线 CLI 检查。可运行 `go test -count=3 -run 'Allowance|ReservationRelease|ControlDoctor' ./internal/pilot ./internal/web ./cmd/forgepilot` 复核预算与启动检查。0.54、0.06、0.06 的在途预留再加 0.06，日上限 0.72 允许派发，0.719999 拒绝。测试还覆盖已结算主请求超过原估价、成功后备用预留归零和并行伙伴仍能切换。
+
+Edge 使用临时控制服务和本机模型，核对目标规划实际入账、未保存配置与当前额度分离、重启后单次重审的每日额度提示和移动端 375、320 像素布局。额度超限、在途并发与读取失败另用明确的接口样例验证画面。授权、派发、跨日和状态变更由 Go 测试验证。演示页不报告模型支出。
+
+Linux AMD64 与 ARM64 在断网虚拟机以 UID 10001 运行，通过卷锁、模拟 PR 和重启。AMD64 的单核、双核环境各独立通过 Docker 29.10.2 与 Compose 5.8.1 验证。环境使用本地导入镜像、替代凭据、关闭外部网络和宿主端口。两端均拒绝 GitHub 身份混用，沙箱返回 200、422 和 403，额度检查状态随执行器变化依次为 checked、runner、checked、paused。错误镜像预检保留旧服务，同版升级、回滚和暂停还原通过。早先并行演练中双核虚拟机有一次预检超过 5 秒，改为依次跑两台机器后通过，未调整生产超时。未验证在线 Dockerfile 构建、端口映射、ARM64 容器、生产凭据或远端 CI。
+
 ## 目标规划、通知与草稿保护
 
 1.31 在 Windows 运行 `go vet ./...`、全量测试、全量竞态和三轮专项，另以本地回环验证 GitHub 及模型适配器。运行 `go test -count=3 -run 'GoalPlan|GoalIndexPaths|Knowledge|Privacy|ExecutionLog' ./internal/agent ./internal/pilot ./internal/web` 可单独检查 8192 和 8193 字节边界、默认兼容、凭据轮换、权限变化、过时报价、幂等回执和 API 错误。两架构 Linux 通过非特权启动、锁冲突、模拟 PR 与重启恢复。

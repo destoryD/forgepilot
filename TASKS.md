@@ -53,8 +53,12 @@
 - [x] P0 在旧服务停机前预检候选版本，预检失败时保留原服务。
 - [x] P1 目标拆分支持从当前知识库选择文件路径，复查报价、权限和用户确认。
 - [x] P0 过滤索引中的模型凭据，检查规划输入和历史调用。站内通知改为独立页面，保护权限与接入草稿。
-- [ ] P0 主模型成功后同步释放备用调用的角色、任务和全局预留。核对并行与失败切换。
-- [ ] P1 模型与预算显示生效中的角色额度与排队影响。
+- [x] P0 主模型成功后同步释放备用调用的角色、任务和全局预留。核对并行与失败切换。
+- [x] P1 模型与预算显示生效中的角色额度与排队影响。
+- [x] P0 统一控制服务启动和部署预检，拒绝混用 GitHub 身份与不可用的管理员令牌。
+- [ ] P0 降低万条队列在多活动任务和角色预算受限时的调度锁开销。
+- [ ] P0 相同路径替换配置或文件密钥后，安全重建容器并复查暂停与身份。
+- [ ] P1 执行历史按轮次查看各角色的调用、备用切换、费用和用量。
 
 ### 可复查的构建
 
@@ -116,12 +120,17 @@
 
 1.31.0 通过全量 Go、vet、竞态、三轮专项、两轮回环、89 项维护测试、545 次离线检查、Linux 两架构及 Edge 完整浏览器回归。[目标规划及导航的证据](docs/testing.md#目标规划通知与草稿保护)区分真实控制服务、模拟模型和浏览器事件。未推送或使用外部凭据。
 
+1.32.0 完成全量 Go 与竞态、三轮专项、两轮回环、89 项运维测试、545 次快照校验、Linux 两架构启动和 Edge 回归。参见[角色预算与部署验证](docs/testing.md#角色预算与部署验证)。远端仍缺少主分支写入授权，未运行此版本的 GitHub CI。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 备用预留与临界额度 | 费用紧张时继续独立审查 | 本地已验 | 排队原因 | 同步释放、稳定日上限 | 保留已入账费用 | 复用派发与目标报价 | 并行、故障切换、临界金额、重启 | 上游账单未核对 | P0 | 主成功释放备用，失败和其他任务保留，差一微美元拒绝 | reservation_release_test.go、allowance_precision_test.go |
+| 角色用量 | 管理员诊断每日预算 | 本地已验 | 模型与预算、详情 | 复用派发口径 | 格式 10，快照仅读 | allowance、tasks | HTTP、Edge、并发和 UTC | 仅统计当前可评估候选，需手动刷新 | P1 | 全局门槛与单个任务预估分开，委派凭据无访问权限 | allowance_status_test.go、allowance_test.go、test-allowance.cjs、test-review-volume.cjs |
+| 凭据预检 | Linux 初次启动和升级 | 本地已验 | 使用 CLI | doctor 与启动一致 | 部署凭据不入卷 | 无新增 | 离线 CLI 和 Compose | 真实身份与权限需另验 | P0 | 排斥冲突与不可用令牌且不输出值 | doctor_test.go、config_privacy_test.go、test-compose.sh |
 | 通知和授权工作区 | 持续处理提醒与管理访问 | 本地已验 | 21 个入口、手机抽屉、草稿和会话 | 沿用鉴权与订阅 | 个人偏好持久化，输入留在页面内存 | inbox、access/me | Edge、失效、权限变化 | 真实 BFCache 命中依赖浏览器策略 | P1 | 通知可直达，历史账户切换不恢复原权限，取消离开保留输入 | test-pages.cjs、test-token-draft.cjs、test-setup-draft.cjs、test-session-restore.cjs |
 | 规划附加路径 | 大目标按项目结构拆分 | 本地已验 | 搜索、清单、估价与授权 | 复验索引、凭据与 8 KiB 限额 | 格式 10 摘要与草稿 | knowledge、goals/plan | 协议、HTTP、回环模型、Edge 和重启 | 索引可过期，模型可能复述路径 | P1 | 默认不附带，变更后重新确认，重启找回不再付费 | TestGoalPlanIndexHTTP、TestGoalIndexPathsEncodedBudget、test-plan-index-volume.cjs |
 | 索引及调用隐私 | 更换密钥后访问历史 | 本地已验 | 知识库、报告、日志 | 索引与回执筛查 | 清理命中凭据的旧索引 | knowledge、state、logs、goals/plan | 过滤、重放、计数、竞态 | 不清除已有备份或改写原始任务 | P0 | 不发送其他服务商密钥，不从索引与历史调用回显，重启后旧报价无效 | TestKnowledgeScrubOnRestart、TestPrivacyTaskCallCredentialsAcrossProjections、TestGoalPlanTextCrossProviderCredentials |
