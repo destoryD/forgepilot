@@ -83,7 +83,22 @@
 | GET /api/access | 管理员读取 tokens、audit、managed、repositories。无秘密和摘要 |
 | POST /api/access/tokens | `{"name":"发布值班","role":"approver","days":7,"repositories":["org/repo"]}`。省略 repositories 授予全部仓库。返回 entry 与一次性显示的 token。支持 viewer、operator、approver，有效期 1–365 天 |
 | POST /api/access/tokens/{id}/revoke | `{}` 撤销指定委派令牌，重复撤销有效记录安全 |
+| GET /api/runner | 管理员只读[执行器状态](#执行器状态)，不触发检查 |
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
+
+## 执行器状态
+
+`GET /api/v1/runner` 和 `GET /api/runner` 使用相同的管理员权限。未认证返回 401，非管理员返回 403。即使 `/readyz` 为 503，只要控制服务仍可处理查询，管理员也能以 200 获取诊断。响应不含任务明细、路径、镜像名、密钥和原始错误。
+
+| 字段 | 含义 |
+|---|---|
+| `mode`、`kind` | 部署模式为 `demo` 或 `live`。执行方式为 `demo`、`local` 或 `sidecar` |
+| `status`、`reason` | `demo`、`unconfigured`、`pending`、`ready` 或 `unavailable`。仅失败时提供[原因类别](monitoring.md#执行器页面) |
+| `ready`、`paused`、`storage_fault` | 服务整体就绪、全局暂停、存储写入故障，均为布尔值 |
+| `active`、`workers`、`queued`、`held`、`testing` | 当前并发占用、调度并发上限、未单独暂停的排队数、单独暂停的排队数、测试阶段的任务数 |
+| `slots`、`cpu`、`memory_mib`、`pids`、`required_images` | 部署测试槽位、每个测试容器的 CPU 核数和内存及进程上限、部署的去重镜像数。演示模式均为 0 |
+| `started_at`、`checked_at`、`changed_at`、`latency_ms` | 控制服务启动时间、最近一次检查完成时间、首次检查或上次就绪切换时间、最近检查耗时。时间戳用 RFC 3339，首轮完成前省略后三项 |
+| `checks`、`failed_checks`、`consecutive_failures` | 本次检查器累计检查数、失败数与连续失败数。首轮检查前和演示模式均为 0 |
 
 ## Issue 来源
 

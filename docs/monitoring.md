@@ -2,6 +2,23 @@
 
 `GET /api/metrics` 返回 [Prometheus 文本格式 0.0.4](https://prometheus.io/docs/instrumenting/exposition_formats/)。生产部署通过 API 身份验证后才能读取。接口按当前状态和保留的调用记录生成固定数量的时间序列。不会暴露仓库名、任务 ID、Agent 名称、模型名、密钥、日志、提示词、补丁或外部链接。
 
+## 执行器页面
+
+管理员从侧栏打开「执行器」或访问 `#/runner`。本页从控制服务读取[最近一次检查](api.md#执行器状态)，可手动刷新，默认每 12 秒刷新一次。切走页面、隐藏标签或关闭自动刷新后停止定时读取。离线演示只显示模拟任务和调度状态。
+
+「执行中」包含占用调度并发的规划等工作。「测试中」按任务阶段统计，可能包含等待槽位的任务。单项暂停从排队数中单列。资源栏说明配置上限，主机实时 CPU 使用率和内存占用需通过宿主机监控获取。执行器就绪时，存储故障仍可使整体服务未就绪。全局暂停不改变就绪状态。
+
+| 故障类别 | 建议 |
+|---|---|
+| `unreachable` | 检查独立执行器服务、共享套接字挂载和权限 |
+| `daemon` | 检查 Docker 守护进程、套接字和用户组 |
+| `cpu` | 对照 Docker 可用核数调低 `sandbox.cpu` 并重新部署 |
+| `image` | 在执行器主机核对每个测试镜像是否已拉取、可读取 |
+| `timeout` | 核对主机负载和 Docker 响应时间 |
+| `unknown` | 旧版或无法分类的错误，查看控制服务与执行器日志 |
+
+当执行中的任务多于测试槽位时，来自同一控制服务的后续测试会等待空位。等待计入测试超时。若持续出现测试超时，请同时检查任务耗时、槽位和在线并发上限。独立执行器仍会拒绝超过其自身上限的请求。
+
 ## 接入
 
 下例适用于与 ForgePilot 同机运行的 Prometheus 进程。将受保护的令牌文件部署到仅采集器可读的位置，使用 [authorization.credentials_file](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config) 引用。若采集器在另一台主机或容器内，请使用受控网络中的 HTTPS 反向代理和验证通过的证书。容器内的 127.0.0.1 指向容器自身。请勿为采集暴露 Docker API 或关闭身份验证。
@@ -22,12 +39,18 @@ scrape_configs:
 
 ## 指标含义
 
+新增的六项检查指标在实仓首次完成检查后才出现。重启服务或更换检查器会重置，UTC 换日不重置。检查失败时可以用 `forgepilot_runner_consecutive_failures >= 3` 区分持续故障和单次波动。监控指标不携带故障文本或原因标签。
+
 所有名称均以 `forgepilot_` 开头。除显式注明的计数器外，均为即时值 gauge。历史保留范围、恢复、任务重试和 UTC 换日会改变数值，不应对这些即时值使用 `rate()`。
 
 | 名称，省略公共前缀 | 解释 |
 |---|---|
 | `ready`、`paused`、`demo`、`storage_fault` | 就绪、人工或故障暂停、演示模式、状态写入异常。1 表示成立。暂停与就绪互相独立 |
 | `github_cooldown_seconds` | 当前 GitHub 客户端距离恢复请求的秒数。进程重启会清空共享等待时间，已保存的任务和事件仍按各自的时间等待。持续大于零时检查[限流处理](github.md#请求限流) |
+| `runner_checks_total`、`runner_failed_checks_total` | counter，分别为已完成及失败的检查次数 |
+| `runner_consecutive_failures` | 连续失败数，成功后归零 |
+| `runner_last_check_timestamp_seconds`、`runner_last_change_timestamp_seconds` | 最近一次检查完成和就绪状态变化的 Unix 秒数，初次检查同时设置两项 |
+| `runner_last_check_duration_seconds` | 最近一次检查耗时，按毫秒换算为秒 |
 | `runner_configured`、`runner_unavailable` | 前者表示配置了独立执行器，后者表示独立执行器或本机 Docker 探测尚未成功或当前不可用 |
 | `workers`、`workers_active` | 调度并发上限和已领取的任务数 |
 | `tasks{state="queued"}` 等 | 每种当前状态的任务数，包含归档任务 |

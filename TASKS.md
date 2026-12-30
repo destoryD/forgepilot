@@ -46,6 +46,11 @@
 - [ ] P0 复核全新 Linux 主机部署，找出并修复安装、更新与健康检查的阻碍。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
 
+- [x] P1 侧栏页面支持直接定位与历史回退，管理员可查看执行器状态和部署上限。
+- [x] P0 在控制服务内按部署槽位排队测试，避免常规并发直接撞上独立执行器的硬上限。
+- [ ] P0 在恢复分支和创建或更新 PR 前再次核对 Issue 来源，保留已有写入的只读核对能力。
+- [ ] P0 在旧服务停机前完整预检升级目标，故障时保留原服务。
+
 ### 可复查的构建
 
 [1.3 调度与控制台构建](https://github.com/destoryD/forgepilot/commit/d7daa40c52c7c8c3692f8d3822b66cfa979b33fe/checks) 在 GitHub 上的 Windows Go 1.24、Ubuntu race 与 Docker 沙箱、Chrome dashboard、Compose smoke 全部通过。结果仅适用于该提交。操作细节和 20 个验收路径见 [测试指南](docs/testing.md)。
@@ -100,13 +105,18 @@
 
 1.28.0 已验证 Windows Go 全量、三轮专项、全量竞态、两轮回环 TCP、84 项维护和 545 项离线检查。Edge 管理员侧栏 19 个入口、草稿切换、前进后退、刷新、窄屏、权限、Issue 详情与 PR 列表均已核实。AMD64 和 ARM64 Linux 离线启动成功。AMD64 单核、双核离线 Docker 实测见[测试边界](docs/testing.md#linux-部署预检)。远程 CI 尚未同步，真实 GitHub 写入与模型调用未执行。
 
+1.29.0 在 Windows 通过 Go 全量、三轮专项、全量竞态、两轮回环 TCP、84 项维护和 545 次离线命令检查。Edge 验证 20 个侧栏入口、滚动焦点、取消离开、权限页、执行器断连和窄屏。Linux 两架构均完成非特权启动、状态锁和重启，AMD64 单核与双核离线 Docker 复验见[执行器与页面保护](docs/testing.md#执行器与页面保护)。未运行远程 CI 或使用第三方生成与发布凭据。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 导航页面 | 查看和管理项目 | 已有 | 主工作区、待审批和失败专页、历史导航、离开保护 | 复用原权限接口 | URL 与既有浏览器偏好 | 沿用 | Edge 桌面与移动 | 重新载入不恢复临时草稿 | P1 | 侧栏入口不弹出对话框，可取消离开，不丢已编辑配置 | test-pages.cjs、test-ui.cjs |
+| 导航页面 | 查看和管理项目 | 已有 | 主工作区、待审批和失败专页、历史导航、离开保护 | 复用原权限接口 | URL 与既有浏览器偏好 | 沿用 | Edge 桌面与移动 | 重新载入不恢复临时草稿 | P1 | 取消离开后可再次后退，翻页定位到新内容 | test-pages.cjs、test-page-scroll.cjs |
+| 权限页草稿 | 转交一次性凭据或编辑用户 | 已有 | 刷新提示、清除明文与重取列表 | 沿用访问控制 | 明文仅保留在当前文档 | 沿用 | Edge 原生刷新与模拟往返缓存 | 浏览器可能不允许提醒 | P0 | 旧响应不恢复凭据，退出后不可重放 | test-accounts.cjs |
+| 执行器 | 诊断排队和运行故障 | 已有 | 管理员独立页面 | 就绪检查与监控快照 | 仅在内存 | GET /api/v1/runner | 角色、故障、恢复、桌面与窄屏 | 无主机实时负载 | P1 | 刷新不触发 Docker，故障与恢复可核对 | runner_status_test.go、runner_test.go、test-runner.cjs |
+| 测试槽位 | 控制并发任务的测试请求 | 已有 | 执行器页展示部署槽位 | 两种模式先等待、可取消 | 使用部署配置 | 沿用执行器协议 | 并发与取消 | 等待计入超时，外部竞争仍可拒绝 | P0 | 在线调整并发不提高槽位 | TestDeploymentTesterSlots、TestClientAndHandler |
 | Issues 页面 | 按来源跟踪工作 | 已有 | 检索、筛选、分页与详情 | 授权、脱敏、缓存 | 从任务计算 | GET /api/issues | 角色、缓存与 Edge | 仅含本地任务 | P1 | 同一 Issue 重扫分别列出，越权记录不参与匹配与统计 | TestIssueQueryHTTP、TestIssueQueryGroupsAndVisibility、test-issues.cjs |
 | 审批后复核来源 | 过期授权或重启 | 已有 | 任务详情与重新审批 | 核对未写入补丁，轮换批准 | 沿用格式 10 | decide、任务详情 | 撤销、并发、限流与恢复 | ref 及后续沿用原恢复规则 | P0 | 失效补丁可退回，原批准失效，无模型重写 | TestIssuePublicationWithdrawAndReapprove、TestIssuePublicationFailureAndRejection、TestPublicationProofRecovery |
 | 部署预检 | 首次安装或运行环境变更 | 本地已验 | 向导显式单核 | 控制服务与执行器共用 Docker 检查 | 格式 10 不变 | readyz、metrics、两端 CLI | Windows、Linux 双架构服务、AMD64 容器 | ARM64 实机、镜像在线构建和端口回环待验 | P0 | 缺密钥、缺测试镜像或 CPU 超配阻止启动，掉线不领取任务，恢复后可用 | TestLocalDockerProbeGate、TestControlDoctor、TestRunnerDoctor、test-linux.sh、test-deploy.sh、TestRunnerDocker |
@@ -145,7 +155,7 @@
 | 发布恢复 | 网络中断或服务重启 | 已有 | 详情提示、重试说明、历史结果 | 分步保存、只读确认、身份和提交校验 | 格式 6 私有进度 | tasks/{id}、retry | 本机 TCP 断线、重启、Edge | 未发送和结果未知均需保守处置，实仓待验 | P0 | 不重复写 PR，拒绝他人 PR，不重复扣费 | TestLostResponseGitHubPublication、TestTrackedTerminalAfterInterruption、TestPublicationProofUpgrade、test-publication-volume.cjs |
 | 发布 | 维护一个 PR | 部分 | 详情 | App/PAT 与重放 | 完整发布日志 | sync | 丢响应 | 签名提交分支和实仓未验 | P0 | 保留人工编辑，复用原 PR | TestPublicationRecovery、TestManagedBodyKeepsHumanEdits |
 | 审批 | 核对差异 | 已有 | 退回和批准 | 独立权限 | 待发布内容 | decide | 模拟与浏览器 | 实仓待验 | P0 | 旧审批失效，批准不重调模型 | TestApprovalReplayAndPRRevision |
-| Linux | 独立服务器 | 部分 | 向导 | 控制面和执行器 | 命名卷 | 就绪 | 演示升级恢复 | ARM64 仅交叉构建 | P0 | 重建与回滚后保留任务 | .github/workflows/compose.yml |
+| Linux | 独立服务器 | 部分 | 向导 | 控制面和执行器 | 命名卷 | 就绪 | 离线双架构启动、AMD64 Docker 重建 | ARM64 容器和实机待验 | P0 | 重建与回滚后保留任务 | scripts/test-linux.sh、.github/workflows/compose.yml |
 | 缓存计价 | 主备路线按量计费 | 已有 | 角色与报表 | 协议归一化 | 用量与费用 | settings/metrics | 模拟 | 无主动缓存或实账核对 | P0 | 不重复计价 | TestCacheAccountingHistoryAndDiagnostics |
 | 角色限流重试 | 审查服务短暂限流 | 已有 | 设置、向导、试算、历史、服务商 | 共用时限、预算、退避后核对 | 格式 8 配置和调用可选字段 | settings、workflows/preview、tasks、logs、providers、metrics | TCP、重启、竞态、Edge、CLI | 等待占用并发名额，第三方拒绝请求计费待验 | P1 | 不重复规划和编码，不对不确定响应重发，限流次数可追溯 | TestRateLimitRetriesNativeProtocols、TestAgentRateLimitReviewDoesNotReplayPlanningOrCoding、TestAgentRateLimitRecheckBeforePaidRequest、test-rate-limit-retries.cjs |
 | 角色管理 | 组织多角色 | 部分 | 复制、模板、导入导出 | 四个固定槽和六个自定义槽 | 配置历史 | settings | 协议、浏览器 | 模板按阶段执行，非独立工具，费用随槽位 | P1 | 调用使用已保存模型及价格 | TestTeamDispatchReviewVetoAndRepair |

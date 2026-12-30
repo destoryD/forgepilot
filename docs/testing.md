@@ -2,6 +2,14 @@
 
 每次验收都记录提交、系统、测试数据来源与边界。不能将离线模拟、回环 HTTP 协议验证、真实容器执行和生产第三方调用等同。当前版本及缺口见[功能矩阵](../TASKS.md)。工作流入口为 [CI](../.github/workflows/ci.yml) 和 [Compose](../.github/workflows/compose.yml)。
 
+## 执行器与页面保护
+
+1.29 在下述 AMD64 离线 Linux 环境分别用 1 个和 2 个虚拟 CPU 复验。独立执行器停机时 `/api/v1/runner` 返回 `unavailable`、`unreachable`，重新启动后为 `ready`。两次 Prometheus 连续失败数均从 0 变为 2 再归零，累计失败数保留。测试容器的通过、命令失败和禁止命令分别得到 200、422、403。控制服务内的 `TestDeploymentTesterSlots` 使用阻塞测试函数验证两种部署方式的等待与取消，未通过外部模型并行生成补丁。
+
+`go test -count=3 -run 'Runner|Metrics|Probe|CheckDocker' ./...` 验证取消、并发、探针替换、失败与恢复、受限协议、权限和指标。浏览器套件中的 `test-runner.cjs` 读取真实演示和独立套接字缺失的控制服务，检查手动刷新、请求取消与桌面、手机深浅色布局。其余故障、403 和本机恢复使用模拟响应。登录测试使用临时账户验证原生刷新提醒，往返缓存通过派发生命周期事件验证，未强制浏览器实际缓存文档。
+
+`test-page-scroll.cjs` 使用分页样例检查新一页首条结果、切换目标和刷新焦点。`test-pages.cjs` 检查取消后退再后退、前进、服务商跳转和弹窗内的临时通知。`test-compose.sh` 在标准 Compose 演练中核对执行器接口、资源字段及停启后的失败计数。
+
 ## 工作区页面与 Issue 发布
 
 `node scripts/test-ui.cjs` 调用 `test-pages.cjs` 逐项检查管理员导航、单页显示、URL、刷新、快捷键、前进后退、保留和放弃草稿，以及 320 和 375 像素宽度。`test-issues.cjs` 使用暂停卷内的 Issue 任务和本地模拟列表验证页码、可见范围变化、旧游标、安全链接与退出。`go test -count=3 -run 'IssueQuery|IssuePublication|IssueConcurrency|PublicationProofRecovery' ./internal/pilot ./internal/web` 覆盖权限、撤销、重新批准、退回、限流、重启和写入失败。全部实仓请求均使用本机替身。
