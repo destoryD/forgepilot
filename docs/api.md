@@ -47,6 +47,7 @@
 | POST /api/models | `{"provider":""}` 查询默认目录，也可填部署服务商 ID。返回 models 数组。演示不对外连接 |
 | POST /api/config/validate | 实仓 config.json 对象，只验证配置，不写入 |
 | POST /api/scan/preview | [单仓预览](#单仓扫描预览)，必填 `repo`，可选 `source`，不创建任务 |
+| POST /api/scan/selected | [按预览选择入队](#按预览选择入队)，管理员或操作员 |
 | POST /api/scan | `{}` 扫描全部已启用来源，或 `{"source":"issue","repo":"owner/name"}` 指定来源和仓库，两个字段均可选 |
 | POST /api/tasks | `{"repo":"demo/checkout","title":"修正收据","description":"验收条件"}`。取消后仍有费用、PR 或待结算记录的任务继续去重，重复请求返回 409，见[取消与重试](task-controls.md) |
 | POST /api/tasks/bulk/preview | `{"items":[{"repo":"demo/checkout","title":"补充退款测试","priority":true,"labels":["QA"]}]}`，返回逐行查重、每日余量、首轮费用和 preview_id。提交前检查 ready 是否为 true |
@@ -91,9 +92,29 @@
 
 管理员或操作员向 `POST /api/v1/scan/preview` 或 `POST /api/scan/preview` 提交 JSON。请求示例为 `{"repo":"demo/checkout","source":"duplicate"}`。必须指定一个已启用且已授权的仓库。省略来源或给空字符串表示全部已启用来源。禁止附加查询参数。
 
-成功返回 `repo`、`source`、`mode`、`items`、`truncated`、`eligible`、`duplicates`、`limited`、`scan_limit` 与 `remaining`。三项分类总数按完整扫描批次计，余量为本次预览前 UTC 当天可新建的任务数。单次上限为 0 表示仅受其他配额约束。前 100 项逐条给出 `source`、脱敏 `title`、`status`（`eligible`、`duplicate` 或 `limit`），Issue 另带 `issue_number`。不返回正文、补丁和文件清单。
+成功返回 `preview_id`、`repo`、`source`、`mode`、`items`、`truncated`、`eligible`、`duplicates`、`limited`、`scan_limit` 与 `remaining`。三项分类总数按完整扫描批次计，余量为本次预览前 UTC 当天可新建的任务数。单次上限为 0 表示仅受其他配额约束。前 100 项逐条给出 `source`、脱敏 `title`、`status`（`eligible`、`duplicate` 或 `limit`），每项还有布尔值 `selectable`。Issue 另带 `issue_number`。不返回正文、补丁和文件清单。
 
 未登录、凭据过期或撤销返回 401，权限不足或越界返回 403，参数不合法返回 400。扫描忙、来源关闭、还原待核对、读取超时或设置中途变更返回 409。限流返回 429，按 `Retry-After` 等待。预览不会为后续调用保留名额。另行提交 `POST /api/scan` 仍按传入范围重新读取并可部分成功。[查看操作说明](discovery.md#预览单仓候选)。
+
+## 按预览选择入队
+
+使用同一身份向 `POST /api/v1/scan/selected` 或 `POST /api/scan/selected` 提交 JSON。仓库、来源与预览一致。禁止查询参数、附加字段和空值。以下片段从刚取得的预览组装请求，需要先确认原始列表第 1 和第 3 项均可勾选，并已获得操作授权。
+
+```js
+const request = {
+  repo: preview.repo,
+  source: preview.source,
+  preview_id: preview.preview_id,
+  indices: [1, 3],
+  idempotency_key: crypto.randomUUID()
+}
+```
+
+- `preview_id` 是服务返回的 64 位小写十六进制字符串。只在本次服务启动期间、当前 UTC 日和授权范围内使用。提交会重新读取扫描器可见的数据并核对准入。预览不能锁定外部仓库。上游未返回的字段，以及超出适配器摘录的改动，可能无法识别。
+- `indices` 为原始 `items` 中从 **1** 开始的序号，1–100 项、互不重复，只能选择 `selectable=true` 的行。按原始顺序入队，不能由客户端改写任务标题、正文或路径。未选项不会因本次请求自动入队。原有定时扫描、Webhook 和完整扫描仍独立生效。
+- `idempotency_key` 是客户端新建的随机标识，16–80 位英文字母、数字、短横线或下划线。重试时保留整个原请求。同一身份与键只适用于同一内容，顺序变化视为相同选择。
+- 成功返回 `batch_id`、`task_ids`、`created` 和 `replayed`。后者为真表示返回原批次，`created` 仍是原始创建数。服务在重启后仍可重放最近 128 批的成功请求。重放不读取 GitHub、不再次计数。超过保留窗口需先核对原任务。
+- 错误包括 400 格式不符、401 凭据失效、403 越权、409 预览失效或键冲突、429 忙碌或限流、503 回执或存储不可用。429 按 `Retry-After` 等待。断线、超时或 503 后先检查服务与数据卷，再用原请求核对。409 后检查任务和审计记录，必要时重新预览。
 
 ## 今日用量与额度
 
