@@ -570,6 +570,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await require("./test-review-volume.cjs")({page,url,repo:config.repositories[0],data,headers,snap,startControl,stopControl:()=>stop(live)});
       await require("./test-overlap-volume.cjs")({page,url,repo:config.repositories[0],data,headers,snap,startControl,stopControl:()=>stop(live)});
       await require("./test-publication-volume.cjs")({page,url,repo:config.repositories[0],volume:path.join(data,"live.json"),headers,snap,startControl});
+      await require("./test-issues.cjs")({page,url,headers,snap});
       assert.equal(plans.length,1);
       assert.deepEqual(requests,Array(4).fill(catalogPath));
     }
@@ -668,6 +669,7 @@ async function main() {
     await page.keyboard.press("Escape");
     await gone("#nav-launcher");
     await click("#nav-theme");
+    await require("./test-pages.cjs")({page,url,snap});
     await click("#nav-toggle");
     await layout("body");
     await click("#nav-toggle");
@@ -941,6 +943,8 @@ async function main() {
     await visible("#detail .pr_open");
     assert.equal(await page.locator("#failed-pr-check").count(),0);
     await button("#detail-actions","关闭");
+    await visible('#pulls-dialog [data-pull-group="tracking"][aria-pressed=true]');
+    await click('#nav-panel [data-nav="tasks"]');
     await page.locator("#tabs .tab").first().click();
     await click("#toggle-batch");
     await click("#batch-all");
@@ -1308,6 +1312,8 @@ async function main() {
     await visible("#detail-body h3");
     assert.match(await page.innerText("#detail"),/核对支付判断/);
     await click("#detail [data-close]");
+    await visible("#goals-dialog [data-goal-task]");
+    await click("#goal-close");
     await click("#pause");
     await page.waitForFunction(()=>state.paused && !mutating);
     await click("#new");

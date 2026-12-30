@@ -136,7 +136,7 @@
 
   function open() {
     if (!allowed() || document.getElementById("providers-dialog")?.open) return;
-    const dialog=node("dialog");
+    const dialog=node("section");
     dialog.id="providers-dialog";
     dialog.setAttribute("aria-labelledby","providers-title");
     dialog.innerHTML=`
@@ -189,7 +189,7 @@
         <button id="providers-routes" type="button" class="plain">模型路由</button>
         <button id="providers-deploy" type="button" class="btn">${icon("settings")}部署与服务商</button>
       </footer>`;
-    document.body.append(dialog);
+    window.ForgePages.register(dialog);
     const by=id=>dialog.querySelector("#"+id);
     const panel=by("providers-panel"), select=by("providers-select"), list=by("providers-list");
     const detail=by("provider-detail"), check=by("provider-check"), refresh=by("providers-refresh");
@@ -386,7 +386,7 @@
     check.onclick=probe;
     dialog.onclose=close;
     window.addEventListener("forgepilot:logout",close);
-    dialog.showModal();
+    window.ForgePages.open(dialog);
     load();
   }
   window.ForgeProviders={open};

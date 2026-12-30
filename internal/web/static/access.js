@@ -24,7 +24,7 @@
   };
   const stamp = new Intl.DateTimeFormat("zh-CN",{year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23"});
   const format = value => stamp.format(new Date(value));
-  const dialog = document.createElement("dialog");
+  const dialog = document.createElement("section");
   dialog.id = "access";
   dialog.setAttribute("aria-labelledby","access-title");
   dialog.innerHTML = `
@@ -94,7 +94,7 @@
         </div>
       </div>
     </div>`;
-  document.body.append(dialog);
+  window.ForgePages.register(dialog);
   let data, pending, page = 1, history = false, userView=false, busy = false, epoch = 0;
   const users=window.ForgeUsers.mount(byId("access-users"),{roles,help,format,
     setBusy:value=>{
@@ -344,7 +344,7 @@
   byId("access-open").addEventListener("click",() => {
     wipe();
     draw();
-    dialog.showModal();
+    window.ForgePages.open(dialog);
     refresh();
   });
   window.addEventListener("forgepilot:logout",() => {wipe(); dialog.close()});

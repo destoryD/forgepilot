@@ -180,8 +180,13 @@ module.exports=async function pulls({page,url,headers,snap=async()=>{}}) {
     await click("#pulls-refresh");
     await page.click(`[data-pull-task="${task.id}"]`);
     await page.waitForSelector("#detail-body .meta");
-    assert.ok(!(await page.locator(dialog).count()));
+    assert.ok(await page.locator("section"+dialog+"[open]").count()===1);
+    assert.equal(new URL(page.url()).hash,"#/prs");
     await page.click("#detail [data-close]");
+    await ready();
+    assert.ok(await page.isVisible(`[data-pull-task="${task.id}"]`));
+    await page.click("#pulls-close");
+    await page.waitForSelector(dialog,{state:"detached"});
     assert.deepEqual(unexpected,[]);
     console.log("Pull center, local scope, safe links, filters, stale cursor recovery, mobile layout and detail navigation verified");
   } finally {

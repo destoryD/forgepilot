@@ -25,7 +25,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible {outline:2px solid #e
 .wrap {width:min(1240px,92%);margin:0 auto}
 .mast {background:white;border-bottom:1px solid var(--line)}
 .mast-inner,.brand,.heartbeat,.actions,.btn,.plain,.scope,.quantity,.toolbar,.tools,#tabs,.search,.pager,.dialog-title,
-.status,.ref,.task-title,.tag,.stats h2,.tab,#filters,.empty,.steps li,dialog footer,.file-link {
+.status,.ref,.task-title,.tag,.stats h2,.tab,#filters,.empty,.steps li,:is(dialog,.workspace-page) footer,.file-link {
   display:flex;align-items:center;
 }
 .mast-inner {height:70px;gap:18px}
@@ -151,11 +151,11 @@ h3 {font-size:15px;font-weight:600}
 .muted {color:var(--muted);font-size:13px}
 dialog {width:min(510px,94%);border-radius:16px;padding:0;color:var(--ink);border:1px solid var(--line);box-shadow:0 24px 80px #10182c40;max-height:92vh}
 dialog::backdrop {background:#111b34a3}
-.dialog-title,dialog footer {padding:16px 22px;justify-content:space-between;gap:10px}
+.dialog-title,:is(dialog,.workspace-page) footer {padding:16px 22px;justify-content:space-between;gap:10px}
 .dialog-title {border-bottom:1px solid var(--line)}
 .dialog-title h2 {font-size:17px;font-weight:650}
-dialog footer {border-top:1px solid var(--line);justify-content:end}
-dialog .body {padding:22px;display:grid;gap:17px;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+:is(dialog,.workspace-page) footer {border-top:1px solid var(--line);justify-content:end}
+:is(dialog,.workspace-page) .body {padding:22px;display:grid;gap:17px;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
 .body label {display:grid;gap:7px;font-weight:550;font-size:13px}
 .body :is(input,select,textarea),#filters select {color:var(--ink);font-size:14px;font-weight:400;min-width:0;border-radius:8px;padding:9px 11px;background:#fff;border:1px solid #d6dce6}
 textarea {resize:vertical}
@@ -254,8 +254,8 @@ pre span {display:block;width:max-content;min-width:100%;padding:0 16px}
   #tabs {gap:18px}
   .tab {font-size:12px;gap:5px}
   .btn {padding:0 12px}
-  dialog .body {padding:18px}
-  .dialog-title,dialog footer {padding:14px 18px}
+  :is(dialog,.workspace-page) .body {padding:18px}
+  .dialog-title,:is(dialog,.workspace-page) footer {padding:14px 18px}
 }
 @media (max-width:490px) {
   .stats article {padding:13px;min-height:108px}

@@ -379,7 +379,7 @@
   }
 
   function open() {
-    const modal = document.createElement("dialog");
+    const modal = document.createElement("section");
     modal.id = "pilot-report";
     modal.setAttribute("aria-labelledby","report-title");
     modal.innerHTML = `
@@ -571,8 +571,8 @@
     repo.onchange = range.onchange = model.onchange = agent.onchange = () => { pages.clear();refresh(); };
     window.addEventListener("forgepilot:logout",close);
     modal.addEventListener("close",dispose,{once:true});
-    document.body.append(modal);
-    modal.showModal();
+    window.ForgePages.register(modal);
+    window.ForgePages.open(modal);
     load();
   }
 

@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="/setup.css">
   <link rel="stylesheet" href="/reports.css">
   <link rel="stylesheet" href="/tasks.css">
+  <script src="/pages.js" defer></script>
   <script src="/tasks.js" defer></script>
   <link rel="stylesheet" href="/repo-policies.css">
   <script src="/repo-policies.js" defer></script>
@@ -62,11 +63,15 @@
   <script src="/logs.js" defer></script>
   <link rel="stylesheet" href="/pulls.css">
   <script src="/pulls.js" defer></script>
+  <link rel="stylesheet" href="/issues.css">
+  <script src="/issues.js" defer></script>
   <link rel="stylesheet" href="/issue-source.css">
   <script src="/issue-source.js" defer></script>
   <link rel="stylesheet" href="/providers.css">
   <script src="/providers.js" defer></script>
   <link rel="stylesheet" href="/navigation.css">
+  <link rel="stylesheet" href="/pages.css">
+  <link rel="stylesheet" href="/task-pages.css">
   <script src="/navigation.js" defer></script>
 </head>
 <body>
@@ -88,7 +93,23 @@
     <div class="banner warning" role="alert" id="network" hidden></div>
     <div class="banner" id="scope-notice" hidden>仅显示授权仓库。每日总额度、费用和执行器用量由全平台共享。</div>
     <div class="banner unhealthy" role="alert" id="runner-warning" hidden>执行环境暂不可用，新任务将继续排队。请检查服务日志与执行器连接。</div>
-    <section class="heading">
+    <div id="page-workspace" hidden></div>
+    <div id="task-workspace">
+    <section id="task-page-context" aria-labelledby="task-page-title" hidden>
+      <div>
+        <div class="task-page-line">
+          <h1 id="task-page-title"></h1>
+          <span id="task-page-count" role="status"></span>
+        </div>
+        <p id="task-page-guide"></p>
+      </div>
+      <dl id="task-page-points" aria-label="当前结果摘要">
+        <div><dt>涉及仓库</dt><dd id="task-page-repos"></dd></div>
+        <div><dt>已有 PR</dt><dd id="task-page-prs"></dd></div>
+        <div><dt id="task-page-kind"></dt><dd id="task-page-extra"></dd></div>
+      </dl>
+    </section>
+    <section class="heading" id="task-overview-heading">
       <div>
         <div class="heading-title"><h1>任务看板</h1>
           <button class="plain" id="knowledge-open" hidden aria-haspopup="dialog"><i data-icon="file"></i>知识库</button>
@@ -111,7 +132,7 @@
     </section>
     <div class="banner" role="status" id="pause-info" hidden></div>
     <div class="banner review-notice" id="review-notice" hidden><span id="review-count"></span><button class="plain" id="review-filter">查看待审批</button></div>
-    <section class="stats" aria-label="运行概览">
+    <section class="stats" id="task-overview-stats" aria-label="运行概览">
       <article class="workers">
         <svg aria-hidden="true" viewBox="0 0 134 128" class="stack">
           <defs>
@@ -188,6 +209,7 @@
       </footer>
     </section>
     <p class="footnote" id="footnote"></p>
+    </div>
   </main>
   <dialog id="restore-review" aria-labelledby="restore-title">
     <form id="restore-form" autocomplete="off">
@@ -232,7 +254,7 @@
       </footer>
     </form>
   </dialog>
-  <dialog id="settings" aria-label="系统设置"></dialog>
+  <section id="settings" aria-label="系统设置" hidden></section>
   <dialog id="create" aria-labelledby="new-title">
     <form id="create-form">
       <header class="dialog-title">
@@ -313,7 +335,7 @@
       <footer><button type="button" class="btn" data-close>取消</button><button type="submit" class="btn primary" id="task-labels-save">保存标签</button></footer>
     </form>
   </dialog>
-  <dialog id="system" aria-labelledby="system-title">
+  <section id="system" aria-labelledby="system-title" hidden>
     <header class="dialog-title"><h2 id="system-title">运行环境</h2><button class="plain square" data-close aria-label="关闭"><i data-icon="close"></i></button></header>
     <div class="body" id="system-body">
       <dl class="meta">
@@ -355,8 +377,8 @@
         <p class="muted" id="sys-policy"></p>
       </section>
     </div>
-    <footer><button type="button" class="btn" id="access-open" hidden aria-haspopup="dialog">权限与审计</button><button class="btn" id="logout" hidden>退出并清除令牌</button><button class="btn primary" data-close>完成</button></footer>
-  </dialog>
+    <footer><button type="button" class="btn" id="access-open" hidden>权限与审计</button><button class="btn" id="logout" hidden>退出并清除令牌</button></footer>
+  </section>
   <dialog id="confirm" aria-labelledby="confirm-title">
     <header class="dialog-title"><h2 id="confirm-title"></h2><button class="plain square" data-close aria-label="关闭"><i data-icon="close"></i></button></header>
     <div class="body">

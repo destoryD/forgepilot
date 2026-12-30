@@ -1,7 +1,7 @@
 "use strict";
 (() => {
   const by = id => document.getElementById(id);
-  const panel = document.createElement("dialog");
+  const panel = document.createElement("section");
   panel.id = "schedules-dialog";
   panel.setAttribute("aria-labelledby", "schedule-title");
   panel.innerHTML = `
@@ -45,7 +45,7 @@
       <div id="schedule-list"></div>
       <small id="schedule-info">同一 UTC 分钟内，同仓库、分支和来源的计划只扫描一次，采用最严格的适用上限。重复候选不占新增名额，仍受每日总限额约束。停机和暂停期间不补跑。计划与手动、间隔扫描共用一个扫描通道，忙时本次扫描失败。已入队任务不受删除计划影响。</small>
     </div>`;
-  document.body.append(panel);
+  window.ForgePages.register(panel);
   const form = by("schedule-form"), list = by("schedule-list");
   const editor = by("schedule-limit-editor"), input = by("schedule-limit-input"), createLimit = by("schedule-max-new");
   const runStatus = {ok:"完成",running:"扫描中",failed:"扫描失败",unavailable:"来源不可用",cancelled:"已中止",
@@ -282,7 +282,7 @@
   by("schedule-close").onclick = close;
   by("schedules-open").onclick = () => {
     if (!window.pilotIsAdmin()) return;
-    panel.showModal();
+    window.ForgePages.open(panel);
     say("正在读取计划…");
     sync();
     timer = setInterval(()=>{if (!document.hidden) sync(undefined,true);},15000);

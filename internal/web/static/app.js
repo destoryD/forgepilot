@@ -102,6 +102,8 @@ function lock(message="",bad=false) {
   accessRole=accessName="";
   scopedAccess=false;
   $("scope-notice").hidden=true;
+  $("task-page-context").hidden=true;
+  for (const id of ["title","count","guide","repos","prs","kind","extra"]) $("task-page-"+id).textContent="";
   window.dispatchEvent(new Event("forgepilot:logout"));
   batching = false;
   batchIDs.clear();
@@ -450,6 +452,71 @@ function row(t) {
   </tr>`;
 }
 
+// Approval and failure pages use the same task selection and pagination as
+// the dashboard. Derive the header from that selection, never from a page of
+// rows, a task detail cache, or a second request.
+function focusedTaskStatus() {
+  return groups[group][1]?.find(s=>s==="awaiting_approval" || s==="failed");
+}
+
+function taskPageContext(filtered) {
+  const status=focusedTaskStatus();
+  $("task-page-context").hidden=!status;
+  if (!status) return;
+  const approval=status==="awaiting_approval";
+  const total=state.tasks.filter(t=>!t.archived && t.status===status).length;
+  const count=filtered.length;
+  const prs=filtered.filter(t=>t.pr_number>0).length;
+  const extra=filtered.filter(t=>approval ? t.source==="issue" : t.attempt>1).length;
+  let guide;
+  if (approval) {
+    guide="打开任务，核对代码变更和执行记录。";
+    if (state.restore_required || state.storage_fault) guide+="当前暂不可审批。";
+    else if (["admin","approver"].includes(accessRole)) {
+      if (extra && state.mode==="live") guide+="审批前请对照原 Issue。";
+      guide+="确认后可批准发布，或填写原因退回修改。";
+    } else guide+="审批人或管理员可批准发布或退回修改。";
+  } else {
+    guide="打开任务查看失败原因和执行记录。";
+    if (state.restore_required || state.storage_fault) guide+="当前暂不可重新执行。";
+    else if (!window.pilotCanOperate()) guide+="需要重新执行时，请联系操作员或管理员。";
+    else if (state.mode==="live") {
+      if (prs) guide+="已有 PR 时请先核对原 PR。";
+      guide+="重新执行可能产生新的模型费用。";
+    } else guide+="可在详情中查看可用操作，演示任务不会产生模型费用。";
+  }
+  const text=(id,value)=>{
+    const el=$("task-page-"+id);
+    if (el.textContent!==String(value)) el.textContent=value;
+  };
+  text("title",approval?"待审批":"失败任务");
+  text("count",count===total?`${count} 项`:`筛选后 ${count} / ${total} 项`);
+  text("guide",guide);
+  text("repos",new Set(filtered.map(t=>t.repo)).size);
+  text("prs",prs);
+  text("kind",approval?"来自 Issue":"尝试多次");
+  text("extra",extra);
+  $("task-page-points").hidden=!count;
+  return {approval,total};
+}
+
+function taskPageEmpty({approval,total}) {
+  const title=total?"没有匹配的任务":approval?"暂无待审批补丁":"暂无失败任务";
+  const hint=total?"请更换关键词或调整筛选条件。":approval?
+    "需要人工审批的补丁会显示在这里。":"已归档的失败任务可在「归档」中查看。";
+  return `<div class="empty"><span>${icon(total?"search":approval?"file":"tasks")}</span>
+    <h3>${title}</h3><p class="muted">${hint}</p>
+    ${total?'<button class="btn" type="button" id="empty-action">清除筛选</button>':""}</div>`;
+}
+
+window.addEventListener("forgepilot:route",event=>{
+  const route=event.detail?.id;
+  const status=route==="approvals"?"awaiting_approval":route==="failed"?"failed":"";
+  if (!state || !status || focusedTaskStatus()===status) return;
+  group=groups.findIndex(([,items])=>items?.includes(status));
+  restartList();
+});
+
 function list() {
   if (!state) return;
   const query = $("query").value.trim().toLowerCase();
@@ -477,6 +544,7 @@ function list() {
   const filtered = matches.filter(t => Boolean(t.archived)===(group===archivedTab) && (!statuses || statuses.includes(t.status)))
     .sort((a,b) => Date.parse(b[sort]) - Date.parse(a[sort]));
   const count = filtered.length, pages = Math.ceil(count / PAGE_SIZE);
+  const context = taskPageContext(filtered);
   page = Math.max(1,Math.min(page,pages));
   const start = (page-1)*PAGE_SIZE;
   const shown = filtered.slice(start, start+PAGE_SIZE);
@@ -487,7 +555,7 @@ function list() {
     <thead><tr><th class="c-title">任务</th><th class="c-repo">仓库</th><th class="c-status">状态</th>
     <th class="c-tries">尝试次数</th><th class="c-pr">PR</th><th>更新时间</th><th class="c-go"></th></tr></thead>
     <tbody>${shown.map(row).join("")}</tbody>
-  </table>` : `<div class="empty"><span>${icon(hasTasks ? "search" : "scan")}</span>
+  </table>` : context ? taskPageEmpty(context) : `<div class="empty"><span>${icon(hasTasks ? "search" : "scan")}</span>
     <h3>${onlyArchive ? "全部任务已归档" : hasTasks ? "没有匹配的任务" : state.restore_required ? "暂无任务" : "从第一次扫描开始"}</h3>
     <p class="muted">${onlyArchive ? "你可以恢复已归档的任务，或添加新任务。" : hasTasks ? "尝试更换关键词或调整筛选条件。" :
       state.restore_required ? "管理员完成还原核对后，才可扫描仓库。" :
@@ -601,10 +669,10 @@ function restartList() {
   page = 1;
   list();
 }
-function reset() {
+function reset(keepStatus=false) {
   $("repo-filter").value = $("source-filter").value = $("query").value = $("label-filter").value = $("queue-filter").value = "";
   $("sort").value = "created_at";
-  group = 0;
+  if (!keepStatus) group = 0;
   restartList();
 }
 
@@ -859,7 +927,7 @@ function paintDetail(task) {
   if ($("task-open-logs")) $("task-open-logs").onclick=()=>{
     if (!detailReady()) return;
     $("detail").close();
-    window.ForgeLogs.open(t.id);
+    window.ForgeNavigation.open("logs",t.id);
   };
   window.ForgeTasks.bind(t);
   window.ForgeReviewRetry.update();
@@ -931,6 +999,7 @@ function ask(title, action, text, confirm, scan = false) {
 $("rows").onclick = event => {
   if (event.target.closest("a")) return;
   if (event.target.closest("#empty-action")) {
+    if (focusedTaskStatus()) return reset(true);
     if(!state.tasks.length) return $($("scan").disabled?"settings-open":"scan").click();
     const archive=group!==archivedTab && state.tasks.every(t=>t.archived);
     reset();
@@ -999,7 +1068,7 @@ function renderSystem() {
 $("report-open").onclick = () => window.openPilotReport();
 $("environment").onclick = () => {
   renderSystem();
-  $("system").showModal();
+  window.ForgePages.open($("system"));
   probe(true);
 };
 
@@ -1009,7 +1078,7 @@ $("toggle-filters").onclick = () => {
 };
 for (const id of ["repo-filter","source-filter","label-filter","queue-filter","sort"]) $(id).onchange = restartList;
 $("query").oninput = restartList;
-$("reset").onclick = reset;
+$("reset").onclick = () => reset(!!focusedTaskStatus());
 $("prev").onclick = () => { page--; list(); };
 $("next").onclick = () => { page++; list(); };
 $("refresh").onclick = () => { refresh(); probe(true); };
@@ -1081,10 +1150,10 @@ const accounts=window.ForgeAccounts.mount({api,lock,connect:async credential=>{
   await refresh(true);
   return token===credential && !!state && !$("login").open;
 }});
-for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog").close();
+for (const b of document.querySelectorAll("[data-close]")) b.onclick = () => b.closest("dialog,.workspace-page").close();
 document.addEventListener("keydown", e => {
   if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey &&
-    !document.querySelector("dialog[open]") && document.activeElement !== $("query")) {
+    !document.querySelector("dialog[open],.workspace-page[open]") && document.activeElement !== $("query")) {
     e.preventDefault();
     $("query").focus();
   }

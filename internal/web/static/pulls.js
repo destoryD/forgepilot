@@ -60,7 +60,7 @@
   }
   function open() {
     if (!allowed() || document.getElementById("pulls-dialog")?.open) return;
-    const dialog = document.createElement("dialog");
+    const dialog = document.createElement("section");
     dialog.id = "pulls-dialog";
     dialog.setAttribute("aria-labelledby","pulls-title");
     dialog.innerHTML = `
@@ -99,7 +99,7 @@
         <span id="pulls-page"></span>
         <button type="button" class="plain square" id="pulls-next" aria-label="下一页">${icon("right")}</button>
       </footer>`;
-    document.body.append(dialog);
+    window.ForgePages.register(dialog);
     const el = id=>dialog.querySelector("#pulls-"+id);
     const form=el("search"), repo=el("repo"), q=el("q"), results=el("results");
     const buttons=[...el("groups").querySelectorAll("button")];
@@ -211,7 +211,7 @@
       }
       if (!current(controller)) return;
       if (!state.tasks.some(t=>t.id===id)) return phase("ready","暂时无法打开此任务，请刷新后再试。");
-      close();
+      phase("ready",group==="attention"?"含未核实状态，请在任务中核对。":"按任务更新时间倒序 · 本地时间");
       window.openPilotTask(id);
     };
     function close() {
@@ -226,7 +226,7 @@
     }
     dialog.onclose=el("close").onclick=close;
     window.addEventListener("forgepilot:logout",close);
-    dialog.showModal();
+    window.ForgePages.open(dialog);
     load();
   }
   window.ForgePulls={open,url};

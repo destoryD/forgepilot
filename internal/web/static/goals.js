@@ -2,7 +2,7 @@
 (() => {
   const byId = id => document.getElementById(id);
   const escape = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-  const dialog = document.createElement("dialog");
+  const dialog = document.createElement("section");
   dialog.id = "goals-dialog";
   dialog.setAttribute("aria-labelledby","goal-heading");
   dialog.innerHTML = `
@@ -94,7 +94,7 @@
         <button type="submit" class="btn primary" id="goal-submit">创建目标并排队</button>
       </footer>
     </form>`;
-  document.body.append(dialog);
+  window.ForgePages.register(dialog);
   const form = byId("goal-form"), steps = byId("goal-steps"), content = byId("goal-content");
   const operate = () => window.pilotCanOperate();
   const stateText = {
@@ -716,7 +716,6 @@
     } else if (target.dataset.goalTask) {
       await window.refreshPilot();
       if (!dialog.open || !form.hidden) return;
-      dialog.close();
       window.openPilotTask(target.dataset.goalTask);
     }
   };
@@ -731,7 +730,7 @@
   };
   byId("goal-close").onclick = close;
   byId("goals-open").onclick = () => {
-    dialog.showModal();
+    window.ForgePages.open(dialog);
     status("正在加载目标…");
     load();
     timer = setInterval(() => { if (!document.hidden) load(); },3000);

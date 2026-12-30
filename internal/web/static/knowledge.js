@@ -4,7 +4,7 @@
   function show() {
     if (!state || !window.pilotCanOperate() || document.getElementById("knowledge")) return;
     const admin = window.pilotIsAdmin(), demo = state.mode === "demo";
-    const dialog = document.createElement("dialog");
+    const dialog = document.createElement("section");
     dialog.id = "knowledge";
     dialog.setAttribute("aria-labelledby", "knowledge-title");
     dialog.innerHTML = `
@@ -39,7 +39,7 @@
         <span id="knowledge-page"></span>
         <button class="plain square" id="knowledge-next" aria-label="下一页" disabled>${icon("right")}</button>
       </footer>`;
-    document.body.append(dialog);
+    window.ForgePages.register(dialog);
     const el = id => dialog.querySelector("#knowledge-" + id);
     const repo = el("repo"), filter = el("filter"), query = el("query"), index = el("index");
     const results = el("results"), meta = el("meta"), message = el("message");
@@ -140,7 +140,7 @@
       if (!state?.tasks.some(t => t.id === id)) return status("任务不可用，请刷新后重试", true);
       window.openPilotTask(id);
     };
-    dialog.showModal();
+    window.ForgePages.open(dialog);
     if (repo.value) search();
     else { controls(); status("请先在系统设置中启用仓库。"); }
   }

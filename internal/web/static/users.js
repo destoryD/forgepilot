@@ -69,7 +69,7 @@
         </div>
       </div>`;
     const el=id=>root.querySelector("#user-"+id);
-    const dialog=root.closest("dialog"),form=el("form"),code=el("invite-code"),size=10;
+    const dialog=root.closest(".workspace-page"),form=el("form"),code=el("invite-code"),size=10;
     let data,target,action="",page=1,busy=false,epoch=0;
     const valid=id=>id===epoch && dialog.open && !root.hidden && window.pilotIsAdmin();
     const active=()=>!form.hidden || !el("confirmation").hidden || !!code.value;

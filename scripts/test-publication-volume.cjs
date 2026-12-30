@@ -245,6 +245,8 @@ module.exports=async function publicationVolume({page,url,repo,volume,headers,sn
   assert.equal(await page.locator("#failed-pr-check").count(),0);
   assert.equal((await (await fetch(url+"/api/tasks/"+recheck,{headers})).json()).manual_repair,true);
   await page.click("#detail [data-close]");
+  await page.waitForSelector('[data-pull-group="attention"][aria-pressed=true]');
+  await page.click("#pulls-close");
   await page.setViewportSize({width:1360,height:880});
   console.log("PR status checks and one-shot manual repair authorization verified");
 };

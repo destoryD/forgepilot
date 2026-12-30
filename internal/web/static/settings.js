@@ -248,7 +248,7 @@
       </header>
       <form id="pref-form" novalidate>
         <div class="pf-grid">
-          <nav id="pref-nav" aria-label="设置分组" role="tablist" aria-orientation="vertical">
+          <nav id="pref-nav" aria-label="设置分组" role="tablist" aria-orientation="horizontal">
             <div class="pf-group">工作流设置</div>${tabs}
           </nav>
           <select id="pref-mobile" aria-label="选择设置分组">
@@ -288,7 +288,7 @@
     for (const tab of all("[data-page]")) tab.onclick = () => choose(tab.dataset.page);
     byId("nav").onkeydown = e => {
       const ids = Object.keys(pages), n = ids.indexOf(page);
-      const moves = {ArrowDown:(n+1)%ids.length,ArrowUp:(n+ids.length-1)%ids.length,Home:0,End:ids.length-1};
+      const moves = {ArrowRight:(n+1)%ids.length,ArrowLeft:(n+ids.length-1)%ids.length,ArrowDown:(n+1)%ids.length,ArrowUp:(n+ids.length-1)%ids.length,Home:0,End:ids.length-1};
       if (!Object.hasOwn(moves,e.key) || !snapshot) return;
       e.preventDefault();
       choose(ids[moves[e.key]]);
@@ -298,6 +298,7 @@
 
   function choose(id) {
     if (!snapshot || !Object.hasOwn(pages,id)) return;
+    const changed = page !== id;
     page = id;
     for (const tab of all("[data-page]")) {
       const selected = id === tab.dataset.page;
@@ -306,8 +307,13 @@
       byId("panel-" + tab.dataset.page).hidden = !selected;
     }
     byId("mobile").value = id;
+    byId("title").textContent = pages[id][0];
     byId("editor").scrollTop = 0;
     if (id==="workflow") templates?.open();
+    if (changed && modal.open) {
+      window.scrollTo(0,0);
+      window.ForgeNavigation?.setting(id);
+    }
   }
 
   function message(text, error = false) {
@@ -733,11 +739,19 @@
     modal.close();
     clear();
   });
+  modal.beforeLeave = action => {
+    if (!busy || !snapshot) abandon(action);
+  };
+  modal.selectPage = id => {
+    if (!Object.hasOwn(pages,id)) return;
+    if (snapshot) choose(id);
+    else page = id;
+  };
   trigger.addEventListener("click",() => {
     if (modal.open) return;
-    page = "jobs";
+    page = window.ForgeNavigation?.pendingSetting() || "jobs";
     shell();
-    modal.showModal();
+    window.ForgePages.open(modal);
     load();
   });
 })();

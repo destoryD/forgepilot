@@ -50,7 +50,7 @@
 
   function open(taskID="") {
     if (!allowed() || document.getElementById("logs-dialog")?.open) return;
-    const dialog=node("dialog");
+    const dialog=node("section");
     dialog.id="logs-dialog";
     dialog.setAttribute("aria-labelledby","logs-heading");
     dialog.innerHTML=`
@@ -87,7 +87,7 @@
         <span id="logs-page"></span>
         <button type="button" class="plain square" id="logs-next" aria-label="下一页">${icon("right")}</button>
       </footer>`;
-    document.body.append(dialog);
+    window.ForgePages.register(dialog);
     const el=id=>dialog.querySelector("#logs-"+id);
     const form=el("search"),results=el("results"),repo=el("repo"),agent=el("agent"),task=el("task");
     const agents=new Set(["主 Agent","规划","审查","返修"]);
@@ -204,7 +204,7 @@
       }
       if (!current(controller)) return;
       if (!state.tasks.some(t=>t.id===id)) return setPhase("ready","暂时无法打开此任务，请刷新后再试。");
-      close();
+      setPhase("ready","最新记录在前 · 点击任务查看详情");
       window.openPilotTask(id);
     };
     function close() {
@@ -218,7 +218,7 @@
     el("close").onclick=close;
     dialog.onclose=close;
     window.addEventListener("forgepilot:logout",close);
-    dialog.showModal();
+    window.ForgePages.open(dialog);
     load();
   }
   window.ForgeLogs={open};

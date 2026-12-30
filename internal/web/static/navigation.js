@@ -11,6 +11,7 @@
     } catch { /* A private browser can still use in-memory preferences. */ }
   };
   const shapes = {
+    issue:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
     menu:"M3 5h18M3 12h18M3 19h18",
     bell:"M5 10a7 7 0 0 1 14 0v3l2 4H3l2-4ZM10 20a2.5 2.5 0 0 0 4 0",
     sidebar:"M3 4h18v16H3zM9 4v16",
@@ -37,6 +38,7 @@
     {id:"tasks",title:"任务看板",icon:"grid",tab:"全部",keywords:"dashboard 工作台"},
     {id:"goals",title:"长期目标",icon:"goals",trigger:"goals-open",modal:"goals-dialog",keywords:"goals"},
     {id:"approvals",title:"待审批",icon:"approval",tab:"待审批",count:"awaiting_approval"},
+    {id:"issues",title:"Issues",icon:"issue",open:window.ForgeIssues?.open,modal:"issues-dialog",keywords:"GitHub Issue 议题 问题 关联任务"},
     {id:"prs",title:"合并请求",icon:"pr",open:window.ForgePulls?.open,modal:"pulls-dialog",keywords:"pull requests 已提 PR 草稿 需关注 已合并 已关闭"},
     {id:"failed",title:"失败任务",icon:"failure",tab:"失败",count:"failed",keywords:"错误"},
     {id:"knowledge",title:"项目知识库",icon:"book",trigger:"knowledge-open",modal:"knowledge",privilege:"operator",keywords:"搜索 代码 符号 历史"},
@@ -105,7 +107,7 @@
   const command = by("nav-command"), results = by("nav-results");
   const main = document.querySelector("main.wrap");
   let data, identity = "", connected = false, folded = preference("collapsed") === "true";
-  let current = "tasks", overlay, choices = [], active = 0;
+  let current = "tasks", choices = [], active = 0;
 
   function applyTheme(value) {
     const dark = value === "dark";
@@ -169,74 +171,153 @@
       else b.removeAttribute("aria-current");
     }
   }
-  function route(id) {
-    if (location.hash !== "#/"+id) history.replaceState(null,"","#/"+id);
+  const pages = window.ForgePages;
+  let shown = "tasks", opening = null, changing = false, returnTo = "tasks";
+  function route(id, push = true) {
+    const view = items.get(id);
+    if (!view) return;
+    if (location.hash !== "#/"+id) {
+      history[push ? "pushState" : "replaceState"]({forgepilot:id},"","#/"+id);
+    }
+    shown = id;
+    root.dataset.route = id;
+    document.title = view.title + " · ForgePilot";
     mark(id);
+    window.dispatchEvent(new CustomEvent("forgepilot:route",{detail:{id}}));
   }
   function tabSelected() {
-    if (!data) return;
+    if (!data || changing || pages.current) return;
     const selected = by("tabs").querySelector('[aria-pressed="true"]')?.firstChild?.textContent;
     const tab = selected==="已提 PR" ? items.get("tasks") : views.find(v => v.tab === selected);
     if (!tab || current === tab.id) return;
     current = tab.id;
-    if (!overlay) route(current);
+    route(current);
   }
   new MutationObserver(tabSelected).observe(by("tabs"),{subtree:true,attributes:true,attributeFilter:["aria-pressed"]});
 
-  function settingsPage(id) {
-    const settings = by("settings");
-    const choose = () => {
-      if (!settings.open || !by("pref-panel-"+id)) return;
-      observer.disconnect();
-      by("pref-tab-"+id).click();
-    };
-    const observer = new MutationObserver(choose);
-    observer.observe(settings,{childList:true,subtree:true});
-    settings.addEventListener("close",() => observer.disconnect(),{once:true});
-    choose();
+  function setting(id) {
+    if (changing || pages.current!==by("settings") || !ready(items.get(id))) return;
+    route(id);
   }
-  function go(view) {
+  function pageClosed() {
+    if (changing || !data || !state) return;
+    const target=returnTo;
+    returnTo=current;
+    if (target==="system" && ready(items.get(target))) {
+      go(items.get(target));
+      return;
+    }
+    route(current);
+    window.scrollTo(0,0);
+    panel.querySelector("[aria-current]")?.focus({preventScroll:true});
+  }
+  window.addEventListener("forgepilot:page-close",pageClosed);
+  function mount(view, param, push) {
+    if (!ready(view)) return;
+    changing=true;
+    const last=shown;
+    try {
+      if (view.settings && pages.current===by("settings")) {
+        pages.current.selectPage(view.id);
+      } else {
+        pages.reset();
+        returnTo=view.id==="access" && last==="system" ? "system" : current;
+        if (view.tab) {
+          const tab = [...by("tabs").children].find(b => b.firstChild.textContent === view.tab);
+          if (!tab) return;
+          by("reset").click();
+          tab.click();
+          tab.focus({preventScroll:true});
+          tab.scrollIntoView({block:"nearest",inline:"nearest"});
+          current = view.id;
+        } else {
+          opening=view;
+          if (view.open) view.open(param);
+          else by(view.settings ? "settings-open" : view.trigger).dispatchEvent(
+            new MouseEvent("click",{bubbles:true,cancelable:true}));
+          const node = by(view.settings ? "settings" : view.modal);
+          if (!node?.open) { route(current,false);return; }
+          if (returnTo==="system") node.querySelector(".page-back")?.setAttribute("aria-label","返回运行环境");
+        }
+      }
+      route(view.id,push);
+      window.scrollTo(0,0);
+    } finally {
+      opening=null;
+      changing=false;
+    }
+  }
+  function go(view, param, push=true) {
     if (!ready(view)) return;
     if (drawer.open) drawer.close();
     if (launcher.open) launcher.close();
     if (document.querySelector("dialog[open]")) return;
-    if (view.tab) {
-      const tab = [...by("tabs").children].find(b => b.firstChild.textContent === view.tab);
-      if (!tab) return;
-      by("reset").click();
-      tab.click();
-      tab.focus({preventScroll:true});
-      tab.scrollIntoView({block:"nearest", inline:"nearest"});
-      window.scrollTo(0,0);
-      current = view.id;
-    } else {
-      if (view.open) view.open();
-      else by(view.settings ? "settings-open" : view.trigger).click();
-      const modal = by(view.settings ? "settings" : view.modal);
-      if (!modal?.open) return;
-      overlay = modal;
-      modal.addEventListener("close",() => {
-        if (overlay !== modal || !data) return;
-        overlay = null;
-        route(current);
-      }, {once:true});
-      if (view.settings) settingsPage(view.id);
+    if (view.id==="inbox") {
+      by(view.trigger).click();
+      if (location.hash==="#/inbox") route(shown,false);
+      return;
     }
-    route(view.id);
+    if (!param && pages.current && shown===view.id) {
+      window.scrollTo(0,0);
+      return;
+    }
+    const next=()=>mount(view,param,push);
+    if (view.settings && pages.current===by("settings")) return next();
+    // Preserve the route on a refused transition, including native history
+    // changes while an editor asks the user to discard unsaved settings.
+    if (!push && pages.current && location.hash!=="#/"+shown) {
+      const old=shown;
+      const page=pages.current;
+      const restore=()=>{
+        if (pages.current===page && shown===old) route(old,false);
+      };
+      const prompt=by("pref-prompt");
+      if (prompt) prompt.addEventListener("close",restore,{once:true});
+      changing=true;
+      try {pages.leave(next);} finally {changing=false;}
+      if (!prompt?.open) {
+        prompt?.removeEventListener("close",restore);
+        restore();
+      }
+      return;
+    }
+    changing=true;
+    try {pages.leave(next);} finally {changing=false;}
   }
   function followHash() {
     if (!data || by("login").open) return;
     const view = items.get(location.hash.slice(2));
-    if (!location.hash.startsWith("#/") || !ready(view)) {
-      if (location.hash.startsWith("#/")) route(current);
+    if (!location.hash.startsWith("#/") || !ready(view) || document.querySelector("dialog[open]")) {
+      route(shown,false);
       return;
     }
-    go(view);
+    go(view,undefined,false);
   }
   window.addEventListener("hashchange",followHash);
   panel.addEventListener("click",e => {
     const action = e.target.closest("[data-nav]");
     if (action) go(items.get(action.dataset.nav));
+  });
+  // Dashboard shortcuts, system menus and sidebar links share the same
+  // transition guard and history, even when entered via a keyboard shortcut.
+  const shortcuts=new Map(views.filter(v=>v.trigger && v.id!=="inbox").map(v=>[v.trigger,v]));
+  shortcuts.set("settings-open",items.get("jobs"));
+  for (const [id,view] of shortcuts) {
+    const button=by(id);
+    if (!button) continue;
+    button.removeAttribute("aria-haspopup");
+    button.addEventListener("click",e=>{
+      if (opening) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      go(view);
+    },true);
+  }
+  document.addEventListener("keydown",e=>{
+    if (e.key!=="Escape" || e.isComposing || e.defaultPrevented || e.repeat ||
+        !pages.current || document.querySelector("dialog[open]")) return;
+    e.preventDefault();
+    pages.leave(()=>pages.reset());
   });
 
   function highlight(index) {
@@ -329,7 +410,11 @@
     if (!data) {
       connected = false;
       current = "tasks";
-      overlay = null;
+      changing=true;
+      try {pages.reset();} finally {changing=false;}
+      document.title="ForgePilot";
+      shown=returnTo="tasks";
+      delete root.dataset.route;
       if (drawer.open) drawer.close();
       if (launcher.open) launcher.close();
       clearSearch();
@@ -355,9 +440,17 @@
       }
     }
     for (const section of panel.querySelectorAll("section")) section.hidden = !section.querySelector("button:not([hidden])");
+    if (connected && !permitted(items.get(shown))) {
+      // A revoked session must not retain an editor or wait for a discard
+      // confirmation before removing the privileged view.
+      changing=true;
+      try {pages.reset();} finally {changing=false;}
+      route(current,false);
+    }
     if (!connected) {
       connected = true;
       mark(current);
+      if (!location.hash) route(current,false);
       // The first dashboard render may already have accepted Ctrl+K or
       // opened the drawer. Do not let deferred routing dismiss user input.
       const initialHash = location.hash;
@@ -366,7 +459,7 @@
       });
     }
   }
-  window.ForgeNavigation = {refresh,open:id=>go(items.get(id))};
+  window.ForgeNavigation = {refresh,setting,pendingSetting:()=>opening?.settings ? opening.id : "",open:(id,param)=>go(items.get(id),param)};
   window.addEventListener("forgepilot:logout",() => refresh({}));
   if (typeof state !== "undefined" && state) refresh({state,role: accessRole});
 })();
