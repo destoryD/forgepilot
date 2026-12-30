@@ -147,6 +147,7 @@
           <p id="setup-listen-hint" role="status"></p>
           <h4>测试沙箱资源上限</h4>
           <p>前五项限制单个测试容器。并发上限控制同时运行的测试数量，默认与部署时的并行执行器数一致。留空或填 0 使用默认值。</p>
+          <p>每个测试容器的 CPU 上限不能超过 Docker 守护进程可用的核数。单核服务器请填 1，留空或填 0 会使用 2 核。</p>
           <div class="setup-grid limits">
             ${sandboxFields.map(([name, label, min, max, fallback]) => `
               <label>${label}
@@ -733,6 +734,7 @@ sh scripts/deploy.sh live status --secrets</pre>
         const live = config.mode === 'live';
         const draft = live ? config : {
           ...config, repositories: [{}], require_approval: true, workers: 1,
+          sandbox: {...config.sandbox, cpu: 1},
           daily_prs: 1, scan_minutes: 0, scanners: ['issue'], model: '', review_model: '',
           model_endpoint: '', input_per_million_usd: '', output_per_million_usd: '',
         };

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"forgepilot/internal/observability"
@@ -38,8 +39,24 @@ func run() (result error) {
 	socket := flags.String("socket", "/run/forgepilot/runner.sock", "private runner Unix socket")
 	config := flags.String("config", "/etc/forgepilot/config.json", "operator live configuration")
 	health := flags.Bool("healthcheck", false, "probe runner and local test images, then exit")
+	doctor := flags.Bool("doctor", false, "check configuration, Docker CPU capacity and local test images without starting a worker")
 	if help, err := observability.ParseFlags(flags, os.Args[1:]); help || err != nil {
 		return err
+	}
+	if *doctor {
+		defer func() {
+			if result != nil {
+				hint := runner.DeploymentHint(result)
+				if hint == "" {
+					hint = "use the non-root Linux runner without application credentials and check its live configuration"
+				}
+				result = errors.New("Runner preflight: " + hint)
+				fmt.Fprintln(os.Stderr, result)
+			}
+		}()
+		if *health || flags.NArg() != 0 {
+			return errors.New("conflicting doctor flags")
+		}
 	}
 	failure = observability.RuntimeUnavailable
 	if runtime.GOOS != "linux" || os.Geteuid() == 0 {
@@ -52,10 +69,8 @@ func run() (result error) {
 		return runner.NewClient(*socket).Ping(ctx)
 	}
 	failure = observability.CredentialsInvalid
-	for _, key := range []string{"FORGEPILOT_TOKEN", "FORGEPILOT_GITHUB_TOKEN", "FORGEPILOT_MODEL_KEY", "FORGEPILOT_PRIVATE_KEY_FILE", "GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY"} {
-		if os.Getenv(key) != "" {
-			return errors.New("do not pass application credentials to the runner")
-		}
+	if hasCredentials(os.Environ()) {
+		return errors.New("do not pass application credentials to the runner")
 	}
 	failure = observability.ConfigFailed
 	cfg, err := pilot.ReadConfig(*config)
@@ -63,9 +78,34 @@ func run() (result error) {
 		return err
 	}
 	failure = observability.ServiceFailed
+	if *doctor {
+		if err := runner.CheckDeployment(ctx, cfg); err != nil {
+			return err
+		}
+		fmt.Println("Runner preflight passed. No sandbox launched.")
+		return nil
+	}
 	if err := runner.Serve(ctx, *socket, cfg); err != nil {
 		return err
 	}
 	observability.Record(observability.Stopped)
 	return nil
+}
+
+func hasCredentials(env []string) bool {
+	for _, pair := range env {
+		key, value, _ := strings.Cut(pair, "=")
+		if value == "" {
+			continue
+		}
+		switch strings.TrimSuffix(key, "_FILE") {
+		case "FORGEPILOT_TOKEN", "FORGEPILOT_GITHUB_TOKEN", "FORGEPILOT_PRIVATE_KEY", "FORGEPILOT_WEBHOOK_SECRET",
+			"GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY":
+			return true
+		}
+		if strings.HasPrefix(key, "FORGEPILOT_MODEL_KEY") || strings.HasPrefix(key, "FORGEPILOT_PROVIDER_") {
+			return true
+		}
+	}
+	return false
 }

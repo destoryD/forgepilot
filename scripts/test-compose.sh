@@ -22,7 +22,8 @@ cleanup() {
 }
 trap cleanup EXIT
 unset FORGEPILOT_TOKEN_FILE FORGEPILOT_PRIVATE_KEY_FILE FORGEPILOT_APP_ID \
-  FORGEPILOT_INSTALLATION_ID FORGEPILOT_MODEL_KEY_FILE FORGEPILOT_GITHUB_TOKEN_FILE
+  FORGEPILOT_INSTALLATION_ID FORGEPILOT_MODEL_KEY_FILE FORGEPILOT_GITHUB_TOKEN_FILE \
+  FORGEPILOT_WEBHOOK_SECRET FORGEPILOT_WEBHOOK_SECRET_FILE
 export FORGEPILOT_TOKEN="disposable-dashboard-$project"
 export FORGEPILOT_PORT=18081
 export FORGEPILOT_LOG_FORMAT=json FORGEPILOT_LOG_LEVEL=info
@@ -209,7 +210,16 @@ PY
 }
 
 echo 'Starting demo and waiting for draft previews'
-"${dc[@]}" up -d --build --wait --wait-timeout 120
+"${dc[@]}" build
+preflight=(run --rm --no-deps -T)
+control=(forgepilot -doctor -listen :8080)
+if diagnostic=$(FORGEPILOT_TOKEN='' "${dc[@]}" "${preflight[@]}" "${control[@]}" 2>&1); then
+  echo 'Accepted missing administrator token' >&2
+  exit 1
+fi
+[[ $diagnostic == *'Control preflight: '* && $diagnostic == *FORGEPILOT_TOKEN* ]]
+"${dc[@]}" "${preflight[@]}" "${control[@]}"
+"${dc[@]}" up -d --no-build --wait --wait-timeout 120
 check_dashboard demo scan > "$scratch/before"
 previous="$("${dc[@]}" ps -q forgepilot)"
 echo 'Verifying user accounts, ephemeral sessions and offline restore'
@@ -575,7 +585,20 @@ JSON
 chmod 0644 "$FORGEPILOT_CONFIG"
 docker pull alpine:3.22
 dc+=(-f compose.live.yaml -f compose.secrets.yaml)
-"${dc[@]}" up -d --build --wait --wait-timeout 120
+"${dc[@]}" build
+control+=(-config /etc/forgepilot/config.json -runner-socket /run/forgepilot/runner.sock)
+if diagnostic=$(FORGEPILOT_GITHUB_TOKEN_FILE=/run/secrets/forgepilot/private-test-file \
+  "${dc[@]}" "${preflight[@]}" "${control[@]}" 2>&1); then
+  echo 'Accepted conflicting GitHub credentials' >&2
+  exit 1
+fi
+[[ $diagnostic == *'Control preflight: '* && $diagnostic == *GitHub* ]]
+for marker in private-test-file "$FORGEPILOT_GITHUB_TOKEN" "$FORGEPILOT_TOKEN" "$FORGEPILOT_MODEL_KEY" "$TEST_CRITIC_KEY"; do
+  [[ $diagnostic != *"$marker"* ]]
+done
+"${dc[@]}" "${preflight[@]}" "${control[@]}"
+"${dc[@]}" "${preflight[@]}" runner -doctor -config /etc/forgepilot/config.json
+"${dc[@]}" up -d --no-build --wait --wait-timeout 120
 check_dashboard live
 check_service runner
 "${dc[@]}" exec -T runner sh -ec '

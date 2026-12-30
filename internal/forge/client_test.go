@@ -161,6 +161,15 @@ func TestCredentialsAndIssueFilter(t *testing.T) {
 	})
 	pemKey := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 	c := Client{transport: s, AppID: "9", InstallationID: "77", PrivateKey: string(pemKey)}
+	if err := c.CheckInstallation(); err != nil || calls != 0 || c.cached != "" {
+		t.Fatal("preflight must validate signing without requesting an installation token")
+	}
+	for _, id := range []string{"", "0", "00", " -7", "7/7"} {
+		bad := &Client{transport: s, AppID: c.AppID, InstallationID: id, PrivateKey: c.PrivateKey}
+		if bad.CheckInstallation() == nil || calls != 0 {
+			t.Fatal("invalid local installation ID accepted")
+		}
+	}
 	for range 2 {
 		items, err := c.Issues(t.Context(), "a/b", "try me")
 		if err != nil || len(items) != 1 || items[0].Title != "first" {

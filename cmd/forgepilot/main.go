@@ -42,12 +42,26 @@ func run() (result error) {
 	addr := flags.String("listen", "", "override listen address")
 	data := flags.String("data", "", "override state directory")
 	validate := flags.Bool("check", false, "validate configuration and exit")
+	doctor := flags.Bool("doctor", false, "check deployment inputs locally, without opening state or contacting external services")
 	health := flags.Bool("healthcheck", false, "probe the container readiness endpoint and exit")
 	socket := flags.String("runner-socket", "", "live mode: connect to a dedicated test runner over this Unix socket")
 	checkState := flags.String("check-state", "", "validate demo or live state from stdin without starting")
 	checkReview := flags.String("check-restore-review", "", "validate paused live restore and required review from stdin")
 	if help, err := observability.ParseFlags(flags, os.Args[1:]); help || err != nil {
 		return err
+	}
+	hint := "do not mix -doctor with other check modes or positional arguments"
+	if *doctor {
+		defer func() {
+			if result != nil {
+				// Never quote raw errors, paths or untrusted configuration.
+				result = errors.New("Control preflight: " + hint)
+				fmt.Fprintln(os.Stderr, result)
+			}
+		}()
+		if *validate || *checkReview != "" || *checkState != "" || *health || flags.NArg() != 0 {
+			return errors.New("conflicting doctor flags")
+		}
 	}
 	if *checkReview != "" {
 		failure = observability.StateInvalid
@@ -62,6 +76,7 @@ func run() (result error) {
 		return healthcheck()
 	}
 	failure = observability.ConfigFailed
+	hint = "check config.json syntax, mode and read permissions for the container user (UID 10001)"
 	// Secret references must be structurally valid before they are read.
 	// Early validation errors may quote an untrusted configuration value.
 	c, err := pilot.ReadConfig(*config)
@@ -82,12 +97,13 @@ func run() (result error) {
 		return nil
 	}
 	failure = observability.CredentialsInvalid
+	hint = "set FORGEPILOT_TOKEN (at least 24 bytes) or one readable FORGEPILOT_TOKEN_FILE, never both"
 	token, err := secret("FORGEPILOT_TOKEN")
 	if err != nil {
 		return err
 	}
 	host, _, _ := net.SplitHostPort(c.Listen)
-	if (c.Mode == "live" || !pilot.IsLocal(host)) && len(token) < 24 {
+	if (*doctor || c.Mode == "live" || !pilot.IsLocal(host)) && len(token) < 24 {
 		return errors.New("set FORGEPILOT_TOKEN (at least 24 bytes) for live or non-loopback listeners")
 	}
 	gh := &forge.Client{}
@@ -96,6 +112,7 @@ func run() (result error) {
 	test := c.Sandbox.Test
 	var sidecar *runner.Client
 	if *socket != "" {
+		hint = "a dedicated runner requires a live configuration"
 		if c.Mode != "live" {
 			failure = observability.ConfigFailed
 			return errors.New("-runner-socket requires live configuration")
@@ -110,6 +127,7 @@ func run() (result error) {
 		test = limitTests(test, slots)
 	}
 	if c.Mode == "live" {
+		hint = "check the GitHub token or App identifiers and the readable private key file"
 		gh.Token, err = secret("FORGEPILOT_GITHUB_TOKEN")
 		if err != nil {
 			return err
@@ -125,11 +143,18 @@ func run() (result error) {
 				return err
 			}
 			gh.PrivateKey = string(key)
+			if *doctor {
+				if err := gh.CheckInstallation(); err != nil {
+					return err
+				}
+			}
 		}
+		hint = "check the primary model key and any mounted key file"
 		modelKey, err := secret("FORGEPILOT_MODEL_KEY")
 		if err != nil {
 			return err
 		}
+		hint = "use a dedicated webhook secret and check the mounted secret file"
 		hookSecret, err = secret("FORGEPILOT_WEBHOOK_SECRET")
 		if err != nil {
 			return err
@@ -142,12 +167,14 @@ func run() (result error) {
 		}
 		ai = &agent.Client{APIKey: modelKey, BaseURL: c.Endpoint, Model: c.Model, ReviewModel: c.Reviewer}
 		if sidecar == nil {
+			hint = "install the local Docker client or configure -runner-socket"
 			if _, err = exec.LookPath("docker"); err != nil {
 				failure = observability.RuntimeUnavailable
 				return fmt.Errorf("live testing requires Docker or -runner-socket: %w", err)
 			}
 		}
 	}
+	hint = "check provider keys and additional keys, including access to mounted secret files"
 	keys, err := providerSecrets(c, "/run/secrets/forgepilot")
 	if err != nil {
 		return errors.New("invalid model provider credentials")
@@ -155,6 +182,24 @@ func run() (result error) {
 	pools, err := modelKeyPools(c, "/run/secrets/forgepilot", ai.APIKey, keys)
 	if err != nil {
 		return errors.New("invalid model provider credentials")
+	}
+	if *doctor {
+		hint = "remove credentials from ordinary configuration fields"
+		if err := pilot.CheckDeployment(c, ai, keys, pools); err != nil {
+			return err
+		}
+		if c.Mode == "live" && sidecar == nil {
+			failure = observability.RuntimeUnavailable
+			if err := runner.CheckDeployment(context.Background(), c); err != nil {
+				hint = runner.DeploymentHint(err)
+				if hint == "" {
+					hint = "check local Docker configuration"
+				}
+				return err
+			}
+		}
+		fmt.Println("Control preflight passed. No state, GitHub or model APIs were accessed.")
+		return nil
 	}
 	failure = observability.OpenFailed
 	e, err := pilot.OpenWithProviderKeys(c, gh, ai, test, keys, pools)
@@ -170,6 +215,8 @@ func run() (result error) {
 	}
 	if sidecar != nil {
 		e.SetRunnerProbe(sidecar.Ping)
+	} else if c.Mode == "live" {
+		e.SetLocalDockerProbe(func(ctx context.Context) error { return runner.CheckDeployment(ctx, c) })
 	}
 	failure = observability.ListenFailed
 	listener, err := net.Listen("tcp", c.Listen)

@@ -88,6 +88,17 @@ func (c *Client) jwt(now time.Time) (string, error) {
 	return payload + "." + b64(sig), nil
 }
 
+// CheckInstallation verifies local App fields and a signing operation. It
+// never requests a token, nor does it return the signed assertion.
+func (c *Client) CheckInstallation() error {
+	if c.AppID == "" || strings.TrimSpace(c.AppID) != c.AppID || strings.ContainsAny(c.AppID, "\x00\r\n") ||
+		c.InstallationID == "" || strings.Trim(c.InstallationID, "0123456789") != "" || strings.Trim(c.InstallationID, "0") == "" {
+		return errors.New("invalid GitHub App configuration")
+	}
+	_, err := c.jwt(time.Now())
+	return err
+}
+
 func (c *Client) credential(ctx context.Context) (string, error) {
 	if c.Token != "" {
 		return c.Token, nil

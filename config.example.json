@@ -47,7 +47,7 @@
     "test_timeout_seconds": 900
   },
   "sandbox": {
-    "cpu": 2,
+    "cpu": 1,
     "memory_mib": 1024,
     "pids": 256,
     "workspace_mib": 128,

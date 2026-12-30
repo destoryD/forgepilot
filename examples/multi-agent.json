@@ -144,7 +144,7 @@
     "manual_conflict": true
   },
   "sandbox": {
-    "cpu": 2, "memory_mib": 1024, "pids": 256,
+    "cpu": 1, "memory_mib": 1024, "pids": 256,
     "workspace_mib": 128, "tmp_mib": 768, "slots": 1
   }
 }

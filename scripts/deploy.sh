@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 umask 077
 
 usage() {
-  printf '%s\n' 'Usage: sh scripts/deploy.sh demo|live [up|status|logs|down|backup|upgrade|rollback] [--secrets]' \
+  printf '%s\n' 'Usage: sh scripts/deploy.sh demo|live [doctor|up|status|logs|down|backup|upgrade|rollback] [--secrets]' \
     '       sh scripts/deploy.sh demo|live verify|restore FILE [--secrets]' \
     '       sh scripts/deploy.sh live restore FILE --legacy-restore [--secrets]' \
     'Legacy restore requires the exact, paused pre-10 upgrade backup. Schemas 7 through 9 retain restore review.' \
@@ -21,7 +21,7 @@ action=${2:-up}
 file=
 case "$mode" in demo|live) ;; *) usage ;; esac
 case "$action" in
-  up|status|logs|down|backup|upgrade|rollback) ;;
+  doctor|up|status|logs|down|backup|upgrade|rollback) ;;
   restore|verify)
     file=${3:-}
     [ -n "$file" ] && [ "$file" != --secrets ] && [ "$file" != --legacy-restore ] || usage
@@ -58,13 +58,47 @@ if [ "$action" = up ] && [ "$mode" = demo ] && [ -z "$secrets" ] &&
   unset token
   echo 'Created a local .env (0600). Read FORGEPILOT_TOKEN there to sign in.'
 fi
-if [ "$mode" = live ] && [ -z "${FORGEPILOT_DOCKER_GID:-}" ] &&
-   ! grep -Eq '^FORGEPILOT_DOCKER_GID=[0-9]+[[:space:]]*$' .env 2>/dev/null; then
+docker_group() {
+  case ${FORGEPILOT_DOCKER_GID:-} in
+    '') ;;
+    *[!0-9]*) echo 'FORGEPILOT_DOCKER_GID must be numeric.' >&2; exit 1 ;;
+    *) return ;;
+  esac
+  # Let Compose interpret .env. Only classify the two literal settings here.
+  # Never interpolate a path from the file or stat a different Docker socket.
+  if [ -f .env ]; then
+    settings=$(LC_ALL=C awk '
+      { sub(/^\357\273\277/, ""); sub(/^[[:space:]]*(export[[:space:]]+)?/, "") }
+      /^FORGEPILOT_DOCKER_(GID|SOCKET)[[:space:]]*[:=]/ {
+        group = /^FORGEPILOT_DOCKER_GID/
+        sub(/^[^:=]+[:=][[:space:]]*/, "")
+        sub(/[[:space:]]+#.*/, "")
+        sub(/[[:space:]]+$/, "")
+        if (/^".*"$/ || /^\047.*\047$/) $0 = substr($0, 2, length($0)-2)
+        if (group) gid = $0
+        else if ($0 != "" && $0 != "/var/run/docker.sock") custom = 1
+      }
+      END {
+        if (gid ~ /^[0-9]+$/) print "set"
+        else if (gid != "") print "invalid"
+        else if (custom) print "custom"
+      }' .env)
+    case "$settings" in
+      set) return ;;
+      invalid) echo 'FORGEPILOT_DOCKER_GID must be numeric.' >&2; exit 1 ;;
+      custom)
+        if [ -z "${FORGEPILOT_DOCKER_SOCKET:-}" ]; then
+          echo 'Set FORGEPILOT_DOCKER_GID in .env for the custom FORGEPILOT_DOCKER_SOCKET.' >&2
+          exit 1
+        fi ;;
+    esac
+  fi
   socket=${FORGEPILOT_DOCKER_SOCKET:-/var/run/docker.sock}
   [ -S "$socket" ] || { echo 'Set FORGEPILOT_DOCKER_SOCKET and FORGEPILOT_DOCKER_GID for this host' >&2; exit 1; }
   FORGEPILOT_DOCKER_GID=$(stat -c '%g' "$socket")
   export FORGEPILOT_DOCKER_GID
-fi
+}
+if [ "$mode" = live ]; then docker_group; fi
 
 compose() {
   if [ "$secrets" = --secrets ]; then set -- -f compose.secrets.yaml "$@"; fi
@@ -76,10 +110,21 @@ compose() {
 }
 
 case "$action" in
-  up)
-    compose config --quiet
-    compose up -d --build --wait --wait-timeout 120
-    printf 'Dashboard: http://%s\n' "$(compose port forgepilot 8080)"
+  doctor|up)
+    # A Compose parse diagnostic can include a line of .env.
+    compose config --quiet >/dev/null 2>&1 || { echo 'Invalid Compose configuration. Check .env and Compose files.' >&2; exit 1; }
+    compose build
+    if [ "$mode" = live ]; then
+      compose run --rm --no-deps -T forgepilot -doctor -listen :8080 -config /etc/forgepilot/config.json -runner-socket /run/forgepilot/runner.sock
+      compose run --rm --no-deps -T runner -doctor -config /etc/forgepilot/config.json
+    else
+      compose run --rm --no-deps -T forgepilot -doctor -listen :8080
+    fi
+    if [ "$action" = up ]; then
+      compose up -d --no-build --wait --wait-timeout 120
+      address=$(compose port forgepilot 8080)
+      printf 'Dashboard: http://%s\n' "$address"
+    fi
     ;;
   status) compose ps ;;
   logs) compose logs --tail=120 ;;

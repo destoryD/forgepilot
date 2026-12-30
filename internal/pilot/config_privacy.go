@@ -74,3 +74,12 @@ func (e *Engine) ValidateConfig(c Config) error {
 	}
 	return c.Validate()
 }
+
+// CheckDeployment uses the startup credential guards without opening,
+// locking or recovering a data volume.
+func CheckDeployment(c Config, m Models, keys map[string]string, pools map[string]*agent.KeyPool) error {
+	e := &Engine{models: m}
+	e.SetProviderKeys(keys)
+	e.SetProviderPools(pools)
+	return e.ValidateConfig(c)
+}

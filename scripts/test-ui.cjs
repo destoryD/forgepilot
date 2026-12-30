@@ -814,6 +814,7 @@ async function main() {
     await fill("#setup-workflow "+contextFiles,"8");
     await click("#setup-workflow-panel > summary");
     await click("#setup-deployment-panel > summary");
+    assert.equal(await page.inputValue("#setup-sandbox-cpu"),"1");
     await fill("#setup-sandbox-cpu","1.5");
     await fill("#setup-sandbox-slots","2");
     await click("#setup-next");
