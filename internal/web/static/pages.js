@@ -37,8 +37,9 @@
     if (heading) {
       heading.setAttribute("role","heading");
       heading.setAttribute("aria-level","1");
+      heading.tabIndex=-1;
     }
-    node.focus({preventScroll:true});
+    (heading || node).focus({preventScroll:true});
     window.scrollTo(0,0);
   }
   function close(node) {

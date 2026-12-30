@@ -25,6 +25,9 @@
   font-size:27px;line-height:1.35;font-weight:680;letter-spacing:-.025em;
 }
 #page-workspace > .workspace-page > .dialog-title h2 + .page-back {margin-left:auto}
+#page-workspace > .workspace-page > header h2:focus-visible {
+  outline:2px solid var(--nav-active);outline-offset:4px;border-radius:4px;
+}
 #page-workspace > .workspace-page > .dialog-title .page-back,
 #page-workspace :is(#report-refresh,#schedule-refresh,#pref-reload,#providers-refresh,#logs-refresh,#pulls-refresh) {
   display:inline-flex;align-items:center;justify-content:center;flex:none;gap:6px;

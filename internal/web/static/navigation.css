@@ -8,10 +8,10 @@ body:has(#login[open]) #nav-panel {visibility:hidden}
   display:flex;flex-direction:column;align-items:stretch;gap:18px;
   width:100%;height:100%;padding:18px 12px 12px;background:var(--nav-paper);color:var(--nav-text);
 }
-#nav-panel .nav-scroll {flex:1;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;min-height:0;padding:2px}
-#nav-panel section {display:grid;gap:3px;grid-template-columns:minmax(0,1fr)}
-#nav-panel section + section {margin-top:20px}
-#nav-panel h2 {font-size:11px;font-weight:560;color:var(--muted);margin:0 11px 5px;letter-spacing:.075em}
+#nav-panel .nav-scroll {flex:1;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;overflow-anchor:none;min-height:0;padding:2px}
+#nav-panel .nav-links {display:grid;gap:3px;grid-template-columns:minmax(0,1fr)}
+#nav-panel section + section {margin-top:10px}
+#nav-panel h2 {margin:0}
 #nav-panel button {
   display:flex;gap:10px;align-items:center;text-align:left;
   border:0;background:transparent;min-height:36px;padding:7px 11px;
@@ -22,6 +22,15 @@ body:has(#login[open]) #nav-panel {visibility:hidden}
 #nav-panel button[aria-current] {background:var(--nav-soft);color:var(--nav-active);font-weight:640}
 #nav-panel button[aria-current]:hover {background:var(--nav-soft);color:var(--nav-active)}
 #nav-panel .icon {width:17px;height:17px}
+#nav-panel button[data-nav-group] {
+  width:100%;justify-content:space-between;min-height:31px;padding-block:5px;
+  color:var(--muted);font-size:12px;font-weight:620;letter-spacing:.04em;
+}
+#nav-panel [data-nav-group] .icon {width:16px;height:16px}
+#nav-panel [data-nav-group][aria-expanded=false] .icon {transform:rotate(-90deg)}
+#nav-panel section:has([aria-current]) [data-nav-group][aria-expanded=false] {
+  color:var(--nav-active);background:var(--nav-soft)
+}
 #nav-panel small {
   margin-left:auto;line-height:19px;min-width:20px;text-align:center;padding-inline:5px;border-radius:6px;
   font:11px/19px var(--mono);color:var(--muted);background:var(--subtle)
@@ -29,14 +38,22 @@ body:has(#login[open]) #nav-panel {visibility:hidden}
 #nav-panel [aria-current] small {background:var(--nav-paper);color:var(--nav-active)}
 #nav-panel [data-nav=failed] small {background:#fff0ef;color:#b2332f}
 #nav-panel .nav-bottom {padding-top:9px;display:grid;gap:2px;border-top:1px solid var(--line)}
-#nav-panel #nav-search {border:1px solid var(--line);font-size:13px;color:var(--muted);background:var(--nav-canvas);padding-inline:11px}
-#nav-search kbd {display:block;width:auto;margin-left:auto;white-space:nowrap;padding:1px 5px;border-color:var(--line);background:var(--nav-paper);font-size:11px}
+#nav-panel .nav-tools {display:flex;align-items:stretch;gap:5px}
+#nav-panel #nav-search {
+  flex:1;gap:4px;border:1px solid var(--line);font-size:13px;color:var(--muted);
+  background:var(--nav-canvas);padding-inline:6px;
+}
+#nav-search kbd {display:block;width:auto;margin-left:auto;white-space:nowrap;padding:1px 3px;border-color:var(--line);background:var(--nav-paper);font-size:11px}
+#nav-panel #nav-groups {width:33px;justify-content:center;padding-inline:0;border:1px solid var(--line)}
+#nav-groups[data-next=collapse] .icon:last-child,#nav-groups[data-next=expand] .icon:first-child {display:none}
 #nav-drawer {
   position:fixed;inset:0 auto 0 0;margin:0;width:min(286px,90vw);height:100dvh;max-height:100dvh;
   padding:0;border:0;border-radius:0;overflow:hidden;
 }
 #nav-drawer #nav-panel {gap:12px;padding-block:8px max(env(safe-area-inset-bottom),10px)}
 #nav-drawer #nav-panel button {min-height:43px;font-size:14px}
+#nav-drawer #nav-panel #nav-groups {width:43px}
+#nav-drawer #nav-panel [data-nav-group] {font-size:13px}
 #nav-drawer .nav-mobile-head {display:flex;align-items:center;justify-content:space-between;padding-left:12px;color:var(--ink)}
 #nav-drawer .nav-mobile-head strong {font-size:16px}
 #nav-drawer #nav-search kbd {display:none}
@@ -71,13 +88,14 @@ body:has(#login[open]) #nav-panel {visibility:hidden}
   .nav-compact {--nav-width:66px}
   .nav-compact #nav-panel {padding-inline:9px}
   .nav-compact #nav-panel :is(h2,span,small,kbd) {display:none}
+  .nav-compact #nav-panel #nav-groups {display:none}
   .nav-compact #nav-panel button {justify-content:center;padding-inline:0;min-height:39px}
   .nav-compact #nav-panel .icon {width:19px;height:19px}
   .nav-compact #nav-panel section + section {border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
 }
 @media(min-width:1024px) and (max-height:820px) {
   #nav-panel {gap:10px;padding-block:12px 9px}
-  #nav-panel section + section {margin-top:12px}
+  #nav-panel section + section {margin-top:6px}
   #nav-panel button {min-height:33px;padding-block:6px}
 }
 @media(min-width:1024px) and (max-width:1390px) {
@@ -134,6 +152,7 @@ body:has(#login[open]) #nav-panel {visibility:hidden}
 }
 @media(prefers-reduced-motion:no-preference) {
   #nav-panel button,#nav-results [role=option] {transition:background-color .12s,color .12s}
+  #nav-panel [data-nav-group] .icon {transition:transform .12s}
 }
 
 /* Explicit palette for the dashboard, dialogs and embedded editors. */

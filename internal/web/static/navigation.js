@@ -13,6 +13,8 @@
   const shapes = {
     issue:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
     menu:"M3 5h18M3 12h18M3 19h18",
+    collapse:"M5 3h14M5 21h14M8 7l4 3 4-3M8 17l4-3 4 3",
+    expand:"M5 3h14M5 21h14M8 10l4-3 4 3M8 14l4 3 4-3",
     bell:"M5 10a7 7 0 0 1 14 0v3l2 4H3l2-4ZM10 20a2.5 2.5 0 0 0 4 0",
     sidebar:"M3 4h18v16H3zM9 4v16",
     grid:"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
@@ -52,24 +54,24 @@
     {id:"prompts",title:"提示词库",icon:"prompts",settings:true,keywords:"提示词 模板 指令 prompt library"},
     {id:"workflow",title:"工作流",icon:"workflow",settings:true,keywords:"重试 流程"},
     {id:"repos",title:"仓库管理",icon:"repo",settings:true,keywords:"repository GitHub"},
-    {id:"repo-policies",title:"仓库策略",icon:"repo",settings:true,launcher:true,keywords:"仓库工作流 审批 返修 限制 模板"},
+    {id:"repo-policies",title:"仓库策略",icon:"repo",settings:true,near:"repos",keywords:"仓库工作流 审批 返修 限制 模板"},
     {id:"models",title:"模型与预算",icon:"wallet",settings:true,keywords:"费用 models"},
     {id:"providers",title:"模型服务商",icon:"providers",open:window.ForgeProviders?.open,modal:"providers-dialog",privilege:"admin",keywords:"服务商中心 模型目录 密钥 协议 延迟 费用 providers"},
-    {id:"routes",title:"模型路由",icon:"workflow",settings:true,launcher:true,keywords:"模型 来源 覆盖 服务商"},
+    {id:"routes",title:"模型路由",icon:"workflow",settings:true,near:"models",keywords:"模型 来源 覆盖 服务商"},
     {id:"deploy",title:"部署与服务商",icon:"server",settings:true,keywords:"部署信息 向导 providers API"},
     {id:"runner",title:"执行器",icon:"runner",open:window.ForgeRunner?.open,modal:"runner-page",privilege:"admin",keywords:"Runner Docker 测试沙箱 健康检查 探针 并发 槽位 镜像"},
     {id:"schedules",title:"定时扫描",icon:"history",trigger:"schedules-open",modal:"schedules-dialog",privilege:"admin",keywords:"定时任务 周期 调度 计划"},
     {id:"access",title:"权限与审计",icon:"user",trigger:"access-open",modal:"access",privilege:"admin",keywords:"用户 令牌 RBAC"},
     {id:"system",title:"运行环境",icon:"cpu",trigger:"environment",modal:"system",keywords:"执行器 退出 账号"},
-    {id:"archive",title:"已归档任务",icon:"box",tab:"归档",launcher:true},
-    {id:"queue",title:"排队中",icon:"tasks",tab:"排队中",launcher:true},
-    {id:"running",title:"执行中",icon:"play",tab:"执行中",launcher:true},
-    {id:"ended",title:"已结束任务",icon:"tasks",tab:"已结束",launcher:true},
-    {id:"jobs",title:"调度与限额",icon:"settings",settings:true,launcher:true},
-    {id:"scan",title:"扫描与轮询",icon:"scan",settings:true,launcher:true},
-    {id:"policy",title:"发布策略",icon:"approval",settings:true,launcher:true},
-    {id:"checks",title:"状态与诊断",icon:"cpu",settings:true,launcher:true},
-    {id:"history",title:"变更历史",icon:"history",settings:true,launcher:true}
+    {id:"archive",title:"已归档任务",icon:"box",tab:"归档",near:"tasks"},
+    {id:"queue",title:"排队中",icon:"tasks",tab:"排队中",near:"tasks"},
+    {id:"running",title:"执行中",icon:"play",tab:"执行中",near:"tasks"},
+    {id:"ended",title:"已结束任务",icon:"tasks",tab:"已结束",near:"tasks"},
+    {id:"jobs",title:"调度与限额",icon:"settings",settings:true,near:"workflow"},
+    {id:"scan",title:"扫描与轮询",icon:"scan",settings:true,near:"schedules"},
+    {id:"policy",title:"发布策略",icon:"approval",settings:true,near:"workflow"},
+    {id:"checks",title:"状态与诊断",icon:"cpu",settings:true,near:"deploy"},
+    {id:"history",title:"变更历史",icon:"history",settings:true,near:"deploy"}
   ];
   const items = new Map(views.map(v => [v.id, v]));
   const keyHint = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
@@ -84,14 +86,22 @@
   panel.id = "nav-panel";
   panel.setAttribute("aria-label","主导航");
   panel.hidden = true;
-  const section = (title, list) => `<section><h2>${title}</h2>${list.map(v =>
-    `<button type="button" data-nav="${v.id}" title="${v.title}" aria-label="${v.title}" hidden>${glyph(v.icon)}<span>${v.title}</span>${v.count ? '<small hidden></small>' : ""}</button>`).join("")}</section>`;
+  const section = (key,title,ids) => `<section hidden>
+    <h2><button type="button" data-nav-group="${key}" aria-expanded="true" aria-controls="nav-links-${key}">
+      ${title}${glyph("down")}</button></h2>
+    <div class="nav-links" id="nav-links-${key}">${ids.map(id=>items.get(id)).map(v =>
+      `<button type="button" data-nav="${v.id}" title="${v.title}" aria-label="${v.title}" hidden>${glyph(v.icon)}<span>${v.title}</span>${v.count ? '<small hidden></small>' : ""}</button>`).join("")}</div></section>`;
   panel.innerHTML = `
     <div class="nav-mobile-head"><strong>导航</strong><button type="button" id="nav-close" aria-label="关闭导航">${glyph("close")}</button></div>
-    <button id="nav-search" title="快速查找" aria-label="快速查找" aria-keyshortcuts="Control+k Meta+k" aria-haspopup="dialog">${glyph("search")}<span>快速查找</span><kbd>${keyHint}</kbd></button>
-    <div class="nav-scroll">
-      ${section("工作区",views.filter(v => !v.launcher && !v.settings && v.privilege!=="admin" && v.id!=="system"))}
-      ${section("管理",views.filter(v => !v.launcher && (v.settings || v.privilege==="admin")))}
+    <div class="nav-tools">
+      <button type="button" id="nav-search" title="快速查找" aria-label="快速查找" aria-keyshortcuts="Control+k Meta+k" aria-haspopup="dialog">${glyph("search")}<span>快速查找</span><kbd>${keyHint}</kbd></button>
+      <button type="button" id="nav-groups" aria-controls="nav-sections">${glyph("collapse")}${glyph("expand")}</button>
+    </div>
+    <div class="nav-scroll" id="nav-sections">
+      ${section("workspace","工作区",["tasks","goals","approvals","discovery","issues","prs","failed","knowledge"])}
+      ${section("insights","分析与通知",["logs","reports","costs","inbox"])}
+      ${section("development","研发配置",["agents","prompts","workflow","repos","models","providers"])}
+      ${section("operations","运维管理",["deploy","runner","schedules","access"])}
     </div>
     <div class="nav-bottom"><button data-nav="system" title="运行环境" aria-label="运行环境">${glyph("cpu")}<span>运行环境</span></button>
       <button id="nav-theme" type="button"></button>
@@ -112,6 +122,65 @@
   const main = document.querySelector("main.wrap");
   let data, identity = "", connected = false, folded = preference("collapsed") === "true";
   let current = "tasks", choices = [], active = 0;
+  const menu = panel.querySelector(".nav-scroll"), allGroups = panel.querySelector("#nav-groups");
+  const groups = [...menu.querySelectorAll("[data-nav-group]")].map(button=>({
+    key:button.dataset.navGroup, button, section:button.closest("section"), links:button.closest("section").querySelector(".nav-links")
+  }));
+  const groupLabels=new Map();
+  for (const {button,links} of groups) {
+    for (const item of links.querySelectorAll("[data-nav]")) groupLabels.set(item.dataset.nav,button.textContent.trim());
+  }
+  const category=view=>groupLabels.get(view.near || view.id) || "运行环境";
+  const saved = (preference("groups") || "").split(",");
+  const collapsed = new Set(groups.map(g=>g.key).filter(key=>saved.includes(key)));
+  // Navigation may reveal the current page without changing the user's
+  // saved layout. Only an explicit disclosure action writes a preference.
+  let revealed, destination;
+  function renderGroups() {
+    const compact = folded && !mobile.matches;
+    let expanded = false;
+    for (const group of groups) {
+      group.section.hidden = !group.links.querySelector("[data-nav]:not([hidden])");
+      const open = compact || group===revealed || !collapsed.has(group.key);
+      group.links.hidden = !open;
+      group.button.setAttribute("aria-expanded",String(open));
+      if (open && !group.section.hidden) expanded = true;
+    }
+    allGroups.title = allGroups.ariaLabel = expanded ? "收起全部分组" : "展开全部分组";
+    allGroups.dataset.next = expanded ? "collapse" : "expand";
+  }
+  // Scroll only the menu. scrollIntoView can shift the workspace behind
+  // the drawer or move the keyboard focus away from a settings field.
+  function revealItem(item) {
+    if (!item || !menu.contains(item) || !menu.clientHeight) return;
+    const box = menu.getBoundingClientRect(), row = item.getBoundingClientRect();
+    if (!row.height) return;
+    if (row.top<box.top) menu.scrollTop += row.top-box.top-2;
+    else if (row.bottom>box.bottom) menu.scrollTop += row.bottom-box.bottom+2;
+  }
+  function setGroups(list,open) {
+    for (const group of list) {
+      if (group===revealed) revealed = undefined;
+      if (open) collapsed.delete(group.key);
+      else collapsed.add(group.key);
+    }
+    preference("groups",[...collapsed].join(","));
+    renderGroups();
+    if (list.length===1) {
+      const {button,links} = list[0];
+      revealItem(open ? links.querySelector("[data-nav]:not([hidden])") : button);
+    } else menu.scrollTop = 0;
+  }
+  for (const group of groups) {
+    group.button.onclick = () => setGroups([group],group.links.hidden);
+    group.button.onkeydown = event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing ||
+          !["ArrowLeft","ArrowRight"].includes(event.key)) return;
+      event.preventDefault();
+      setGroups([group],event.key==="ArrowRight");
+    };
+  }
+  allGroups.onclick = () => setGroups(groups.filter(g=>!g.section.hidden),allGroups.dataset.next==="expand");
 
   function applyTheme(value) {
     const dark = value === "dark";
@@ -136,6 +205,8 @@
       if (drawer.open) drawer.close();
       if (panel.parentElement !== main.parentElement) main.before(panel);
     }
+    renderGroups();
+    revealItem(destination);
   }
   applyTheme(preference("theme"));
   sidebar();
@@ -152,6 +223,7 @@
       preference("collapsed",String(folded));
     }
     sidebar();
+    if (mobile.matches || !folded) mark(shown);
   };
   mobile.addEventListener("change", sidebar);
   drawer.onclose = sidebar;
@@ -170,10 +242,16 @@
     return !trigger || !!by(trigger) && !by(trigger).disabled && !by(trigger).hidden;
   }
   function mark(id) {
+    const anchor = items.get(id)?.near || id;
+    destination = undefined;
     for (const b of panel.querySelectorAll("[data-nav]")) {
-      if (b.dataset.nav === id) b.setAttribute("aria-current","page");
+      if (!b.hidden && b.dataset.nav===anchor) destination = b;
+      if (!b.hidden && b.dataset.nav === id) b.setAttribute("aria-current","page");
       else b.removeAttribute("aria-current");
     }
+    revealed = destination && groups.find(g=>g.links.contains(destination));
+    renderGroups();
+    revealItem(destination);
   }
   const pages = window.ForgePages;
   let shown = "tasks", opening = null, changing = false, returnTo = "tasks";
@@ -280,6 +358,7 @@
     if (launcher.open) launcher.close();
     if (document.querySelector("dialog[open]")) return;
     if (!param && pages.current && shown===view.id) {
+      mark(view.id);
       window.scrollTo(0,0);
       return;
     }
@@ -372,7 +451,7 @@
   function suggest() {
     const terms = command.value.trim().toLowerCase().split(/\s+/);
     const matches = text => terms.every(word => text.toLowerCase().includes(word));
-    choices = views.filter(v => ready(v) && matches([v.title,v.id,v.keywords].join(" ")));
+    choices = views.filter(v => ready(v) && matches([v.title,v.id,v.keywords,category(v)].join(" ")));
     if (command.value.trim()) {
       for (const task of data.tasks) {
         if (!matches([task.title,task.id,task.repo,task.pr_number ? "#"+task.pr_number : ""].join(" "))) continue;
@@ -393,7 +472,7 @@
       row.dataset.index = String(i);
       row.innerHTML = glyph(item.icon) + "<span></span><small></small>";
       row.querySelector("span").textContent = item.title;
-      row.querySelector("small").textContent = item.task ? item.repo : item.settings ? "系统设置" : "工作区";
+      row.querySelector("small").textContent = item.task ? item.repo : category(item);
       results.append(row);
     }
     highlight(0);
@@ -444,6 +523,7 @@
   });
 
   function refresh({state,role}) {
+    const changed = data!==state || role!==identity;
     data = state;
     identity = role;
     root.classList.toggle("nav-active",!!data);
@@ -459,6 +539,12 @@
       if (drawer.open) drawer.close();
       if (launcher.open) launcher.close();
       clearSearch();
+      for (const button of panel.querySelectorAll("[data-nav]")) {
+        button.hidden = true;
+        button.removeAttribute("aria-current");
+      }
+      destination = revealed = undefined;
+      renderGroups();
       for (const counter of panel.querySelectorAll("small")) {
         counter.textContent = "";
         counter.parentElement.ariaLabel = counter.parentElement.title;
@@ -480,7 +566,13 @@
         button.ariaLabel = item.title + (count ? " " + count : "");
       }
     }
-    for (const section of panel.querySelectorAll("section")) section.hidden = !section.querySelector("button:not([hidden])");
+    renderGroups();
+    if (changed && launcher.open) {
+      const choice = choices[active];
+      suggest();
+      const index = choices.findIndex(item=>item===choice || item.task && item.task===choice?.task);
+      if (index>=0) highlight(index);
+    }
     if (connected && !permitted(items.get(shown))) {
       // A revoked session must not retain an editor or wait for a discard
       // confirmation before removing the privileged view.
