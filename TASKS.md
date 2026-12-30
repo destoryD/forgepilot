@@ -70,8 +70,10 @@
 - [x] P0 显式使用本机可信镜像初装和升级，不拉取或构建，不绕过暂停与旧卷校验。
 - [x] P0 原 PR 合并或关闭后，不把未发布返修当作已发布内容，仍保护历史和日志。
 - [x] P1 修正搜索框退出、手机返回、报告翻页和目标详情异步切换。
-- [ ] P0 缩短一万条任务生成看板摘要时对调度锁的占用，保留权限和脱敏。
-- [ ] P1 允许折叠导航分组，自动定位通过书签或快速查找打开的页面。
+- [x] P0 缩短一万条任务生成看板摘要时对调度锁的占用，保留权限和脱敏。
+- [x] P1 允许折叠导航分组，自动定位通过书签或快速查找打开的页面。
+- [ ] P0 三种模型协议出现互相冲突的完成或拒绝信号时停止采用结果，保留计量。
+- [ ] P1 从长期目标直接定位前置任务、阻断来源和仍需等待的步骤。
 
 ### 可复查的构建
 
@@ -141,9 +143,11 @@
 
 1.35.0 通过全量 Go、vet、竞态、三轮专项、两轮回环、99 项维护测试、597 次离线 CLI 检查、Edge 和 Linux 两架构启动。AMD64 离线容器完成[提交重放与镜像兼容检查](docs/testing.md#选择入队与镜像兼容)。尚未同步远端 CI 或连接真实付费服务。
 
-1.36.0 的[费用分析与容器验收](docs/testing.md#费用分析与容器验收)覆盖估算样本、权限、桌面和手机页面、回环模拟及两架构 Linux。真实第三方权限与实际费用未核验。[1.36.0 发布提交](https://github.com/destoryD/forgepilot/commit/4b108991ad8c10b5091138091a39357fdea8b711) 已补传此前本地提交。[远端 CI](https://github.com/destoryD/forgepilot/actions/runs/52680646981) 的浏览器、Ubuntu 竞态与沙箱、Windows 回归通过。[Compose](https://github.com/destoryD/forgepilot/actions/runs/52680646952) 的格式 5、6、8、9 升级已通过，综合测试另看该次运行的最终结论。
+1.36.0 的[费用分析与容器验收](docs/testing.md#费用分析与容器验收)覆盖估算样本、权限、桌面和手机页面、回环模拟及两架构 Linux。真实第三方权限与实际费用未核验。[1.36.0 发布提交](https://github.com/destoryD/forgepilot/commit/4b108991ad8c10b5091138091a39357fdea8b711) 已补传此前本地提交。[远端 CI](https://github.com/destoryD/forgepilot/actions/runs/52680646981) 的浏览器、Ubuntu 竞态与沙箱、Windows 回归通过。[Compose](https://github.com/destoryD/forgepilot/actions/runs/52680646952) 的格式 5、6、8、9 升级及综合测试全部通过。
 
-1.37.0 在断网 AMD64、ARM64 Linux 上完成 [1.36 到 1.37 的预构建升级](docs/testing.md#预构建与独立重审)。AMD64 另实测容器返修和独立审查重试。桌面及手机、命令行、回环、重启和路径授权均有独立测试。
+1.37.0 在断网 AMD64、ARM64 Linux 上完成 [1.36 到 1.37 的预构建升级](docs/testing.md#预构建与独立重审)。AMD64 另实测容器返修和独立审查重试。桌面及手机、命令行、回环、重启和路径授权均有独立测试。[发布提交](https://github.com/destoryD/forgepilot/commit/e20f29043faf2892183bf4185c89ff0d0de5b350) 的 [CI](https://github.com/destoryD/forgepilot/actions/runs/52681693472) 三项和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52681693447) 五项全部通过。
+
+1.38.0 完成[万条摘要、旧快照和折叠导航验收](docs/testing.md#摘要与侧栏)。授权范围在快照内固定，页面定位与手动折叠偏好分开保存。
 
 ## 功能矩阵
 
@@ -151,6 +155,8 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 摘要读取 | 大队列刷新时继续调度 | 本地已验 | 看板协议不变 | 快照后脱敏 | 不改卷 | state summary | 一万条、全量与受限角色 | 响应大小及脱敏总开销仍随任务量增长 | P0 | 减少持锁且可见字段一致 | TestSummarySnapshotRedaction、BenchmarkSummaryLock |
+| 分组侧栏 | 快速定位常用页面 | 本地已验 | 四组、快捷查找和书签 | 原有权限接口 | 浏览器偏好 | 无新增 | 桌面、移动、角色变化 | 无跨设备同步 | P1 | 隐藏无权入口，定位当前页，保留手动选择 | scripts/test-sidebar.cjs |
 | 离线安装 | 目标机无法拉取镜像 | 本地已验 | 运维 CLI | 预检、卷与镜像核对、暂停保护 | 复用卷和回退记录 | 无新 HTTP | 双架构容器、CLI、108 项维护 | 需先取得可信镜像 | P0 | 不拉取构建，旧镜像升级后任务和费用一致 | test-prebuilt.sh、test-deploy.sh、test-maintenance.py |
 | 返修结果归属 | 未提交返修时原 PR 合并 | 本地已验 | 原目标和任务页 | 核对发布文件、依赖、日志和授权 | 复用发布路径及历史 | 状态、详情、历史、日志 | 取消、重试、归档、裁剪与重启 | 旧卷来源不明时保守隐藏 | P0 | 只有已核实合并放行，丢弃补丁不冒充已发布内容 | goal_repair_test.go |
 | 导航与阅读位置 | 搜索、翻页、目标详情 | 本地已验 | 保留焦点，过期点击失效 | 原有服务 | 当前页面 | 复用报告与详情 | Edge 键盘、窄屏、延迟响应 | 会话结束不保留位置 | P1 | 旧响应不替换新选择，移动端首次翻页读到首条 | test-pages.cjs、test-page-scroll.cjs、test-report-paging.cjs、test-costs.cjs |
