@@ -212,24 +212,37 @@ func (e *Engine) dailyCommitted(slot string) float64 {
 	return e.db.RoleSpend[slot] + e.unattributedSpend() + reserved
 }
 
-// Called under the claim lock after the global and repository gates. Check
-// the whole active route before reserving anything or consuming an attempt.
-func (e *Engine) reserveRoles(t *Task, cfg Config) bool {
+// After the per-task gates, chargeableRoles depends on the effective route,
+// repository policy, repair path and review-only selection. A result is valid
+// for one scan under the engine mutex, before any reservation is committed.
+type roleDispatch struct {
+	repo           string
+	route          int
+	repair, review bool
+}
+
+func (t *Task) roleDispatch(route int) roleDispatch {
+	return roleDispatch{t.Repo, route, t.Feedback != "", t.ReviewSource != 0 || t.reviewDraft != nil}
+}
+
+// Called under the claim lock after the global and repository gates. Only
+// an actual daily rejection returns a slot reusable for other candidates.
+func (e *Engine) reserveRoles(t *Task, cfg Config) (bool, string) {
 	if cfg.Mode != "live" {
-		return true
+		return true, ""
 	}
 	if e.allowance.claims[t.ID] != nil {
-		return false
+		return false, ""
 	}
-	claim, _ := e.roleReservation(t, cfg)
+	claim, slot := e.roleReservation(t, cfg)
 	if claim == nil {
-		return false
+		return false, slot
 	}
 	if e.allowance.claims == nil {
 		e.allowance.claims = make(map[string]map[string]*roleHold)
 	}
 	e.allowance.claims[t.ID] = claim
-	return true
+	return true, ""
 }
 
 // Build a complete candidate under the engine lock. Checking a route must

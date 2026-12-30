@@ -141,30 +141,16 @@ func (view *Engine) allowanceRoles() []RoleAllowance {
 // Evaluate each waiting task against the same current snapshot. Do not
 // simulate future work, invalidate a stale review or advance a task attempt.
 func (e *Engine) countAllowanceBlocks(view *Engine, at time.Time, out *AllowanceStatus) {
-	view.repoLoad = view.currentRepoLoad()
-	// busy looks up active jobs by ID. Bound each lookup to the worker set
-	// instead of rescanning a large history for every queued task.
-	view.db.Tasks = make([]*Task, 0, len(e.active))
-	for _, t := range e.db.Tasks {
-		if _, active := e.active[t.ID]; active {
-			view.db.Tasks = append(view.db.Tasks, t)
-		}
-	}
+	busy := busyFiles{}
+	view.repoLoad = view.repoLoadWithFiles(busy)
 	estimates := e.cfg.routeEstimates()
 	checked := goalVisibility{}
 	var revision string
-	type dispatch struct {
-		repo           string
-		route          int
-		repair, review bool
-	}
-	// After the task-specific gates, costs depend only on the chosen
-	// route, repository policy, repair path and review-only selection.
-	blocks := map[dispatch]string{}
+	blocks := map[roleDispatch]string{}
 	for i := len(e.db.Tasks) - 1; i >= 0; i-- {
 		t := e.db.Tasks[i]
 		if t.Status != "queued" || t.Paused || e.unbound(t) || e.disabled(t.Repo) || e.active[t.ID] != nil ||
-			t.Next.After(at) || !e.dependenciesMet(t) || view.busy(t, t.Files) || e.hiddenGoal(t.GoalID, checked) {
+			t.Next.After(at) || !e.dependenciesMet(t) || busy.conflicts(t) || e.hiddenGoal(t.GoalID, checked) {
 			continue
 		}
 		reservedPR := e.db.Day == out.Day && t.ReservedPR
@@ -187,7 +173,7 @@ func (e *Engine) countAllowanceBlocks(view *Engine, at time.Time, out *Allowance
 			!canReserveDaily(out.Spent+out.Reserved, amount, out.Daily) || e.allowance.claims[t.ID] != nil {
 			continue
 		}
-		key := dispatch{t.Repo, choice.Route, t.Feedback != "", t.ReviewSource != 0 || t.reviewDraft != nil}
+		key := t.roleDispatch(choice.Route)
 		slot, seen := blocks[key]
 		if !seen {
 			cfg, err := e.cfg.withModelRoute(choice.Route).withRepoPolicy(e.cfg.effectivePolicy(t.Repo))

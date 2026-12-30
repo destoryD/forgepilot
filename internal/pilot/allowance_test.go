@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"forgepilot/internal/agent"
+	"forgepilot/internal/forge"
 )
 
 func TestAllowanceValidation(t *testing.T) {
@@ -84,7 +85,7 @@ func TestAllowanceRoleSlotConditionsAndLegacySpend(t *testing.T) {
 	applyPolicy(t, e, `{"agents":{"specialists":[{"name":"First","enabled":true,"stage":"plan","when":"repair","daily_usd":0.06}]}}`)
 	task := e.db.Tasks[0]
 	e.db.Spent = .05 // global daily cost from an older state, no slot records
-	if !e.reserveRoles(task, e.cfg) {
+	if ok, slot := e.reserveRoles(task, e.cfg); !ok || slot != "" {
 		t.Fatal("inactive condition blocked fresh task")
 	}
 	if _, ok := e.allowance.claims[task.ID]["First"]; ok {
@@ -92,20 +93,114 @@ func TestAllowanceRoleSlotConditionsAndLegacySpend(t *testing.T) {
 	}
 	e.releaseRoles(task.ID)
 	task.Feedback = "failed tests"
-	if e.reserveRoles(task, e.cfg) {
+	if ok, slot := e.reserveRoles(task, e.cfg); ok || slot != "specialist:1" {
 		t.Fatal("unknown historical charges discarded")
 	}
 	e.db.Spent = 0
-	if !e.reserveRoles(task, e.cfg) {
+	if ok, slot := e.reserveRoles(task, e.cfg); !ok || slot != "" {
 		t.Fatal("funded role not admitted")
 	}
 	e.cfg.Team.Specialists[0].Name = "Renamed"
 	e.settleRole(task.ID, CallRecord{Name: "First", Status: "ok", Cost: .03}, .05)
 	e.releaseRoles(task.ID)
 	e.db.Spent = .03
-	if e.db.RoleSpend["specialist:1"] != .03 || e.reserveRoles(task, e.cfg) {
+	if ok, slot := e.reserveRoles(task, e.cfg); e.db.RoleSpend["specialist:1"] != .03 || ok || slot != "specialist:1" {
 		t.Fatal("renaming specialist reset its daily spend")
 	}
+}
+
+func TestClaimDailyBlockIsolation(t *testing.T) {
+	// claim scans the original Issue before the new manual task.
+	pair := func(t *testing.T) (*Engine, *Task, *Task) {
+		t.Helper()
+		e, _ := liveHarness(t)
+		first := e.db.Tasks[0]
+		if err := e.Create(first.Repo, "next", ""); err != nil {
+			t.Fatal(err)
+		}
+		e.cfg.Team = &AgentTeam{Main: agent.Profile{DailyUSD: .06}}
+		e.db.Spent = .05
+		return e, first, e.db.Tasks[0]
+	}
+	admit := func(t *testing.T, e *Engine, expected *Task, blocked int) Task {
+		t.Helper()
+		if got := e.AllowanceStatus().Blocked; got != blocked {
+			t.Fatalf("blocked=%d want %d", got, blocked)
+		}
+		_, job, ok := e.claim(t.Context())
+		if !ok || job.ID != expected.ID {
+			t.Fatalf("claimed %q want %q", job.ID, expected.ID)
+		}
+		t.Cleanup(e.active[job.ID])
+		return job
+	}
+	t.Run("new scan", func(t *testing.T) {
+		e, first, next := pair(t)
+		if _, _, ok := e.claim(t.Context()); ok || first.Attempt != 0 || next.Attempt != 0 || len(e.allowance.claims) != 0 {
+			t.Fatal("daily rejection consumed an attempt or a hold")
+		}
+		e.cfg.Team.Main.DailyUSD = .12
+		admit(t, e, first, 0)
+	})
+	t.Run("replay and binding", func(t *testing.T) {
+		e, _, next := pair(t)
+		e.db.Pending = map[string]forge.Publication{next.ID: {}}
+		next.Number = 123
+		if _, _, ok := e.claim(t.Context()); ok || next.Attempt != 0 {
+			t.Fatal("unbound pull request admitted")
+		}
+		next.Number = 0
+		job := admit(t, e, next, 1)
+		if job.reservation != 0 || len(e.allowance.claims) != 0 {
+			t.Fatal("journal replay reserved model budget")
+		}
+	})
+	t.Run("existing hold", func(t *testing.T) {
+		e, first, next := pair(t)
+		e.cfg.Team.Main.DailyUSD = .2
+		if ok, slot := e.reserveRoles(first, e.cfg); !ok || slot != "" {
+			t.Fatal("could not seed existing hold")
+		}
+		if ok, slot := e.reserveRoles(first, e.cfg); ok || slot != "" {
+			t.Fatal("duplicate hold reported as a daily rejection")
+		}
+		admit(t, e, next, 0)
+	})
+	t.Run("route", func(t *testing.T) {
+		e, _, next := pair(t)
+		e.cfg.Team.Main.DailyUSD = .12
+		e.cfg.ModelRoutes = []ModelRoute{{Source: "issue", Main: &ModelTarget{Model: "routed", InputPrice: 2, OutputPrice: 2}}}
+		admit(t, e, next, 1)
+	})
+	t.Run("repair", func(t *testing.T) {
+		e, _, next := pair(t)
+		e.cfg.Team.Repair.Enabled = true
+		next.Feedback = "retry"
+		admit(t, e, next, 1)
+	})
+	t.Run("repository policy error", func(t *testing.T) {
+		e, first, next := pair(t)
+		next.Repo = "demo/second"
+		e.cfg.Repos = append(e.cfg.Repos, Repo{Name: next.Repo, Base: "main"})
+		e.cfg.RepoPolicies = []RepoPolicy{{Repo: next.Repo, CodeTemplate: "missing"}}
+		if _, _, ok := e.claim(t.Context()); ok || next.Status != "failed" || next.Error == "" || first.Status != "queued" {
+			t.Fatal("a different repository's policy failure was masked", first.Status, next.Status)
+		}
+	})
+	t.Run("review only", func(t *testing.T) {
+		e, _, _ := failedReview(t)
+		e.cfg.Team.Main.DailyUSD = .06
+		enqueueReview(t, e)
+		review := e.db.Tasks[0]
+		if err := e.Create(review.Repo, "check writer first", ""); err != nil {
+			t.Fatal(err)
+		}
+		e.db.Tasks[0], e.db.Tasks[1] = e.db.Tasks[1], e.db.Tasks[0]
+		job := admit(t, e, review, 1)
+		if job.reviewDraft == nil || e.allowance.claims[review.ID]["主 Agent"] != nil {
+			t.Fatal("review-only claim lost its authorized draft or reserved a writer")
+		}
+	})
 }
 
 func TestAllowancePrimaryAndFailover(t *testing.T) {

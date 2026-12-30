@@ -50,11 +50,11 @@ func TestAllowancePrecisionRoleAdmission(t *testing.T) {
 				}
 				first = main
 				// Exercise the real admission path without consuming the job.
-				accepted := e.reserveRoles(queued, e.cfg)
+				accepted, slot := e.reserveRoles(queued, e.cfg)
 				if accepted {
 					e.releaseRoles(queued.ID)
 				}
-				if accepted != (tc.blocked == 0) {
+				if accepted != (tc.blocked == 0) || accepted && slot != "" || !accepted && slot != "main" {
 					t.Fatal("engine disagrees with the displayed balance")
 				}
 			}

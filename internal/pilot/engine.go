@@ -108,6 +108,9 @@ func sleep(ctx context.Context, d time.Duration) bool {
 		return true
 	}
 }
+
+// A proposed patch belongs to an already active task. Exclude the caller
+// here, unlike the queue scan which only considers inactive candidates.
 func (e *Engine) busy(t *Task, files []string) bool {
 	if len(files) == 0 {
 		return false
@@ -120,6 +123,62 @@ func (e *Engine) busy(t *Task, files []string) bool {
 		for _, path := range files {
 			if slices.ContainsFunc(p.Files, func(name string) bool { return path == name || treeConflict(path, name) }) {
 				return true
+			}
+		}
+	}
+	return false
+}
+
+// Per repository, true means an active file and false a strict ancestor
+// only. Siblings may share ancestors. Paths are case sensitive, repos are not.
+type busyFiles map[string]map[string]bool
+
+func (b busyFiles) forRepo(repo string) map[string]bool {
+	if paths := b[repo]; paths != nil {
+		return paths
+	}
+	for name, paths := range b {
+		if strings.EqualFold(repo, name) {
+			return paths
+		}
+	}
+	return nil
+}
+
+func (b busyFiles) add(t *Task) {
+	paths := b.forRepo(t.Repo)
+	if paths == nil {
+		paths = make(map[string]bool)
+		b[t.Repo] = paths
+	}
+	for _, path := range t.Files {
+		paths[path] = true
+		for i := strings.LastIndexByte(path, '/'); i >= 0; i = strings.LastIndexByte(path, '/') {
+			path = path[:i]
+			if _, seen := paths[path]; seen {
+				break // the rest of this prefix was already indexed
+			}
+			paths[path] = false
+		}
+	}
+}
+
+func (b busyFiles) conflicts(t *Task) bool {
+	if len(b) == 0 || len(t.Files) == 0 {
+		return false
+	}
+	paths := b.forRepo(t.Repo)
+	if paths == nil {
+		return false
+	}
+	for _, path := range t.Files {
+		if _, found := paths[path]; found {
+			return true // exact match or a directory containing an active file
+		}
+		for i := strings.LastIndexByte(path, '/'); i >= 0; i = strings.LastIndexByte(path, '/') {
+			path = path[:i]
+			if paths[path] {
+				return true // active file above this path
 			}
 		}
 	}
@@ -153,12 +212,14 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 	if e.fault != nil || e.runnerDown || e.db.Paused || ctx.Err() != nil || e.runningCount() >= e.cfg.Workers || e.githubLimit() != nil {
 		return nil, Task{}, false
 	}
-	e.repoLoad = e.currentRepoLoad()
+	busy := busyFiles{}
+	e.repoLoad = e.repoLoadWithFiles(busy)
 	var estimates routeEstimates
 	checked := goalVisibility{}
+	blocks := map[roleDispatch]string{}
 	for i := len(e.db.Tasks) - 1; i >= 0; i-- {
 		t := e.db.Tasks[i]
-		if t.Status != "queued" || t.Paused || e.unbound(t) || e.disabled(t.Repo) || e.active[t.ID] != nil || t.Next.After(now()) || !e.dependenciesMet(t) || e.busy(t, t.Files) {
+		if t.Status != "queued" || t.Paused || e.unbound(t) || e.disabled(t.Repo) || e.active[t.ID] != nil || t.Next.After(now()) || !e.dependenciesMet(t) || busy.conflicts(t) {
 			continue
 		}
 		if e.hiddenGoal(t.GoalID, checked) {
@@ -193,6 +254,11 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		if !e.canDispatchRepo(t, amount) || amount > 0 && !canReserveDaily(e.db.Spent+e.reserved, amount, e.cfg.Budget) {
 			continue
 		}
+		key := t.roleDispatch(choice.Route)
+		// A journal replay uses no model budget even on a blocked route.
+		if amount > 0 && blocks[key] != "" {
+			continue
+		}
 		cfg, err := e.cfg.withModelRoute(choice.Route).withRepoPolicy(e.cfg.effectivePolicy(t.Repo))
 		if err != nil {
 			delete(e.db.ReviewCandidates, t.ID)
@@ -202,8 +268,13 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			}
 			continue
 		}
-		if amount > 0 && !e.reserveRoles(t, cfg) {
-			continue
+		if amount > 0 {
+			if ok, slot := e.reserveRoles(t, cfg); !ok {
+				if slot != "" {
+					blocks[key] = slot
+				}
+				continue
+			}
 		}
 		sub, stop := context.WithTimeout(ctx, time.Duration(e.cfg.Timeout)*time.Minute)
 		e.active[t.ID] = stop
@@ -239,7 +310,9 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			job.issueCheck = &issueObservation{}
 		}
 		if source != 0 {
-			job.reviewDraft = &draft
+			// Only the admitted job needs a draft that outlives this scan.
+			accepted := draft
+			job.reviewDraft = &accepted
 		}
 		if !replay && source == 0 {
 			_, job.goalPaths = e.goalContextLocked(t)

@@ -39,9 +39,13 @@ type repoLoad struct {
 	Spent    float64 `json:"spent_usd"`
 }
 
-// Read active tasks once per claim, rather than repeatedly searching the
-// entire queue for every candidate. Called with the engine mutex held.
 func (e *Engine) currentRepoLoad() map[string]repoLoad {
+	return e.repoLoadWithFiles(nil)
+}
+
+// Read active tasks once under the engine mutex. Only queue scans need the
+// file index, and it must not survive the scan or a change to active files.
+func (e *Engine) repoLoadWithFiles(busy busyFiles) map[string]repoLoad {
 	out := make(map[string]repoLoad, len(e.cfg.Repos))
 	for _, r := range e.cfg.Repos {
 		item := repoLoad{Workers: e.cfg.Workers, Budget: e.cfg.Budget, Spent: e.db.RepoSpend[strings.ToLower(r.Name)]}
@@ -74,6 +78,9 @@ func (e *Engine) currentRepoLoad() map[string]repoLoad {
 	for _, t := range e.db.Tasks {
 		if _, ok := e.active[t.ID]; !ok {
 			continue
+		}
+		if busy != nil && len(t.Files) != 0 {
+			busy.add(t)
 		}
 		if load, ok := out[t.Repo]; ok {
 			load.Running++
