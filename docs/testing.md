@@ -1,5 +1,17 @@
 # 测试与验收
 
+## 知识库返修记录验证
+
+`TestKnowledgeLessonsLive` 和 `TestKnowledgeLessonsHTTP` 通过本地引擎和 HTTP 处理器，分别验证测试失败、明确退回、重试、独立审查通过、审批、权限与重启。用模拟模型和 GitHub 传输核对原始响应中没有失败输出、补丁或敏感提示。
+
+`TestKnowledgeLessonsRequireVisibleEvidence`、`TestKnowledgeLessonsStoredOrderAndPages` 和 `TestKnowledgeLessonsDetachedSnapshot` 检查缺失证据、顺序、重复编号、分页前过滤与并发修改。`TestKnowledgeLessonsManualTitleTail` 验证包含 155 个四字节字符的手动任务可按最后五个字查到。
+
+`TestKnowledgeLessonsTypedFailure` 检验审查意见提到 Docker、测试或 timeout 时仍按明确的退回决定归类。首轮敏感摘要已被过滤或历史补丁截断时不计数。
+
+`test-knowledge-lessons.cjs` 在暂停的本地实例中拦截知识库响应，验证桌面与手机上的切换、关键词、空状态、翻页、权限和详情入口。HTTP 用例另行覆盖实际返回内容。
+
+1.53.0 本机通过 Go 全量与竞态检测、vet、三轮重点回归、两轮回环 TCP、Edge、138 项维护测试及 616 次离线 CLI 断言。AMD64 与 ARM64 在断网 Linux 虚拟机中验证非 root 启动、持久化和重启，使用实际 Docker 沙箱和 Compose，检查返修记录、1.52.0 预构建演示升级与回退、实仓双服务重建、错卷保护、还原确认及新主机恢复。GitHub 与模型接口使用本机模拟服务。
+
 ## 任务输入和上下文验证
 
 `TestManualIntakeHTTP` 覆盖单项、批量和回执重放、只读与跨仓拒绝、排除路径、重启后中文与四字节字符完整性。`TestApprovalFeedbackSurvivesRetry` 验证原退回意见能在重新执行时传给编码与审查模型，普通失败与敏感输入另有保护测试。
