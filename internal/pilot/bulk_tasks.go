@@ -76,16 +76,13 @@ func bulkManualKey(item BulkTaskItem) string {
 // an otherwise duplicate task must still prevent the entire batch.
 func (e *Engine) bulkItemError(item BulkTaskItem, labelErr error) string {
 	repo, ok := e.cfg.repo(item.Repo)
-	switch {
-	case !ok || e.disabled(item.Repo):
+	if !ok || e.disabled(item.Repo) {
 		return "请选择已启用的仓库"
-	case item.Title == "" || !goalField(item.Title, 160, false):
-		return "标题须为 1–160 个字符，不能含换行或控制字符"
-	case !goalField(item.Description, 4000, true):
-		return "描述最多 4000 个字符，不能含异常控制字符"
-	case namesExcludedPath(repo, item.Title) || namesExcludedPath(repo, item.Description):
-		return "标题或描述引用了仓库排除的路径"
-	case labelErr != nil:
+	}
+	if msg := manualTaskError(repo, item.Title, item.Description); msg != "" {
+		return msg
+	}
+	if labelErr != nil {
 		return labelErr.Error()
 	}
 	return ""
@@ -201,7 +198,7 @@ func (e *Engine) BulkTasks(actor AccessEntry, req BulkTaskRequest, preview bool)
 	items := slices.Clone(req.Items)
 	labelErrors := make([]error, len(items))
 	for i, item := range items {
-		items[i].Repo, items[i].Title = strings.TrimSpace(item.Repo), strings.TrimSpace(item.Title)
+		items[i].Repo, items[i].Title = strings.TrimSpace(item.Repo), manualTitle(item.Title)
 		if labels, err := normalizeTaskLabels(item.Labels); err == nil {
 			items[i].Labels = labels
 		} else {

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
+	"unicode"
 
 	"forgepilot/internal/agent"
 	"forgepilot/internal/forge"
@@ -462,12 +462,25 @@ func (x candidate) pathsAllowed(r Repo) bool {
 	return !fileScanner(x.source) || len(x.files) <= 2 && !slices.ContainsFunc(x.files, func(name string) bool { return !allowed(r, name) })
 }
 
-func (e *Engine) Create(repo, title, description string) error {
-	title = strings.TrimSpace(title)
-	if title == "" || strings.ContainsAny(title, "\r\n") || utf8.RuneCountInString(title) > 160 || utf8.RuneCountInString(description) > 4000 {
-		return errors.New("标题须为 1–160 个字符，描述最多 4000 个字符")
+// Trim spacing, but leave line breaks and controls visible to validation.
+func manualTitle(title string) string {
+	return strings.TrimFunc(title, func(r rune) bool { return unicode.Is(unicode.Zs, r) })
+}
+
+func manualTaskError(r Repo, title, description string) string {
+	switch {
+	case title == "" || !goalField(title, 160, false) || strings.ContainsAny(title, "\u2028\u2029"):
+		return "标题须为 1–160 个字符，不能含换行或控制字符"
+	case !goalField(description, 4000, true):
+		return "描述最多 4000 个字符，不能含异常控制字符"
+	case namesExcludedPath(r, title) || namesExcludedPath(r, description):
+		return "标题或描述引用了仓库排除的路径"
 	}
-	return e.enqueue(candidate{repo, "manual", strings.ToLower(title), title, description, nil})
+	return ""
+}
+
+func (e *Engine) Create(repo, title, description string) error {
+	return e.enqueue(candidate{repo: repo, source: "manual", title: title, description: description})
 }
 
 var duplicate = errors.New("任务已存在")
@@ -476,7 +489,6 @@ var quota = errors.New("今日任务已达上限")
 func (e *Engine) enqueue(x candidate) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.day()
 	r, ok := e.cfg.repo(x.repo)
 	if e.disabled(x.repo) {
 		return errors.New("仓库已停用，请在系统设置中启用")
@@ -484,9 +496,17 @@ func (e *Engine) enqueue(x candidate) error {
 	if !ok {
 		return errors.New("仓库不在允许列表")
 	}
+	if x.source == "manual" {
+		x.title = manualTitle(x.title)
+		if msg := manualTaskError(r, x.title, x.description); msg != "" {
+			return errors.New(msg)
+		}
+		x.key = strings.ToLower(x.title)
+	}
 	if !x.pathsAllowed(r) {
 		return errTaskPathScope
 	}
+	e.day()
 	key := x.taskKey()
 	for _, t := range e.db.Tasks {
 		if t.Key == key && e.holdsTaskKey(t) {
@@ -515,7 +535,12 @@ func (e *Engine) enqueue(x candidate) error {
 // All discovered tasks use the same source identity and original path guards.
 // The caller checks admission and persists either one task or a complete batch.
 func (e *Engine) queuedCandidate(x candidate, r Repo, key, id string, ts time.Time) *Task {
-	t := &Task{ID: id, Key: key, Repo: r.Name, Base: r.Base, Title: x.title, Description: clip(x.description, 8000), Files: x.files, Source: x.source, Max: e.cfg.Retries + 1, Created: ts, Branch: e.cfg.Workflow.branch(id)}
+	// Keep the historical byte limit for discovery and Issue revalidation.
+	// Manual input is already bounded in Unicode characters.
+	if x.source != "manual" {
+		x.description = clip(x.description, 8000)
+	}
+	t := &Task{ID: id, Key: key, Repo: r.Name, Base: r.Base, Title: x.title, Description: x.description, Files: x.files, Source: x.source, Max: e.cfg.Retries + 1, Created: ts, Branch: e.cfg.Workflow.branch(id)}
 	if x.source == "issue" {
 		t.IssueNumber, _ = strconv.Atoi(x.key)
 	}
