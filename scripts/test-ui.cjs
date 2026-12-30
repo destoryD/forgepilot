@@ -1375,6 +1375,14 @@ async function main() {
     await page.setViewportSize({width:1360,height:880});
     await snap("goals");
     await page.waitForFunction(()=>document.querySelectorAll("[data-goal-task]").length===2);
+    // Exercise the actual demo's dependency projection as well as the
+    // deterministic polling and blocked-graph fixtures in test-pages.
+    await click("#goal-by-layer");
+    assert.equal(await page.locator("#goal-tasks .goal-layer").count(),2);
+    assert.match(await page.innerText('[data-goal-layer="1"]'),/核对支付判断/);
+    assert.match(await page.innerText('[data-goal-layer="2"]'),/验证异常金额/);
+    await layout("#goals-dialog");
+    await snap("demo-goal-layers");
     await page.locator("[data-goal-task]").first().click();
     await visible("#detail[open]");
     await visible("#detail-body h3");

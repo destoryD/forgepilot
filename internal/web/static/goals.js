@@ -104,7 +104,7 @@
     awaiting_approval:"待审批",merged:"已合并",closed:"已关闭",cancelled:"已取消",failed:"失败",pr_open:"等待合并"
   };
   let board, selected, timer, serial = 0, counter = 0, loading = false, saving = false, dirty = false;
-  let taskChoice = 0;
+  let taskChoice = 0, layered = false;
   let lastRender;
   const ai = id => byId("goal-plan"+(id?"-"+id:""));
   const canPlan = () => state?.mode==="live" && board?.mode==="live" && window.pilotIsAdmin() && operate();
@@ -470,6 +470,7 @@
   }
   function reset() {
     taskChoice++;
+    layered = false;
     index.reset();
     clearPlan();
     ai().hidden=true;
@@ -496,12 +497,72 @@
     status("");
   }
 
+  function dependencyPlan(steps) {
+    // Step numbers are one-based and may refer to later entries. Only use
+    // this goal's projected data, never cached task titles or descriptions.
+    const valid = refs => refs===undefined || Array.isArray(refs) &&
+      refs.every(n=>Number.isInteger(n) && n>0 && n<=steps.length) && new Set(refs).size===refs.length;
+    if (steps.some(t=>typeof t.completed!=="boolean" || !valid(t.depends_on) ||
+        !valid(t.waiting_on) || !valid(t.blocked_by))) return;
+    const nodes = steps.map((task,i)=>({task,n:i+1,parents:task.depends_on || [],
+      waiting:task.waiting_on || [],roots:task.blocked_by || [],impact:0}));
+    const pending = new Set(nodes), layers = [];
+    while (pending.size) {
+      const layer = [...pending].filter(node=>node.parents.every(n=>!pending.has(nodes[n-1])));
+      if (!layer.length) return;
+      for (const node of layer) pending.delete(node);
+      layers.push(layer);
+    }
+    for (const node of nodes) {
+      if (node.waiting.some(n=>!node.parents.includes(n))) return;
+      for (const n of node.roots) {
+        const source = nodes[n-1];
+        if (!source.roots.includes(n) || !["failed","closed","cancelled"].includes(source.task.status)) return;
+        if (node!==source) source.impact++;
+      }
+    }
+    const roots = nodes.filter(node=>node.roots.includes(node.n)).sort((a,b)=>b.impact-a.impact || a.n-b.n);
+    const open = layers.flat().filter(({task,waiting})=>!task.completed && !task.blocked &&
+      !task.waiting && !waiting.length && !task.archived);
+    const next = roots[0] || open.find(({task})=>task.status==="awaiting_approval") ||
+      open.find(({task})=>task.status==="pr_open") || open.find(({task})=>!task.paused) || open[0];
+    return {nodes,layers,roots,next};
+  }
+
+  function references(plan,from,kind,label,numbers) {
+    if (!numbers.length) return "";
+    return `<div class="goal-refs ${kind}"><span>${label}</span>${numbers.map(n=>{
+      const task = plan.nodes[n-1].task;
+      const hint = escape("定位 #"+n+" "+task.title+" · "+(task.paused?"已暂停":stateText[task.status] || task.status));
+      return `<button type="button" id="goal-${kind}-${from}-${n}" data-goal-jump="${n}"
+        aria-label="${hint}" title="${hint}">#${n}</button>`;
+    }).join("")}</div>`;
+  }
+
+  function guide(plan) {
+    if (!plan?.next) return "";
+    const {next,roots} = plan, {n,task,impact} = next;
+    const status = task.paused ? "已暂停" : stateText[task.status] || task.status;
+    const caption = roots.length ? "受阻源 · "+roots.length+" 项" : "下一步关注";
+    const info = roots.length ? " · 影响 "+impact+" 个后续步骤" :
+      task.status==="queued" ? " · 无待完成的前置步骤" : "";
+    return `<div id="goal-guide" class="${roots.length?"blocked":""}">
+      <div><small>${caption}</small><strong>#${n} ${escape(task.title)}</strong>
+        <small>${escape(status)}${task.archived?" · 已归档":""}${info}</small></div>
+      <button class="btn" type="button" id="goal-next" data-goal-jump="${n}">定位 #${n}${icon("down")}</button>
+      ${references(plan,0,"roots","其他受阻源",roots.slice(1).map(r=>r.n))}
+    </div>`;
+  }
+
   function detail(g) {
     const count = g.steps.length, done = g.completed === count;
     const milestoneCounts = new Map();
     const demo = board.mode === "demo";
+    const plan = dependencyPlan(g.steps);
+    const canLayer = plan && plan.layers.length>1;
     const rows = g.steps.map((task, i) => {
-      const finished = task.status === "merged" || demo && task.status === "pr_open";
+      const node = plan?.nodes[i], n = i+1;
+      const finished = task.completed ?? (task.status === "merged" || demo && task.status === "pr_open");
       if (task.milestone) {
         const m = milestoneCounts.get(task.milestone) || {done:0, count:0};
         m.count++;
@@ -512,14 +573,22 @@
         task.blocked && task.status === "queued" ? "前置任务受阻" : stateText[task.status] || task.status;
       const meta = [
         task.milestone, task.prioritized ? "优先" : "", task.archived ? "已归档" : "",
-        task.depends_on?.length ? "依赖 " + task.depends_on.map(n=>"#"+n).join("、") : "无依赖"
+        node?.roots.includes(n) ? "受阻源" : "",
+        Array.isArray(task.depends_on) && task.depends_on.length ? "依赖 " + task.depends_on.map(n=>"#"+n).join("、") : "无依赖"
       ].filter(Boolean);
-      return `<button class="goal-task" type="button" data-goal-task="${escape(task.id)}">
-        <span class="goal-number">${String(i+1).padStart(2,"0")}</span>
+      return `<div class="goal-node"><button class="goal-task" type="button" id="goal-step-${n}" data-goal-task="${escape(task.id)}">
+        <span class="goal-number">${String(n).padStart(2,"0")}</span>
         <span><strong>${escape(task.title)}</strong><small>${escape(meta.join(" · "))}</small></span>
         <span class="goal-state ${finished?"complete":task.blocked?"blocked":task.waiting?"waiting":""}">${escape(label)}</span>
-        ${icon("right")}</button>`;
+        ${icon("right")}</button>
+        ${node ? references(plan,n,"waiting","仍在等待",node.waiting) +
+          references(plan,n,"roots","受阻源",node.roots.filter(source=>source!==n)) : ""}
+      </div>`;
     });
+    const view = canLayer && layered ? plan.layers.map((layer,i)=>`<section class="goal-layer" data-goal-layer="${i+1}">
+      <h4>第 ${i+1} 层 <small>${layer.length} 个步骤</small></h4>
+      <div class="goal-task-list">${layer.map(node=>rows[node.n-1]).join("")}</div></section>`).join("") :
+      `<div class="goal-task-list">${rows.join("")}</div>`;
     const milestones = Array.from(milestoneCounts, ([name, items]) =>
       `<span>${escape(name)} <b>${items.done}/${items.count}</b></span>`).join("");
     return `<section id="goal-selected" tabindex="-1" aria-labelledby="goal-selected-title">
@@ -530,8 +599,14 @@
       <div class="goal-caption"><small>${g.completed}/${count} 完成 · ${g.blocked} 受阻 · ${g.waiting} 等待依赖</small><small>费用 $${g.cost_usd.toFixed(2)}</small></div>
       ${milestones ? `<div class="goal-milestones">${milestones}</div>` : ""}
       ${g.disabled && !done ? '<p class="goal-warning">仓库已停用、已移除或目标分支已变更，请检查设置。</p>' : ""}
-      ${g.blocked ? '<p class="goal-warning">打开失败或取消的任务可查看原因并重试。已关闭且未合并的 PR 不会解锁后续任务。</p>' : ""}
-      <div class="goal-task-list">${rows.join("")}</div>
+      ${guide(plan)}
+      ${canLayer ? `<div id="goal-layout" role="group" aria-label="任务排列方式">
+        <button type="button" id="goal-by-list" aria-controls="goal-tasks" aria-pressed="${!layered}">编号列表</button>
+        <button type="button" id="goal-by-layer" aria-controls="goal-tasks" aria-pressed="${layered}">依赖分层</button>
+      </div>` : ""}
+      ${canLayer && layered ? '<p class="goal-help">按前置依赖分层，保留原编号。同层步骤没有相互依赖，实际执行时间由调度决定。</p>' : ""}
+      <div id="goal-tasks">${view}</div>
+      ${g.blocked ? '<p class="goal-help">查看受阻源的任务详情，核对失败或取消原因。已关闭且未合并的 PR 不会解锁后续任务。</p>' : ""}
       <p class="goal-help">${demo ? "本地演示使用固定补丁，演示草稿就绪即解锁后续任务。" : "仅在前置 PR 均合并后解锁。打开任务可查看执行记录、处理审批和同步 PR。"}</p>
     </section>`;
   }
@@ -548,7 +623,7 @@
       !remaining ? "今日任务额度已用完，UTC 零点重置。" : paused ? "调度已暂停，新建的任务会保留在队列中。" : "");
     const active = goals.find(g => g.id === selected) || goals[0];
     selected = active?.id;
-    const key = JSON.stringify([selected,goals]);
+    const key = JSON.stringify([selected,layered,goals]);
     if (key === lastRender) return;
     lastRender = key;
     if (!active) {
@@ -556,18 +631,18 @@
         <p>把一项需求分成多个任务，为任务指定里程碑和依赖关系。<br>独立任务可以并行，依赖任务将按顺序执行。</p></section>`;
       return;
     }
-    const detailFocused = document.activeElement === byId("goal-selected");
-    const focus = document.activeElement?.dataset;
+    const focus = content.contains(document.activeElement) ? document.activeElement : null;
+    const row = focus?.closest(".goal-node")?.querySelector("[data-goal-task]");
     const list = goals.map(g=>`<button data-goal-id="${escape(g.id)}" aria-pressed="${selected===g.id}" type="button">
       <strong>${escape(g.title)}</strong><small>${escape(g.repo)}</small>
       <progress max="${g.steps.length}" value="${g.completed}" aria-label="完成任务数"></progress>
       <small>${g.completed} / ${g.steps.length} 完成${g.blocked?" · "+g.blocked+" 受阻":""}</small></button>`).join("");
     content.innerHTML = `<nav aria-label="选择目标">${list}</nav>${detail(active)}`;
-    if (detailFocused) byId("goal-selected").focus({preventScroll:true});
-    else if (focus?.goalTask || focus?.goalId) {
-      for (const b of content.querySelectorAll("button")) {
-        if (focus.goalTask && focus.goalTask===b.dataset.goalTask || focus.goalId && focus.goalId===b.dataset.goalId) b.focus({preventScroll:true});
-      }
+    if (focus) {
+      const replacement = focus.dataset.goalId ?
+        [...content.querySelectorAll("[data-goal-id]")].find(b=>b.dataset.goalId===focus.dataset.goalId) :
+        byId(focus.id) || (row && byId(row.id));
+      (replacement || byId("goal-selected")).focus({preventScroll:true});
     }
   }
   async function load() {
@@ -733,7 +808,16 @@
   content.onclick = async event => {
     const target = event.target.closest("button");
     if (!target) return;
-    if (target.dataset.goalId) {
+    if (target.id==="goal-by-layer" || target.id==="goal-by-list") {
+      taskChoice++;
+      layered = target.id==="goal-by-layer";
+      render();
+    } else if (target.dataset.goalJump) {
+      taskChoice++;
+      const step = byId("goal-step-"+target.dataset.goalJump);
+      step?.focus({preventScroll:true});
+      step?.scrollIntoView({block:"center",inline:"nearest"});
+    } else if (target.dataset.goalId) {
       taskChoice++;
       selected = target.dataset.goalId;
       render();
@@ -757,6 +841,20 @@
           document.querySelector("dialog[open]") ||
           !board?.goals.find(g=>g.id===goal)?.steps.some(t=>t.id===id)) return;
       window.openPilotTask(id);
+      // A poll may replace the row to which the dialog would return focus.
+      const modal = byId("detail");
+      if (modal.open) modal.addEventListener("close",()=>{
+        // When the original opener is gone, Edge can still report the
+        // dialog's close button as active during the close event.
+        const focused = document.activeElement;
+        if (!dialog.open || choice!==taskChoice || selected!==goal || document.querySelector("dialog[open]") ||
+            (focused && focused!==document.body && !modal.contains(focused))) return;
+        const button = byId(target.id);
+        if (button?.dataset.goalTask===id) {
+          button.focus({preventScroll:true});
+          button.scrollIntoView({block:"nearest",inline:"nearest"});
+        }
+      },{once:true});
     }
   };
   byId("goal-new").onclick = start;

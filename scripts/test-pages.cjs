@@ -250,6 +250,7 @@ module.exports = async ({page,url,snap}) => {
     await visible("#empty-action");
     await require("./test-runner.cjs")({page,url,snap});
     await require("./test-page-scroll.cjs")({page,url});
+  await require("./test-goal-dependencies.cjs")({page,url,snap});
     await require("./test-report-paging.cjs")({page,url});
     await require("./test-sidebar.cjs")({page,url,snap});
     assert.deepEqual(writes,[],"page navigation attempted to modify demo data");
