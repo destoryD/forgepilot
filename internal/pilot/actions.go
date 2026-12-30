@@ -95,7 +95,7 @@ func (e *Engine) Batch(ids []string, action string) error {
 			// Keep prior review feedback. A billing alert is for the
 			// operator and should not become new model instructions.
 			if _, saved := originalDrafts[id]; !saved && t.Error != "" && !t.interruptedCall() {
-				t.Feedback = t.Error
+				t.Feedback = e.retryFeedback(t)
 			}
 			t.Error = ""
 			t.move("queued", "操作员重新提交")
@@ -140,6 +140,29 @@ func (e *Engine) Batch(ids []string, action string) error {
 		}
 	}
 	return nil
+}
+
+// Decide retains the operator's full note, whereas fail stores only a short
+// summary. Match the persisted summary exactly, never a visible/redacted
+// projection or just a prefix. History can be evicted independently.
+func (e *Engine) retryFeedback(t *Task) string {
+	if t.Status != "failed" || t.Attempt == 0 || t.JournalDigest != "" || t.Feedback == "" || !goalField(t.Feedback, 1000, true) {
+		return t.Error
+	}
+	note := "人工退回 · " + t.Feedback
+	if t.Error != clip(note, 1500) {
+		return t.Error
+	}
+	if history := e.db.History[t.ID]; len(history) > 0 {
+		last := history[len(history)-1]
+		if last.Attempt != t.Attempt || last.Status != "awaiting_approval" || last.Decision != "reject" {
+			return t.Error
+		}
+	}
+	if publicText(note) == privateText || e.containsModelCredential(t.Feedback) {
+		return privateText
+	}
+	return note
 }
 
 // Only a failed publication may be retried with its journal intact. Dropping
