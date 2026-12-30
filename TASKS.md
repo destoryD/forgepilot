@@ -220,6 +220,8 @@
 
 1.59.0 的[设置影响验证](docs/testing.md#设置影响验证)核对单次重审授权、临时冷却和再次授权，覆盖三种操作、写入冲突、失败恢复与权限。
 
+1.60.0 的[执行设置验证](docs/testing.md#执行设置验证)核对任务领取与版本变更、权限、历史清理、重启、旧卷与旧程序的回退保护。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -227,6 +229,7 @@
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 执行器启动 | Docker 响应缓慢时仍要检查完毕再监听，失败可排查 | 本地已验 | 沿用执行器状态页面 | Compose 直接查询引擎，启动检查超时最多复查一次 | 仅服务日志 | 日常就绪检查保持单次 | Linux 进程、Unix 套接字、日志 | 旧版没有错误分类 | P0 | 未就绪时不监听，不重叠执行，不记录底层输出 | TestServeStartupLinux、TestRunnerFailureLog、TestCheckEngineDocker |
+| 执行设置追溯 | 管理员核对一次派发使用的配置 | 验收中 | 执行历史、变更历史 | 按版本号和指纹精确匹配 | 格式 10 可选的版本引用 | attempts 的 settings_snapshot | Go、HTTP、Edge、CLI、维护脚本 | 旧记录不补写，历史可能已清理 | P1 | 只展示可核对的版本及状态，不返回指纹或旧配置 | TestAttemptSettings、test-attempt-volume.cjs |
 | 设置变更影响 | 管理员在保存前核对会失效的单次重审 | 本地已验 | 设置、恢复与版本对比共用确认 | 按同一候选配置和授权集合核对 | 设置与任务同一次落盘 | settings/impact、settings | Go、HTTP、Edge | 已领取的任务继续使用原设置 | P0 | 授权变化须重新核对，撤销后保留补丁和费用 | TestSettingsImpact、test-review-volume.cjs |
 | 扫描范围确认 | 筛选停用仓库时避免误扫其他项目 | 本地已验 | 看板、任务发现、创建与批量 | 配置锁内核对实际扫描集合 | 核对前不写卷，原格式不变 | scan 的 expected_scope | HTTP、Engine、Edge | 旧客户端不提供预期范围 | P0 | 未经用户确认的范围变化不导致读取和入队 | TestScanScopeBeforeReads、TestScanScopeHTTP、test-task-scope.cjs |
 | 规划建议完整性 | 多个规划角色传递不同长度的分析 | 本地已验 | 执行计划、失败提示、费用与历史 | 逐组汇总和检查剩余上下文 | 沿用费用账本与任务状态 | 任务详情与执行计划 | 本地模型、条件、边界、重启 | 下游上下文可能小于合计建议上限 | P0 | 建议未超限则保留完整，超限不再派发 | TestGoalAdviceHandoff、TestAdviceEscapedMinimumBeforePaidPlan |

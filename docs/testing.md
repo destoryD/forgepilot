@@ -1,5 +1,9 @@
 # 测试与验收
 
+## 执行设置验证
+
+`TestAttemptSettings` 系列覆盖版本 0、同号不同配置、领取后的修改、旧版状态、重放、历史清理、访问范围、重启和命令行。两套接口另由 `TestAttemptSettingsHTTP`、`TestLegacyAttemptSettingsHTTP` 核对。维护脚本覆盖升级及回退前后的兼容性检查、还原与异常字段。浏览器用例 `test-attempt-volume.cjs` 在临时控制器上检查状态转换、页面导航及手机布局。
+
 ## 设置影响验证
 
 `TestSettingsImpactConfirmedChange`、`TestSettingsImpactQueueChanges` 和 `TestSettingsImpactFreshConsentAfterCooldown` 覆盖设置保存、恢复、历史回滚、授权数量相同但任务变化、限流后重新授权。另测无实际变动、写入失败与重启。双路径 `TestSettingsImpactHTTP` 验证只读预览、权限、冲突和保留原补丁。浏览器用例 `test-review-volume.cjs` 使用暂停的临时卷核对风险提示、取消、重新预览和成功反馈。
