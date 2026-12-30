@@ -48,7 +48,8 @@ func TestPublicationQuotaWorkers(t *testing.T) {
 
 func verifyConcurrentPRQuota(t *testing.T, image string, test Tester) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	const budget = 90 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
 	var calls, reviews atomic.Int32
 	atReview, release := make(chan struct{}), make(chan struct{})
 	srv := testhttp.New(t, func(w http.ResponseWriter, r *http.Request) {
@@ -91,6 +92,10 @@ func verifyConcurrentPRQuota(t *testing.T, image string, test Tester) {
 	// Match the setup wizard's deployment profile, including one-vCPU hosts.
 	cfg.Sandbox = &agent.Sandbox{CPU: 1}
 	if test == nil {
+		// The first review deliberately waits for the second Docker sandbox
+		// to finish. Bound it by the test budget, not the mock HTTP client's
+		// five-second timeout for ordinary exchanges.
+		srv.Client.Timeout = budget
 		test = cfg.Sandbox.Test
 	}
 	for _, repo := range []string{"demo/first", "demo/second"} {
