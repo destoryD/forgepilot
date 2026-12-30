@@ -351,6 +351,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	e.day()
 	// Capture the worker deadline before releasing our own context.
 	resolve := res.unsent != nil && sub.Err() == nil
+	limitedReview := err == errReviewSnapshotLimit && sub.Err() == nil
 	e.active[t.ID]()
 	delete(e.active, t.ID)
 	e.releaseRoles(t.ID)
@@ -416,6 +417,8 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	case current.Status == "cancelled":
 	case issueStop != nil:
 		e.stopIssue(current, issueStop)
+	case limitedReview && ctx.Err() == nil && e.returnLimitedReview(t, current, attempt):
+		current.fail("GitHub 限流，本轮尚未复测或调用模型。已保留原补丁，请重新确认复测与审查费用")
 	case res.review != nil && ctx.Err() == nil && (current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
 		// A storage or policy limit must never turn a manual stop into a
 		// new paid coding attempt, even when the patch cannot be retained.
@@ -487,6 +490,8 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	e.finishAttempt(current, err, interrupted)
 	if waitForPR {
 		attempt.Failure = "等待新 PR 额度"
+	} else if err == errReviewSnapshotLimit && attempt != nil && attempt.Status == "failed" {
+		attempt.Failure = "重审前 GitHub 限流"
 	}
 	e.save()
 }
@@ -605,6 +610,10 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	} else {
 		snap, err = e.repositorySnapshot(ctx, r)
 		if err != nil {
+			if t.reviewDraft != nil && errors.Is(err, forge.ErrRateLimited) {
+				res.permanent = true
+				return errReviewSnapshotLimit
+			}
 			return fmt.Errorf("获取仓库失败: %w", err)
 		}
 	}
@@ -656,6 +665,12 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	}
 	if t.reviewDraft != nil && diff != t.Diff {
 		return errors.New("重审补丁与原始变更不一致，请从头重试")
+	}
+	// A successful archive download can spend the final API request.
+	// Validate its base and contents first, before keeping the candidate.
+	if t.reviewDraft != nil && errors.Is(e.githubLimit(), forge.ErrRateLimited) {
+		res.permanent = true
+		return errReviewSnapshotLimit
 	}
 	if err = e.stage(ctx, t.ID, "testing", "补丁已通过路径与规模检查，开始验证", &p, diff); err != nil {
 		return err

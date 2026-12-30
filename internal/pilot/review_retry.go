@@ -15,6 +15,7 @@ type ReviewRetryQuote struct {
 	EstimateUSD   float64 `json:"estimate_usd"`
 	Revision      string  `json:"revision,omitempty"`
 	Queued        bool    `json:"queued"`
+	WaitUntil     string  `json:"wait_until,omitempty"`
 }
 
 type ReviewRetryInput struct {
@@ -43,6 +44,9 @@ func (e *Engine) reviewQuoteLocked(actor AccessEntry, t *Task) *ReviewRetryQuote
 		return nil
 	}
 	q := &ReviewRetryQuote{SourceAttempt: c.SourceAttempt, BaseSHA: c.BaseSHA, EstimateUSD: choice.AttemptUSD}
+	if e.showPlanning(actor) {
+		q.WaitUntil = knownGitHubDeadline(e.githubLimit(), now())
+	}
 	switch t.Status {
 	case "queued":
 		if t.ReviewSource == 0 || c.AuthorizedRevision != e.revision() {

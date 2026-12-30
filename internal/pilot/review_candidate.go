@@ -218,7 +218,7 @@ type temporaryReviewerError struct{ error }
 func (e *temporaryReviewerError) Unwrap() error { return e.error }
 
 func (e *Engine) retainReview(t *Task, c *reviewCandidate) bool {
-	if c == nil || e.db.Mode != "live" || e.db.needsReview() || len(e.db.ReviewCandidates) >= maxReviewCandidates ||
+	if c == nil || e.db.Mode != "live" || e.db.needsReview() || !e.reviewSpaceAvailable() ||
 		e.disabled(t.Repo) || e.hideTaskContent(t, nil) {
 		return false
 	}

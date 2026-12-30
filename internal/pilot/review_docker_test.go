@@ -82,6 +82,21 @@ func TestReviewRetryDocker(t *testing.T) {
 		t.Fatal("restart repeated work or accepted an expired quote")
 	}
 	checkCallSpend(t, .0002, e.find(id).Cost)
+	// A claimed review may hit a GitHub limit before the first retest.
+	// This must consume the grant while preserving the actual tested bytes.
+	firstGrant := reviewQuote(t, e).Revision
+	enqueueReview(t, e)
+	e.forge = &limitedReviewRepo{reviewRepo: f, fail: true}
+	if !e.step(ctx) || e.find(id).Status != "failed" || e.find(id).Attempt != 1 || tests != 1 || len(models.calls) != 4 ||
+		e.db.ReviewCandidates[id].Changes["src/y"] != "new" || e.db.ReviewCandidates[id].AuthorizedRevision != "" ||
+		reviewQuote(t, e).WaitUntil == "" || e.RetryReview(AdminEntry(), id, ReviewRetryInput{firstGrant, true}) == nil {
+		t.Fatal("limited preflight spent a review or lost the tested candidate")
+	}
+	checkCallSpend(t, .0002, e.find(id).Cost)
+	restart()
+	if e.step(ctx) || tests != 1 || len(models.calls) != 4 || len(f.publications) != 0 {
+		t.Fatal("restart reused a revoked review grant")
+	}
 	enqueueReview(t, e)
 	restart()
 	models.unavailable = false
@@ -93,11 +108,12 @@ func TestReviewRetryDocker(t *testing.T) {
 	}
 	checkCallSpend(t, .0004, task.Cost)
 	checkCallSpend(t, 0, e.reserved)
-	history := attemptList(t, e, id, 2)
-	if history[0].ReviewSource != 1 || history[0].Calls != 2 || history[0].Review == "" || history[1].Status != "failed" {
+	history := attemptList(t, e, id, 3)
+	if history[0].ReviewSource != 1 || history[0].Calls != 2 || history[0].Review == "" || history[2].Status != "failed" ||
+		history[1].Status != "failed" || history[1].Failure != "重审前 GitHub 限流" || history[1].Calls != 0 || history[1].Cost != 0 {
 		t.Fatal("missing original or independent review attempt")
 	}
-	checkCallSpend(t, .0002, history[0].Cost, history[1].Cost)
+	checkCallSpend(t, .0002, history[0].Cost, history[2].Cost)
 	restart()
 	if e.step(ctx) || e.find(id).Status != "awaiting_approval" || e.find(id).ApprovalID != task.ApprovalID ||
 		len(f.publications) != 0 || tests != 2 || len(models.calls) != 6 || len(e.db.ReviewCandidates) != 0 {
