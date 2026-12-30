@@ -16,6 +16,7 @@
 #review-retry code {font:12px/1.5 var(--mono);user-select:all}
 #review-retry-wait {padding:8px 11px;border-left:3px solid var(--brand);border-radius:5px;background:var(--nav-paper,#fff)}
 #review-retry-wait time {font-weight:600;color:var(--nav-active,#a23f14);white-space:nowrap}
+#review-retry-limit {padding:10px 12px;border-radius:8px;background:var(--nav-soft);color:var(--nav-active)}
 #review-retry .muted+.muted {margin-top:-6px}
 #review-retry .rr-actions {border-top:1px solid var(--line);padding-top:12px}
 #review-retry label {display:flex;align-items:flex-start;gap:8px;cursor:pointer;flex:1 1 230px}

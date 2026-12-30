@@ -8,8 +8,10 @@
         !Number.isSafeInteger(r.source_attempt) || r.source_attempt<=0 || r.source_attempt!==t.attempt ||
         typeof r.base_sha!=="string" || !/^[0-9a-f]{40}$/.test(r.base_sha) || /^0+$/.test(r.base_sha) ||
         !Number.isFinite(r.estimate_usd) || r.estimate_usd<0) return false;
+    if (r.blocked_reason!==undefined && (typeof r.blocked_reason!=="string" || !r.blocked_reason.trim())) return false;
     if (r.queued===true) return t.status==="queued" && t.review_source_attempt===r.source_attempt;
-    return r.queued===false && t.status==="failed" && typeof r.revision==="string" && /^[0-9a-f]{64}$/.test(r.revision);
+    return r.queued===false && t.status==="failed" &&
+      (!!r.blocked_reason || typeof r.revision==="string" && /^[0-9a-f]{64}$/.test(r.revision));
   }
   // The quote may carry a separate GitHub deadline even when the queue's
   // first gate is pause or runner health. It does not grant or block consent.
@@ -38,10 +40,10 @@
   }
   function panel(t) {
     if (!eligible(t)) return "";
-    const r=t.review_retry;
+    const r=t.review_retry, blocked=r.blocked_reason;
     return `<section id="review-retry" aria-labelledby="review-retry-title">
       <div class="rr-heading">
-        <h4 id="review-retry-title">${icon("refresh")}${r.queued?"单次重审已排队":"复用补丁，重新审查"}</h4>
+        <h4 id="review-retry-title">${icon("refresh")}${blocked?"单次重审超出预算":r.queued?"单次重审已排队":"复用补丁，重新审查"}</h4>
         <span>第 ${r.source_attempt} 次执行</span>
       </div>
       <p>每次确认仅授权一轮完整复测和全部独立审查，跳过规划和编码。基准提交变化时停止。通过后仍须重新人工审批。</p>
@@ -49,11 +51,11 @@
         <dt>基准提交</dt><dd><code id="review-retry-base">${esc(r.base_sha)}</code></dd>
         <dt>预估费用</dt><dd><strong id="review-retry-cost">${esc(preciseMoney(r.estimate_usd))}</strong> · 含主备模型，受预算和并发限制</dd>
       </dl>
-      ${waitNotice(r)}
-      <p class="muted" id="review-retry-terms">若复测前读取仓库快照时遇到 GitHub 限流，且补丁仍符合重审条件，系统会保留补丁，但需重新确认。</p>
-      ${r.queued ? '<p class="muted">调度暂停或额度不足时会继续等待。</p>' :
+      ${blocked ? `<p id="review-retry-limit" role="status">${esc(blocked)}。当前设置下，即使当日尚未消费也无法派发。</p>` :
+        waitNotice(r)+'<p class="muted" id="review-retry-terms">若复测前读取仓库快照时遇到 GitHub 限流，且补丁仍符合重审条件，系统会保留补丁，但需重新确认。</p>'}
+      ${r.queued ? (blocked ? "" : '<p class="muted">调度暂停或额度不足时会继续等待。</p>') :
         `<p class="muted">选择“重新执行”将重做整单。重新执行或归档都会清除这次重审机会。</p>
-         ${state.restore_required ? "" : `<div class="rr-actions">
+         ${blocked || state.restore_required ? "" : `<div class="rr-actions">
            <label><input type="checkbox" id="review-retry-checked" autocomplete="off" disabled>已核对补丁，同意承担本次审查费用</label>
            <button class="btn primary" type="button" id="review-retry-submit" aria-describedby="review-retry-cost review-retry-terms" disabled>提交单次重审</button>
          </div>`}`}
@@ -63,7 +65,7 @@
     if (!detailHost().open || !detailReady() || mutating || state.restore_required ||
         state.storage_fault || !$("network").hidden) return;
     const task=detailCache.data;
-    if (eligible(task) && !task.review_retry.queued) return task;
+    if (eligible(task) && !task.review_retry.queued && !task.review_retry.blocked_reason) return task;
   }
   function update() {
     updateWait();

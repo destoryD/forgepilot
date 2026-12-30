@@ -2,7 +2,7 @@
   "use strict";
 
   const schema = "forgepilot.model_routes.v1", maxBytes = 96*1024;
-  const {projected,reservation,routeSources:sources,complexities,previewComplexity,routeEstimate,describeRoute} = window.ForgeAgents;
+  const {projected,budget,reviewLimit,routeSources:sources,complexities,previewComplexity,routeEstimate,describeRoute} = window.ForgeAgents;
   const roles = {main:"主 Agent",reviewer:"审查 Agent"};
   const prices = {input_per_million_usd:"输入",output_per_million_usd:"输出",
     cache_read_per_million_usd:"缓存读取", cache_write_per_million_usd:"缓存写入"};
@@ -198,7 +198,7 @@
       '<label>首轮复杂度<select id="route-test-complexity" aria-describedby="route-levels"></select></label></div>'+
       '<div id="route-result" role="status" aria-atomic="true"></div></section>'+
       '<p id="route-levels">CI、带反馈的返修、至少 2 个前置任务或标题与描述共 600 字符以上均为复杂。无前置任务且最多 80 字符为简单，其余为标准。</p>'+
-      '<p id="route-cap">每轮上限按本轮所有角色及备用模型的预留合计判断。超限改用默认角色配置，仍超限则保留排队，等待调整设置。</p>'+
+      '<p id="route-cap">每轮上限按本轮所有角色及备用模型的预留合计判断。超限改用默认角色配置，仍超限则不派发。单次重审只计算对应审查组，可能匹配不同模型。仅在有可重审补丁且人工确认后单独计费。</p>'+
       '<p>单价为美元 / 百万 Token，留空或 0 继承，不可低于原角色单价。未指定缓存价格时沿用角色缓存价，角色也未指定时按匹配后的输入单价计费。</p>'+
       '<p>预留包含原备用模型。实仓按返回的普通输入、缓存读取、缓存写入和输出用量分别计费。演示模式只模拟调用，费用为零。</p>'+
       '<p id="route-empty">尚未设置路由。所有任务沿用 Agent 控制台配置。</p><div id="route-list"></div>';
@@ -263,8 +263,8 @@
       }
       let error=errors[0]?.message || "";
       if (!error && cfg.mode==="live") {
-        const bad=cfg.repositories?.find(r=>r.daily_usd && reservation(cfg,r.name)>r.daily_usd);
-        if (bad) error="仓库 "+bad.name+" 的每日预算不足以覆盖最高预留 "+money(reservation(cfg,bad.name))+"。";
+        const bad=cfg.repositories?.find(r=>r.daily_usd && budget(cfg,r.name).required>r.daily_usd);
+        if (bad) error="仓库 "+bad.name+" 的每日预算不足以覆盖完整执行最高预留 "+money(budget(cfg,bad.name).required)+"。";
       }
       if (error) {
         result.textContent=error;
@@ -274,21 +274,34 @@
       result.classList.remove("mr-error");
       result.replaceChildren();
       const name=role=>role.model+"（"+(role.provider || "默认服务商")+"）";
-      for (const phase of ["first","repair"]) {
+      const phases={first:"首轮",repair:"返修"};
+      if (cfg.mode==="live") Object.assign(phases,{review_first:"首轮补丁重审",review_repair:"返修补丁重审"});
+      const daily=cfg.repositories?.find(r=>r.name===repo.value)?.daily_usd;
+      const cache=new Map();
+      for (const [phase,title] of Object.entries(phases)) {
         const entry=document.createElement("div");
         entry.dataset.routePhase=phase;
-        const estimate=routeEstimate(cfg,repo.value,source.value,level.value,phase);
+        const estimate=routeEstimate(cfg,repo.value,source.value,level.value,phase,cache);
         const {plan,blocked,matched_route}=estimate;
+        const review=phase.startsWith("review_");
+        const limit=review && !blocked && reviewLimit(estimate.attempt_usd,cfg.daily_usd,daily);
         const headline=document.createElement("b");
-        headline.textContent=(phase==="first"?"首轮":"返修")+(blocked?"需":"预留")+" "+money(estimate.attempt_usd);
+        headline.textContent=title+(blocked || limit?"需":"预留")+" "+money(estimate.attempt_usd);
         const decision=document.createElement("div");
         decision.textContent=describeRoute(estimate,money);
         if (matched_route) decision.textContent+="（原规则需 "+money(estimate.matched_usd)+"）";
         if (blocked) decision.className="mr-error";
         const details=document.createElement("small");
         const repair=phase==="repair" && cfg.agents?.repair?.enabled;
-        details.textContent=(repair?"返修 Agent  "+name(plan.repairer):"主 Agent  "+name(plan.main))+" · 审查  "+name(plan.reviewer);
+        details.textContent=(review?"":(repair?"返修 Agent  "+name(plan.repairer):"主 Agent  "+name(plan.main))+" · ")+
+          "审查  "+name(plan.reviewer);
         entry.append(headline,decision,details);
+        if (limit) {
+          const warning=document.createElement("div");
+          warning.className="mr-error";
+          warning.textContent=limit;
+          entry.append(warning);
+        }
         result.append(entry);
       }
       return "";

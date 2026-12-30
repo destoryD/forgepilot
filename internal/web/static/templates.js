@@ -3,6 +3,7 @@
   const money = value => value > 0 && value < 1e-8 ? "< $0.00000001" : "$" +
     Number(value).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:8});
   const stageNames = {plan:"规划",code:"编写",review:"审查"};
+  const phases = {first:"首次执行",repair:"返修",review_first:"首轮补丁重审",review_repair:"返修补丁重审"};
   function element(tag, text, cls) {
     const el = document.createElement(tag);
     el.textContent = text;
@@ -10,7 +11,7 @@
     return el;
   }
   function diagram(root, data, phase) {
-    const flow=data[phase], demo=data.mode==="demo";
+    const flow=data[phase], demo=data.mode==="demo", review=phase.startsWith("review_");
     const timeline=element("ol","","wt-flow");
     function step(title,info) {
       const row=element("li","");
@@ -22,6 +23,9 @@
       timeline.append(row);
       return body;
     }
+    const test=()=>step(review?"核对基准并复测":"补丁校验与测试",demo ? "演示环境仅解析样例并检查类型" :
+      "隔离测试 · 最长 "+data.test.timeout_seconds+" 秒，失败会阻止发布");
+    if (review) test();
     for (const wave of flow.waves || []) {
       const label=stageNames[wave.stage] || wave.stage;
       const batch=wave.stage==="code"?"":" · 第 "+wave.wave+" 组";
@@ -40,12 +44,9 @@
         }
         body.append(node);
       }
-      if (wave.stage==="code") {
-        step("补丁校验与测试",demo ? "演示环境仅解析样例并检查类型" :
-          "隔离测试 · 最长 "+data.test.timeout_seconds+" 秒，失败会阻止发布");
-      }
+      if (wave.stage==="code") test();
     }
-    if (data.require_approval) step("人工审批","批准后复用已验证的补丁");
+    if (review || data.require_approval) step("人工审批","批准后复用已验证的补丁");
     step(demo?"模拟草稿 PR":"创建或更新草稿 PR",demo?"不会写入 GitHub":"由维护者在 GitHub 决定合并");
     root.replaceChildren(timeline);
     if (flow.waves?.some(wave=>wave.roles.some(r=>r.rate_limit_retries>0))) {
@@ -75,11 +76,14 @@
         <div class="wt-heading"><h4 id="wt-match" role="status"></h4><span id="wt-cap"></span></div>
         <div class="wt-mode" role="group" aria-label="执行轮次">
           <button id="wt-first" type="button"></button><button id="wt-repair" type="button"></button>
+          <button id="wt-review-first" type="button" hidden></button><button id="wt-review-repair" type="button" hidden></button>
         </div>
+        <p id="wt-review-help" hidden>单次重审跳过规划和编码，只按原轮次适用的审查组重新选择模型。仅在有可重审补丁且人工确认后单独计费。</p>
         <div id="wt-graph"></div>
         <details id="wt-details"><summary>核对模板产生的 Agent 配置</summary><pre id="wt-json"></pre></details>
       </div>`;
     const get=key=>root.querySelector("#wt-"+key);
+    const phaseButton=key=>get(key.replace("_","-"));
     let catalog, loading=false, version=0, result, key, pending=false, requestedRepo="";
     function note(msg, warn=false) {
       const el=get("status");
@@ -159,14 +163,21 @@
       controls();
     }
     function phase(key) {
-      if (!result) return;
+      if (!result?.[key]) return;
       const choice=result[key];
       get("match").textContent=window.ForgeAgents.describeRoute({route:result.route,...choice},money);
-      get("match").classList.toggle("wt-warn",!!choice.blocked);
-      get("cap").textContent=choice.blocked?"以下为默认角色试算，当前不能执行":"预留金额含备用模型";
-      for (const k of ["first","repair"]) {
-        get(k).setAttribute("aria-pressed",String(k===key));
-        get(k).textContent=(k==="first"?"首次执行":"返修")+(result[k].blocked?"超限 · 需 ":" · ")+money(result[k].reserved_usd);
+      const blocked=!!(choice.blocked || choice.blocked_reason);
+      get("match").classList.toggle("wt-warn",blocked);
+      get("cap").classList.toggle("wt-warn",blocked);
+      get("cap").textContent=choice.blocked_reason || (choice.blocked?"以下为默认角色试算，当前不能执行":"预留金额含备用模型");
+      get("review-help").hidden=result.mode!=="live" || !(result.review_first || result.review_repair);
+      for (const [k,title] of Object.entries(phases)) {
+        const button=phaseButton(k), item=result[k];
+        button.hidden=!item || (k.startsWith("review_") && result.mode!=="live");
+        button.setAttribute("aria-pressed",String(k===key));
+        if (!button.hidden) {
+          button.textContent=title+(item.blocked || item.blocked_reason?"超限 · 需 ":" · ")+money(item.reserved_usd);
+        }
       }
       diagram(get("graph"),result,key);
     }
@@ -217,8 +228,7 @@
     };
     get("preview").onclick=preview;
     get("reload").onclick=open;
-    get("first").onclick=()=>phase("first");
-    get("repair").onclick=()=>phase("repair");
+    for (const k of Object.keys(phases)) phaseButton(k).onclick=()=>phase(k);
     for(const name of ["template","repo","source","complexity"]) get(name).onchange=()=>{
       window.ForgeAgents.previewComplexity(get("complexity"),get("source").value);
       reset();

@@ -35,7 +35,8 @@
   // A textarea displays LF for every line break. Keep saved CRLF verbatim
   // when changing an unrelated field such as a template reference.
   const originalPrompts = new WeakMap();
-  const money = value => "$" + value.toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:8});
+  const money = value => value>0 && value<1e-8 ? "< $0.00000001" :
+    "$" + value.toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:8});
   const control = (card,key) => card.querySelector(`[data-key="${key}"]`);
   const find = (el,selector) => [...el.querySelectorAll(selector)];
   const specialist = role => role === "specialist";
@@ -111,24 +112,30 @@
     const main=target("main"), reviewer=target("reviewer");
     const repairer=team.repair?.enabled ? target("repair") : main;
     function attempt(when) {
-      if (cfg.mode==="demo") return 0;
+      if (cfg.mode==="demo") return {full:0,review:0};
       let total = (when==="repair" ? repairer : main).cost;
       if (team.planner?.enabled) total += resolve(cfg,"planner",team.planner).cost;
       const enabled = (team.specialists || []).filter(p=>p.enabled && (!p.when || p.when===when));
       for (const p of enabled) if (p.stage==="plan") total += resolve(cfg,"specialist",p).cost;
-      total += reviewer.cost;
-      for (const p of enabled) if (p.stage==="review") total += resolve(cfg,"specialist",p).cost;
-      return total;
+      let review=reviewer.cost;
+      total += review;
+      for (const p of enabled) if (p.stage==="review") {
+        const cost=resolve(cfg,"specialist",p).cost;
+        total += cost;
+        review += cost;
+      }
+      return {full:total,review};
     }
     const first=attempt("first"), repair=attempt("repair");
-    return {index,main,reviewer,repairer,first,repair,reserve:Math.max(first,repair)};
+    return {index,main,reviewer,repairer,first:first.full,repair:repair.full,
+      review_first:first.review,review_repair:repair.review,reserve:Math.max(first.full,repair.full)};
   }
   function routeEstimate(cfg,repo,source,complexity,phase,cache=new Map()) {
     const price=index=>{
       if (!cache.has(index)) cache.set(index,projected(cfg,index));
       return cache.get(index);
     };
-    if (phase==="repair" || source==="ci") complexity="complex";
+    if (phase==="repair" || phase==="review_repair" || source==="ci") complexity="complex";
     const index=match(cfg,repo,source,complexity);
     const limit=cfg.model_routes?.[index-1]?.max_attempt_usd || 0;
     const candidate=price(index)[phase];
@@ -152,25 +159,63 @@
     }
     return details.join(" · ");
   }
-  function reservation(cfg,repo,source) {
-    if (cfg.mode==="demo") return 0;
-    if (!cfg.model_routes?.length) return projected(cfg,0).reserve;
+  // Match the scheduler's two-ULP allowance at a fixed daily ceiling.
+  function exceedsDaily(amount,limit) {
+    if (!(limit>0 && amount>limit)) return false;
+    const value=new Float64Array([limit]);
+    new BigUint64Array(value.buffer)[0]+=2n;
+    return amount>value[0];
+  }
+  function reviewLimit(amount,global,repo) {
+    const scope=exceedsDaily(amount,global)?"全局":exceedsDaily(amount,repo)?"仓库":"";
+    return scope ? "重审预留超过"+scope+"每日预算，请调整预算或审查模型配置后重新确认。" : "";
+  }
+
+  // Full execution and a separately authorized review use independent cap
+  // decisions. A costly reviewer can fit a cap only after skipping the writer.
+  function budget(cfg,repo,source) {
+    const base=projected(cfg,0);
+    let required=base.reserve, review=0;
+    if (cfg.mode==="demo") return {required:0,review:0,highest:0,warning:""};
+    if (!cfg.model_routes?.length) {
+      review=Math.max(base.review_first,base.review_repair);
+      return {required,review,highest:required,warning:""};
+    }
     const named = new Set(cfg.model_routes.map(rule=>rule.repo));
-    const targets = repo===undefined ? new Set((cfg.repositories || []).map(r=>named.has(r.name)?r.name:"")) : new Set([repo]);
+    // Repositories without a named rule share one set of route decisions,
+    // but their daily limits still apply individually.
+    const targetFor = r=>repo!==undefined || named.has(r.name) ? r.name : "";
+    const targets = repo===undefined ? new Set((cfg.repositories || []).map(targetFor)) : new Set([repo]);
     const kinds = source===undefined ? ["",...Object.keys(routeSources)] : [source];
-    const base=projected(cfg,0), cache=new Map([[0,base]]);
-    let highest=base.reserve;
+    const cache=new Map([[0,base]]), reviews=new Map();
     for (const target of targets.size ? targets : [""]) {
+      let local=0;
+      function include(kind,level,phase) {
+        const quote=routeEstimate(cfg,target,kind,level,phase,cache);
+        required=Math.max(required,quote.attempt_usd);
+        const retry=routeEstimate(cfg,target,kind,level,"review_"+phase,cache);
+        if (!retry.blocked) local=Math.max(local,retry.attempt_usd);
+      }
       for (const kind of kinds) {
         for (const level of kind==="ci" ? ["complex"] : Object.keys(complexities)) {
-          const first=routeEstimate(cfg,target,kind,level,"first",cache);
-          highest=Math.max(highest,first.attempt_usd);
+          include(kind,level,"first");
         }
-        highest=Math.max(highest,routeEstimate(cfg,target,kind,"complex","repair",cache).attempt_usd);
+        include(kind,"complex","repair");
+      }
+      reviews.set(target,local);
+      review=Math.max(review,local);
+    }
+    let warning=reviewLimit(review,cfg.daily_usd);
+    if (!warning) {
+      for (const r of cfg.repositories || []) {
+        if (repo!==undefined && r.name!==repo) continue;
+        const message=reviewLimit(reviews.get(targetFor(r)),0,r.daily_usd);
+        if (message) { warning=r.name+" · "+message; break; }
       }
     }
-    return highest;
+    return {required,review,highest:Math.max(required,review),warning};
   }
+  const reservation=(cfg,repo,source)=>budget(cfg,repo,source).highest;
 
   function selector(key) {
     const [label,choices] = options[key];
@@ -555,7 +600,7 @@
           <div class="ag-route"></div>
           <p>${config().mode==="demo" ? "本地演示使用内置样例模拟此路线，实际费用为零。模型配置在实仓部署后生效。" :
             !config().repositories ? "这里显示默认角色的预留额。导入模型路由后，请以实仓向导的预算预估为准。" :
-            "最高预留覆盖各仓库、来源和复杂度的可执行路线及默认角色。下方为默认角色，匹配结果请见模型路由。"}</p>
+            "完整执行与单次重审分别试算，取较高预留额。下方为默认角色，匹配结果请见模型路由。"}</p>
         </div>
         <div class="ag-fixed"></div>
         <div class="ag-extra-head"><b>自定义子 Agent</b><span class="ag-count"></span>
@@ -610,5 +655,5 @@
     setValue(initial || {});
     return {getValue, setValue, validate, refresh, focusError,setPromptTemplate};
   }
-  window.ForgeAgents = {mount,reservation,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
+  window.ForgeAgents = {mount,reservation,budget,reviewLimit,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
 })();

@@ -1,0 +1,182 @@
+"use strict";
+const assert=require("node:assert/strict");
+
+// liveCatalog's paused local controller. Use the actual read-only workflow
+// preview with this draft. Never commit settings, create jobs or confirm fees.
+module.exports=async function reviewBudget({page,url,id,snap=async()=>{}}) {
+  assert.match(url,/^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(new URL(page.url()).origin,url);
+  assert.match(id,/^[a-f0-9]{16}$/);
+  assert.ok(await page.evaluate(()=>state.mode==="live" && state.paused && window.pilotIsAdmin()));
+  const desktop=page.viewportSize(), api=url+"/api/**";
+  const {settings,actor,summary,task,tag}=await page.evaluate(async id=>({
+    settings:await window.pilotAPI("settings"),actor:await window.pilotAPI("access/me"),
+    summary:state,task:await window.pilotAPI("tasks/"+id),tag:stateTag
+  }),id);
+  const repo=task.repo;
+  assert.equal(settings.config.repositories.find(r=>r.name===repo).daily_usd,3);
+  const rule=(complexity,price,max_attempt_usd)=>({repo,complexity,max_attempt_usd,
+    reviewer:{model:"review-"+complexity,input_per_million_usd:price,output_per_million_usd:price}});
+  // Each expensive review fits its own cap but not when combined with the
+  // $0.06 writer. Both full executions therefore use the default team.
+  const draft={daily_usd:.5,input_per_million_usd:1,output_per_million_usd:1,
+    require_approval:false,repo_policies:[],agents:{main:{model:"code"},reviewer:{model:"review"}},
+    model_routes:[rule("simple",10,.72),rule("complex",50,3.52)]};
+  const quote={base_sha:"a".repeat(40),source_attempt:1,estimate_usd:.69728,queued:false};
+  const reason=scope=>"重审预留超过"+scope+"每日预算，请调整预算或审查模型配置后重新确认";
+  let offer={...quote,blocked_reason:reason("全局")},role="admin",reads=0;
+  const unexpected=[];
+  const inject=async route=>{
+    const req=route.request(),path=req.url().slice(url.length);
+    if (req.method()==="POST" && path==="/api/workflows/preview") {
+      const body=req.postDataJSON();
+      return route.continue({postData:JSON.stringify({...body,values:{...draft,...body.values}})});
+    }
+    if (req.method()!=="GET") {unexpected.push(path);return route.abort();}
+    if (path==="/api/settings") return route.fulfill({json:{...settings,config:{...settings.config,...draft}}});
+    if (path==="/api/access/me") return route.fulfill({json:{...actor,role,scope:role==="operator"?"selected":actor.scope}});
+    const row={id,title:"复核订单退款的边界条件",status:offer.queued?"queued":"failed",attempt:1};
+    const send=json=>route.fulfill({headers:{"X-State-Tag":tag,ETag:'"review-budget-'+(++reads)+'"'},json});
+    if (path==="/api/state?view=summary") {
+      const tasks=summary.tasks.map(t=>t.id===id?{...t,...row}:t);
+      return send({...summary,tasks,budget_usd:5,spent_usd:5});
+    }
+    if (path==="/api/tasks/"+id) return send({...task,...row,review_retry:offer,review_source_attempt:offer.queued?1:undefined,
+      diff:"+func TestRefund(t *testing.T) {}",error:"独立审查服务暂不可用",logs:[],agent_calls:[]});
+    return route.fallback();
+  };
+  const reload=async()=>{
+    await page.reload();
+    await page.waitForSelector("#rows .task-link");
+  };
+  const theme=value=>page.evaluate(value=>document.documentElement.dataset.theme=value,value);
+  const frame=async(selector,name)=>{
+    await page.locator(selector).evaluate(el=>el.scrollIntoView({block:"center"}));
+    for (const target of ["html",selector]) {
+      assert.ok(await page.locator(target).evaluate(el=>el.scrollWidth<=el.clientWidth+1),"overflow "+target);
+    }
+    await snap(name);
+  };
+  const preview=async()=>{
+    const received=page.waitForResponse(res=>res.url()===url+"/api/workflows/preview");
+    await page.click("#wt-preview");
+    const res=await received, data=await res.json();
+    assert.equal(res.status(),200,data.error);
+    await page.waitForSelector("#wt-result");
+    return data;
+  };
+  const open=async()=>{
+    await page.evaluate(id=>window.openPilotTask(id),id);
+    await page.waitForSelector("#detail[open]:not([aria-busy]) .meta");
+  };
+  const close=async()=>{
+    await page.click("#detail [data-close]");
+    await page.waitForSelector("#detail-body .meta",{state:"detached"});
+  };
+  const blocked=async(scope,price)=>{
+    await open();
+    assert.equal(await page.innerText("#review-retry-cost"),price);
+    assert.ok((await page.innerText("#review-retry-limit")).includes(reason(scope)));
+    assert.equal(await page.locator("#review-retry-submit,#review-retry-checked").count(),0);
+  };
+  const phase=name=>page.locator('#route-result [data-route-phase="'+name+'"]');
+  await page.route(api,inject);
+  try {
+    await page.setViewportSize({width:1360,height:880});
+    await reload();
+    await theme("light");
+    await page.click("#settings-open");
+    await page.click("#pref-tab-models");
+    const budget=page.locator("#pref-reservation");
+    assert.match(await budget.innerText(),/单次最高预留 \$3\.4864.*完整执行最高 \$0\.129728/);
+    assert.match(await budget.innerText(),/超过全局每日预算/);
+    await page.fill("#pref-daily_usd","0.51");
+    assert.equal(await page.getAttribute("#pref-daily_usd","aria-invalid"),"false");
+    assert.ok(await page.isEnabled("#pref-save"));
+    await page.click("#pref-tab-routes");
+    await page.selectOption("#route-test-repo",repo);
+    await page.selectOption("#route-test-complexity","simple");
+    for (const k of ["first","repair"]) {
+      assert.match(await phase(k).innerText(),/\$0\.129728[\s\S]*改用角色默认模型/);
+    }
+    assert.match(await phase("review_first").innerText(),/\$0\.69728[\s\S]*review-simple[\s\S]*全局每日预算/);
+    assert.match(await phase("review_repair").innerText(),/\$3\.4864[\s\S]*review-complex/);
+    const cap=page.locator('.mr-rule [data-route="max_attempt_usd"]').first();
+    await cap.fill("0.1");
+    assert.match(await phase("review_first").innerText(),/\$0\.069728[\s\S]*改用角色默认模型/);
+    await cap.fill("0.72");
+    await frame("#route-result","review-budget-routes");
+    await page.click("#pref-tab-workflow");
+    await page.waitForSelector("#wt-preview:enabled");
+    await page.selectOption("#wt-repo",repo);
+    await page.selectOption("#wt-complexity","simple");
+    const first=await preview();
+    assert.equal(first.first.route,0);
+    assert.equal(first.repair.route,0);
+    assert.equal(first.review_first.route,1);
+    assert.equal(first.review_repair.route,2);
+    assert.equal(first.review_first.reserved_usd,.69728);
+    assert.equal(first.review_repair.reserved_usd,3.4864);
+    await page.click("#wt-review-first");
+    assert.match(await page.innerText("#wt-cap"),/全局每日预算/);
+    assert.match(await page.innerText("#wt-graph"),/核对基准并复测[\s\S]*review-simple[\s\S]*人工审批/);
+    assert.doesNotMatch(await page.innerText("#wt-graph"),/规划|编写/);
+    await page.click("#pref-tab-models");
+    await page.fill("#pref-daily_usd","5");
+    assert.match(await budget.innerText(),/仓库每日预算/);
+    await page.click("#pref-tab-workflow");
+    assert.ok(await page.isHidden("#wt-result"));
+    const raised=await preview();
+    assert.ok(!raised.review_first.blocked_reason);
+    await page.click("#wt-review-repair");
+    assert.match(await page.innerText("#wt-cap"),/仓库每日预算/);
+    assert.match(await page.innerText("#wt-graph"),/review-complex/);
+    await theme("dark");
+    await frame("#wt-result","dark-review-budget-workflow");
+    await page.setViewportSize({width:320,height:740});
+    await frame("#wt-result","mobile-dark-review-budget-workflow");
+    await page.setViewportSize(desktop);
+    await page.click("#pref-close");
+    await page.click("#pref-accept");
+    await page.waitForSelector("#task-workspace");
+
+    await blocked("全局","$0.69728");
+    await close();
+    // An old or partial response may still contain a revision. It must not
+    // restore the authorization controls while a fixed limit is in effect.
+    offer={...offer,revision:"2".repeat(64)};
+    await blocked("全局","$0.69728");
+    await close();
+    role="operator";
+    offer={...quote,estimate_usd:3.4864,blocked_reason:reason("仓库")};
+    await reload();
+    await page.setViewportSize({width:320,height:740});
+    await theme("light");
+    await blocked("仓库","$3.4864");
+    await frame("#review-retry","mobile-review-budget-limit");
+    await close();
+    offer={...offer,queued:true};
+    await blocked("仓库","$3.4864");
+    await close();
+    // Today's available balance is zero. A valid quote can still be queued.
+    offer={...quote,revision:"1".repeat(64)};
+    await open();
+    assert.equal(await page.locator("#review-retry-limit").count(),0);
+    await page.check("#review-retry-checked");
+    assert.ok(await page.isEnabled("#review-retry-submit"));
+    await close();
+    role="viewer";
+    offer={...quote,blocked_reason:reason("全局")};
+    await reload();
+    await open();
+    assert.equal(await page.locator("#review-retry").count(),0);
+    await close();
+    assert.deepEqual(unexpected,[]);
+    console.log("Review-only route caps, global and repository budgets, quotes and temporary balance verified");
+  } finally {
+    await page.unroute(api,inject);
+    await page.setViewportSize(desktop);
+    await page.goto(url+"/#/tasks");
+    await reload();
+  }
+};

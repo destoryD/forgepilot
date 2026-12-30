@@ -333,7 +333,7 @@
 
   function modelConfig() {
     const cfg = {...snapshot.config};
-    if (!isDemo()) for (const key of liveOnly) cfg[key] = read(key);
+    if (!isDemo()) for (const key of [...liveOnly,"daily_usd"]) cfg[key] = read(key);
     if (editors.model_routes) cfg.model_routes = editors.model_routes.getValue();
     if (editors.prompt_templates) cfg.prompt_templates = editors.prompt_templates.getValue();
     return cfg;
@@ -457,12 +457,19 @@
       if (error) errors[key] = error;
     }
     if (!isDemo()) {
-      const reserve = window.ForgeAgents.reservation({...snapshot.config,...values});
-      const estimate = reserve.toLocaleString("zh-CN",{maximumFractionDigits:8});
+      const costs = window.ForgeAgents.budget({...snapshot.config,...values});
+      const box = byId("reservation");
       const bad = errors.input_per_million_usd || errors.output_per_million_usd || errors.agents || errors.model_routes;
-      byId("reservation").textContent = bad ? "请核对角色配置、路由和单价，以计算每次执行需要预留的预算。" :
-        `按仓库、来源、复杂度及轮次计算，含默认角色的单次最高预留 $${estimate}。每日预算需覆盖该金额。`;
-      if (!bad && !errors.daily_usd && values.daily_usd < reserve) errors.daily_usd = "预算不足以启动一次执行。";
+      box.textContent = bad ? "请核对角色配置、路由和单价，以计算每次执行需要预留的预算。" :
+        `单次最高预留 ${preciseMoney(costs.highest)}。完整执行最高 ${preciseMoney(costs.required)}（含默认角色），`+
+        (costs.review ? "单次重审最高 "+preciseMoney(costs.review)+"，仅在有可重审补丁且人工确认后单独计费。" : "单次重审受路由上限限制。");
+      if (!bad && costs.warning) {
+        const alert=document.createElement("span");
+        alert.className="pf-error";
+        alert.textContent="部分重审无法提交。"+costs.warning;
+        box.append(alert);
+      }
+      if (!bad && !errors.daily_usd && values.daily_usd < costs.required) errors.daily_usd = "预算不足以启动一次执行。";
     }
     for (const key of fields) {
       if (!specs[key]) continue;

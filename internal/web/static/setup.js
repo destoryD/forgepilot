@@ -77,9 +77,10 @@
         <h4>默认费率与每日预算</h4>
         <p class="muted">各 Agent 默认使用此费率，可在下方单独调整。每日额度在 UTC 00:00 重置。</p>
         <div class="setup-grid">${numbers(0, 3)}
-          <div class="setup-cost"><span>每次尝试预计预留</span><strong id="setup-reserve">—</strong></div>
+          <div class="setup-cost"><span>单次最高预留（含重审）</span><strong id="setup-reserve">—</strong></div>
         </div>
-        <p class="muted">预留金额随启用的 Agent、模型用量上限和费率变化。重试需再次预留，实际费用以模型服务商账单为准。</p>
+        <p class="muted">完整执行与单次重审分别试算，取较高预留额。重审需有可用补丁并经人工确认。重试需再次预留，实际费用以模型服务商账单为准。</p>
+        <p class="error" id="setup-review-limit" role="status" hidden></p>
       </div>
       <div class="setup-provider-group">
         <div class="setup-provider-title">
@@ -623,7 +624,9 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       return agentEditor ? agentEditor.getValue() : initialAgents;
     }
     function workflowConfig(strict=false) {
-      const cfg={...optionsConfig(),agents:agentValue(),repositories:all('.setup-repo').map(row=>({name:row.querySelector('[name="name"]').value.trim()}))};
+      const cfg={...optionsConfig(),agents:agentValue(),repositories:all('.setup-repo').map(row=>({
+        name:row.querySelector('[name="name"]').value.trim(),daily_usd:Number(row.querySelector('[name="repo_budget"]').value)
+      }))};
       if (strict===true && cfg.invalidPrompts) problem(get('prompts'),cfg.invalidPrompts);
       if (value('routes')) {
         try {cfg.model_routes=window.ForgeRoutes.parse(value('routes'), cfg);}
@@ -664,10 +667,17 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       error.hidden = true;
       updateHints();
     }
-    function reservation() {
+    function reservation(required=false) {
       const cfg=workflowConfig();
+      const hint=get('review-limit');
+      hint.hidden=true;
       if (cfg.invalidRoutes) return null;
-      if (window.ForgeAgents) return window.ForgeAgents.reservation(cfg);
+      if (window.ForgeAgents) {
+        const costs=window.ForgeAgents.budget(cfg);
+        hint.textContent=costs.warning;
+        hint.hidden=!costs.warning;
+        return required ? costs.required : costs.highest;
+      }
       if (initialAgents) return null;
       return (120000 * Number(value('input_per_million_usd')) + 9728 * Number(value('output_per_million_usd'))) / 1e6;
     }
@@ -682,7 +692,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     function updateHints() {
       if (step===2) policyEditor?.validate();
       get('reserve').textContent = reserveLabel();
-      if (step === 1) note.textContent = '每次预留 ' + get('reserve').textContent;
+      if (step === 1) note.textContent = '单次最高预留 ' + get('reserve').textContent;
       get('sandbox-slots').placeholder = value('workers') || '并行执行器数';
       const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\]):/i.test(value('listen') || defaultListen);
       const hint = get('listen-hint');
@@ -739,7 +749,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
         const keyEnvs = modelKeys();
         workflowConfig(true);
         validateEditor('agents', agentEditor);
-        const price = reservation();
+        const price = reservation(true);
         if (Number.isFinite(price) && Number(value('daily_usd')) < price)
           problem(get('daily_usd'), '预算不足一次尝试，请提高到至少 $' + Math.ceil(price * 1e8) / 1e8 + '。');
         return keyEnvs;
