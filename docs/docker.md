@@ -147,20 +147,20 @@ sh scripts/deploy.sh live logs --secrets
 
 ```sh
 set -e
-docker build --target server -t forgepilot-server:1.49.0 .
-docker build --target runner -t forgepilot-runner:1.49.0 .
-docker image save -o ../forgepilot-1.49.0.tar forgepilot-server:1.49.0 forgepilot-runner:1.49.0
-(cd .. && sha256sum forgepilot-1.49.0.tar > forgepilot-1.49.0.tar.sha256)
+docker build --target server -t forgepilot-server:1.50.0 .
+docker build --target runner -t forgepilot-runner:1.50.0 .
+docker image save -o ../forgepilot-1.50.0.tar forgepilot-server:1.50.0 forgepilot-runner:1.50.0
+(cd .. && sha256sum forgepilot-1.50.0.tar > forgepilot-1.50.0.tar.sha256)
 ```
 
 将镜像归档和对应版本的项目文件传到目标机，独立核实来源及校验值。项目的 Linux 源码压缩包与 `docker image load` 所需的镜像归档格式不同。以下假设镜像与校验文件位于项目上一级目录。**已有部署沿用原项目名**，否则 Compose 会使用不同的数据卷。新环境为演示和实仓各用独立目录及项目名，之后的每次操作保持一致。
 
 ```sh
 set -e
-(cd .. && sha256sum -c forgepilot-1.49.0.tar.sha256)
-docker image load -i ../forgepilot-1.49.0.tar
+(cd .. && sha256sum -c forgepilot-1.50.0.tar.sha256)
+docker image load -i ../forgepilot-1.50.0.tar
 export COMPOSE_PROJECT_NAME=fp-demo
-docker image tag forgepilot-server:1.49.0 fp-demo-forgepilot:latest
+docker image tag forgepilot-server:1.50.0 fp-demo-forgepilot:latest
 sh scripts/deploy.sh demo up --prebuilt
 sh scripts/deploy.sh demo status
 ```
@@ -169,13 +169,15 @@ sh scripts/deploy.sh demo status
 
 **切换前先确认宿主机端口。** 示例中的演示和实仓都默认绑定 `127.0.0.1:8080`。在上述演示目录仍选中 `fp-demo` 时执行 `sh scripts/deploy.sh demo down`，保留卷。希望同时运行两套服务时，改在另一个部署目录和独立终端设置 `COMPOSE_PROJECT_NAME=fp-prod`，并在实仓 `.env` 指定不同端口，例如 `FORGEPILOT_PORT=9090`，对应调整隧道和健康检查地址。请确保终端没有环境变量覆盖所选端口。
 
+**如果要在新主机还原现有备份**，先给下面两张实仓镜像打标签，再按[从备份恢复](deployment.md#在新主机还原实仓备份)操作。还原前不要执行下面的启动命令。
+
 实仓另需在目标机准备所有配置引用的测试镜像与离线依赖，完成前述配置、仓库授权和文件密钥准备后再启动。先导入镜像，以下示例假定在单独的实仓目录中首次部署。演示不连接第三方，实仓启动后按配置访问 GitHub 和模型服务，可能产生费用。
 
 ```sh
 set -e
 export COMPOSE_PROJECT_NAME=fp-prod
-docker image tag forgepilot-server:1.49.0 fp-prod-forgepilot:latest
-docker image tag forgepilot-runner:1.49.0 fp-prod-runner:latest
+docker image tag forgepilot-server:1.50.0 fp-prod-forgepilot:latest
+docker image tag forgepilot-runner:1.50.0 fp-prod-runner:latest
 sh scripts/deploy.sh live doctor --prebuilt --secrets
 sh scripts/deploy.sh live up --prebuilt --secrets
 sh scripts/deploy.sh live status --secrets

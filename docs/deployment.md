@@ -1,5 +1,11 @@
 # ForgePilot 生产部署与恢复
 
+## 保留审查决定
+
+1.50 引入审查退回标记。保留新版维护脚本和字段清单。升级、回退或还原带有标记的实仓快照时，脚本在隔离环境把快照交给目标镜像，额外检查 `forgepilot -check-review-decisions live`。该命令只从标准输入读取，要求状态合法且至少有一条明确退回记录。未包含标记的旧备份不需要此项检查。
+
+若报错 `Cannot verify review decision support in the target image`，保留原卷和备份，使用支持该标记的镜像重试。不要手动抹除字段或直接用旧程序启动原卷。
+
 从 1.48 升至 1.49 保留原配置、状态卷和执行器路径，无需新增端口或迁移。升级后刷新浏览器以加载内嵌的待结算视图。若升级前仍有[待结算调用](call-recovery.md)，先暂停派发并等运行中的任务完成，避免需要人工核账。
 
 **1.48 任务链接。** 同步升级内嵌前端的控制服务即可。地址片段 `#/tasks/<id>` 由浏览器解析，无需添加反向代理规则。通过代理验证首页和静态资源可加载，再从任务看板打开编号并刷新。使用 HTTPS 便于浏览器允许自动复制，剪贴板不可用时可手动复制。
@@ -240,7 +246,7 @@ sh scripts/deploy.sh live status --secrets
 ### 升级到 1.24
 
 1. 全局暂停，确认运行任务、模型规划和定时扫描已结束。保全原始配置、密钥、卷备份和镜像。若旧配置显式写了 `workflow.scan_limit` 为 null，请先核实预期的全局值并将其改成整数。0 表示无全局单次上限。
-2. 同步更换控制服务、执行器和完整脚本，按照上面的升级流程更新。首次启动会保留 `MODE.json.v9.bak`，升级为格式 10。无需额外的容器、卷或密钥。旧版控制服务将拒绝读取格式 10。
+2. 同步更换控制服务、执行器和完整脚本，按照上面的升级流程更新。首次启动会保留 `MODE.json.v9.bak`，升级为格式 10。无需额外的容器、卷或密钥。只支持格式 9 及以下的控制服务将拒绝读取格式 10。
 3. 检查就绪状态、任务、审批和费用。进入「定时扫描」核对当前仓库、来源、UTC 执行时间和限额。旧计划继承全局上限，可先将每次新增数改成 1，观察实际入队情况。
 4. 需要退回旧版时，请保存当前数据并评估恢复点之后的任务和费用差异。实仓须使用[配套回退步骤](#退回格式-10-以前的实仓版本)。旧卷不含计划限额，请在恢复调度前核对每项计划及工作流的全局上限。
 
@@ -320,14 +326,25 @@ sh scripts/deploy.sh live restore "$snapshot" --secrets
 sh scripts/deploy.sh live up --secrets
 ```
 
-`restore` 要求同名数据卷和本机已构建的新版主服务镜像。在全新主机上先准备原部署的配置、测试镜像和密钥，按 [Docker 操作指南](docker.md) 设置套接字 GID，再运行以下命令创建未启动的主服务及数据卷。
+### 在新主机还原实仓备份
+
+先核对备份及其 SHA-256 文件来源，确认原服务已停止派发，避免两台服务器同时处理同一批任务。在旧服务器找不到卷时，先核对 Compose 项目名、工作目录、Docker 上下文和数据卷。以下准备空卷的步骤仅适用于全新主机。
+
+准备同一发布版的项目文件、原部署配置、测试镜像和密钥，沿用原项目名，按 [Docker 操作指南](docker.md) 核对 Docker 套接字 GID。离线部署先导入控制服务和执行器镜像并按项目名打标签。先执行 `doctor`，使 Compose 创建命名卷并移除临时容器。不要运行 `compose create`，留下的容器会阻止 `up --prebuilt`。还原前不要启动空白服务。
 
 ```sh
-docker compose -f compose.yaml build forgepilot
-docker compose -f compose.yaml create --no-build forgepilot
+set -e
+snapshot=backups/实际输出的备份名.json
+sh scripts/deploy.sh live verify "$snapshot"
+sh scripts/deploy.sh live doctor --prebuilt --secrets
+sh scripts/deploy.sh live restore "$snapshot" --secrets
+sh scripts/deploy.sh live up --prebuilt --secrets
+sh scripts/deploy.sh live status --secrets
 ```
 
-脚本先用当前控制镜像验证原始备份，再用 `forgepilot -check-restore-review live` 检查即将写入的内容。无法确认镜像能力或探测中镜像发生变化时中止。写入容器断网，仅挂载数据卷，取得控制服务同一排他锁，再次核对内容，将原状态保留为 `live.json.before-restore-*` 后原子替换并回读。首次启动前已经是格式 10，旧控制程序会因格式不兼容而拒绝。不要手工调低版本号。保留可信原始备份，按数据保留策略管理卷内副本。普通 `down` 保留命名卷，禁止在生产项目中使用 `down -v` 或清理数据卷。
+从源码构建时，去掉 `doctor` 和 `up` 的 `--prebuilt`。使用环境变量传递凭据时，所有命令一致去掉 `--secrets`。遇到缺卷提示先核对原项目。恢复工具不会自行建立新卷，Docker 查询失败也不会推断数据已丢失。
+
+脚本先用当前控制镜像验证原始备份，再用 `forgepilot -check-restore-review live` 检查即将写入的内容。无法确认镜像能力或探测中镜像发生变化时中止。写入容器断网，仅挂载数据卷，取得控制服务同一排他锁，再次核对内容，将原状态保留为 `live.json.before-restore-*` 后原子替换并回读。首次启动前已经是格式 10。只支持更早格式的程序会拒绝读取。即使目标程序支持格式 10，也要通过[审查决定兼容检查](#保留审查决定)。不要手工调低版本号。保留可信原始备份，按数据保留策略管理卷内副本。普通 `down` 保留命名卷，禁止在生产项目中使用 `down -v` 或清理数据卷。
 
 **启动后的人工核对**
 
