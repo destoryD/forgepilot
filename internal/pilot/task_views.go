@@ -234,6 +234,13 @@ func (e *Engine) StateView(actor AccessEntry, view, prior string) (TaskView, err
 	return out, err
 }
 
+func (e *Engine) issueGuard(t *Task) string {
+	if e.db.Mode == "live" && t.Source == "issue" && t.IssueNumber > 0 && t.Number == 0 && t.JournalDigest == "" && !e.hideTaskContent(t, nil) {
+		return "preflight"
+	}
+	return ""
+}
+
 // An unrelated task can advance the state generation while this detail stays
 // unchanged. Hash only the authorized public task. Timestamps alone miss edits
 // such as label changes and completions of parallel model calls.
@@ -251,10 +258,7 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	overlap := e.overlapDetailLocked(actor, t)
 	stage := e.db.Proofs[t.ID].Stage
 	identity := e.identityStage(&task)
-	issueGuard := ""
-	if e.db.Mode == "live" && t.Source == "issue" && t.IssueNumber > 0 && t.Number == 0 && t.JournalDigest == "" && !e.hideTaskContent(t, nil) {
-		issueGuard = "preflight"
-	}
+	issueGuard := e.issueGuard(t)
 	canCheck := (actor.Role == "admin" || actor.Role == "operator") && e.canCheckFailedPR(t, nil) && e.canSyncTaskLocked(actor, t)
 	if task.JournalDigest == "" || stage == "ready" {
 		stage = ""

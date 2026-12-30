@@ -69,19 +69,24 @@ func queryLimit(q url.Values) (int, bool) {
 	return n, err == nil && n > 0 && strconv.Itoa(n) == q.Get("limit")
 }
 
-func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
-	mux.HandleFunc("GET /api/pulls", func(w http.ResponseWriter, r *http.Request) {
+func linkQueryHandler(query func(pilot.AccessEntry, pilot.LinkQuery, string) (pilot.TaskView, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		q, ok := queryParams(r, "repo", "status", "q", "archived", "limit", "cursor")
 		n, valid := queryLimit(q)
 		if !ok || !valid {
 			reply(w, 400, "error", pilot.ErrInvalidTaskQuery.Error())
 			return
 		}
-		view, err := e.QueryPulls(identity(r), pilot.PullQuery{
+		view, err := query(identity(r), pilot.LinkQuery{
 			Repo: q.Get("repo"), Status: q.Get("status"), Q: q.Get("q"), Archived: q.Get("archived"), Cursor: q.Get("cursor"), Limit: n,
 		}, r.Header.Get("If-None-Match"))
 		writeTaskView(w, view, err)
-	})
+	}
+}
+
+func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
+	mux.HandleFunc("GET /api/pulls", linkQueryHandler(e.QueryPulls))
+	mux.HandleFunc("GET /api/issues", linkQueryHandler(e.QueryIssues))
 	mux.HandleFunc("GET /api/logs", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := queryParams(r, "repo", "task", "agent", "kind", "q", "limit", "cursor")
 		n, valid := queryLimit(q)
