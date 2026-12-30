@@ -687,6 +687,7 @@ async function main() {
     await gone("#nav-launcher");
     await click("#nav-theme");
     await require("./test-pages.cjs")({page,url,snap});
+    await require("./test-costs.cjs")({page,url,snap});
     await click("#nav-toggle");
     await layout("body");
     await click("#nav-toggle");
@@ -1119,6 +1120,18 @@ async function main() {
     await contrast(["#scan","#toggle-batch","#toggle-filters",'#nav-panel [data-nav="goals"]']);
     await snap("dark-dashboard");
     await click("#nav-theme");
+    await click('#nav-panel [data-nav="costs"]');
+    await visible("#costs-list button");
+    assert.equal(await page.innerText("#costs-total"),"$0.00");
+    assert.equal(await page.locator('#nav-panel [aria-current="page"]').getAttribute("data-nav"),"costs");
+    await page.evaluate(()=>Promise.allSettled(document.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished)));
+    await snap("demo-costs");
+    await page.locator("#costs-list button").first().click();
+    await visible("#detail[open]");
+    await click("#detail [data-close]");
+    await visible("#costs-page[open]");
+    await click("#costs-close");
+    await visible("#task-workspace");
     await page.route(url+"/api/state?view=report",r=>r.fulfill({status:503,json:{error:"报表暂不可用"}}),{times:1});
     await click("#report-open");
     await visible("#report-retry");

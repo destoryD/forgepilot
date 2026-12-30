@@ -6,7 +6,7 @@ module.exports = async ({page,url,snap}) => {
   const desktop = {width:1360,height:880};
   const taskTabs = {tasks:"全部",approvals:"待审批",failed:"失败"};
   const sections = {
-    discovery:"discovery-page",goals:"goals-dialog",prs:"pulls-dialog",knowledge:"knowledge",logs:"logs-dialog",
+    discovery:"discovery-page",costs:"costs-page",goals:"goals-dialog",prs:"pulls-dialog",knowledge:"knowledge",logs:"logs-dialog",
     issues:"issues-dialog",reports:"pilot-report",providers:"providers-dialog",runner:"runner-page",
     schedules:"schedules-dialog",access:"access",system:"system",inbox:"inbox-dialog"
   };
@@ -82,7 +82,7 @@ module.exports = async ({page,url,snap}) => {
     }
     for (const id of ids) {
       await visit(id);
-      if (["goals","approvals","failed","system","agents","issues","prs","reports","workflow","logs","inbox","discovery"].includes(id)) await snap("page-"+id);
+      if (["goals","approvals","failed","system","agents","issues","prs","reports","workflow","logs","inbox","discovery","costs"].includes(id)) await snap("page-"+id);
     }
 
     await visit("tasks");

@@ -46,6 +46,7 @@
     {id:"knowledge",title:"项目知识库",icon:"book",trigger:"knowledge-open",modal:"knowledge",privilege:"operator",keywords:"搜索 代码 符号 历史"},
     {id:"logs",title:"运行日志",icon:"logs",open:window.ForgeLogs?.open,modal:"logs-dialog",privilege:"operator",keywords:"日志 执行记录 Agent 模型调用 logs"},
     {id:"reports",title:"运行报告",icon:"report",trigger:"report-open",modal:"pilot-report",keywords:"报表 费用 统计"},
+    {id:"costs",title:"费用分析",icon:"wallet",open:window.ForgeCosts?.open,modal:"costs-page",keywords:"开销 记账 估算 成本 Token 备用 模型 服务商 usage costs"},
     {id:"inbox",title:"站内通知",icon:"bell",trigger:"inbox-open",modal:"inbox-dialog",keywords:"订阅 消息 未读"},
     {id:"agents",title:"Agent 控制台",icon:"agents",settings:true,keywords:"智能体 角色"},
     {id:"prompts",title:"提示词库",icon:"prompts",settings:true,keywords:"提示词 模板 指令 prompt library"},

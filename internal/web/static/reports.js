@@ -1,13 +1,8 @@
 (() => {
   "use strict";
 
-  const DAY = 86400000;
-  const day = t => Math.floor(Date.parse(t) / DAY);
-  const date = n => new Date(n * DAY).toISOString().slice(0,10);
-  const usd = n => n > 0 && n < .000001 ? "＜$0.000001" :
-    "$" + n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
+  const {snapshotOf,malformed,usd,date,pullKey} = window.ForgeReportData;
   const pct = (n,total) => total ? (100*n/total).toFixed(1)+"%" : "—";
-  const amount = n => Number.isFinite(n) && n >= 0 ? n : 0;
   const count = n => n.toLocaleString("en-US");
   const latency = ms => ms == null ? "—" : ms < 1000 ? Math.round(ms)+" ms" : (ms/1000).toFixed(2)+" s";
   const escape = s => String(s).replace(/[&<>"']/g, c =>
@@ -20,101 +15,7 @@
     queued:"排队中", running:"编码中", testing:"测试中", reviewing:"审查中", publishing:"发布中",
     awaiting_approval:"待审批", pr_open:"已提 PR", merged:"已合并", closed:"已关闭", failed:"失败", cancelled:"已取消"
   }));
-  const stages = new Map([["code","编码"],["review","审查"],["plan","规划"],["goal","目标规划"]]);
-  const pullKey = t => t.repo.toLowerCase()+"#"+t.pr_number;
   const sumCost = rows => rows.reduce((total,r) => total + r.cost_usd,0);
-
-  // A missing call list means no retained calls only in the dedicated report
-  // view. Never treat a dashboard summary or an old server as a zero report.
-  const malformed = Symbol("incomplete report");
-  const recorded = n => Number.isFinite(n) && n >= 0;
-  function snapshotOf(state) {
-    if (state?.view!=="report" || !["demo","live"].includes(state.mode) ||
-        !Number.isFinite(day(state.day)) || date(day(state.day))!==state.day || !recorded(state.spent_usd) ||
-        !Array.isArray(state.tasks) || !Array.isArray(state.repositories)) throw malformed;
-    const snapshot = new Date().toISOString();
-    const end = day(state.day), demo = state.mode === "demo";
-    const history = [], calls = [], issues = [];
-    const repos = new Map(), models = new Map(), agents = new Map(), latest = new Map();
-    function repository(name) {
-      const key = name.toLowerCase();
-      if (!repos.has(key)) repos.set(key,name);
-      return repos.get(key);
-    }
-    for (const name of state.repositories || []) repository(name);
-    const ledger = new Map([["",state.spent_usd]]);
-    for (const [name,load] of Object.entries(state.repo_limits || {})) {
-      if (recorded(load?.spent_usd)) ledger.set(repository(name),load.spent_usd);
-    }
-
-    // Only task calls participate in a task's running total. Independent
-    // planning receipts use their settled cost, never the quote on top of it.
-    function appendCall(r,repo,task,estimated=false) {
-      const planning=task===null;
-      if (!recorded(r?.cost_usd) || !recorded(r.usage?.prompt_tokens) || !recorded(r.usage?.completion_tokens)) throw malformed;
-      const completed=day(r.time);
-      const statuses=planning ? ["ok","failed","interrupted"] : ["ok","failed","simulated"];
-      if (!Number.isFinite(completed) || completed>end || r.time.startsWith("0001-") || !statuses.includes(r.status)) return null;
-      const model=JSON.stringify([r.provider || "",r.model || ""]);
-      const agent=JSON.stringify([r.stage || "",r.name || ""]);
-      models.set(model,(r.provider || "未知服务商")+" / "+(r.model || "未知模型"));
-      agents.set(agent,(stages.get(r.stage) || "其他")+" / "+(r.name || "未知角色"));
-      const input=r.usage.prompt_tokens;
-      const read=r.usage.cache_read_tokens ?? 0, write=r.usage.cache_write_tokens ?? 0;
-      const valid=Number.isSafeInteger(read) && Number.isSafeInteger(write) && read>=0 && write>=0 && read+write<=input;
-      const cost=r.status==="simulated" ? 0 : r.cost_usd;
-      calls.push({repo,day:completed,task,estimated,model,agent,cost_usd:cost,status:r.status,
-        fallback:!!r.fallback,ms:r.status!=="interrupted" && !(estimated && !input && !r.usage.completion_tokens) && recorded(r.duration_ms) ? r.duration_ms : null,
-        input,output:r.usage.completion_tokens,
-        read:valid ? read : 0,write:valid ? write : 0,
-        readUSD:valid && read ? amount(r.cache_read_usd) : 0, writeUSD:valid && write ? amount(r.cache_write_usd) : 0});
-      return cost;
-    }
-
-    for (const t of state.tasks || []) {
-      if (!t?.id || !t.repo || !t.status || !recorded(t.cost_usd) ||
-          (t.agent_calls!=null && !Array.isArray(t.agent_calls))) throw malformed;
-      const repo = repository(t.repo);
-      const summary = {
-        id:t.id, repo:t.repo, source:t.source, status:t.status, archived:!!t.archived,
-        created_at:t.created_at, updated_at:t.updated_at, attempt:t.attempt,
-        cost_usd:t.cost_usd, pr_number:t.pr_number || null
-      };
-      const created = day(t.created_at);
-      if (Number.isFinite(created) && created <= end && !t.created_at.startsWith("0001-")) {
-        history.push({repo,day:created,summary});
-      } else issues.push({repo,noDate:true});
-      if (t.pr_number) {
-        const key = pullKey(t), prior = latest.get(key);
-        const at = Date.parse(t.updated_at) || 0;
-        if (!prior || at > prior.at) latest.set(key,{at,status:t.status});
-        else if (at === prior.at && t.status !== prior.status) prior.status = "unknown";
-      }
-      const records = t.agent_calls || [];
-      let omitted = 0, tracked = 0;
-      for (const r of records) {
-        const cost=appendCall(r,repo,t.id,r.estimated===true);
-        if (cost===null) omitted++;
-        else tracked+=cost;
-      }
-      const capped = records.length >= 100;
-      const mismatch = Math.abs(tracked-summary.cost_usd) > 1e-10 * Math.max(1,tracked);
-      if (capped || omitted || mismatch) issues.push({repo,capped,omitted,mismatch});
-    }
-    const planning=!demo && Object.hasOwn(state,"planning_calls");
-    if (planning) {
-      if (!Array.isArray(state.planning_calls)) throw malformed;
-      for (const p of state.planning_calls) {
-        if (!p?.repo || p.call?.stage!=="goal" || typeof p.estimated!=="boolean") throw malformed;
-        if (p.call.status==="running") continue;
-        const repo=repository(p.repo);
-        if (appendCall(p.call,repo,null,p.estimated)===null) issues.push({repo,omitted:1});
-      }
-    }
-    return {snapshot,end,month:day(date(end).slice(0,7)+"-01"),demo,history,calls,issues,planning,
-      planningAtCap:planning && state.planning_calls.length>=64,
-      repos,models,agents,latest,ledger};
-  }
 
   function groups(rows,key) {
     const index = new Map();

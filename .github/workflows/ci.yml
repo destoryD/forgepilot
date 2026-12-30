@@ -29,6 +29,7 @@ jobs:
           go build -o "$PILOT_BIN" ./cmd/forgepilot
           "$PILOT_BIN" -config config.example.json -check
           "$PILOT_BIN" -config examples/multi-agent.json -check
+          node scripts/test-report-data.cjs
           node scripts/test-ui.cjs
   test:
     strategy:
