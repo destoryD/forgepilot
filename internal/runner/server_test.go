@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,39 @@ func fixture(image string) pilot.Config {
 	c.Endpoint, c.Model, c.InputPrice, c.OutputPrice = "https://example.invalid", "fixture", 1, 1
 	c.Repos = []pilot.Repo{{Name: "example/app", Base: "main", Paths: []string{"src/"}, Image: image, Command: []string{"sh", "check.sh"}}}
 	return c
+}
+
+func TestServeStartupFailureReason(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	path := filepath.Join(dir, "private.sock")
+	cfg := fixture("private-image:1")
+	canceled, stop := context.WithCancel(t.Context())
+	stop()
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	for _, tc := range []struct {
+		ctx    context.Context
+		want   error
+		reason string
+	}{
+		{t.Context(), ErrDockerUnavailable, "daemon"},
+		{canceled, context.Canceled, "canceled"},
+		{expired, context.DeadlineExceeded, "timeout"},
+	} {
+		err := Serve(tc.ctx, path, cfg)
+		if !errors.Is(err, tc.want) || ServiceFailureReason(err) != tc.reason {
+			t.Errorf("expected %s, got %v", tc.reason, err)
+		}
+		wantReason(t, err, tc.reason)
+	}
+	cfg.Workers = 0
+	if err := Serve(t.Context(), path, cfg); err == nil || ServiceFailureReason(err) != "unknown" {
+		t.Fatal("invalid configuration reached Docker")
+	}
+	if ServiceFailureReason(errors.New("image")) != "unknown" {
+		t.Fatal("inferred a reason from an unclassified error")
+	}
 }
 
 // Allow the real HTTP client and handler to run in a test sandbox that

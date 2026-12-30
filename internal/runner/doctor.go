@@ -8,8 +8,8 @@ import (
 	"forgepilot/internal/pilot"
 )
 
-// Doctor is only for the one-shot deployment CLI. Ordinary readiness and
-// server startup continue to perform a single Docker check.
+// Doctor is only for the one-shot deployment CLI. Serve shares the bounded
+// startup check. Ordinary readiness and CheckDeployment probe just once.
 func Doctor(ctx context.Context, c pilot.Config) error {
 	if c.Mode != "live" {
 		return errors.New("runner requires live configuration")

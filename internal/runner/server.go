@@ -75,15 +75,30 @@ func Serve(ctx context.Context, path string, c pilot.Config) error {
 	}
 	s := newService(c)
 	defer s.probe.stop()
-	if err := s.ready(ctx); err != nil {
-		return err
+	// Before binding there are no health clients to share a probe. A slow
+	// first Docker CLI must exit before we can repeat the entire preflight.
+	if err := doctorChecks(ctx, checkTimeout, s.check); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return &probeError{"canceled", err}
+		}
+		return &probeError{dockerReason(err), err}
 	}
 	l, release, err := listen(path)
 	if err != nil {
-		return err
+		return &probeError{"listen", err}
 	}
 	defer release()
 	return s.serve(ctx, l)
+}
+
+// ServiceFailureReason exposes only categories assigned locally by Serve.
+// In particular, do not derive a reason from Docker output or a socket path.
+func ServiceFailureReason(err error) string {
+	var failure *probeError
+	if errors.As(err, &failure) {
+		return failure.reason
+	}
+	return "unknown"
 }
 
 func (s *service) serve(ctx context.Context, l net.Listener) error {

@@ -26,6 +26,37 @@ type entry struct {
 	Duration int64 `json:"duration_ms"`
 }
 
+func TestRunnerFailureLog(t *testing.T) {
+	var b bytes.Buffer
+	logger, err := New(Runner, "json", "error", &b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reason := range []string{"daemon", "cpu", "image", "timeout", "canceled", "listen", "private/file\nsecret"} {
+		b.Reset()
+		logger.RunnerFailure(reason)
+		var row struct{ Level, Service, Msg, Reason string }
+		if reason == "private/file\nsecret" {
+			reason = "unknown"
+		}
+		if json.Unmarshal(b.Bytes(), &row) != nil || row.Msg != "service_failed" || row.Level != "ERROR" ||
+			row.Service != "runner" || row.Reason != reason || strings.Contains(b.String(), "private") {
+			t.Fatalf("incorrect runner failure record for %s", reason)
+		}
+	}
+	for _, level := range []string{"info", "off"} {
+		b.Reset()
+		logger, err = New(Runner, "text", level, &b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		logger.RunnerFailure("timeout")
+		if level == "off" && b.Len() != 0 || level == "info" && !strings.Contains(b.String(), "level=ERROR msg=service_failed service=runner reason=timeout") {
+			t.Fatalf("runner ignored %q logging settings", level)
+		}
+	}
+}
+
 func readEntries(t *testing.T, b *bytes.Buffer) []entry {
 	t.Helper()
 	var entries []entry

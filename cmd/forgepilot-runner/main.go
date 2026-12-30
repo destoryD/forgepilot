@@ -30,8 +30,11 @@ func main() {
 
 func run() (result error) {
 	failure := observability.FlagsFailed
+	var serviceReason string
 	defer func() {
-		if result != nil {
+		if serviceReason != "" {
+			observability.Current().RunnerFailure(serviceReason)
+		} else if result != nil {
 			observability.Record(failure)
 		}
 	}()
@@ -86,6 +89,7 @@ func run() (result error) {
 		return nil
 	}
 	if err := runner.Serve(ctx, *socket, cfg); err != nil {
+		serviceReason = runner.ServiceFailureReason(err)
 		return err
 	}
 	observability.Record(observability.Stopped)

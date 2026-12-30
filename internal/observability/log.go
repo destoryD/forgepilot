@@ -164,3 +164,14 @@ func Record(event Event) {
 	e := events[event]
 	Current().log.Log(context.Background(), e.level, e.name)
 }
+
+// RunnerFailure keeps the service_failed event and rejects arbitrary details.
+func (l *Logger) RunnerFailure(reason string) {
+	switch reason {
+	case "daemon", "cpu", "image", "timeout", "canceled", "listen":
+	default:
+		reason = "unknown"
+	}
+	e := events[ServiceFailed]
+	l.log.Log(context.Background(), e.level, e.name, "reason", reason)
+}
