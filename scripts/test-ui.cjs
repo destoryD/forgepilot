@@ -578,6 +578,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await require("./test-pr-identity.cjs")({page,url,id:task.id,snap});
       await require("./test-queue-gate.cjs")({page,url,id:task.id,snap});
       await require("./test-dispatch-plan.cjs")({page,url,id:task.id,snap});
+      await require("./test-knowledge-lessons.cjs")({page,url,id:task.id,snap});
       await require("./test-pending-calls.cjs")({page,url,id:task.id,snap});
       await require("./test-review-decisions.cjs")({page,url,id:task.id,snap});
       await require("./test-task-intake.cjs")({page,url,id:task.id,snap});
