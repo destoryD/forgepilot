@@ -86,6 +86,26 @@
 | GET /api/runner | 管理员只读[执行器状态](#执行器状态)，不触发检查 |
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
 
+## 今日用量与额度
+
+部署管理员使用 `GET /api/v1/allowance` 或 `GET /api/allowance`。无参数。只读本机内存，不派发、保存或触发外部探测。未认证返回 401，委派令牌与普通账户返回 403。返回以下 JSON 字段。
+
+| 字段 | 含义 |
+|---|---|
+| `mode`、`day` | demo 或 live、UTC 日期 YYYY-MM-DD |
+| `daily_usd`、`spent_usd`、`reserved_usd`、`available_usd` | 全局日上限、入账额、在途预留、可用额 |
+| `unattributed_usd` | 旧账本中无法归属角色的已入账金额，计算角色可用额时保守扣除 |
+| `workers`、`running` | 执行器名额与当前占用 |
+| `model_concurrency`、`active_calls` | 每个模型配置的并发上限与所有模型当前占用总数，两者范围不同 |
+| `queue_status`、`blocked` | 检查状态、当前仅因角色日上限无法派发的任务数 |
+| `roles` | 固定位置与已配置或保留费用、活动记录的自定义位置。演示返回空数组 |
+
+`queue_status` 为 `demo`、`storage`、`runner`、`paused`、`workers`、`github` 或 `checked`。仅 `checked` 时解读全局和角色的 `blocked`，其余状态返回零。每个候选任务仅计入一个角色。缺少被选定的角色日上限时无需逐任务扫描。
+
+每个角色返回 `slot`、`configured`、`enabled`、`attempt_usd`、`daily_usd`、`spent_usd`、`reserved_usd`、`available_usd`、`max_concurrency`、`effective_concurrency`、`active_calls`、`blocked`。角色上限 0 表示未限制，角色日上限为零时可用额也返回零。有效并发取配置和在途旧限制中更严格的正值。位置固定为 `main`、`planner`、`repair`、`reviewer` 或 `specialist:1` 至 `specialist:6`。不返回角色名、模型、供应商、仓库或任务标识。
+
+任务详情可另带 [role_budget_slot](task-queries.md#排队任务的角色预算)。参见[用量口径](allowance.md#核对今日额度)。
+
 ## 执行器状态
 
 `GET /api/v1/runner` 和 `GET /api/runner` 使用相同的管理员权限。未认证返回 401，非管理员返回 403。即使 `/readyz` 为 503，只要控制服务仍可处理查询，管理员也能以 200 获取诊断。响应不含任务明细、路径、镜像名、密钥和原始错误。

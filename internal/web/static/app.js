@@ -869,6 +869,10 @@ function paintDetail(task) {
   const hasJournal=Boolean(publication || task.journal_digest);
   const estimate=state.task_estimates?.[task.id];
   const attemptUSD=estimate?.attempt_usd ?? state.attempt_usd;
+  const role=task.status==="queued" && !hasJournal && state.mode==="live" && window.pilotIsAdmin() ?
+    window.ForgeAllowance.label(task.role_budget_slot) : "";
+  const roleNote=role ? "按当前预估，「"+role+"」的今日额度不足。可在「模型与预算」核对预留和用量。" : "";
+  const insufficient=window.ForgeAllowance.insufficient;
   const pendingParents=(task.depends_on||[]).map(id=>state.tasks.find(t=>t.id===id)).filter(t=>t && t.status!=="merged" && !(state.mode==="demo" && t.status==="pr_open"));
   const waiting = task.status === "queued" ? state.storage_fault ? "任务记录写入失败" :
     state.restore_required ? "等待管理员核对还原记录并恢复调度" :
@@ -880,11 +884,11 @@ function paintDetail(task) {
     pendingParents.length ? "等待前置任务完成 · "+pendingParents.map(t=>t.title).join("、") :
     estimate?.blocked ? "本轮所需费用超过路由上限，请管理员核对模型路由和角色设置。" :
     repoLimits && repoLimits.running>=repoLimits.workers ? "仓库执行器已占满" :
-    repoLimits && !hasJournal && repoLimits.spent_usd+repoLimits.reserved_usd+attemptUSD>repoLimits.daily_usd ? "仓库可用预算不足" :
+    repoLimits && !hasJournal && insufficient(repoLimits.spent_usd,repoLimits.reserved_usd,attemptUSD,repoLimits.daily_usd) ? "仓库可用预算不足" :
     new Date(task.next_run) > new Date() ? "下次尝试 " + timestamp(task.next_run) :
     !task.pr_number && !task.reserved_pr && state.today_prs >= state.pr_limit ? "今日新 PR 名额已用完，等待 UTC 零点重置" :
-    !hasJournal && state.spent_usd + state.reserved_usd + attemptUSD > state.budget_usd ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
-    "等待执行器或相关文件空闲" : "";
+    !hasJournal && insufficient(state.spent_usd,state.reserved_usd,attemptUSD,state.budget_usd) ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
+    roleNote || "等待执行器或相关文件空闲" : "";
   const key = JSON.stringify([task,waiting,state.actions[task.id],state.repositories,estimate,state.restore_required]);
   if (key === lastDetail) return;
   lastDetail = key;
@@ -929,7 +933,8 @@ function paintDetail(task) {
     ${section("排队原因",waiting)}
     ${t.manual_repair ? section("手动返修","本次派发会先核对原 PR。即使失败信号已消失，仍可按人工要求返修。已关闭、合并或分支变更时停止。") : ""}
     ${estimate ? section("模型路由与预留",hasJournal ? "已有发布记录，无需重新调用模型" :
-      window.ForgeAgents.describeRoute(estimate,preciseMoney)+(estimate.blocked?" · 默认角色需 ":" · 预计预留 ")+preciseMoney(attemptUSD)) : ""}
+      window.ForgeAgents.describeRoute(estimate,preciseMoney)+(estimate.blocked?" · 默认角色需 ":" · 预计预留 ")+preciseMoney(attemptUSD)+
+      (roleNote && waiting!==roleNote ? "\n"+roleNote : "")) : ""}
     ${window.pilotCanOperate() ? `<div class="task-tools">
       <button class="btn" id="attempts-open" type="button" aria-haspopup="dialog">执行历史</button>
       <button class="btn" id="task-open-logs" type="button" aria-haspopup="dialog">运行日志</button>

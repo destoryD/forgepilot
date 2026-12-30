@@ -74,6 +74,9 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 	mux.HandleFunc("GET /api/runner", func(w http.ResponseWriter, r *http.Request) {
 		send(w, e.RunnerStatus())
 	})
+	mux.HandleFunc("GET /api/allowance", func(w http.ResponseWriter, r *http.Request) {
+		send(w, e.AllowanceStatus())
+	})
 	mux.HandleFunc("GET /api/events", events(e))
 	taskQueryRoutes(mux, e)
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {

@@ -98,7 +98,7 @@
 
   let snapshot, page, generation = 0, busy = false, checking = false;
   let fields = [], values = {}, edits = {}, errors = {};
-  let editors = {}, initialValues = {}, templates;
+  let editors = {}, initialValues = {}, templates, allowance;
   let confirmation;
   const isDemo = () => snapshot.config.mode === "demo";
   const dirty = () => Object.keys(edits).length > 0;
@@ -187,7 +187,8 @@
       policy: block("人工审批",toggle("require_approval","yes","发布前人工批准",
         "每次创建或更新草稿 PR 前，由操作员确认补丁。",setting("require_approval"))) +
         note("","approval-note") + block("补丁范围",field("max_files")+field("max_lines")),
-      models: block("成本控制",field("daily_usd")) + (isDemo()
+      models: '<div id="allowance-panel" role="region" aria-label="生效中的额度"></div>' +
+        block("成本控制",field("daily_usd")) + (isDemo()
         ? note("本地演示只运行固定样例，不调用模型，也不产生费用。可在 Agent 控制台预设各角色的模型与单价。")
         : note("","reservation") + block("模型选择",field("model")+field("review_model")) +
           block("计费单价",field("input_per_million_usd")+field("output_per_million_usd"))),
@@ -310,6 +311,8 @@
     byId("title").textContent = pages[id][0];
     byId("editor").scrollTop = 0;
     if (id==="workflow") templates?.open();
+    if (id==="models") void allowance?.read();
+    else allowance?.stop();
     if (changed && modal.open) {
       window.scrollTo(0,0);
       window.ForgeNavigation?.setting(id);
@@ -337,11 +340,13 @@
   }
 
   function apply(data, status = "") {
+    allowance?.stop();
     editors.prompt_templates?.dispose();
     snapshot = data;
     fields = Object.keys(names).filter(key => !isDemo() || !(liveOnly.includes(key) || key === "issue_label"));
     byId("mode").textContent = isDemo() ? "本地演示" : "正式环境";
     byId("editor").innerHTML = workspace();
+    allowance=window.ForgeAllowance(document.getElementById("allowance-panel"));
     editors = {};
     editors = {
       prompt_templates:window.ForgePrompts.mount(byId("prompts"),setting("prompt_templates"),modified,{
@@ -708,6 +713,8 @@
   }
 
   function clear() {
+    allowance?.stop();
+    allowance=undefined;
     editors.prompt_templates?.dispose();
     templates=undefined;
     generation++;

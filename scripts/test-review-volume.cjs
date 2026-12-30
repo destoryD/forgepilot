@@ -27,6 +27,9 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     task.title,task.description,"",task.files,task.diff,task.summary,"",null,task.path_info]);
   state.tasks.unshift(task);
   state.review_candidates={[id]:c};
+  // Only this disposable volume has a fully spent review slot.
+  state.spent_usd+=2;
+  state.role_spend_usd={...state.role_spend_usd,reviewer:(state.role_spend_usd?.reviewer||0)+2};
   const dir=fs.mkdtempSync(path.join(data,"review-"));
   const volume=path.join(dir,"live.json");
   const detail="/api/tasks/"+id, endpoint=detail+"/review-retry";
@@ -56,6 +59,11 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.ok(!prior.queued && prior.estimate_usd>0);
     await page.goto(url);
     await page.click("#settings-open");
+    await page.click("#pref-tab-agents");
+    const reviewer='#pref-agents [data-role="reviewer"]';
+    await page.click(reviewer+" .ag-fold");
+    await page.click(reviewer+" .ag-advanced summary");
+    await page.fill(reviewer+' [data-key="daily_usd"]',"2");
     await page.click("#pref-tab-workflow");
     const pause='#pref-workflow [data-work="pause_review_failure"]';
     assert.ok(await page.isChecked(pause));
@@ -92,6 +100,8 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     const after=await get("/api/state?view=summary"),t=await get(detail);
     assert.ok(after.paused && !after.review_candidates && t.review_retry.queued);
     assert.equal(t.status,"queued");
+    assert.equal(t.role_budget_slot,"reviewer");
+    assert.equal((await get("/api/allowance")).blocked,0);
     assert.equal(t.review_source_attempt,1);
     assert.equal(t.attempt,1);
     assert.equal(t.max_attempts,2);
@@ -101,6 +111,10 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     await open();
     assert.match(await page.innerText("#review-retry-title"),/单次重审已排队/);
     assert.equal(await page.locator("#review-retry-submit").count(),0);
+    const body=await page.innerText("#detail-body");
+    assert.match(body,/调度已暂停|等待执行环境恢复/);
+    assert.match(body,/「审查」的今日额度不足/);
+    assert.equal(body.split("的今日额度不足").length,2);
     await snap("review-volume-queued");
     console.log("Real review retry confirmation, stale revision, atomic audit and queued restart verified without dispatch");
   } finally {
