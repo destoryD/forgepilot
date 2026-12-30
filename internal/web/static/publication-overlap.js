@@ -73,7 +73,7 @@
     if (state.mode!=="live" || t.status!=="awaiting_approval" || !["admin","approver"].includes(accessRole) ||
         state.restore_required || state.storage_fault || t.archived || !state.repositories.includes(t.repo) ||
         !t.base || !t.branch || !t.diff || !t.approval_id || t.publication_stage || !waitsForPRSlot(t)) return "";
-    return "今日新 PR 名额已用完。核对后仍可批准，系统会保留已审阅的补丁，不会重新生成。待 UTC 零点重置或名额恢复后，再按原规则核验并尝试创建草稿 PR。";
+    return "今日新 PR 名额已用完。核对后仍可批准，等待期间保留补丁，不会重新生成。UTC 零点重置或名额恢复后会重新核验。若基准提交已变，可能按剩余次数重新生成并计费。";
   }
   function approvalCopy(t) {
     if (state.mode==="demo") return "将生成模拟草稿，不会联系 GitHub。";

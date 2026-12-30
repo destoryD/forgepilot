@@ -11,7 +11,7 @@ module.exports=async function publicationOverlapUI({page,url,id,token,snap=async
   const endpoint=url+"/api/tasks/"+id,board=url+"/api/state?view=summary",who=url+"/api/access/me";
   const panel="#publication-overlap",check="#overlap-checked",confirm="#confirm-action",ack="#overlap-ack";
   const quota="#approval-quota",copy="#confirm-copy",full={today_prs:835,pr_limit:835};
-  const waiting=/新 PR 名额已用完.*仍可批准.*不会重新生成.*UTC 零点重置或名额恢复.*核验/;
+  const waiting=/新 PR 名额已用完.*仍可批准.*等待期间保留补丁.*不会重新生成.*UTC 零点重置或名额恢复.*核验.*基准提交已变.*计费/;
   const button=name=>page.locator("#detail-actions").getByRole("button",{name,exact:true});
   const approve=button("批准发布"),reject=button("退回修改"),original=page.viewportSize();
   const cases=[],unexpected=[],observed=[];

@@ -66,7 +66,7 @@ module.exports=async function overlapVolume({page,url,repo,data,headers,snap,sta
   };
   const button=name=>page.locator("#detail-actions").getByRole("button",{name,exact:true});
   const check="#overlap-checked",ack="#overlap-ack",panel="#publication-overlap";
-  const quota="#approval-quota",waiting=/新 PR 名额已用完.*仍可批准.*不会重新生成.*UTC 零点重置或名额恢复/;
+  const quota="#approval-quota",waiting=/新 PR 名额已用完.*仍可批准.*等待期间保留补丁.*不会重新生成.*UTC 零点重置或名额恢复.*基准提交已变.*计费/;
   const approveButton=button("批准发布"),rejectButton=button("退回修改");
   const verifyGate=async()=>{
     await approveButton.click();
