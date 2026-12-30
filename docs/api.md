@@ -46,6 +46,7 @@
 | POST /api/diagnostics | `{}` 返回 checks 数组，实仓会查询分支与模型目录 |
 | POST /api/models | `{"provider":""}` 查询默认目录，也可填部署服务商 ID。返回 models 数组。演示不对外连接 |
 | POST /api/config/validate | 实仓 config.json 对象，只验证配置，不写入 |
+| POST /api/scan/preview | [单仓预览](#单仓扫描预览)，必填 `repo`，可选 `source`，不创建任务 |
 | POST /api/scan | `{}` 扫描全部已启用来源，或 `{"source":"issue","repo":"owner/name"}` 指定来源和仓库，两个字段均可选 |
 | POST /api/tasks | `{"repo":"demo/checkout","title":"修正收据","description":"验收条件"}`。取消后仍有费用、PR 或待结算记录的任务继续去重，重复请求返回 409，见[取消与重试](task-controls.md) |
 | POST /api/tasks/bulk/preview | `{"items":[{"repo":"demo/checkout","title":"补充退款测试","priority":true,"labels":["QA"]}]}`，返回逐行查重、每日余量、首轮费用和 preview_id。提交前检查 ready 是否为 true |
@@ -85,6 +86,14 @@
 | POST /api/access/tokens/{id}/revoke | `{}` 撤销指定委派令牌，重复撤销有效记录安全 |
 | GET /api/runner | 管理员只读[执行器状态](#执行器状态)，不触发检查 |
 | GET /api/metrics | 受保护的 [Prometheus 文本指标](monitoring.md) |
+
+## 单仓扫描预览
+
+管理员或操作员向 `POST /api/v1/scan/preview` 或 `POST /api/scan/preview` 提交 JSON。请求示例为 `{"repo":"demo/checkout","source":"duplicate"}`。必须指定一个已启用且已授权的仓库。省略来源或给空字符串表示全部已启用来源。禁止附加查询参数。
+
+成功返回 `repo`、`source`、`mode`、`items`、`truncated`、`eligible`、`duplicates`、`limited`、`scan_limit` 与 `remaining`。三项分类总数按完整扫描批次计，余量为本次预览前 UTC 当天可新建的任务数。单次上限为 0 表示仅受其他配额约束。前 100 项逐条给出 `source`、脱敏 `title`、`status`（`eligible`、`duplicate` 或 `limit`），Issue 另带 `issue_number`。不返回正文、补丁和文件清单。
+
+未登录、凭据过期或撤销返回 401，权限不足或越界返回 403，参数不合法返回 400。扫描忙、来源关闭、还原待核对、读取超时或设置中途变更返回 409。限流返回 429，按 `Retry-After` 等待。预览不会为后续调用保留名额。另行提交 `POST /api/scan` 仍按传入范围重新读取并可部分成功。[查看操作说明](discovery.md#预览单仓候选)。
 
 ## 今日用量与额度
 

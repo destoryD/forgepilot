@@ -60,7 +60,10 @@
 - [x] P0 相同路径替换配置或文件密钥后，安全重建容器并复查暂停与身份。
 - [x] P1 执行历史按轮次查看各角色的调用、备用切换、费用和用量。
 - [x] P0 修复跨日和高并发场景下可用预算的累计误差。通知列表在关闭任务详情后保留筛选与键盘焦点。
-- [ ] P1 允许操作员在单个授权仓库查看发现结果和可用配额，随后独立确认是否扫描入队。
+- [x] P1 允许操作员在单个授权仓库查看发现结果和可用配额，随后独立确认是否扫描入队。
+- [x] P0 自动扫描可以中断未完成的预览，外部失败正文不保存在最后扫描与计划结果中。
+- [ ] P1 允许勾选单仓预览中的部分任务，确认时核对来源，整批保存，防止响应丢失后重复创建。
+- [ ] P0 确保已有勾选记录的数据卷不会被不认识该记录的旧控制器静默改写。
 
 ### 可复查的构建
 
@@ -126,19 +129,23 @@
 
 1.33.0 通过全量 Go 与竞态、三轮专项、两轮回环、94 项维护测试、545 次离线 CLI 检查、Edge 和 Linux 两架构启动。AMD64 Docker 验证同路径令牌替换和升级回滚，详见[部署与调度实测范围](docs/testing.md#执行历史派发与凭据轮换)。不包含远端 CI。
 
+1.34.0 的[实测证据](docs/testing.md#任务发现与自动扫描)包括全量 Go 与竞态、三轮专项、两轮回环、94 项维护、545 次离线命令校验、实际 Edge、Linux 两架构启动及 AMD64 离线 Compose。远端仓库主分支未获本轮推送授权，未验证此版本的远端 CI。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 单仓预览 | 估算今天能入队多少项 | 本地已验 | 任务发现独立页、来源与状态筛选、确认 | 统一读取、限额去重、授权复核 | 只记访问审计 | scan/preview | 内核、HTTP、Edge、容器 | 仅展示前 100 项，正式扫描会重新读取全部匹配项 | P1 | 单仓读取不建任务，失败不返回部分候选，确认后才执行 | scan_preview_test.go、test-discovery.cjs、test-discovery-queue.cjs |
+| 自动扫描优先 | 预览期间计划到点 | 本地已验 | 取消与重试提示 | 取消预览，等待安全退出再交接 | 复用调度状态 | 原有定时与事件入口 | 慢读取、取消竞态、Webhooks | 正式扫描间仍互斥 | P0 | 无并发重复读取，取消等待者后锁可用，上游响应不入卷 | scan_priority_test.go |
 | 派发与在途金额 | 大队列与跨日补位 | 本地已验 | 沿用预算页 | 路径索引、单轮额度拒绝和并发预留重算 | 只用内存 | 沿用 allowance | 单核微基准、权限、竞态 | 整卷落盘与依赖查找仍受总规模影响 | P0 | 祖先、同名与兄弟路径判断保持一致，日切及同仓 12 并发足额可领 | busy_test.go、allowance_test.go、reservation_precision_test.go |
 | 同路径凭据替换 | 暂停窗口重载 | 本地已验 | 运维 CLI | 双端预检、卷和镜像核对 | 沿用格式 10 | 无新 HTTP | 维护模拟、AMD64 Docker | 需要停机、外部凭据权能未验 | P0 | 旧值失效，新值可用，不恢复调度和覆盖回滚记录 | test-deploy.sh、test-maintenance.py、离线 Compose |
 | 逐轮明细与通知返回 | 从提醒定位失败模型 | 本地已验 | 详情面板内切换，保留未读筛选 | 核对时间、次数、费用与可见范围 | 复用历史与调用，无新增字段 | attempts | 重启、鉴权、Edge 桌面与手机 | 截断或归属不明时只保留汇总 | P1 | 同号轮次不混用，重启估算只记一次，详情失效后清空 | attempt_views_test.go、test-attempt-volume.cjs、test-inbox-navigation.cjs |
 | 备用预留与临界额度 | 费用紧张时继续独立审查 | 本地已验 | 排队原因 | 同步释放、稳定日上限 | 保留已入账费用 | 复用派发与目标报价 | 并行、故障切换、临界金额、重启 | 上游账单未核对 | P0 | 主成功释放备用，失败和其他任务保留，差一微美元拒绝 | reservation_release_test.go、allowance_precision_test.go |
 | 角色用量 | 管理员诊断每日预算 | 本地已验 | 模型与预算、详情 | 复用派发口径 | 格式 10，快照仅读 | allowance、tasks | HTTP、Edge、并发和 UTC | 仅统计当前可评估候选，需手动刷新 | P1 | 全局门槛与单个任务预估分开，委派凭据无访问权限 | allowance_status_test.go、allowance_test.go、test-allowance.cjs、test-review-volume.cjs |
 | 凭据预检 | Linux 初次启动和升级 | 本地已验 | 使用 CLI | doctor 与启动一致 | 部署凭据不入卷 | 无新增 | 离线 CLI 和 Compose | 真实身份与权限需另验 | P0 | 排斥冲突与不可用令牌且不输出值 | doctor_test.go、config_privacy_test.go、test-compose.sh |
-| 通知和授权工作区 | 持续处理提醒与管理访问 | 本地已验 | 21 个入口、手机抽屉、草稿和会话 | 沿用鉴权与订阅 | 个人偏好持久化，输入留在页面内存 | inbox、access/me | Edge、失效、权限变化 | 真实 BFCache 命中依赖浏览器策略 | P1 | 通知可直达，历史账户切换不恢复原权限，取消离开保留输入 | test-pages.cjs、test-token-draft.cjs、test-setup-draft.cjs、test-session-restore.cjs |
+| 通知和授权工作区 | 持续处理提醒与管理访问 | 本地已验 | 22 个入口、手机抽屉、草稿和会话 | 沿用鉴权与订阅 | 个人偏好持久化，输入留在页面内存 | inbox、access/me | Edge、失效、权限变化 | 真实 BFCache 命中依赖浏览器策略 | P1 | 通知可直达，历史账户切换不恢复原权限，取消离开保留输入 | test-pages.cjs、test-token-draft.cjs、test-setup-draft.cjs、test-session-restore.cjs |
 | 规划附加路径 | 大目标按项目结构拆分 | 本地已验 | 搜索、清单、估价与授权 | 复验索引、凭据与 8 KiB 限额 | 格式 10 摘要与草稿 | knowledge、goals/plan | 协议、HTTP、回环模型、Edge 和重启 | 索引可过期，模型可能复述路径 | P1 | 默认不附带，变更后重新确认，重启找回不再付费 | TestGoalPlanIndexHTTP、TestGoalIndexPathsEncodedBudget、test-plan-index-volume.cjs |
 | 索引及调用隐私 | 更换密钥后访问历史 | 本地已验 | 知识库、报告、日志 | 索引与回执筛查 | 清理命中凭据的旧索引 | knowledge、state、logs、goals/plan | 过滤、重放、计数、竞态 | 不清除已有备份或改写原始任务 | P0 | 不发送其他服务商密钥，不从索引与历史调用回显，重启后旧报价无效 | TestKnowledgeScrubOnRestart、TestPrivacyTaskCallCredentialsAcrossProjections、TestGoalPlanTextCrossProviderCredentials |
 | 导航页面 | 查看和管理项目 | 已有 | 主工作区、待审批和失败专页、历史导航、离开保护 | 复用原权限接口 | URL 与既有浏览器偏好 | 沿用 | Edge 桌面与移动 | 重新载入不恢复临时草稿 | P1 | 取消离开后可再次后退，翻页定位到新内容 | test-pages.cjs、test-page-scroll.cjs |
