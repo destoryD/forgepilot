@@ -1,0 +1,50 @@
+/* The picker belongs to the goal page, including at phone widths. */
+#goal-index-picker,#goal-index-approval {min-width:0}
+#goal-plan :is(input,button),#goal-index-quote {scroll-margin-block:80px 92px}
+#goal-plan .gix-check {
+  display:grid;grid-template-columns:18px minmax(0,1fr);align-items:start;gap:9px;
+  color:var(--ink);cursor:pointer;line-height:1.55;font-size:13px;overflow-wrap:anywhere
+}
+#goal-plan .gix-check input {width:16px;height:16px;margin:2px 0;accent-color:var(--brand)}
+#goal-plan .gix-check small {display:inline-block;font-weight:400;margin-left:5px}
+#goal-index-panel,#goal-index-quote {
+  border:1px solid var(--line);border-radius:9px;background:var(--goal-soft);margin-top:10px;
+  padding:13px;display:grid;gap:10px;grid-template-columns:minmax(0,1fr)
+}
+#goal-index-note {font-size:13px}
+.gix-columns {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.gix-columns>div {min-width:0}
+.gix-search {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;align-items:center}
+#goal-index-q {min-width:0;width:100%;height:36px}
+#goal-index-count,#goal-index-status {display:block;margin:6px 0}
+#goal-index-picked,#goal-index-results {max-height:250px;overflow:auto;scrollbar-gutter:stable}
+#goal-index-picked:has(button),#goal-index-results:not(:empty) {
+  background:var(--goal-paper);border-radius:7px;border:1px solid var(--line)
+}
+#goal-index-results .gix-check,#goal-index-picked>div {padding:8px 9px}
+#goal-index-results .gix-check+.gix-check,#goal-index-picked>div+div {border-top:1px solid var(--line)}
+#goal-index-results .gix-check:has(:disabled:not(:checked)) {cursor:default;color:var(--muted)}
+#goal-index-results .gix-check:hover,#goal-index-picked>div:hover {background:var(--goal-soft)}
+#goal-index-picked>div {display:grid;grid-template-columns:minmax(0,1fr) 28px;align-items:center;gap:5px;padding-block:4px}
+#goal-index-picked button {display:grid;place-items:center;padding:0;width:28px;height:28px}
+#goal-index-picked svg {width:14px;height:14px}
+#goal-index-paging {display:flex;gap:6px;align-items:center;justify-content:space-between;margin-top:5px}
+#goal-index-paging button {padding:4px;font-size:12px;min-height:32px}
+#goal-plan :is(#goal-index-picker,#goal-index-quote) code {
+  font:12px/1.65 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:isolate;
+  color:inherit;background:transparent;min-width:0;padding:0
+}
+#goal-index-quote {margin:0 0 10px;gap:5px}
+#goal-index-quote ol {margin:4px 0 0;padding-left:24px;columns:2;column-gap:32px;font-size:12px}
+#goal-index-quote li {break-inside:avoid;overflow-wrap:anywhere;margin-bottom:3px}
+#goal-index-quote li::marker {color:var(--muted)}
+#goal-plan :is(#goal-index-count,#goal-index-quote strong) {font-weight:600;font-size:13px}
+@media(max-width:820px) {
+  .gix-columns {grid-template-columns:minmax(0,1fr);gap:6px}
+  #goal-index-panel,#goal-index-quote {padding:10px}
+  #goal-index-q {height:42px;font-size:16px}
+  #goal-index-quote ol {columns:1}
+  #goal-index-picked button {height:34px}
+  #goal-index-picker #goal-index-search {width:auto}
+  #goal-index-picked,#goal-index-results {max-height:208px}
+}

@@ -40,11 +40,12 @@
         <details id="goal-plan" hidden>
           <summary>用 AI 拆分目标 <span>先估价，再确认</span></summary>
           <div class="goal-plan-body">
-            <p>请先在 Agent 控制台启用规划角色。确认后，模型只会收到目标名称和说明，不读取仓库或下方清单。请勿填写密钥和敏感信息。</p>
+            <p>在 Agent 控制台启用规划角色后即可使用。默认只发送目标名称和说明，不读取下方任务。请勿填写密钥或敏感信息。</p>
+            <div id="goal-index-picker"></div>
             <div id="goal-plan-tools">
               <button type="button" class="btn" id="goal-plan-preview">查看模型与费用</button>
               <button type="button" class="plain" id="goal-plan-lookup" aria-describedby="goal-plan-lookup-note">找回最近草稿</button>
-              <small id="goal-plan-lookup-note">刷新后请先找回草稿。仓库、目标名称和说明须与原输入一致。查找只读，不调用模型或扣费。</small>
+              <small id="goal-plan-lookup-note">刷新后请先找回草稿。仓库、目标名称、说明和已选路径须与原输入一致。查找只读，不调用模型或扣费。</small>
             </div>
             <div id="goal-plan-offer" hidden>
               <dl>
@@ -52,6 +53,7 @@
                 <div><dt>本次估算</dt><dd id="goal-plan-price"></dd></div>
                 <div><dt>今日可入队</dt><dd id="goal-plan-slots"></dd></div>
               </dl>
+              <div id="goal-index-approval" hidden></div>
               <p id="goal-plan-consent">确认后将调用模型生成任务草稿，不会自动排队。实际费用可能不同，超时仍可能计费，无法保证退款。系统不会自动重试。</p>
               <p class="goal-warning" id="goal-plan-restore" hidden>请先由管理员核对还原记录，再调用模型。估价和找回草稿仍可使用。</p>
               <button type="button" class="btn primary" id="goal-plan-confirm" aria-describedby="goal-plan-consent">确认调用模型</button>
@@ -107,9 +109,15 @@
   const canPlan = () => state?.mode==="live" && board?.mode==="live" && window.pilotIsAdmin() && operate();
   const planningKeys = new Map();
   let quote, suggestion, planning;
+  const index = window.ForgePlanIndex({
+    repo:()=>byId("goal-repo").value,
+    active:()=>dialog.open && !form.hidden && !saving && canPlan(),
+    changed:clearPlan,
+    refresh:()=>planBusy(!!planning)
+  });
   const planInput = () => ({
     repo:byId("goal-repo").value, title:byId("goal-title").value.trim(),
-    description:byId("goal-description").value.trim()
+    description:byId("goal-description").value.trim(), ...index.fields()
   });
   const planMoney = n => n>0 && n<1e-8 ? "< $0.00000001" :
     "$"+n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:8});
@@ -165,8 +173,9 @@
   }
   function planBusy(active) {
     ai().setAttribute("aria-busy",String(active));
-    ai("preview").disabled=ai("lookup").disabled=active;
-    ai("confirm").disabled=active || !!state?.restore_required;
+    index.setBusy(active);
+    ai("preview").disabled=ai("lookup").disabled=active || !index.ready();
+    ai("confirm").disabled=active || !quote || !index.ready() || !index.confirmed() || !!state?.restore_required;
     ai("restore").hidden=!state?.restore_required;
     byId("goal-submit").disabled=saving || active;
   }
@@ -174,6 +183,8 @@
   function clearPlan() {
     planning?.controller.abort();
     planning=quote=suggestion=undefined;
+    index.clearQuote();
+    byId("goal-index-picker").hidden=false;
     ai("offer").hidden=ai("results").hidden=true;
     ai("model").textContent=ai("price").textContent=ai("slots").textContent=ai("count").textContent="";
     ai("list").replaceChildren();
@@ -184,6 +195,7 @@
   for (const id of ["goal-title","goal-description","goal-repo"]) {
     byId(id).addEventListener("input",()=>{
       const charged=planning?.paid;
+      if (id==="goal-repo") index.reset();
       clearPlan();
       if (charged) planStatus("输入已更改，先前请求可能仍会计费。恢复原输入并重新确认可查询原请求。",true);
     });
@@ -270,6 +282,7 @@
     planStatus((data.replayed?"已取回原结果，未重复调用":"已生成 "+rows.length+" 项建议")+" · "+
       data.provider+" / "+data.model+" · "+(data.estimated?"按估算记账 ":"记账 ")+planMoney(data.cost_usd));
     ai("results").hidden=false;
+    byId("goal-index-picker").hidden=true;
     ai("tools").hidden=true;
     planSelection();
     ai("status").scrollIntoView({block:"nearest"});
@@ -279,11 +292,12 @@
     const paid=action==="confirm", lookup=action==="lookup";
     const input=planInput(),signature=JSON.stringify(input);
     if (!input.title || !input.repo) return planStatus("请先填写目标名称并选择仓库。",true);
-    if (paid && (!quote || quote.signature!==signature)) return;
+    if (!index.ready() || (paid && (!quote || quote.signature!==signature || !index.confirmed() || state?.restore_required))) return;
     const request={controller:new AbortController(),paid};
     planning=request;
     planBusy(true);
     const confirmed=quote;
+    if (!paid) index.clearQuote();
     quote=undefined;
     ai("confirm").textContent="确认调用模型";
     ai("offer").hidden=true;
@@ -295,7 +309,7 @@
         // Scope keys to this login and the user input, never to the price
         // revision. A lost response must not turn a retry into a second bill.
         if (!planningKeys.has(signature)) planningKeys.set(signature,crypto.randomUUID());
-        Object.assign(input,{revision:confirmed.revision,idempotency_key:planningKeys.get(signature),confirm:true});
+        Object.assign(input,{revision:confirmed.revision,idempotency_key:planningKeys.get(signature),confirm:true,...index.approval()});
       }
       planStatus(paid?"正在生成任务草稿，尚未入队…":lookup?"正在查找已保存的草稿，不调用模型…":"正在读取规划模型与报价，不调用模型…");
       const path=paid?"goals/plan":lookup?"goals/plan/lookup":"goals/plan/preview";
@@ -314,6 +328,7 @@
         ai("price").textContent=planMoney(result.estimate_usd);
         ai("slots").textContent=result.remaining+" 项";
         if (!globalThis.crypto?.randomUUID) throw new Error("请使用 HTTPS 或本机地址访问控制台，确保能够安全地识别重复请求。");
+        index.showQuote(result);
         quote={signature,revision:result.revision};
         ai("offer").hidden=false;
         planStatus(planningKeys.has(signature)?"相同输入已请求过。再次确认会复用原请求编号。":"");
@@ -323,7 +338,7 @@
       if (!current()) return;
       const message=err.name==="TimeoutError"?"请求超时。":err.message;
       if (lookup && err.status===404) {
-        planStatus("最近 64 次记录中没有匹配的成功草稿。请核对仓库、目标名称和说明，或查看规划调用记录。本次查找未调用模型。",true);
+        planStatus("最近 64 次记录中没有匹配的成功草稿。请核对仓库、目标名称、说明和已选路径，或查看规划调用记录。本次查找未调用模型。",true);
       } else if (paid && !received && !err.status) {
         // A completed request can exhaust the budget for a new quote. Keep
         // its original quote available for an explicitly authorized replay.
@@ -332,6 +347,7 @@
         ai("confirm").textContent="确认重试原请求";
         planStatus(message+" 原请求可能已计费，系统不会自动重试。若服务器先前未受理，确认重试可能触发一次计费调用。",true);
       } else {
+        index.clearQuote();
         planStatus(message+(paid?" 请核对规划调用记录。保留原输入重新估价并确认时，会复用原请求编号。":""),true);
       }
     } finally {
@@ -366,6 +382,7 @@
       const inputs=node.querySelectorAll("[data-goal-dependency]");
       for (const parent of parents) inputs[indexes.get(parent)].checked=true;
     }
+    index.reset();
     clearPlan();
     ai().open=false;
     dirty=true;
@@ -451,6 +468,7 @@
     dialog.close();
   }
   function reset() {
+    index.reset();
     clearPlan();
     ai().hidden=true;
     closeHistory();
@@ -616,6 +634,7 @@
     serial++;
     loading = false;
     form.reset();
+    index.reset();
     clearPlan();
     ai().open=false;
     ai().hidden=!canPlan();
@@ -637,6 +656,7 @@
     byId("goal-title").focus();
   }
   function back(nextID) {
+    index.reset();
     clearPlan();
     clearPreview();
     dirty = false;
@@ -655,6 +675,7 @@
     load();
   }
   form.oninput = event => {
+    if (event.target.id==="goal-index-q") return;
     dirty = true;
     if (event.target.hasAttribute("data-goal-title")) dependencies();
     else if (steps.contains(event.target)) planSelection();
