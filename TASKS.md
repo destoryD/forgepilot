@@ -77,7 +77,7 @@
 - [x] P0 修正安装说明中覆盖向导配置、缺少密钥挂载和端口复用的风险。
 - [x] P0 首次启动端口被占用后，区分尚未启动的容器与运行中的服务，给出安全恢复步骤。
 - [x] P1 在接入向导选择本机构建或预构建镜像，分开给出启动与检查命令。
-- [ ] P0 核对 1.39.0 至 1.45.0 GitHub Actions 在分配运行器前失败的注释。恢复条件为能够读取该注释并解决启动阻碍，原提交实际执行远端检查。
+- [ ] P0 核对 1.39.0 至 1.46.0 GitHub Actions 在分配运行器前失败的注释。恢复条件为能够读取该注释并解决启动阻碍，原提交实际执行远端检查。
 - [x] P1 可按全局和仓库策略要求缺少诊断的 PR 失败检查先人工核对。
 - [x] P0 还原旧版实仓备份时，先确认安装的镜像能够读取当前部署文件和合并后的在线设置。
 - [x] P0 争用每日最后一个 PR 名额时，保留已通过编码与审查的补丁，避免跨日重新付费。
@@ -87,7 +87,10 @@
 - [x] P0 单次重审在拉取基准时遇到明确限流且尚未复测时，保留候选并要求再次确认，避免重新编码。
 - [x] P0 确保升级、备份、回退核验的实仓或演示卷与运行服务实际使用的卷一致，防止同项目配置变动后切换到错误数据。
 - [x] P0 对模型接口在成功响应中同时返回错误和可用答复的情况，核对付费、停发、重启和草稿缓存。
-- [ ] P1 让实仓管理员在排队任务中核对本轮计划、实际模型、备用费用及独立审查批次。
+- [x] P1 让实仓管理员在排队任务中核对本轮计划、实际模型、备用费用及独立审查批次。
+- [ ] P1 直接从任务编号进入独立页面，保持刷新、历史、登录恢复和权限行为一致。
+- [ ] P1 在已领取的任务详情中区分已登记待结算的 Agent 调用和已结算费用。
+- [ ] P1 避免把独立审查明确要求修改的决定计入模型服务商故障率。
 
 ### 可复查的构建
 
@@ -177,7 +180,9 @@
 
 1.45.0 完成[单次重审限流验证](docs/testing.md#单次重审限流验证)，覆盖额度用尽、分支与下载限流、重新授权、零费用历史、容量竞争、委派权限和重启。[发布提交](https://github.com/destoryD/forgepilot/commit/763549cf58dc1e633a997c116bf5072ef47061f3) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52711394232) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52711394263) 共 8 项失败，均无运行器和执行步骤。
 
-1.46.0 的[模型错误与部署卷核验](docs/testing.md#模型错误与部署卷核验)覆盖三种模型协议、独立审查、停发与计量、运行和停机状态下的卷错配，以及旧回退记录。
+1.46.0 的[模型错误与部署卷核验](docs/testing.md#模型错误与部署卷核验)覆盖三种模型协议、独立审查、停发与计量、运行和停机状态下的卷错配，以及旧回退记录。[发布提交](https://github.com/destoryD/forgepilot/commit/b446e4f6ab095f64ee27b889504d8c28f51f94a4) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52717240177) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52717240163) 共 8 项均失败，未分配运行器，执行步骤为零。
+
+1.47.0 的[排队任务执行计划验证](docs/testing.md#排队任务执行计划验证)核对初次领取、返修、预留、单次重审与备用费用、权限和浏览器行为。
 
 ## 功能矩阵
 
@@ -185,6 +190,7 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 排队任务执行计划 | 派发前确认工作流与模型开销 | 本地已验 | 角色分组、主备模型、重试、费用、测试与审批 | 复用工作流分组与实际路由 | 只读计算，格式 10 | tasks/{id} 的 dispatch_plan | 领取对照、权限、回环、Edge、Linux Docker | 设置或并发变化会影响实际派发，不预报执行时刻 | P1 | 分组和费用与实际领取相符，重审不含规划与编码，不写入状态 | TestDispatchPlanMatchesClaim、TestDispatchPlanReviewOnlyAndReplay、TestTaskQueueGateHTTP、test-dispatch-plan.cjs、test-review-volume.cjs |
 | 维护前核对数据卷 | 同一项目的配置与当前服务使用不同数据 | 本地已验 | 运维命令和错误说明 | 核对完整卷、容器挂载、实仓配置路径及旧快照 | 新增回退记录 volume，旧记录可读 | 无新 HTTP 接口 | 130 项维护测试、双卷 Docker 升级回退 | 仅凭名称无法辨别删除后重建的同名卷 | P0 | 错卷拒绝停机或写入，正确目标保留任务并能回退 | test-prebuilt.sh、test_live_online_operations_check_volume_before_stop、test_older_rollback_record_checks_any_stopped_controller |
 | 模型错误与可用答复并存 | 服务商 HTTP 200 同时返回错误和通过结论 | 本地已验 | 沿用调用失败与费用记录 | 核对三种协议，停止后续生成、重审和发布 | 失败记录与用量，拒绝复用计划 | 现有调用、目标和任务接口 | 三协议四种阶段、备用模型、重审、重启与回环 TCP | 未接真实计费服务 | P0 | 不采用结果、不重付、不泄漏正文，保留完整用量 | TestModelErrorEnvelopeProtocols、TestModelErrorEnvelopeStopsPublish、TestModelErrorEnvelopeStopsReviewRetry、TestModelErrorEnvelopeStopsPaidGoalPlan |
 | 重审前限流 | 已测试的补丁在领取后遇到快照限流 | 本地已验 | 任务详情、等待时间、历史 | 保留合格候选，撤销一次性授权 | 格式 10 兼容，原摘要与无授权候选 | tasks/{id}、review-retry | 实际客户端模拟响应、Edge、两种架构 Docker | 恢复写盘前强制中断可能丢失补丁 | P0 | 不产生新调用或测试，旧授权失效，再次确认后复测并人工审批 | TestReviewRetrySnapshotHTTP、TestReviewRetrySnapshotReserveCapacity、TestReviewRetryDocker、test-review-volume.cjs |

@@ -183,7 +183,7 @@ func (e *Engine) restoreSettings() error {
 func (e *Engine) Settings(auth bool) SettingsView {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	info := RuntimeInfo{Ready: e.readyLocked(), Fault: e.fault != nil, Auth: auth, Started: e.started, Version: "1.46.0", Runner: "本地演示", GitHub: "离线演示"}
+	info := RuntimeInfo{Ready: e.readyLocked(), Fault: e.fault != nil, Auth: auth, Started: e.started, Version: "1.47.0", Runner: "本地演示", GitHub: "离线演示"}
 	if e.cfg.Mode == "live" {
 		info.Runner = "本机 Docker"
 		if e.runnerProbe != nil && !e.localProbe {

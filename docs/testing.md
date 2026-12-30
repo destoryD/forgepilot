@@ -1,5 +1,13 @@
 # 测试与验收
 
+## 排队任务执行计划验证
+
+`go test -count=1 -run 'TestDispatchPlan|TestTaskQueueGate' ./internal/pilot ./internal/web` 将模型路由、首轮和返修条件、并行组及主备费用与实际任务领取后的逐角色预留对照。还覆盖单次重审、已批准的待发布补丁、过期授权、路由上限、存储故障、隐藏正文、不可见名称和同价切换模型。核对 API 两个前缀、ETag、委派令牌、账户会话和各批量响应。
+
+Edge 的 `test-dispatch-plan.cjs` 在暂停的控制服务前模拟多组详情响应，检查键盘开合、手动刷新、费用、异常字段、切换任务和 320 像素深色布局。`test-review-volume.cjs` 从一次性实仓状态卷读取真实报价，确认后重启并核对复测、独立审查、备用金额、强制人工审批和 304 刷新。测试不调用外部模型，不向 GitHub 创建 PR。
+
+Windows 上完成 Go 全量、vet、三轮专项、全量竞态、两轮回环 HTTP、Edge 全量工作区、Git Bash 部署脚本、130 项维护测试和 597 项离线命令断言。Linux AMD64 与 ARM64 均验证 UID 10001 启动、状态独占及重启。两种架构的断网 Docker 虚拟机均使用预载镜像完成 1.46 至 1.47 迁移、回退、实仓还原和确认。还原后在暂停、GitHub 限流和取消之间切换，核对单条详情的计划、分组、实际模型、费用和清理，同时确认未发生派发。
+
 ## 模型错误与部署卷核验
 
 `go test -count=1 -run TestModelErrorEnvelope ./internal/agent ./internal/pilot` 检查 HTTP 200 同时包含错误和正常回答的场景。OpenAI 兼容、Anthropic 和 Gemini 分别执行规划、编码、审查及付费目标拆解，使用 `error:null` 作为对照。通过内存连接和本机回环 HTTP 运行，核对服务商认证方式、请求数、缓存计价和停发行为。控制器的模拟模型覆盖首席审查、附加审查、单次重审、未发布队列、重启和计划重复请求。没有真实计费或外部 PR。
