@@ -151,7 +151,7 @@ case "$action" in
       fi
     fi
     ;;
-  status) compose ps ;;
+  status) compose ps --all ;;
   logs) compose logs --tail=120 ;;
   down) compose down ;;
   backup|restore|legacy-restore|rollback) compose ;;

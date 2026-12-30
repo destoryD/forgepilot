@@ -1837,8 +1837,9 @@ class Compatibility(unittest.TestCase):
         self.render = self.fake_render()
         inspect = ops.output
 
-        def local(*args):
+        def local(*args, stderr=None):
             if args[-3:] == ("ps", "--all", "-q"):
+                self.assertEqual(stderr, ops.subprocess.PIPE)
                 return self.existing
             if ".Mounts" in args[-2]:
                 return f"volume {self.mounted} true".encode()
@@ -1943,6 +1944,89 @@ class Compatibility(unittest.TestCase):
         self.d.initial_state.assert_not_called()
         self.d.start.assert_not_called()
         self.assertFalse(self.path.exists())
+
+    def test_prebuilt_existing_service_diagnostics(self):
+        self.prebuilt_fixture()
+        started = "2026-12-22T08:09:10.123456789Z"
+        never = "0001-01-01T00:00:00Z"
+        api = "forgepilot|False|running|" + started + "|healthy|live|files|project_data"
+        runner = "runner|False|running|" + started + "|healthy|||"
+        new_api = "forgepilot|False|created|" + never + "||live|files|project_data"
+        new_runner = "runner|false|created|" + never + "||||"
+        stopped = [s.replace("running", "exited") for s in (api, runner)]
+        for rows, expected in [
+            ([runner, api], ("running and healthy", "live upgrade --prebuilt --secrets")),
+            ([new_api, new_runner], ("created but never started", "live down --secrets", "live up --prebuilt --secrets")),
+            ([new_api, runner], ("never started", "Runner is running", "FORGEPILOT_PORT", "without prior data")),
+            (stopped, ("stopped", "FORGEPILOT_DOCKER_GID", "compose.live.yaml -f compose.secrets.yaml start")),
+            ([api, stopped[1]], ("part of the deployment", "live logs --secrets")),
+            ([runner], ("part of the deployment", "live status --secrets")),
+            ([api, runner.replace("healthy", "unhealthy")], ("not all healthy", "live logs --secrets")),
+            ([api.replace("running", "restarting"), runner], ("could not be confirmed",)),
+            ([new_api.replace(never, started), runner], ("could not be confirmed",)),
+            ([api.replace("False", "True"), runner], ("could not be confirmed",)),
+            ([api.replace("project_data", "private-marker"), runner], ("could not be confirmed",)),
+            ([api.replace("live|files", "live|"), runner], ("could not be confirmed",)),
+            ([api, api], ("could not be confirmed",)),
+        ]:
+            ids = [str(i + 1) * 64 for i in range(len(rows))]
+            with self.subTest(rows=rows), patch.object(ops, "output", side_effect=[
+                    "\n".join(ids).encode(), "\n".join(rows).encode()]) as get, self.assertRaises(ValueError) as err:
+                self.d.prebuilt("up")
+            message = str(err.exception)
+            self.assertIn("Existing deployment", message)
+            for term in expected:
+                self.assertIn(term, message)
+            self.assertEqual("upgrade" in message, "running and healthy" in expected)
+            self.assertEqual(" down" in message, "never started" in message)
+            self.assertNotIn("private-marker", message)
+            self.assertNotIn("deployment.env", message)
+            self.assertEqual(get.call_count, 2)
+            first, second = get.call_args_list
+            self.assertEqual(first.args, (*self.d.compose, "ps", "--all", "-q"))
+            self.assertEqual(second.args[:5], ("docker", "inspect", "--type", "container", "-f"))
+            self.assertEqual(second.args[6:], tuple(ids))
+            for field in (".Config.Env", ".State.Error", ".State.Health.Log"):
+                self.assertNotIn(field, second.args[5])
+            self.assertEqual(second.kwargs, {"stderr": ops.subprocess.PIPE})
+        self.run.assert_not_called()
+        self.render.assert_not_called()
+        self.d.initial_state.assert_not_called()
+        self.d.start.assert_not_called()
+
+    def test_prebuilt_status_uncertain_and_late_collision(self):
+        self.prebuilt_fixture(live=False)
+        cid = b"a" * 64
+        failure = ops.subprocess.CalledProcessError(1, ["private-marker"], stderr=b"private-marker")
+        for replies in ([failure], [cid, failure], [cid, b"private-marker"], [cid, b""], [b"--private-marker"]):
+            with self.subTest(replies=replies), patch.object(ops, "output", side_effect=replies), \
+                    self.assertRaisesRegex(ValueError, "could not be confirmed") as err:
+                self.d.prebuilt("up")
+            for text in ("private-marker", "upgrade", " down", " start"):
+                self.assertNotIn(text, str(err.exception))
+        self.run.assert_not_called()
+        self.render.assert_not_called()
+        self.d.initial_state.assert_not_called()
+        # A second deployment appears only after the one-off doctor.
+        original = ops.output
+
+        def late(*args, **kwargs):
+            if args[:4] == ("docker", "inspect", "--type", "container"):
+                return b"forgepilot|False|created|0001-01-01T00:00:00Z||||project_data"
+            return original(*args, **kwargs)
+
+        def collision(image):
+            self.existing = cid
+            return b""
+
+        self.d.initial_state.side_effect = collision
+        with patch.object(ops, "output", side_effect=late), self.assertRaisesRegex(ValueError, "never started") as err:
+            self.d.prebuilt("up")
+        self.assertIn("sh scripts/deploy.sh demo up --prebuilt'", str(err.exception))
+        self.assertNotIn("--secrets", str(err.exception))
+        self.assertEqual(self.run.call_count, 1)
+        self.assertIn("-doctor", self.run.call_args.args)
+        self.d.start.assert_not_called()
 
     def test_prebuilt_refuses_implicit_build_pull_and_different_volume(self):
         self.prebuilt_fixture()

@@ -145,7 +145,7 @@ expect "${checks[@]}"
 deploy ok live up --secrets
 expect "${checks[@]}" "$secure $up" "$secure $port"
 deploy ok live status --secrets
-expect 'docker compose version' "$secure ps"
+expect 'docker compose version' "$secure ps --all"
 for action in doctor up upgrade; do
   local_action="python3 -I scripts/maintenance.py live prebuilt-$action  -f compose.yaml -f compose.live.yaml -f compose.secrets.yaml"
   steps=("${header[@]}" "$secure config --quiet" "$local_action")

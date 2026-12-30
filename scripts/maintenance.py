@@ -676,8 +676,8 @@ def backup(raw, mode):
     return path
 
 
-def output(*args):
-    return subprocess.check_output(args)
+def output(*args, stderr=None):
+    return subprocess.check_output(args, stderr=stderr)
 
 
 def run(*args, data=None):
@@ -1085,17 +1085,77 @@ class Deployment:
                       'test -f "$1" && test ! -L "$1" && test -s "$1" || exit 1; cat "$1"; fi',
                       "read", f"{DATA}/{self.mode}.json")
 
+    def require_unused_project(self):
+        # Only inspect the IDs from this Compose project. Never include the
+        # environment, health logs, State.Error or raw Docker diagnostics.
+        fields = ('{{index .Config.Labels "com.docker.compose.service"}}|'
+                  '{{index .Config.Labels "com.docker.compose.oneoff"}}|'
+                  '{{.State.Status}}|{{.State.StartedAt}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|'
+                  '{{range .Config.Cmd}}{{if eq . "-runner-socket"}}live{{end}}{{end}}|'
+                  '{{range .Mounts}}{{if eq .Destination "/run/secrets/forgepilot"}}files{{end}}{{end}}|'
+                  '{{range .Mounts}}{{if eq .Destination "/var/lib/forgepilot"}}{{.Name}}{{end}}{{end}}')
+        live = self.mode == "live"
+        compose = "docker compose -f compose.yaml" + (" -f compose.live.yaml" if live else "")
+        if self.secrets:
+            compose += " -f compose.secrets.yaml"
+        deploy = f"sh scripts/deploy.sh {self.mode}"
+        flags = " --secrets" if self.secrets else ""
+        inspect = f"Check all containers in the original project with '{deploy} status{flags}'. Preserve its data volume."
+        unknown = f"Existing deployment status could not be confirmed. {inspect}"
+        services = SERVICES[self.mode]
+        states = {}
+        try:
+            ids = output(*self.compose, "ps", "--all", "-q", stderr=subprocess.PIPE).split()
+            if not ids:
+                return
+            require(len(ids) <= len(services) and len(set(ids)) == len(ids) and
+                    all(re.fullmatch(rb"[0-9a-f]{12}|[0-9a-f]{64}", cid) for cid in ids), unknown)
+            rows = output("docker", "inspect", "--type", "container", "-f", fields,
+                          *(cid.decode() for cid in ids), stderr=subprocess.PIPE).decode().splitlines()
+            require(len(rows) == len(ids), unknown)
+            for row in rows:
+                name, oneoff, status, started, health, socket, files, volume = row.split("|")
+                require(name in services and name not in states and oneoff.lower() == "false", unknown)
+                if name == "forgepilot":
+                    require(socket == ("live" if live else "") and files == ("files" if self.secrets else "")
+                            and volume == self.volume, unknown)
+                require(status in ("created", "running", "exited") and
+                        re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z", started) and
+                        (status == "created") == (started == "0001-01-01T00:00:00Z"), unknown)
+                states[name] = "unready" if status == "running" and health != "healthy" else status
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            raise ValueError(unknown) from None
+
+        complete = len(states) == len(services)
+        if complete and all(s == "running" for s in states.values()):
+            advice = ("All services are running and healthy. To change images, pause scheduling, wait for idle, "
+                      f"back up and run '{deploy} upgrade --prebuilt{flags}'.")
+        elif complete and states["forgepilot"] == "created":
+            # A port collision can leave a live runner running before the
+            # controller starts. Created containers prove nothing about data.
+            runner = "Runner is running. " if states.get("runner") in ("running", "unready") else ""
+            advice = (f"Controller created but never started. {runner}{inspect} Check FORGEPILOT_PORT. "
+                      f"Only for a confirmed fresh install without prior data, run '{deploy} down{flags}', "
+                      f"correct the port or startup error and retry '{deploy} up --prebuilt{flags}'.")
+        elif complete and all(s == "exited" for s in states.values()):
+            group = " Set FORGEPILOT_DOCKER_GID to the original socket group before invoking Compose directly." if live else ""
+            advice = (f"Services are stopped. {inspect}{group} To resume the original containers after reviewing logs "
+                      f"and pending work, run '{compose} start'.")
+        else:
+            active = sum(s in ("running", "unready") for s in states.values())
+            reason = ("Only part of the deployment is running." if 0 < active < len(services)
+                      else "Services are incomplete or not all healthy.")
+            advice = (f"{reason} {inspect} Review '{deploy} logs{flags}' "
+                      "and recover the original services first.")
+        raise ValueError(f"Existing deployment. {advice}")
+
     def prebuilt(self, action):
         require(action in ("doctor", "up", "upgrade"), "Unknown prebuilt action")
         if action == "upgrade":
             return self.upgrade(prebuilt=True)
 
-        def unused():
-            require(not output(*self.compose, "ps", "--all", "-q").strip(),
-                    "Existing deployment. Use upgrade --prebuilt with the running services paused.")
-
         if action == "up":
-            unused()
+            self.require_unused_project()
         images = self.local_images()
         config = self.config_bytes()
         self.preflight(prebuilt=True)
@@ -1108,7 +1168,7 @@ class Deployment:
             state = snapshot(raw, self.mode)
             require(state["paused"], "Existing data must be paused before a prebuilt start")
             validate_image(images["forgepilot"], self.mode, raw, state, config)
-        unused()
+        self.require_unused_project()
         self.start_prebuilt(images, config, raw)
 
     def reload(self):

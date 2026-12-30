@@ -107,6 +107,20 @@ available image ls -q --filter "reference=$image"
 available volume ls -q --filter "name=$project"
 available ps -aq --filter "label=com.docker.compose.project=$project"
 local_docker image tag "$original" "$image"
+# Reproduce an interrupted first install. No service may be started by the
+# diagnostic. A repeated up cannot overwrite the controller or its volume.
+isolated env FORGEPILOT_TOKEN=local-disposable-fixture-for-create "$client" compose -f compose.yaml create --no-build --pull never --no-recreate
+prepared=$(compose ps --all -q forgepilot)
+[[ -n $prepared && $(local_docker inspect -f '{{.State.Status}}' "$prepared") == created ]]
+reject 'Controller created but never started' up --prebuilt
+grep -Fq 'FORGEPILOT_PORT' refusal
+grep -Fq 'without prior data' refusal
+grep -Fq 'demo status' refusal
+grep -Fq 'demo down' refusal
+grep -Fq 'demo up --prebuilt' refusal
+[[ $(compose ps --all -q forgepilot) == "$prepared" && $(local_docker inspect -f '{{.State.Status}}' "$prepared") == created ]]
+deploy status | grep -i 'created' >/dev/null
+deploy down
 deploy up --prebuilt
 [[ $(stat -c %a .env) == 600 ]]
 grep -Eq '^FORGEPILOT_TOKEN=[a-f0-9]{64}$' .env
@@ -179,6 +193,8 @@ exercise seed
 [[ $(image_id "$image") == "$original" ]]
 if [[ $original != "$target" ]]; then local_docker image tag "$target" "$image"; fi
 reject 'Existing deployment' up --prebuilt
+grep -Fq 'All services are running and healthy' refusal
+grep -Fq 'demo upgrade --prebuilt' refusal
 reject 'Pause scheduling' upgrade --prebuilt
 [[ $(compose ps -q forgepilot) == "$container" && ! -e backups ]]
 exercise pause
