@@ -1673,6 +1673,130 @@ class Compatibility(unittest.TestCase):
                  "-runner-socket", "/run/forgepilot/runner.sock"),
                 (*once, "runner", "-doctor", "-config", ops.CONFIG)]
 
+    def reload_fixture(self):
+        checks = self.live_candidates()
+        self.running = self.new
+        self.candidate_runner = ops.output("runner-container").decode()
+        self.d.volume = self.mounted = "project_data"
+        self.prepared = {"forgepilot": "fresh-api", "runner": "fresh-runner"}
+        self.loaded = {"fresh-api": self.new, "fresh-runner": self.candidate_runner}
+        inspect = ops.output
+
+        def inspect_reload(*args):
+            if ".Mounts" in args[-2]:
+                return f"volume {self.mounted} true".encode()
+            if args[-1] in self.loaded:
+                return self.loaded[args[-1]].encode()
+            return inspect(*args)
+
+        self.fake("output", inspect_reload)
+        return checks
+
+    def test_reload_recreates_both_running_images_and_preserves_rollback_record(self):
+        checks = self.reload_fixture()
+        self.path.mkdir()
+        self.d.release.write_bytes(b"previous")
+        self.d.start = ops.Deployment.start
+        def recreate(*args, **kwargs):
+            if "--force-recreate" in args:
+                self.d.containers.return_value = self.prepared
+        self.run.side_effect = recreate
+        self.d.reload()
+        self.assertEqual([c.args for c in self.run.call_args_list],
+                         [*checks, (*self.d.compose, "stop"),
+                          (*self.d.compose, "create", "--no-build", "--pull", "never", "--force-recreate"),
+                          (*self.d.compose, "up", "-d", "--no-build", "--pull", "never",
+                           "--no-recreate", "--wait", "--wait-timeout", "120")])
+        self.d.containers.assert_any_call(created=True)
+        self.assertEqual(self.d.read_offline.call_count, 2)
+        self.assertEqual(list(self.path.iterdir()), [self.d.release])
+        self.assertEqual(self.d.release.read_bytes(), b"previous")
+
+    def test_reload_refuses_drift_or_failed_preflight_before_recreation(self):
+        self.reload_fixture()
+        runner = self.candidate_runner
+        for failure in ("controller-tag", "runner-tag", "unpaused", "active", "doctor", "resumed", "config", "retag"):
+            self.run.reset_mock()
+            self.running = self.old if failure == "controller-tag" else self.new
+            self.candidate_runner = self.new if failure == "runner-tag" else runner
+            self.d.config_bytes.return_value = b'{"mode":"live"}'
+            self.change(mode="live", schema_version=ops.CURRENT_SCHEMA, paused=failure != "unpaused",
+                        tasks=[{"id": "abc", "status": "running"}] if failure == "active" else [])
+            def change_during_check(*args):
+                if "-doctor" not in args:
+                    return
+                if failure == "doctor":
+                    raise ops.subprocess.CalledProcessError(1, args)
+                if failure == "resumed":
+                    self.change(mode="live", paused=False)
+                if failure == "config":
+                    self.d.config_bytes.return_value = b'{"mode":"live","workers":3}'
+                if failure == "retag":
+                    self.candidate_runner = self.old
+            self.run.side_effect = change_during_check
+            with self.subTest(failure=failure), self.assertRaises((ValueError, ops.subprocess.CalledProcessError)):
+                self.d.reload()
+            self.d.start.assert_not_called()
+            self.assertTrue(all("-doctor" in c.args for c in self.run.call_args_list))
+            self.assertFalse(self.path.exists())
+
+    def test_reload_rejects_a_reused_container(self):
+        self.reload_fixture()
+        with self.assertRaisesRegex(ValueError, "reused"):
+            self.d.reload()
+        self.d.start.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_reload_checks_container_status_before_start(self):
+        d = self.d
+        with patch.object(ops, "output", side_effect=[b"fresh-api", b"created", b'["-listen",":8080"]',
+                                                      b"/var/lib/forgepilot\n"]) as inspect:
+            self.assertEqual(ops.Deployment.containers(d, created=True), {"forgepilot": "fresh-api"})
+            self.assertEqual(inspect.call_args_list[0].args, (*d.compose, "ps", "--all", "-q", "forgepilot"))
+        for status in (b"running", b"exited"):
+            with patch.object(ops, "output", side_effect=[b"fresh-api", status]), self.assertRaisesRegex(ValueError, "created"):
+                ops.Deployment.containers(d, created=True)
+
+    def test_reload_rechecks_stopped_state_images_and_mount_before_start(self):
+        self.reload_fixture()
+        original = self.d.containers.return_value
+        valid = self.d.current.return_value
+        runner = self.candidate_runner
+        for failure, expected in (("resumed", "Pause scheduling"), ("modified", "State changed"),
+                                  ("retag", "image differs"), ("old-volume", "Unexpected data volume"),
+                                  ("wrong-volume", "Unexpected data volume"), ("new-api", "Prepared images"),
+                                  ("new-runner", "Prepared images"), ("late-edit", "State changed")):
+            self.run.reset_mock()
+            self.d.containers.return_value = original
+            self.d.read_offline.return_value = valid
+            self.candidate_runner = runner
+            self.loaded = {"fresh-api": self.new, "fresh-runner": runner}
+            self.mounted = "replaced_data" if failure == "old-volume" else self.d.volume
+
+            def on_switch(*args, **kwargs):
+                if args[-1] == "stop":
+                    if failure in ("resumed", "modified"):
+                        changed = {"paused": False} if failure == "resumed" else {"today_tasks": 2}
+                        self.d.read_offline.return_value = json.dumps(dict(json.loads(valid), **changed)).encode()
+                    if failure == "retag":
+                        self.candidate_runner = self.old
+                if "--force-recreate" in args:
+                    self.d.containers.return_value = self.prepared
+                    if failure == "wrong-volume":
+                        self.mounted = "replaced_data"
+                    if failure in ("new-api", "new-runner"):
+                        self.loaded[failure.replace("new-", "fresh-")] = self.old
+                    if failure == "late-edit":
+                        self.d.read_offline.return_value = valid + b"\n"
+
+            self.run.side_effect = on_switch
+            with self.subTest(failure=failure), self.assertRaisesRegex(ValueError, expected):
+                self.d.reload()
+            self.d.start.assert_not_called()
+            if failure in ("resumed", "modified", "retag", "old-volume"):
+                self.assertFalse(any("--force-recreate" in c.args for c in self.run.call_args_list))
+            self.assertFalse(self.path.exists())
+
     def test_upgrade_doctors_use_built_services_and_rollback_skips_doctors(self):
         checks = self.live_candidates()
         self.d.upgrade()

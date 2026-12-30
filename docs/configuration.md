@@ -32,7 +32,7 @@
 
 ## 启动凭据
 
-从 1.32 起，`FORGEPILOT_TOKEN` 或 `FORGEPILOT_TOKEN_FILE` 的值只能包含可打印 ASCII 字符，不允许首尾空白。文件末尾的回车和换行会被移除。实仓、非本机监听及 `-doctor` 要求至少 24 个字符。建议使用 32 字节随机值的十六进制表示。实仓的 GitHub 令牌和 App 参数互斥，切换方式请参阅 [GitHub 接入](github.md)。这些凭据需要重建控制服务才能更新。
+从 1.32 起，`FORGEPILOT_TOKEN` 或 `FORGEPILOT_TOKEN_FILE` 的值只能包含可打印 ASCII 字符，不允许首尾空白。文件末尾的回车和换行会被移除。实仓、非本机监听及 `-doctor` 要求至少 24 个字符。建议使用 32 字节随机值的十六进制表示。实仓的 GitHub 令牌和 App 参数互斥，切换方式请参阅 [GitHub 接入](github.md)。这些凭据在启动时读取。原路径下替换文件后按[凭据轮换流程](deployment.md#同路径更新密钥和配置)重建服务并确认新值生效。
 
 ## 生效顺序
 

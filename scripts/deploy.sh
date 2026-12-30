@@ -5,12 +5,13 @@ cd "$(dirname "$0")/.."
 umask 077
 
 usage() {
-  printf '%s\n' 'Usage: sh scripts/deploy.sh demo|live [doctor|up|status|logs|down|backup|upgrade|rollback] [--secrets]' \
+  printf '%s\n' 'Usage: sh scripts/deploy.sh demo|live [doctor|up|status|logs|down|backup|reload|upgrade|rollback] [--secrets]' \
     '       sh scripts/deploy.sh demo|live verify|restore FILE [--secrets]' \
     '       sh scripts/deploy.sh live restore FILE --legacy-restore [--secrets]' \
     'Legacy restore requires the exact, paused pre-10 upgrade backup. Schemas 7 through 9 retain restore review.' \
     'Pending publications, manual repairs or active webhooks require a normal live restore.' \
-    'Before upgrade or rollback, pause scheduling and wait for tasks and model calls to finish.' \
+    'Before reload, upgrade or rollback, pause scheduling and wait for tasks and model calls to finish.' \
+    'For credential changes, pause and back up first, replace the files, then reload the running images.' \
     'Rollback checks the original configuration, state schema, online settings and history.' \
     'For incompatible changes, preserve current data and restore the matching upgrade backup offline.' >&2
   exit 2
@@ -21,7 +22,7 @@ action=${2:-up}
 file=
 case "$mode" in demo|live) ;; *) usage ;; esac
 case "$action" in
-  doctor|up|status|logs|down|backup|upgrade|rollback) ;;
+  doctor|up|status|logs|down|backup|reload|upgrade|rollback) ;;
   restore|verify)
     file=${3:-}
     [ -n "$file" ] && [ "$file" != --secrets ] && [ "$file" != --legacy-restore ] || usage
@@ -101,18 +102,23 @@ docker_group() {
 if [ "$mode" = live ]; then docker_group; fi
 
 compose() {
+  # An argument-free call delegates the maintenance action. Commands such
+  # as "config --quiet" always use exactly the same Compose file selection.
+  operation=${1:-}
   if [ "$secrets" = --secrets ]; then set -- -f compose.secrets.yaml "$@"; fi
   if [ "$mode" = live ]; then set -- -f compose.live.yaml "$@"; fi
-  case "$action" in
-    backup|upgrade|restore|legacy-restore|rollback) python3 -I scripts/maintenance.py "$mode" "$action" "$file" -f compose.yaml "$@" ;;
-    *) docker compose -f compose.yaml "$@" ;;
-  esac
+  if [ -z "$operation" ]; then
+    python3 -I scripts/maintenance.py "$mode" "$action" "$file" -f compose.yaml "$@"
+  else
+    docker compose -f compose.yaml "$@"
+  fi
 }
 
 case "$action" in
-  doctor|up)
+  doctor|up|reload)
     # A Compose parse diagnostic can include a line of .env.
     compose config --quiet >/dev/null 2>&1 || { echo 'Invalid Compose configuration. Check .env and Compose files.' >&2; exit 1; }
+    if [ "$action" = reload ]; then compose; exit 0; fi
     compose build
     if [ "$mode" = live ]; then
       compose run --rm --no-deps -T forgepilot -doctor -listen :8080 -config /etc/forgepilot/config.json -runner-socket /run/forgepilot/runner.sock
@@ -124,6 +130,9 @@ case "$action" in
       compose up -d --no-build --wait --wait-timeout 120
       address=$(compose port forgepilot 8080)
       printf 'Dashboard: http://%s\n' "$address"
+      if [ "$mode" = live ] || [ -n "$secrets" ]; then
+        echo 'Compose may reuse containers. For changes to mounted files, pause and back up first, then use reload.'
+      fi
     fi
     ;;
   status) compose ps ;;

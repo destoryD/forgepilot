@@ -855,6 +855,34 @@ with tempfile.TemporaryDirectory() as directory:
     assert ids == [compose("ps", "-q", service) for service in ("forgepilot", "runner")]
     assert before == compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/live.json")
     assert api("runner")["ready"]
+    # A same-path atomic replacement updates the directory mount but the
+    # running API retains the former model key. Exercise the real validation
+    # guard with two disposable markers only; no model requests are sent.
+    api("pause", {"paused": True})
+    prior = os.environ["TEST_CRITIC_KEY"]
+    replacement = "replacement-" + project
+    location = Path(os.environ["FORGEPILOT_SECRETS_DIR"], "provider-critic")
+    with tempfile.NamedTemporaryFile(dir=location.parent, delete=False) as updated:
+        staged = Path(updated.name)
+        updated.write((replacement + "\n").encode())
+    try:
+        staged.chmod(0o644)
+        staged.replace(location)
+    finally:
+        staged.unlink(missing_ok=True)
+    draft = json.loads(Path(os.environ["FORGEPILOT_CONFIG"]).read_bytes())
+    def check_loaded(key, status):
+        api("config/validate", dict(draft, model="mistake-" + key), expected=status)
+    check_loaded(prior, 409)
+    check_loaded(replacement, 200)
+    deploy("reload")
+    assert all(compose("ps", "-q", service) != cid for service, cid in zip(("forgepilot", "runner"), ids))
+    assert api("state")["paused"] and api("runner")["ready"]
+    check_loaded(prior, 200)
+    check_loaded(replacement, 409)
+    assert not Path(directory, "backups").exists()
+    api("pause", {"paused": False})
+    print("Same-path credential replacement loaded on the existing images")
     deploy("backup")
     backup, = Path(directory, "backups").glob("live-*.json")
     raw = backup.read_bytes()

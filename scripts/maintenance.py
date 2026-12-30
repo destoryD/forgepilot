@@ -821,11 +821,14 @@ class Deployment:
         require(self.config_path.is_file(), "Missing deployment configuration")
         return self.config_path.read_bytes()
 
-    def containers(self):
+    def containers(self, *, created=False):
         result = {}
         for name in SERVICES[self.mode]:
-            ids = output(*self.compose, "ps", "-q", name).decode().split()
-            require(len(ids) == 1, f"Expected one running {name} container")
+            ids = output(*self.compose, "ps", *(["--all"] if created else []), "-q", name).decode().split()
+            require(len(ids) == 1, f"Expected one {name} container")
+            if created:
+                require(output("docker", "inspect", "-f", "{{.State.Status}}", ids[0]).strip() == b"created",
+                        "Expected newly created containers before starting the deployment")
             result[name] = ids[0]
         command = json.loads(output("docker", "inspect", "-f", "{{json .Config.Cmd}}",
                                     result["forgepilot"]))
@@ -959,6 +962,59 @@ class Deployment:
         run(*once, *control)
         if self.mode == "live":
             run(*once, "runner", "-doctor", "-config", CONFIG)
+
+    def reload(self):
+        # File contents are not part of Compose's service hash. Recreate
+        # deliberately without building code or replacing an upgrade checkpoint.
+        tags = {"forgepilot": self.helper}
+        if self.mode == "live":
+            tags["runner"] = self.runner_image
+        def inspect(containers):
+            mount = '{{range .Mounts}}{{if eq .Destination "/var/lib/forgepilot"}}{{.Type}} {{.Name}} {{.RW}}{{end}}{{end}}'
+            actual = output("docker", "inspect", "-f", mount, containers["forgepilot"]).decode().strip()
+            require(actual == f"volume {self.volume} true", "Unexpected data volume during reload")
+            return {name: output("docker", "inspect", "-f", "{{.Image}}", cid).decode().strip()
+                    for name, cid in containers.items()}
+
+        containers = self.containers()
+        images = inspect(containers)
+
+        def unchanged():
+            for name, tag in tags.items():
+                require(image_id(tag) == images[name], "Running image differs from local tag. Use upgrade instead.")
+
+        unchanged()
+        raw = self.current()
+        state = snapshot(raw, self.mode)
+        idle(state)
+        config = self.config_bytes()
+        self.preflight()
+        validate_image(images["forgepilot"], self.mode, raw, state, config)
+        require(self.current() == raw and self.containers() == containers,
+                "Running deployment or state changed during preflight. Recheck pause and retry.")
+        require(self.config_bytes() == config, "Deployment configuration changed during preflight")
+        unchanged()
+        # A last-minute resume can race the final online snapshot. Check the
+        # quiescent volume before replacing any service. Create without
+        # starting so a renamed volume or retagged image cannot process work.
+        def check_stopped():
+            final = self.read_offline(images["forgepilot"])
+            idle(snapshot(final, self.mode))
+            require(final == raw, "State changed during reload. Review the stopped deployment.")
+            require(self.config_bytes() == config, "Deployment configuration changed during reload")
+            unchanged()
+
+        run(*self.compose, "stop")
+        check_stopped()
+        run(*self.compose, "create", "--no-build", "--pull", "never", "--force-recreate")
+        prepared = self.containers(created=True)
+        require(all(prepared[name] != cid for name, cid in containers.items()), "Compose reused a running container")
+        require(inspect(prepared) == images, "Prepared images changed during reload")
+        check_stopped()
+        self.start(self.compose, recreate=False)
+        require(self.containers() == prepared, "Deployment changed during reload")
+        require(self.config_bytes(mounted=True) == config, "Mounted configuration differs after reload")
+        print("Running images recreated. Verify credentials before resuming scheduling.")
 
     def upgrade(self):
         idle(snapshot(self.current(), self.mode))
@@ -1096,8 +1152,8 @@ class Deployment:
         return state
 
     @staticmethod
-    def start(command, data=None):
-        run(*command, "up", "-d", "--no-build", "--pull", "never", "--force-recreate",
+    def start(command, data=None, *, recreate=True):
+        run(*command, "up", "-d", "--no-build", "--pull", "never", "--force-recreate" if recreate else "--no-recreate",
             "--wait", "--wait-timeout", "120", data=data)
 
 
@@ -1130,6 +1186,8 @@ def main(mode, action, path, *compose_args):
         backup(deployment.current(), mode)
     elif action in ("restore", "legacy-restore"):
         deployment.restore(Path(path), legacy=action == "legacy-restore")
+    elif action == "reload":
+        deployment.reload()
     elif action == "upgrade":
         deployment.upgrade()
     elif action == "rollback":

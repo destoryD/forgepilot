@@ -26,9 +26,16 @@ set -eu
 printf 'flock %s\n' "$*" >>trace
 [ "flock $*" != "$FAIL_AT" ]
 SH
-chmod 700 bin/docker bin/flock
+cat >bin/python3 <<'SH'
+#!/bin/sh
+set -eu
+printf 'python3 %s\n' "$*" >>trace
+[ "python3 $*" != "$FAIL_AT" ]
+SH
+chmod 700 bin/docker bin/flock bin/python3
 export PATH="$project/bin:/usr/bin:/bin"
-[[ $(command -v docker) == "$project/bin/docker" && $(command -v flock) == "$project/bin/flock" ]]
+[[ $(command -v docker) == "$project/bin/docker" && $(command -v flock) == "$project/bin/flock" &&
+   $(command -v python3) == "$project/bin/python3" ]]
 
 fail() { echo "deploy stub test failed: $*" >&2; exit 1; }
 fail_at=
@@ -79,6 +86,9 @@ expect "${demo[@]}"
 
 # Bootstrap remains restricted to the first demo up without mounted secrets.
 vars=()
+deploy ok demo reload
+expect "${header[@]}" "$base config --quiet" "python3 -I scripts/maintenance.py demo reload  -f compose.yaml"
+[[ ! -e .env ]] || fail 'reload created credentials'
 deploy ok demo up --secrets
 mounted="$base -f compose.secrets.yaml"
 expect "${header[@]}" "$mounted config --quiet" "$mounted build" "$mounted $run $api" "$mounted $up" "$mounted $port"
@@ -120,6 +130,16 @@ deploy ok live up --secrets
 expect "${checks[@]}" "$secure $up" "$secure $port"
 deploy ok live status --secrets
 expect 'docker compose version' "$secure ps"
+reload="python3 -I scripts/maintenance.py live reload  -f compose.yaml -f compose.live.yaml -f compose.secrets.yaml"
+deploy ok live reload --secrets
+expect "${header[@]}" "$secure config --quiet" "$reload"
+fail_at=$reload
+deploy reject live reload --secrets
+expect "${header[@]}" "$secure config --quiet" "$reload"
+fail_at="$secure config --quiet"
+deploy reject live reload --secrets
+expect "${header[@]}" "$secure config --quiet"
+fail_at=
 
 # At each failure point the failing command must be the last one executed.
 steps=("${checks[@]}" "$secure $up" "$secure $port")
