@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,6 +65,39 @@ func TestGoalsAPI(t *testing.T) {
 	var board pilot.GoalBoard
 	if err := json.Unmarshal([]byte(raw), &board); err != nil || len(board.Goals) != 1 || board.Goals[0].Waiting != 1 || len(board.Goals[0].Steps) != 2 || board.Remaining != cfg.Daily-2 {
 		t.Fatal(raw, err)
+	}
+	steps := board.Goals[0].Steps
+	if !slices.Equal(steps[1].WaitingOn, []int{1}) || strings.Contains(raw, `"blocked_by"`) ||
+		strings.Count(raw, `"completed":false`) != 2 {
+		t.Fatal("expected one unfinished dependency", raw)
+	}
+	viewer, _, err := e.MintToken("goal-reader", "viewer", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Action(steps[0].ID, "cancel"); err != nil {
+		t.Fatal(err)
+	}
+	readBoard := func() pilot.GoalProgress {
+		t.Helper()
+		var snapshot pilot.GoalBoard
+		data := request(viewer, "", 200)
+		if err := json.Unmarshal([]byte(data), &snapshot); err != nil || len(snapshot.Goals) != 1 || len(snapshot.Goals[0].Steps) != 2 {
+			t.Fatalf("incomplete goal response %s: %v", data, err)
+		}
+		return snapshot.Goals[0]
+	}
+	g := readBoard()
+	if g.Blocked != 2 || g.Waiting != 0 || !slices.Equal(g.Steps[1].WaitingOn, []int{1}) ||
+		!slices.Equal(g.Steps[1].BlockedBy, []int{1}) || !slices.Equal(g.Steps[0].BlockedBy, []int{1}) {
+		t.Fatalf("viewer lost direct or root dependency: %+v", g)
+	}
+	if err := e.Action(steps[0].ID, "retry"); err != nil {
+		t.Fatal(err)
+	}
+	g = readBoard()
+	if g.Blocked != 0 || g.Waiting != 1 || len(g.Steps[1].BlockedBy) != 0 || !slices.Equal(g.Steps[1].WaitingOn, []int{1}) {
+		t.Fatalf("retry did not update dependencies: %+v", g)
 	}
 	for _, s := range []string{`"pending"`, `"access"`, `"settings"`, `"diff"`} {
 		if strings.Contains(raw, s) {

@@ -9,8 +9,11 @@ type GoalStepProgress struct {
 	GoalStep
 	ID             string `json:"id"`
 	Status         string `json:"status"`
+	Completed      bool   `json:"completed"`
 	Waiting        bool   `json:"waiting"`
+	WaitingOn      []int  `json:"waiting_on,omitempty"`
 	Blocked        bool   `json:"blocked"`
+	BlockedBy      []int  `json:"blocked_by,omitempty"`
 	Archived       bool   `json:"archived"`
 	Paused         bool   `json:"paused,omitempty"`
 	StatusPriority bool   `json:"prioritized"`
@@ -78,7 +81,8 @@ func (e *Engine) GoalsFor(actor AccessEntry) GoalBoard {
 			}
 			s.DependsOn = slices.Clone(s.DependsOn)
 			item := GoalStepProgress{GoalStep: s, ID: t.ID, Status: t.Status, Archived: t.Archived, Paused: t.Paused, StatusPriority: t.Prioritized}
-			if e.goalDone(t) {
+			item.Completed = e.goalDone(t)
+			if item.Completed {
 				p.Completed++
 			}
 			item.Waiting = t.Status == "queued" && !e.dependenciesMet(t)
@@ -86,30 +90,52 @@ func (e *Engine) GoalsFor(actor AccessEntry) GoalBoard {
 			p.Cost += t.Cost
 			p.Steps = append(p.Steps, item)
 		}
-		visited := make([]bool, len(p.Steps))
-		var blocked func(int) bool
-		blocked = func(i int) bool {
-			step := &p.Steps[i]
-			if step.Waiting && !visited[i] {
-				visited[i] = true
-				for _, dep := range step.DependsOn {
-					if blocked(dep - 1) {
-						step.Blocked = true
-						step.Waiting = false
-						break
-					}
-				}
-			}
-			return step.Blocked
-		}
-		for i := range p.Steps {
-			if blocked(i) {
-				p.Blocked++
-			} else if p.Steps[i].Waiting {
-				p.Waiting++
-			}
-		}
+		p.resolveDependencies()
 		b.Goals = append(b.Goals, p)
 	}
 	return b
+}
+
+// Plans are validated DAGs with one-based, sorted edges. WaitingOn keeps
+// unfinished direct dependencies even when a queued step is blocked. Only
+// failed, closed and cancelled steps contribute their own number to BlockedBy.
+func (p *GoalProgress) resolveDependencies() {
+	var visited [maxGoalSteps]bool
+	var blockers func(int) []int
+	blockers = func(i int) []int {
+		step := &p.Steps[i]
+		if visited[i] || !step.Waiting && !step.Blocked {
+			return step.BlockedBy
+		}
+		visited[i] = true
+		var causes [maxGoalSteps]bool
+		causes[i] = step.Blocked
+		for _, dep := range step.DependsOn {
+			if p.Steps[dep-1].Completed {
+				continue
+			}
+			if step.Waiting {
+				step.WaitingOn = append(step.WaitingOn, dep)
+			}
+			for _, root := range blockers(dep - 1) {
+				causes[root-1] = true
+			}
+		}
+		for j, blocked := range causes[:len(p.Steps)] {
+			if blocked {
+				step.BlockedBy = append(step.BlockedBy, j+1)
+			}
+		}
+		if len(step.BlockedBy) > 0 {
+			step.Blocked, step.Waiting = true, false
+		}
+		return step.BlockedBy
+	}
+	for i := range p.Steps {
+		if len(blockers(i)) > 0 {
+			p.Blocked++
+		} else if p.Steps[i].Waiting {
+			p.Waiting++
+		}
+	}
 }
