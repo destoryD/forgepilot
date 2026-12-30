@@ -1,5 +1,7 @@
 # HTTP 接口参考
 
+1.44 为实仓部署管理员的 `GET /api/v1/tasks/{id}` 与 `GET /api/tasks/{id}` 增加可选的 `queue_gate` 和 `github_retry_at`。它们只出现在排队任务详情。看板版本未变化时，详情 ETag 仍可能变化。参见[派发条件](task-queries.md#派发条件)。
+
 1.42 保留现有请求格式。每日新 PR 额度在审查期间耗尽时，实仓任务可从 `reviewing` 进入 `awaiting_approval`。按当前详情提供的 `approval_id` 调用 `POST /api/v1/decide`。批准后任务进入 `queued`，不保证立即发布。只有首次创建且未预留的任务才等待新 PR 名额。参阅[新 PR 名额与审批](task-controls.md#新-pr-名额与审批)。
 
 1.41 沿用管理员接口。向 `POST /api/v1/settings` 的 `values.workflow` 或 `values.repo_policies[]` 提交布尔字段 `manual_unexplained_ci`。须携带最新 `revision` 并完整提交受影响的对象或列表。省略即关闭该层要求。GET 读取时 false 可省略。配置类型不符或版本过旧返回 409。可先通过 `POST /api/v1/workflows/preview` 查看 `policy.manual_unexplained_ci` 和优先适用的 `policy.manual_ci`。命中策略时，PR 同步请求本身可成功，任务为 `failed`，从任务详情读取停止原因。
