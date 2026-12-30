@@ -1,5 +1,15 @@
 # HTTP 接口参考
 
+## 领取设置差异
+
+在 `GET /api/v1/attempts?id=任务编号` 和同名短路径中，`settings_snapshot.state` 为 `retained` 时，可同级返回 `settings_comparison`。下面这条记录显示两个设置项有差异。
+
+```json
+{"settings_snapshot":{"version":0,"state":"retained"},"settings_comparison":{"current_version":2,"changed_fields":["agents","workers"]}}
+```
+
+`current_version` 是读取时的在线设置版本号。`changed_fields` 按字段名升序列出全局在线设置差异，嵌套项只列顶层字段。数组为空表示配置内容一致。对象缺失时不能推断一致。仅全范围管理员可见，沿用原有仓库、路径和内容隐藏规则。
+
 ## 任务领取时的设置
 
 `GET /api/v1/attempts?id=任务编号` 和 `GET /api/attempts?id=任务编号` 的执行记录可包含 `settings_snapshot`。对象含数值 `version` 和枚举 `state`，取值为 `current`、`retained` 或 `unavailable`。版本 0 是有效值，字段缺失时不要推断当前设置。
@@ -116,7 +126,7 @@
 | GET /api/tasks | [分页查询](task-queries.md)，支持 repo、source、status、q、label、archived、paused、sort、limit 和 cursor。快照变化返回 409 |
 | GET /api/tasks/{id} | 读取单项任务的公开详情，保留当前仓库与路径过滤。无权访问的仓库和不存在的任务均返回 404。可见的未完成发布可含 `publication_stage`，不返回私有进度或回执 |
 | GET /api/events | 受保护的 SSE 变更提醒。仅包含快照标识，使用下方的刷新规则 |
-| GET /api/attempts?id=任务ID | 管理员和操作员按需查阅[执行历史](attempts.md)，返回 attempts 倒序数组，每轮可含已结算的 `agent_calls`，仅有汇总时可标记 `calls_incomplete`。管理员可额外核对 [`settings_snapshot`](#任务领取时的设置)。 |
+| GET /api/attempts?id=任务ID | 管理员和操作员按需查阅[执行历史](attempts.md)，返回 attempts 倒序数组，每轮可含已结算的 `agent_calls`，仅有汇总时可标记 `calls_incomplete`。管理员可额外核对 [`settings_snapshot`](#任务领取时的设置)。已留存的版本可带 [`settings_comparison`](#领取设置差异)。 |
 | GET /api/inbox | 当前登录身份的订阅和已读偏好，返回 muted 与 read 数组。事件引用由 state.inbox_events 提供 |
 | POST /api/inbox | `{"action":"read","ids":["事件ID"]}` 或 unread，`{"action":"mute","kind":"pr_open"}` 或 unmute，`{"action":"reset"}` 恢复默认。仅操作本人偏好 |
 | POST /api/agents/prompts/preview | 仅管理员。提交 revision 与 values 草稿，可传 repo 核对仓库策略，返回选中的 repo 和 roles 中各角色的 name、stage、enabled、prompt_template、prompt 和 bytes。无模型调用和写入。[模板与限制](prompt-templates.md) |

@@ -65,16 +65,17 @@ func TestAttemptSettingsHTTP(t *testing.T) {
 				}
 			}
 			if status != 200 {
-				if strings.Contains(raw, `"attempts"`) || strings.Contains(raw, `"settings_snapshot"`) {
+				if strings.Contains(raw, `"attempts"`) || strings.Contains(raw, `"settings_snapshot"`) || strings.Contains(raw, `"settings_comparison"`) {
 					t.Fatal("history in denied response")
 				}
 				return
 			}
 			var result struct {
 				Attempts []struct {
-					Attempt  int
-					Status   string
-					Snapshot json.RawMessage `json:"settings_snapshot"`
+					Attempt    int
+					Status     string
+					Snapshot   json.RawMessage `json:"settings_snapshot"`
+					Comparison json.RawMessage `json:"settings_comparison"`
 				}
 			}
 			if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Attempts == nil || len(result.Attempts) != len(want) {
@@ -84,6 +85,15 @@ func TestAttemptSettingsHTTP(t *testing.T) {
 				n := len(want) - i
 				if row.Attempt != n || n == 1 && row.Status != "failed" || n == 2 && row.Status != "awaiting_approval" {
 					t.Fatal("attempt order or outcome changed", phase)
+				}
+				if token == fixtureRoot && want[i] == "retained" {
+					var summary map[string]json.RawMessage
+					if json.Unmarshal(row.Comparison, &summary) != nil || len(summary) != 2 ||
+						string(summary["current_version"]) != "1" || string(summary["changed_fields"]) != `["workers"]` {
+						t.Fatalf("%s: expected only the worker setting name on attempt %d", phase, n)
+					}
+				} else if row.Comparison != nil {
+					t.Fatalf("%s: unexpected configuration comparison on attempt %d", phase, n)
 				}
 				if token != fixtureRoot {
 					if row.Snapshot != nil {
@@ -151,7 +161,7 @@ func TestAttemptSettingsHTTP(t *testing.T) {
 		}
 		for _, path := range []string{task, "v1/state", "state?view=summary", "v1/state?view=report"} {
 			raw := accountHTTP(t, h, fixtureRoot, path, "", 200)
-			if strings.Contains(raw, `"settings_at_claim"`) || strings.Contains(raw, `"settings_snapshot"`) {
+			if strings.Contains(raw, `"settings_at_claim"`) || strings.Contains(raw, `"settings_snapshot"`) || strings.Contains(raw, `"settings_comparison"`) {
 				t.Fatal("snapshot escaped history", path)
 			}
 		}
@@ -187,7 +197,7 @@ func TestLegacyAttemptSettingsHTTP(t *testing.T) {
 		raw := accountHTTP(t, h, fixtureRoot, prefix+"attempts?id=old1", "", 200)
 		var results struct{ Attempts []pilot.AttemptView }
 		if json.Unmarshal([]byte(raw), &results) != nil || len(results.Attempts) != 2 || !results.Attempts[0].Replay ||
-			strings.Contains(raw, `"settings_snapshot"`) || strings.Contains(raw, `"settings_at_claim"`) {
+			strings.Contains(raw, `"settings_snapshot"`) || strings.Contains(raw, `"settings_at_claim"`) || strings.Contains(raw, `"settings_comparison"`) {
 			t.Fatal("invented settings for a legacy or publication-only attempt")
 		}
 	}

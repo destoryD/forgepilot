@@ -240,9 +240,10 @@ func (e *Engine) AttemptHistory(id string) ([]AttemptRecord, bool) {
 // copy of model usage, or expose a pending call as a settled one.
 type AttemptView struct {
 	AttemptRecord
-	SettingsSnapshot *AttemptSettingsSnapshot `json:"settings_snapshot,omitempty"`
-	AgentCalls       []CallRecord             `json:"agent_calls,omitempty"`
-	CallsIncomplete  bool                     `json:"calls_incomplete,omitempty"`
+	SettingsSnapshot   *AttemptSettingsSnapshot   `json:"settings_snapshot,omitempty"`
+	SettingsComparison *AttemptSettingsComparison `json:"settings_comparison,omitempty"`
+	AgentCalls         []CallRecord               `json:"agent_calls,omitempty"`
+	CallsIncomplete    bool                       `json:"calls_incomplete,omitempty"`
 }
 
 // appendCall records each charge and increments the open attempt together.
@@ -296,10 +297,10 @@ func (e *Engine) AttemptViewsFor(id string, actor AccessEntry) ([]AttemptView, b
 	if e.hideTaskContent(t, nil) {
 		return out, true
 	}
-	var versions map[attemptSettings]string
+	var versions *attemptSettingsCache
 	if e.showPlanning(actor) && actor.validScope() {
 		if _, current := e.currentActorLocked(actor); current {
-			versions = make(map[attemptSettings]string)
+			versions = &attemptSettingsCache{seen: make(map[attemptSettings][]string)}
 		}
 	}
 	remaining := t.Calls
@@ -327,12 +328,7 @@ func (e *Engine) AttemptViewsFor(id string, actor AccessEntry) ([]AttemptView, b
 		a.SettingsAtClaim = attemptSettings{}
 		row := AttemptView{AttemptRecord: a}
 		if versions != nil && !a.Hidden && !a.Simulated && !a.Replay && ref.Revision != "" {
-			state, seen := versions[ref]
-			if !seen {
-				state = e.attemptSettingsState(ref)
-				versions[ref] = state
-			}
-			row.SettingsSnapshot = &AttemptSettingsSnapshot{Version: ref.Version, State: state}
+			row.SettingsSnapshot, row.SettingsComparison = versions.describe(e, ref)
 		}
 		if a.Calls > 0 {
 			if a.Hidden || len(batch) != a.Calls {

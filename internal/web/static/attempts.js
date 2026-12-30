@@ -17,6 +17,37 @@
   const date = value => stamp.format(new Date(value));
   const settingStates = {current:"当前仍生效", retained:"历史版本已留存", unavailable:"原设置已不可查"};
   const canViewSettings = () => state?.mode === "live" && window.pilotIsAdmin?.() && scopedAccess === false;
+  // Match editable and liveEditable in settings.go. Only display local labels.
+  const settingLabels = {
+    agents:"Agent 角色与模型", daily_prs:"每日新 PR 限额", daily_tasks:"每日任务限额", daily_usd:"每日预算",
+    disabled_repos:"仓库开关", input_per_million_usd:"默认输入单价", issue_label:"Issue 标签",
+    max_files:"涉及文件上限", max_lines:"变更行数上限", max_retries:"自动重试", model:"默认编码模型",
+    model_concurrency:"单模型并发", model_routes:"模型路由", output_per_million_usd:"默认输出单价",
+    poll_minutes:"PR 轮询间隔", prompt_templates:"提示词模板", repo_policies:"仓库策略",
+    require_approval:"发布前人工审批", review_model:"默认审查模型", scan_minutes:"扫描间隔",
+    scanners:"扫描来源", timeout_minutes:"任务超时", workers:"并行执行器", workflow:"工作流细节"
+  };
+
+  function compareSettings(row, version, data) {
+    if (!data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length !== 2 ||
+        !Object.hasOwn(data,"current_version") || !Object.hasOwn(data,"changed_fields")) return;
+    const {current_version:current, changed_fields:fields} = data;
+    if (!Number.isSafeInteger(current) || current <= version || !Array.isArray(fields) ||
+        fields.length > Object.keys(settingLabels).length) return;
+    for (const [i,key] of fields.entries()) {
+      if (typeof key !== "string" || !Object.hasOwn(settingLabels,key) || (i && key <= fields[i-1])) return;
+    }
+    if (!fields.length) {
+      row.append(node("p","与当前在线设置一致（版本 " + current + "）","attempt-comparison"));
+      return;
+    }
+    const details = node("details","","attempt-comparison");
+    const items = node("ul");
+    for (const key of fields) items.append(node("li",settingLabels[key]));
+    details.append(node("summary",`与当前版本 ${current} 相比，${fields.length} 项设置不同`),items,
+      node("p","仅比较全局在线设置，这些差异可能不影响本任务。"));
+    row.append(details);
+  }
 
   function claimSettings(box, a) {
     const snapshot = a.settings_snapshot;
@@ -42,6 +73,7 @@
       };
       row.append(history);
     }
+    if (snapshot.state === "retained") compareSettings(row,snapshot.version,a.settings_comparison);
     box.append(row);
   }
 

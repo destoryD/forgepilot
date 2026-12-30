@@ -18,7 +18,7 @@ import (
 )
 
 // SoftwareVersion identifies both offline executables and the dashboard.
-const SoftwareVersion = "1.60.0"
+const SoftwareVersion = "1.61.0"
 
 // Only policy values can be overridden. Endpoints, commands, credentials,
 // repository scopes and listener settings remain under deployment control.
@@ -280,16 +280,21 @@ func (e *Engine) PreviewVersion(id string) (VersionPreview, error) {
 	if err != nil {
 		return VersionPreview{}, err
 	}
-	before, after := configFields(e.cfg), configFields(c)
+	return VersionPreview{e.revision(), changedPolicyFields(configFields(e.cfg), configFields(c), e.cfg.Mode == "live")}, nil
+}
+
+// Compare the same normalized policy values for rollback previews and the
+// read-only history. A key omitted in the target can be a real change.
+func changedPolicyFields(before, after fields, live bool) fields {
 	keys := maps.Clone(before)
 	maps.Copy(keys, after)
 	diff := fields{}
 	for key := range keys {
-		if fieldName(key, e.cfg.Mode == "live") != "" && !bytes.Equal(before[key], after[key]) {
+		if fieldName(key, live) != "" && !bytes.Equal(before[key], after[key]) {
 			diff[key] = after[key]
 		}
 	}
-	return VersionPreview{e.revision(), diff}, nil
+	return diff
 }
 
 // SettingsImpact describes the settings revision that was checked, before

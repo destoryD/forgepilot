@@ -131,6 +131,7 @@ module.exports=async function attemptVolume({page,url,repo,data,headers,snap,sta
     assert.match(await second.locator(line).innerText(),/原设置已不可查/);
     assert.equal(await second.locator(line+" button").count(),0);
     assert.equal(await earlier.locator(line).count(),0);
+    assert.equal(await cards.locator(".attempt-comparison").count(),0);
     await snap("attempt-settings-current");
     assert.equal(await oldest.locator(".attempt-call,details.attempt-calls").count(),0);
     assert.ok((await oldest.locator(".attempt-incomplete").innerText()).trim());
@@ -213,6 +214,7 @@ module.exports=async function attemptVolume({page,url,repo,data,headers,snap,sta
     assert.equal(changed.versions[0].id,settings.revision);
     assert.equal(changed.versions[0].version,0);
     settled.attempts[0].settings_snapshot.state="retained";
+    settled.attempts[0].settings_comparison={current_version:1,changed_fields:["daily_tasks"]};
     assert.deepEqual(await read(),settled);
     await page.goto(url+"/#/tasks/"+id);
     await page.waitForSelector("#task-detail-page[open] #attempts-open");
@@ -220,14 +222,49 @@ module.exports=async function attemptVolume({page,url,repo,data,headers,snap,sta
     assert.match(await latest.locator(line).innerText(),/历史版本已留存/);
     assert.equal(await second.locator(line+" button").count(),0);
     await snap("attempt-settings-retained");
+    const comparison=latest.locator(".attempt-comparison"),toggle=comparison.locator("summary");
+    assert.equal(await cards.locator(".attempt-comparison").count(),1);
+    assert.equal(await comparison.evaluate(el=>el.open),false);
+    assert.equal(await toggle.innerText(),"与当前版本 1 相比，1 项设置不同");
+    await toggle.click();
+    assert.deepEqual(await comparison.locator("li").allTextContents(),["每日任务限额"]);
+    assert.match(await comparison.innerText(),/全局在线设置.*可能不影响本任务/);
+    assert.doesNotMatch(await comparison.innerText(),/daily_tasks|[a-f0-9]{64}/);
+    await snap("attempt-settings-comparison");
+    await toggle.click();
     await page.setViewportSize({width:320,height:812});
     assert.ok(await cards.locator(line).evaluateAll(rows=>rows.length===2 && rows.every(el=>
       el.clientWidth>0 && el.scrollWidth<=el.clientWidth+1)));
     await snap("mobile-attempt-settings");
+    await toggle.press("Enter");
+    await comparison.locator("li").waitFor();
+    await comparison.evaluate(el=>el.scrollIntoView({block:"center"}));
+    assert.ok(await comparison.evaluate(el=>el.clientWidth>0 && el.scrollWidth<=el.clientWidth+1));
+    await snap("mobile-attempt-settings-comparison");
     await openHistory();
     assert.match(await page.innerText("#pref-panel-history .pf-versions"),/版本 0/);
     assert.equal((await get("settings")).revision,changed.revision);
     await page.setViewportSize(desktop);
+    // A new revision can have exactly the values of the retained version.
+    await page.click("#pref-reset");
+    const [reset]=await Promise.all([
+      page.waitForResponse(r=>r.url()===url+"/api/settings" && r.request().method()==="POST"),
+      page.click("#pref-prompt[open] #pref-accept")
+    ]);
+    assert.equal(reset.status(),200);
+    assert.equal(reset.request().postDataJSON().reset,true);
+    await page.waitForSelector("#pref-editor:enabled");
+    const restored=await get("settings");
+    assert.deepEqual(restored.config,settings.config);
+    assert.notEqual(restored.revision,settings.revision);
+    settled.attempts[0].settings_comparison={current_version:2,changed_fields:[]};
+    assert.deepEqual(await read(),settled);
+    await page.click("#pref-close");
+    await page.locator("#rows .task-link").filter({hasText:title}).click();
+    await load("#attempts-open");
+    assert.equal(await comparison.innerText(),"与当前在线设置一致（版本 2）");
+    assert.equal(await toggle.count(),0);
+    assert.equal(await latest.locator(line+" button").count(),1);
     await checkVisibility({page,url,endpoint,id,rows:settled.attempts});
     console.log("Attempt details, reused numbers, missing history and single-charge recovery across restart verified");
   } finally {
@@ -249,13 +286,13 @@ async function checkVisibility({page,url,endpoint,id,rows}) {
     ...[{version:"0"},{version:-1},{version:2**53},{state:"__proto__"},{revision:"private"}]
       .map(fields=>({settings_snapshot:{...snapshot,...fields}}))
   ].map(extra=>({...sample,...extra}));
-  let role="admin",selected=false,mode="live";
+  let role="admin",selected=false,mode="live",projection=invalid;
   const match=url+"/api/**";
   const inject=async route=>{
     const request=route.request(),target=request.url();
     if (request.method()!=="GET") return route.continue();
     if (target===url+"/api/"+endpoint && role==="admin" && !selected && mode==="live")
-      return route.fulfill({json:{attempts:invalid}});
+      return route.fulfill({json:{attempts:projection}});
     if (target===url+"/api/access/me" && (role!=="admin" || selected)) {
       const response=await route.fetch({maxRedirects:0});
       return route.fulfill({response,json:{...await response.json(),role,scope:selected?"selected":"all"}});
@@ -278,6 +315,51 @@ async function checkVisibility({page,url,endpoint,id,rows}) {
       const bad=role==="admin" && !selected && mode==="live";
       assert.equal(await page.locator("#attempts-list .attempt-card").count(),bad?invalid.length:rows.length);
       assert.equal(await page.locator(".attempt-settings").count(),0);
+      assert.equal(await page.locator(".attempt-comparison").count(),0);
+      if (bad) await checkComparisons(page,sample,async batch=>{
+        projection=batch;
+        await page.click("#attempts-refresh");
+        await page.waitForSelector("#attempts-refresh:enabled");
+        assert.equal(await page.locator("#attempts-list .attempt-card").count(),batch.length);
+      });
     }
   } finally { await page.unroute(match,inject); }
+}
+
+async function checkComparisons(page,sample,refresh) {
+  const valid={current_version:2,changed_fields:["agents","workers"]};
+  const bad=[
+    undefined,null,{},[],{...valid,revision:"private-sentinel"},
+    ...[0,-1,2.5,"2",2**53].map(current_version=>({...valid,current_version})),
+    ...[null,"model",[null],["__proto__"],["agents","agents"],["workers","agents"],
+      ["agents","<b>private-sentinel</b>"]].map(changed_fields=>({...valid,changed_fields}))
+  ].map(settings_comparison=>({...sample,settings_comparison}));
+  for (const state of ["current","unavailable"]) {
+    bad.push({...sample,settings_snapshot:{version:0,state},settings_comparison:valid});
+  }
+  const panel=page.locator(".attempt-comparison");
+  for (let i=0;i<bad.length;i+=8) {
+    const batch=bad.slice(i,i+8);
+    await refresh(batch);
+    assert.equal(await page.locator(".attempt-settings").count(),batch.length);
+    assert.equal(await panel.count(),0);
+    assert.doesNotMatch(await page.innerText("#attempts-list"),/private-sentinel/);
+  }
+  const fields=["agents","daily_prs","daily_tasks","daily_usd","disabled_repos","input_per_million_usd",
+    "issue_label","max_files","max_lines","max_retries","model","model_concurrency","model_routes",
+    "output_per_million_usd","poll_minutes","prompt_templates","repo_policies","require_approval",
+    "review_model","scan_minutes","scanners","timeout_minutes","workers","workflow"];
+  await refresh([{...sample,settings_comparison:{current_version:Number.MAX_SAFE_INTEGER,changed_fields:fields}}]);
+  assert.equal(await panel.count(),1);
+  await panel.locator("summary").click();
+  const labels=await panel.locator("li").allTextContents();
+  assert.equal(new Set(labels).size,fields.length);
+  assert.ok(labels.every(name=>/[\u4e00-\u9fff]/.test(name) && !name.includes("_")));
+  assert.match(await panel.innerText(),/9007199254740991.*24 项设置不同/);
+  const desktop=page.viewportSize();
+  try {
+    await page.setViewportSize({width:320,height:812});
+    assert.ok(await page.locator(".attempt-comparison,.attempt-settings,.attempt-card").evaluateAll(nodes=>
+      nodes.every(el=>el.clientWidth>0 && el.scrollWidth<=el.clientWidth+1)));
+  } finally {await page.setViewportSize(desktop);}
 }

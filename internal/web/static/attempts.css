@@ -46,6 +46,17 @@
   margin-left:auto;padding:0 4px;min-height:28px;font-size:12px;color:var(--nav-active);
   text-decoration:underline;text-underline-offset:3px
 }
+.attempt-comparison {
+  flex:1 0 100%;min-width:0;margin:1px 0 0;padding:6px 0 2px;
+  border-top:1px solid var(--line);overflow-wrap:anywhere
+}
+.attempt-comparison summary {color:var(--ink);font-size:12px;padding:3px 0}
+.attempt-comparison summary::marker {color:var(--muted)}
+.attempt-comparison ul {display:flex;flex-wrap:wrap;gap:5px;list-style:none;padding:0;margin:6px 0 8px}
+.attempt-comparison li {
+  min-width:0;max-width:100%;padding:2px 7px;border:1px solid var(--line);
+  border-radius:6px;color:var(--nav-text);background:var(--nav-paper)
+}
 .attempt-card dl {display:grid;grid-template-columns:36px minmax(0,1fr);gap:6px;margin:4px 0 0;padding-top:10px;border-top:1px solid var(--line)}
 .attempt-card dt {color:var(--muted)}
 .attempt-card dd {margin:0}

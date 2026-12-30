@@ -1,5 +1,9 @@
 # 测试与验收
 
+## 执行设置差异验证
+
+`TestAttemptComparisonMatchesPreview` 对照回滚预览核对排序、可选项缺失、同一版本的多轮执行、重启后重新读取和恢复同样内容。`TestAttemptComparisonVisibility` 和 `TestAttemptSettingsHTTP` 检查字段边界、访问范围、隐藏状态和读取前后数据卷不变。浏览器用例 `test-attempt-volume.cjs` 覆盖实际设置修改、恢复一致、键盘展开、异常输入、权限以及 320 像素下的全部可选标签。
+
 ## 执行设置验证
 
 `TestAttemptSettings` 系列覆盖版本 0、同号不同配置、领取后的修改、旧版状态、重放、历史清理、访问范围、重启和命令行。两套接口另由 `TestAttemptSettingsHTTP`、`TestLegacyAttemptSettingsHTTP` 核对。维护脚本覆盖升级及回退前后的兼容性检查、还原与异常字段。浏览器用例 `test-attempt-volume.cjs` 在临时控制器上检查状态转换、页面导航及手机布局。

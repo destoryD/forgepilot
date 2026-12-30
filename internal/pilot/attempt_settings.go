@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
+	"slices"
 )
 
 var errAttemptSettings = errors.New("invalid task attempt settings reference")
@@ -69,17 +71,53 @@ type AttemptSettingsSnapshot struct {
 	State   string `json:"state"`
 }
 
-// The deployment can change without advancing the numeric counter. A saved
-// ID alone also does not guarantee that today's credential checks allow the
-// administrator to preview it. Use the same resolver as PreviewVersion.
-func (e *Engine) attemptSettingsState(ref attemptSettings) string {
-	if ref.Version == e.db.Settings.Version && ref.Revision == e.revision() {
-		return "current"
+// A comparison describes global settings, not the subset used by a task.
+// It never includes saved values, rollback IDs or deployment information.
+type AttemptSettingsComparison struct {
+	CurrentVersion uint64   `json:"current_version"`
+	ChangedFields  []string `json:"changed_fields"`
+}
+
+// Share normalization and version validation across the cards of a single
+// history response. A nil list means we cannot safely compare that version.
+// A non-nil empty list means an earlier policy matches the current one.
+type attemptSettingsCache struct {
+	revision string
+	current  fields
+	seen     map[attemptSettings][]string
+}
+
+func (c *attemptSettingsCache) describe(e *Engine, ref attemptSettings) (*AttemptSettingsSnapshot, *AttemptSettingsComparison) {
+	version := e.db.Settings.Version
+	// A deployment can change without advancing the numeric counter.
+	if ref.Version == version {
+		if c.revision == "" {
+			c.revision = e.revision()
+		}
+		if ref.Revision == c.revision {
+			return &AttemptSettingsSnapshot{ref.Version, "current"}, nil
+		}
+		return &AttemptSettingsSnapshot{ref.Version, "unavailable"}, nil
 	}
-	if _, version, err := e.rollbackTarget(ref.Revision); err == nil && version == ref.Version {
-		return "retained"
+	keys, seen := c.seen[ref]
+	if !seen {
+		// Use the same resolver and credential checks as PreviewVersion.
+		if saved, n, err := e.rollbackTarget(ref.Revision); err == nil && n == ref.Version {
+			if c.current == nil {
+				c.current = configFields(e.cfg)
+			}
+			diff := changedPolicyFields(c.current, configFields(saved), e.cfg.Mode == "live")
+			keys = slices.AppendSeq([]string{}, maps.Keys(diff))
+			slices.Sort(keys)
+		}
+		c.seen[ref] = keys
 	}
-	return "unavailable"
+	if keys == nil {
+		return &AttemptSettingsSnapshot{ref.Version, "unavailable"}, nil
+	}
+	return &AttemptSettingsSnapshot{ref.Version, "retained"}, &AttemptSettingsComparison{
+		CurrentVersion: version, ChangedFields: slices.Clone(keys),
+	}
 }
 
 // CheckAttemptSettings lets offline maintenance verify support for the
