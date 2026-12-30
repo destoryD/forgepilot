@@ -77,12 +77,13 @@
 - [x] P0 修正安装说明中覆盖向导配置、缺少密钥挂载和端口复用的风险。
 - [x] P0 首次启动端口被占用后，区分尚未启动的容器与运行中的服务，给出安全恢复步骤。
 - [x] P1 在接入向导选择本机构建或预构建镜像，分开给出启动与检查命令。
-- [ ] P0 核对 1.39.0、1.40.0、1.41.0 GitHub Actions 在分配运行器前失败的注释。恢复条件为能够读取该注释并解决启动阻碍，原提交实际执行远端检查。
+- [ ] P0 核对 1.39.0 至 1.42.0 GitHub Actions 在分配运行器前失败的注释。恢复条件为能够读取该注释并解决启动阻碍，原提交实际执行远端检查。
 - [x] P1 可按全局和仓库策略要求缺少诊断的 PR 失败检查先人工核对。
 - [x] P0 还原旧版实仓备份时，先确认安装的镜像能够读取当前部署文件和合并后的在线设置。
 - [x] P0 争用每日最后一个 PR 名额时，保留已通过编码与审查的补丁，避免跨日重新付费。
 - [x] P1 防止编辑子 Agent 时临时取消并行导致已勾选的依赖丢失。
-- [ ] P0 重启和同卷升级后继续遵守 GitHub API 限流截止时间，让管理员看到剩余等待。
+- [x] P0 重启和同卷升级后继续遵守 GitHub API 限流截止时间，让管理员看到 UTC 截止时间。
+- [ ] P1 管理员从任务详情查看服务端实际的首个派发阻碍，支持不改变任务的手动刷新。
 
 ### 可复查的构建
 
@@ -164,7 +165,9 @@
 
 1.41.0 完成[返修策略验证](docs/testing.md#失败检查缺少诊断)，覆盖真实本地 HTTP、回环模拟的 GitHub API、旧格式还原、两种 Linux 架构和生成前的策略变化。[发布提交](https://github.com/destoryD/forgepilot/commit/313c1aca07e91727ded4b10d0e02242584295f5f) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52694845897) 与 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52694845913) 共 8 项在分配运行器前失败，均为 0 个执行步骤。
 
-1.42.0 完成[并发发布与审批](docs/testing.md#并发发布与审批)验证，覆盖最后一个 PR 名额、跨日、重启、审批与串并行编辑。
+1.42.0 完成[并发发布与审批](docs/testing.md#并发发布与审批)验证，覆盖最后一个 PR 名额、跨日、重启、审批与串并行编辑。[发布提交](https://github.com/destoryD/forgepilot/commit/8d0437606c06d588d041218d85149ae1b8d6808c) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52700262811) 与 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52700262876) 的 8 项作业全部失败，运行器编号和执行步骤数均为零。
+
+1.43.0 完成[限流恢复验证](docs/testing.md#限流恢复验证)，覆盖并发、重启、临时写入故障、下载重定向、管理员权限与浏览器到期提示。
 
 ## 功能矩阵
 
@@ -172,6 +175,7 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| GitHub 请求限流 | 同一数据卷重启后继续等待 | 本地已验 | 模型与预算页面显示 UTC 时间，提示手动刷新 | 成功耗尽、限流与合法下载跳转，保留最晚时间 | 实仓卷独立文件，关机补写 | 管理员 allowance、监控秒数 | 回环、并发、故障、Docker、桌面与手机 | 非共享卷和单独迁移 JSON 不延续，未用真实配额 | P0 | 成功结果可用，暂停不遮盖限流，重启无需额外探测 | TestRateLimitArchiveRedirect、TestGitHubCooldownRestart、TestAllowanceHTTPGitHubCooldown、test-allowance.cjs |
 | 并发发布 | 两个任务争用每日最后一个名额 | 本地已验 | 审批详情和确认提示 | 验证后再查名额，识别未发送的已批准补丁 | 一次保存待审补丁和本次结果 | 沿用审批及任务接口 | 并发、跨日、故障恢复、Edge 与 Docker | 基准变化仍可能需要再次生成，远端写入只做模拟 | P0 | 不丢补丁，不越过审批，原 PR 返修不占新名额 | TestPublicationQuotaDocker、TestPublicationQuotaDurableApproval、TestPublicationQuotaInterruptedExclusions、test-overlap-volume.cjs |
 | 编排草稿 | 切换串并行后继续编辑 | 本地已验 | 恢复选项并校验依赖 | 沿用依赖检查 | 仅并行模式保存依赖 | 工作流试算和保存 | 桌面与移动浏览器 | 未保存的选择只在本次编辑中保留 | P1 | 串行试算及提交没有隐藏依赖，切回并行恢复并检查原选择 | scripts/test-ui.cjs |
 | 实仓还原 | 旧卷配合新部署文件 | 本地已验 | 运维命令 | 固定镜像预检、写前复核配置 | 失败时原卷不变 | CLI 还原 | 旧镜像、缺配置、并发替换和有效设置 | 还原期间仍须停止其他写入 | P0 | 不兼容时不写卷，兼容时保留旧文件并暂停 | test_live_restore_old_volume_requires_new_deployment_field_support、test-upgrade.sh |

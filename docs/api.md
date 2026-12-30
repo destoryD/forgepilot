@@ -148,6 +148,7 @@ const request = {
 | `workers`、`running` | 执行器名额与当前占用 |
 | `model_concurrency`、`active_calls` | 每个模型配置的并发上限与所有模型当前占用总数，两者范围不同 |
 | `queue_status`、`blocked` | 检查状态、当前仅因角色日上限无法派发的任务数 |
+| `github_retry_at` | 1.43 起可选。实仓客户端已知且仍在未来的共享限流截止时间，UTC RFC3339，最多 9 位小数。即使同时暂停也可返回。未设置时省略 |
 | `roles` | 固定位置与已配置或保留费用、活动记录的自定义位置。演示返回空数组 |
 
 `queue_status` 为 `demo`、`storage`、`runner`、`paused`、`workers`、`github` 或 `checked`。仅 `checked` 时解读全局和角色的 `blocked`，其余状态返回零。每个候选任务仅计入一个角色。缺少被选定的角色日上限时无需逐任务扫描。

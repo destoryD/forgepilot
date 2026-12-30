@@ -46,7 +46,7 @@ scrape_configs:
 | 名称，省略公共前缀 | 解释 |
 |---|---|
 | `ready`、`paused`、`demo`、`storage_fault` | 就绪、人工或故障暂停、演示模式、状态写入异常。1 表示成立。暂停与就绪互相独立 |
-| `github_cooldown_seconds` | 当前 GitHub 客户端距离恢复请求的秒数。进程重启会清空共享等待时间，已保存的任务和事件仍按各自的时间等待。持续大于零时检查[限流处理](github.md#请求限流) |
+| `github_cooldown_seconds` | 当前 GitHub 客户端距离恢复请求的秒数。1.43 起同卷重启会读取已保存的共享截止时间。持续大于零时检查[限流处理](github.md#请求限流)。出现 `github_cooldown_failed` 告警时共享时间可能无法跨重启保留，当前进程内的限流仍生效 |
 | `runner_checks_total`、`runner_failed_checks_total` | counter，分别为已完成及失败的检查次数 |
 | `runner_consecutive_failures` | 连续失败数，成功后归零 |
 | `runner_last_check_timestamp_seconds`、`runner_last_change_timestamp_seconds` | 最近一次检查完成和就绪状态变化的 Unix 秒数，初次检查同时设置两项 |
