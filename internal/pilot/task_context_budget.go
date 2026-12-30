@@ -25,6 +25,14 @@ func remainingWaves(t Task, path route, reviewOnly bool) (waves [][]role, n int,
 	return append(waves, reviewers...), n, nil
 }
 
+// Increasing a model's context cannot raise the shared handoff limit.
+type adviceOverflow struct{}
+
+func (adviceOverflow) Error() string {
+	return "规划阶段：规划建议合计不能超过 16 KiB（含角色名与换行），请减少规划角色或缩短建议"
+}
+func (adviceOverflow) Unwrap() error { return agent.ErrTaskContext }
+
 // A small context on a later reviewer must stop earlier paid calls. Do not
 // include task text, role names or prompts in diagnostic messages.
 func checkTaskContext(t Task, req agent.Task, patch *agent.Proposal, waves [][]role) (string, error) {
@@ -32,6 +40,9 @@ func checkTaskContext(t Task, req agent.Task, patch *agent.Proposal, waves [][]r
 		return "", nil
 	}
 	for _, wave := range waves {
+		if len(req.Advice) > agent.MaxAdviceBytes {
+			return "plan", adviceOverflow{}
+		}
 		for _, r := range wave {
 			profile := r.profile
 			prompt, err := t.dispatch.effectivePrompt(profile)
@@ -42,6 +53,14 @@ func checkTaskContext(t Task, req agent.Task, patch *agent.Proposal, waves [][]r
 			if err := profile.CheckTaskContext(r.stage, req, patch); err != nil {
 				stage := map[string]string{"plan": "规划", "code": "编码", "review": "审查"}[r.stage]
 				return r.stage, fmt.Errorf("%s阶段：%w", stage, err)
+			}
+		}
+		// Plan requires at least one nonblank byte. Only later waves must
+		// fit this minimum, including JSON escaping. req is a local copy:
+		// the real handoff contains only completed roles' full results.
+		for _, r := range wave {
+			if r.stage == "plan" {
+				req.Advice += adviceLine(r.name, "x")
 			}
 		}
 	}

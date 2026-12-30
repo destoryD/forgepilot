@@ -72,6 +72,9 @@ type request struct {
 	goalContextFiles int               // local accounting only
 }
 
+// MaxAdviceBytes includes the role labels and separators in the handoff.
+const MaxAdviceBytes = 16 << 10
+
 func taskRequest(t Task) (request, error) {
 	// A manual description may contain 4000 four-byte code points.
 	// Preserve the full instruction, including acceptance criteria at
@@ -81,7 +84,7 @@ func taskRequest(t Task) (request, error) {
 	}
 	// Keep advice as a distinct untrusted data field. Never promote it to
 	// system text or silently discard an expert's evaluation to fit context.
-	if len(t.Advice) > 16<<10 || !text(t.Advice) {
+	if len(t.Advice) > MaxAdviceBytes || !text(t.Advice) {
 		return request{}, fmt.Errorf("task advice must be UTF-8 text up to 16 KiB")
 	}
 	return request{

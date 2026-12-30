@@ -103,6 +103,10 @@ func runWave(ctx context.Context, wave []role, fn func(role) (string, error)) ([
 	return results, ctx.Err()
 }
 
+func adviceLine(name, advice string) string {
+	return "[" + name + "] " + advice + "\n"
+}
+
 func (e *Engine) runAdvisors(ctx context.Context, t Task, path route, req *agent.Task) error {
 	pending, count, err := remainingWaves(t, path, false)
 	if err != nil {
@@ -113,14 +117,9 @@ func (e *Engine) runAdvisors(ctx context.Context, t Task, path route, req *agent
 	if _, err := checkTaskContext(t, *req, nil, pending); err != nil {
 		return err
 	}
-	waves := pending[:count]
-	remaining := 0
-	for _, wave := range waves {
-		remaining += len(wave)
-	}
-	for _, wave := range waves {
+	for _, wave := range pending[:count] {
 		input := *req
-		advice, err := runWave(ctx, wave, func(r role) (string, error) {
+		advice, waveErr := runWave(ctx, wave, func(r role) (string, error) {
 			var output string
 			err := e.invoke(ctx, t, r, func(client Models) (agent.Usage, error) {
 				a, ok := client.(planner)
@@ -129,28 +128,27 @@ func (e *Engine) runAdvisors(ctx context.Context, t Task, path route, req *agent
 				}
 				plan, err := a.Plan(ctx, input)
 				if err == nil {
-					output = "[" + r.name + "] " + plan.Advice
+					output = adviceLine(r.name, plan.Advice)
 				}
 				return plan.Usage, err
 			})
 			return output, err
 		})
-		if err != nil {
-			return err
+		// runWave returns results only when every role succeeded. If shutdown
+		// raced their settlement, preserve a definite context stop before
+		// treating the completed work as interrupted and retrying it.
+		if waveErr != nil && (advice == nil || waveErr != context.Canceled) {
+			return waveErr
 		}
-		for _, line := range advice {
-			if line != "" {
-				limit := (16384 - len(req.Advice)) / remaining
-				if limit < 5 {
-					return errors.New("规划上下文已满")
-				}
-				req.Advice += clip(line, limit-5) + "\n"
-			}
-			remaining--
-		}
+		// A wave settles in full. Preserve the configured order and never
+		// discard part of a paid result to make the next request fit.
+		req.Advice += strings.Join(advice, "")
 		pending = pending[1:]
 		if _, err := checkTaskContext(t, *req, nil, pending); err != nil {
 			return err
+		}
+		if waveErr != nil {
+			return waveErr
 		}
 	}
 	return nil
