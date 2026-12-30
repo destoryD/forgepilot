@@ -979,19 +979,23 @@ class Deployment:
             if not guarded:
                 print("WARNING: legacy restore has no recovery review. Check GitHub and provider bills manually.",
                       file=sys.stderr)
+        elif guarded:
+            # Even an older, empty checkpoint may be paired with a newer
+            # deployment file. The state and review checks alone cannot prove
+            # the installed controller can load that file and its overrides.
+            image = image_id(self.helper)
+            config = self.config_bytes()
+            validate_image(image, self.mode, source, state, config)
         else:
-            # Live checkpoints must never silently choose an older controller.
-            image = image_id(self.helper) if guarded else self.recovery_image(source)
+            image = self.recovery_image(source)
             if ("scan_receipts" in state or any(policy_overrides(state))
                     or any(retry_records(state)) or any(goal_context_records(state))
                     or any(unexplained_ci_settings(values) for values in settings_overrides(state))):
-                if not guarded:
-                    image = image_id(image or self.helper)
+                image = image_id(image or self.helper)
                 validate_image(image, self.mode, source, state, self.config_bytes())
-            elif (guarded or "users" in state.get("access", {})
+            elif ("users" in state.get("access", {})
                   or any("max_new_tasks" in row for row in state.get("schedules") or [])):
-                # Validate schedule limits and the original approval IDs,
-                # journals and accounts before replacement or sanitization.
+                # Validate schedule limits and accounts before sanitization.
                 probe(image or self.helper, "exec forgepilot -check-state " + self.mode, source)
         raw = restore_bytes(state, source, legacy=legacy)
         checker = "-check-restore-review" if guarded else "-check-state"
@@ -1009,6 +1013,7 @@ class Deployment:
                 pinned_image(image)
             else:
                 require(image_id(self.helper) == image, "Controller image changed during live restore")
+                require(self.config_bytes() == config, "Deployment configuration changed during live restore")
         previous = f"{self.mode}.json.before-restore-{secrets.token_hex(6)}"
         run(*self.offline(writable=True, image=image), RESTORE, "restore", self.mode, digest(raw), previous,
             checker, str(source_schema(state)), str(CURRENT_SCHEMA), data=raw)

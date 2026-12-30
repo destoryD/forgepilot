@@ -830,6 +830,7 @@ class Snapshots(unittest.TestCase):
         path = ops.backup(raw, "live")
         deployment = object.__new__(ops.Deployment)
         deployment.mode, deployment.helper = "live", "test-helper"
+        deployment.config_bytes = Mock(return_value=b'{"mode":"live"}')
         deployment.release = self.path / "rollback.json"
         deployment.current = Mock(return_value=raw)
         deployment.offline = Mock(return_value=["mock"])
@@ -1098,6 +1099,7 @@ class Snapshots(unittest.TestCase):
         path = ops.backup(raw, "live")
         d = object.__new__(ops.Deployment)
         d.mode, d.helper = "live", "project-forgepilot"
+        d.config_bytes = Mock(return_value=b'{"mode":"live"}')
         d.release = self.path / "rollback.json"
         d.offline = Mock(return_value=["mock"])
         d.read_offline = Mock()
@@ -2452,6 +2454,86 @@ class Compatibility(unittest.TestCase):
         self.run.side_effect = lambda *args, data: setattr(d.read_offline, "return_value", data)
         return path, release
 
+    def test_live_restore_requires_bind_configuration_before_probes_or_write(self):
+        path, _ = self.live_checkpoint()
+        del self.d.config_bytes
+        self.d.config_path = self.path.parent / "missing-config.json"
+        with self.assertRaisesRegex(ValueError, "Missing deployment configuration"):
+            self.d.restore(path)
+        self.probe.assert_not_called()
+        self.d.offline.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_live_restore_old_volume_requires_new_deployment_field_support(self):
+        path, _ = self.live_checkpoint()
+        self.assertNotIn(b"manual_unexplained_ci", path.read_bytes())
+
+        def old_controller(image, command, data):
+            if "-check -config" in command and b"manual_unexplained_ci" in data:
+                raise ValueError("unknown configuration field")
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = old_controller
+        for flag in (False, True):
+            policy = {"manual_unexplained_ci": flag}
+            for fields in ({"workflow": policy}, {"repo_policies": [dict(policy, repo="sample/offline")]}):
+                config = json.dumps(dict(fields, mode="live")).encode()
+                self.d.config_bytes = Mock(return_value=config)
+                self.probe.reset_mock()
+                with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "unknown configuration field"):
+                    self.d.restore(path)
+                self.d.config_bytes.assert_called_once_with()
+                self.assertEqual([c.args[2] for c in self.probe.call_args_list], [path.read_bytes(), config])
+                self.assertTrue(all(c.args[0] == self.new for c in self.probe.call_args_list))
+        self.d.offline.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_live_restore_checks_effective_settings_and_rechecks_original_config(self):
+        source = dict(live_upgrade_snapshot(), settings={"values": {"workers": 3}})
+        path, _ = self.live_checkpoint(source)
+        config = b'{"mode":"live","workers":1}'
+        updated = b'{"mode":"live","workers":2}'
+        effective = {"mode": "live", "workers": 3}
+
+        def reject_override(image, command, data):
+            if "-check -config" in command and json.loads(data) == effective:
+                raise ValueError("effective settings rejected")
+            return self.inspect(image, command, data)
+
+        self.d.config_bytes = Mock(return_value=config)
+        self.probe.side_effect = reject_override
+        with self.assertRaisesRegex(ValueError, "effective settings rejected"):
+            self.d.restore(path)
+        self.d.config_bytes.assert_called_once_with()
+        self.d.offline.assert_not_called()
+        self.run.assert_not_called()
+
+        def replaced(image, command, data):
+            if "-check-restore-review" in command:
+                self.d.config_bytes.return_value = updated
+            return self.inspect(image, command, data)
+
+        self.d.config_bytes.reset_mock()
+        self.probe.side_effect = replaced
+        with self.assertRaisesRegex(ValueError, "configuration changed during live restore"):
+            self.d.restore(path)
+        self.assertEqual(self.d.config_bytes.call_count, 2)
+        self.d.offline.assert_not_called()
+        self.run.assert_not_called()
+
+        self.d.config_bytes.reset_mock()
+        self.probe.side_effect = self.inspect
+        self.probe.reset_mock()
+        self.d.restore(path)
+        self.assertEqual(self.d.config_bytes.call_count, 2)
+        self.assertTrue(all(c.args[0] == self.new for c in self.probe.call_args_list))
+        configs = [json.loads(c.args[2]) for c in self.probe.call_args_list if "-check -config" in c.args[1]]
+        self.assertEqual(configs, [json.loads(updated), effective])
+        self.d.offline.assert_called_once_with(writable=True, image=self.new)
+        restored = self.run.call_args.kwargs["data"]
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-restore-review live", restored)
+        self.assertEqual(ops.snapshot(restored, "live")["settings"], source["settings"])
+
     def test_live_upgrade_checkpoint_uses_installed_image_and_requires_review_support(self):
         path, release = self.live_checkpoint()
         def old_check(image, command, data):
@@ -2531,6 +2613,7 @@ class Compatibility(unittest.TestCase):
         self.assertEqual([call.args for call in image.call_args_list], [(self.d.helper,), (self.d.helper,)])
         self.assertEqual([(call.args[0], call.args[1]) for call in self.probe.call_args_list],
                          [(self.new, "exec forgepilot -check-state live"),
+                          (self.new, "umask 077; cat > /tmp/config.json; exec forgepilot -check -config /tmp/config.json"),
                           (self.new, "exec forgepilot -check-restore-review live")])
         self.d.offline.assert_not_called()
         self.run.assert_not_called()

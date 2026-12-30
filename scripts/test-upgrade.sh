@@ -402,9 +402,24 @@ PY
   if live_restore "${live[0]}" >"$tmp/reject.log" 2>&1; then exit 1; fi
   grep -Fq 'Live restore review check failed.' "$tmp/reject.log"
   read_mount 'test ! -e /data/live.json && test ! -e /data/live.lock'
+  # A valid old snapshot says nothing about the deployment file. Even
+  # explicit false is unknown to the pinned pre-1.41 controller.
+  cp config.json "$tmp/deployed.json"
+  isolated python3 -I -B - <<'PY'
+import json
+from pathlib import Path
+p = Path("config.json")
+config = json.loads(p.read_text())
+config["workflow"] = {"manual_unexplained_ci": False}
+p.write_text(json.dumps(config))
+PY
+  if live_restore "${live[0]}" >"$tmp/config-reject.log" 2>&1; then exit 1; fi
+  grep -Fq 'Target image rejected the state or configuration' "$tmp/config-reject.log"
+  read_mount 'test ! -e /data/live.json && test ! -e /data/live.lock'
   isolated docker image tag "$saved" "$image"
   live_restore "${live[0]}"
   read_mount 'cat /data/live.json' >"$tmp/guarded.json"
+  cp "$tmp/deployed.json" config.json
   live_restore "${live[0]}" --legacy-restore
   read_mount 'cat /data/live.json' >"$tmp/legacy.json"
   if (( schema >= 7 )); then
