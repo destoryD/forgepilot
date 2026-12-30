@@ -1,9 +1,10 @@
 "use strict";
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 
 // Run on the disposable demo's Deployment tab, before the existing end-to-end
 // configuration download. Stub only the local validation endpoint.
-module.exports = async function setupDraft({page, url}) {
+module.exports = async function setupDraft({page, url, snap}) {
   assert.equal(new URL(url).hostname, "127.0.0.1");
   assert.equal(new URL(page.url()).origin, url);
   const endpoint = url + "/api/config/validate";
@@ -36,9 +37,11 @@ module.exports = async function setupDraft({page, url}) {
     if (type === "confirm") assert.match(d.message(), /尚未导出.*放弃/);
     assert.equal(dialogs, before + 1, "duplicate wizard confirmation");
   };
-  let validation = "failed";
+  let validation = "failed", validated, requests = 0;
   const intercept = async route => {
     assert.equal(route.request().method(), "POST");
+    requests++;
+    validated = route.request().postDataJSON();
     if (validation === "failed") return route.fulfill({status:409, json:{error:"本地校验未通过"}});
     if (validation === "forbidden") return route.fulfill({status:403, json:{error:"权限已失效"}});
     if (validation === "changed") {
@@ -46,6 +49,26 @@ module.exports = async function setupDraft({page, url}) {
       await page.locator("#setup-issue_label").evaluate(el => { el.value += "-changed"; });
     }
     return route.fulfill({json:{message:"校验通过"}});
+  };
+  const install = async local => {
+    const flags = local ? "--prebuilt --secrets" : "--secrets";
+    assert.equal(await page.getAttribute("#setup-build","aria-pressed"),String(!local));
+    assert.equal(await page.getAttribute("#setup-prebuilt","aria-pressed"),String(local));
+    for (const action of ["doctor","up"]) {
+      assert.equal(await page.textContent("#setup-"+action),"sh scripts/deploy.sh live "+action+" "+flags);
+    }
+    const [status,health,ready,...extra] = (await page.textContent("#setup-verify")).split("\n");
+    assert.equal(status,"sh scripts/deploy.sh live status --secrets");
+    assert.deepEqual(extra,[]);
+    for (const [line,path] of [[health,"healthz"],[ready,"readyz"]]) {
+      assert.equal(line,"curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/"+path);
+    }
+    const hint = await page.innerText("#setup-source-hint");
+    if (local) {
+      assert.match(hint,/!reset/);
+      assert.match(hint,/fp-prod-forgepilot:latest.*fp-prod-runner:latest/);
+      assert.doesNotMatch(await page.innerText(".setup-guide"),/docker pull/);
+    } else assert.match(hint,/BuildKit/);
   };
   const configure = async () => {
     await page.fill(name, "demo/draft");
@@ -97,13 +120,42 @@ module.exports = async function setupDraft({page, url}) {
     await next();
     await page.waitForSelector("#setup-preview");
     assert.equal(await guarded(), true, "preview discarded the draft guard");
+    const checked = requests, json = await page.textContent("#setup-preview");
+    assert.deepEqual(JSON.parse(json),validated);
+    assert.doesNotMatch(json,/prebuilt|COMPOSE_PROJECT_NAME|FORGEPILOT_PORT|fp-prod/);
+    assert.match(await page.innerText("#setup-new-project"),/仅全新安装.*COMPOSE_PROJECT_NAME=.*FORGEPILOT_PORT=/);
+    assert.doesNotMatch(await page.textContent("#setup-env"),/COMPOSE_PROJECT_NAME|FORGEPILOT_PORT/);
+    assert.equal(await page.textContent("#setup-prepare"),validated.repositories[0].test_image);
+    await install(false);
+    await page.locator("#setup-install").evaluate(el=>el.scrollIntoView({block:"start"}));
+    await snap("setup-build");
+    const viewport=page.viewportSize();
+    try {
+      await page.setViewportSize({width:320,height:640});
+      await page.locator("#setup-prebuilt").press("Enter");
+      await install(true);
+      for (const selector of ["#setup-wizard .body","#setup-install",".setup-guide","#setup-verify"]) {
+        assert.ok(await page.locator(selector).evaluate(el=>el.scrollWidth<=el.clientWidth+1),selector+" overflow");
+      }
+      await page.locator("#setup-doctor").scrollIntoViewIfNeeded();
+      await snap("mobile-setup-prebuilt");
+    } finally { await page.setViewportSize(viewport); }
+    assert.equal(await page.textContent("#setup-preview"),json);
+    assert.equal(await guarded(),true);
     await prompt(close);
     const [file] = await Promise.all([page.waitForEvent("download"), next()]);
     assert.equal(file.suggestedFilename(), "config.json");
+    assert.equal(fs.readFileSync(await file.path(),"utf8"),json+"\n");
     await file.delete();
     assert.equal(await guarded(), false, "exported version still prompts");
+    await page.click("#setup-build");
+    await install(false);
+    assert.equal(requests,checked,"switching installation guidance requested revalidation");
+    assert.equal(await guarded(),false,"installation choice changed the deployment draft");
     await page.click("#setup-back");
-    assert.equal(await page.textContent("#setup-preview"), "");
+    for (const key of ["preview","prepare","env","provider-files","doctor","up"]) {
+      assert.equal(await page.textContent("#setup-"+key), "");
+    }
     await page.click("#setup-workflow-panel > summary");
     const field = '#setup-workflow [data-work="branch_group"]';
     const original = await page.inputValue(field);

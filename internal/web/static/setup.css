@@ -81,11 +81,23 @@
 #setup-wizard pre:not(.setup-embedded *) {white-space:pre;overscroll-behavior:contain;padding:12px 15px;margin:0;max-height:220px}
 #setup-wizard summary:not(.setup-embedded *) {color:#40587a}
 #setup-wizard .setup-preview pre {margin-top:9px}
+#setup-wizard #setup-install {gap:9px;padding:12px;overflow-wrap:anywhere}
+#setup-wizard .setup-source {display:flex;flex-wrap:wrap;gap:7px}
+#setup-wizard .setup-source button {
+  flex:1 1 110px;min-height:38px;border:1px solid var(--line);border-radius:8px;
+  background:var(--nav-paper);color:var(--nav-text);font-size:13px;font-weight:560;padding:6px 8px
+}
+#setup-wizard .setup-source button:hover {border-color:var(--muted)}
+#setup-wizard .setup-source [aria-pressed=true] {color:var(--nav-active);background:var(--nav-soft);border-color:currentColor}
+#setup-wizard #setup-source-hint {line-height:1.65;font-size:13px}
 #setup-wizard .setup-guide {margin:0;padding-left:22px;display:grid;gap:20px}
-#setup-wizard .setup-guide li {font-size:13px;min-width:0}
+#setup-wizard .setup-guide li {font-size:13px;min-width:0;overflow-wrap:anywhere}
 #setup-wizard .setup-guide li::marker {font-weight:700;color:var(--brand)}
 #setup-wizard .setup-guide p {margin-top:6px;line-height:1.7;color:#596980}
-#setup-wizard .setup-guide pre {margin-top:9px}
+#setup-wizard #setup-new-project code {font:12px/1.7 var(--mono);color:var(--ink);background:var(--subtle);border-radius:4px;padding:2px 4px}
+#setup-wizard .setup-guide pre {margin-top:9px;white-space:pre-wrap;overflow-wrap:anywhere}
+#setup-wizard .setup-guide pre:focus-visible {outline:2px solid var(--brand);outline-offset:2px}
+#setup-wizard #setup-prepare {color:var(--ink);background:var(--subtle);border:1px solid var(--line)}
 #setup-error {margin:0 22px 12px;overflow-wrap:anywhere;max-height:20vh}
 #setup-note {margin-right:auto;font-size:12px;overflow-wrap:anywhere}
 #setup-wizard footer {padding-block:13px}

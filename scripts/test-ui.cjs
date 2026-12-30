@@ -772,7 +772,7 @@ async function main() {
     await page.getByText("任务存储",{exact:true}).first().waitFor();
     await snap("checks");
     await click("#pref-tab-deploy");
-    await require("./test-setup-draft.cjs")({page,url});
+    await require("./test-setup-draft.cjs")({page,url,snap});
     await click("#pref-wizard");
     await fill('.setup-repo [name="name"]',"demo/sample");
     await fill('.setup-repo [name="paths"]',"internal/");

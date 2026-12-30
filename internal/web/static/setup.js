@@ -167,26 +167,44 @@
         <summary>预览 config.json</summary>
         <pre id="setup-preview" tabindex="0"></pre>
       </details>
-      <h3>在 Linux 服务器部署</h3>
+      <h3>Linux 实仓首次部署</h3>
+      <p class="muted">向导只展示命令，不会执行。已有实仓请保留原目录、项目名、配置和密钥，暂停调度、等待空闲并备份，再按 docs/deployment.md 用 upgrade 升级。更改原项目名会切换数据卷。</p>
+      <div class="setup-box" id="setup-install">
+        <div class="setup-source" role="group" aria-label="服务镜像来源">
+          <button type="button" id="setup-build" aria-pressed="true">在线构建</button>
+          <button type="button" id="setup-prebuilt" aria-pressed="false">已导入本地镜像</button>
+        </div>
+        <p id="setup-source-hint" role="status"></p>
+      </div>
       <ol class="setup-guide">
-        <li><h4>放置配置和准备镜像</h4>
-          <p>将下载的文件放在项目根目录，与 compose.yaml 同级，命名为 config.json。已有配置请先备份。确保容器用户 UID 10001 可读。</p>
-          <pre id="setup-prepare"></pre>
+        <li><h4>确认项目名、端口和文件</h4>
+          <p>在 Linux 主机使用本机 Docker Engine、支持 up --wait 的 Compose 和 flock。若 demo 已占用端口，请先在原目录停止 demo，或为实仓另选空闲端口。</p>
+          <p id="setup-new-project"><strong>仅全新安装</strong>使用独立目录和未被占用的项目名。在新目录的 .env 中分别设置 <code>COMPOSE_PROJECT_NAME=fp-prod</code> 和 <code>FORGEPILOT_PORT=8080</code>，按需调整示例值。</p>
+          <p>将下载的 config.json 放在 compose.yaml 同级，允许容器用户 UID 10001 读取。先备份已有文件，不要覆盖原配置。</p>
+          <p>提前准备以下测试镜像，包含 /bin/sh、tar 和离线依赖。执行器不会自动拉取。</p>
+          <pre id="setup-prepare" aria-label="测试镜像清单" tabindex="0"></pre>
         </li>
         <li><h4>单独配置密钥</h4>
           <p id="setup-secrets"></p>
           <div id="setup-provider-secrets" hidden>
             <p>额外服务商各自使用独立密钥。将密钥分别写入以下文件，备用密钥文件名与变量名相同。使用 --secrets 时会挂载到 /run/secrets/forgepilot/。匿名服务商不需要文件。</p>
-            <pre id="setup-provider-files"></pre>
+            <pre id="setup-provider-files" tabindex="0"></pre>
           </div>
           <p>限制 secrets/ 目录和密钥文件的读取权限，只允许管理者和容器用户 UID 10001 访问。将以下变量写入权限为 0600 的 .env，移除对应的明文变量。不要提交密钥。</p>
-          <pre id="setup-env"></pre>
+          <pre id="setup-env" tabindex="0" aria-label=".env 文件示例"></pre>
         </li>
-        <li><h4>运行服务</h4>
-          <p>如已有实例，先等待任务完成并停止原实例。运行下方命令后，检查两个服务均为 healthy。首次使用建议从单个可复现的问题开始。</p>
-          <pre>sh scripts/deploy.sh live up --secrets
-sh scripts/deploy.sh live status --secrets</pre>
-          <p>默认仅绑定主机回环地址。远程管理请使用 SSH 隧道。完整说明见项目 docs/ 目录。</p>
+        <li><h4>在部署目录预检并启动</h4>
+          <p>预检会运行临时容器，可能创建卷和网络。检查文件权限、凭据配置、Docker 和测试镜像，失败请先排查。</p>
+          <pre id="setup-doctor" tabindex="0" aria-label="实仓预检命令"></pre>
+          <p>通过后再启动。up 会重复预检。启动后可按配置访问 GitHub、调用模型并产生费用。</p>
+          <pre id="setup-up" tabindex="0" aria-label="实仓启动命令"></pre>
+        </li>
+        <li><h4>只读核验</h4>
+          <p>在服务器执行，按启动输出替换示例端口。确认 forgepilot 和 runner 均为 healthy，两次请求都返回 200 和 ok。</p>
+          <pre id="setup-verify" tabindex="0" aria-label="只读状态与健康检查">sh scripts/deploy.sh live status --secrets
+curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/healthz
+curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/readyz</pre>
+          <p>存活和就绪检查不验证 GitHub 权限或模型额度。远程管理请用 SSH 隧道。完整步骤见 docs/docker.md。</p>
         </li>
       </ol>
     </section>`;
@@ -389,7 +407,8 @@ sh scripts/deploy.sh live status --secrets</pre>
     show('summary', `已启用 ${repos.length - config.disabled_repos.length} / ${repos.length} 个仓库 · ${roles} 个 Agent · ${providers.length + 1} 个模型服务商 · ${scan} · ${approval}`);
     show('preview', JSON.stringify(config, null, 2));
     const images = [...new Set(repos.map(repo => repo.test_image))];
-    show('prepare', images.map(image => `docker image inspect '${image}' >/dev/null || docker pull '${image}'`).join('\n'));
+    // Keep repository inputs in a plain inventory, outside shell commands.
+    show('prepare', images.join('\n'));
     const common = '使用密钥管理工具，在项目 secrets/ 目录准备 dashboard-token（至少 24 字节的随机看板令牌）、model-key（模型服务密钥）和 ';
     show('secrets', common + (app
       ? 'app.pem（GitHub App 的 PEM 私钥）。为目标仓库启用 Checks 和 Commit statuses 读取权限。安装 App 后将下方两个占位符换成实际的 App ID 和安装 ID。请清除旧的 GitHub 令牌变量。'
@@ -440,6 +459,20 @@ sh scripts/deploy.sh live status --secrets</pre>
     let agentEditor, workflowEditor, policyEditor;
     let initialAgents, initialWorkflow;
     let original, exported, preview;
+
+    // These buttons only switch the instructions. They are not fields in
+    // the draft, the validation request, or the downloaded configuration.
+    function installation(prebuilt) {
+      get('build').setAttribute('aria-pressed', String(!prebuilt));
+      get('prebuilt').setAttribute('aria-pressed', String(prebuilt));
+      get('source-hint').textContent = prebuilt
+        ? '需 Python 3.8+ 和支持 !reset 的 Compose。请核验并导入同版本、同架构的可信镜像，按新项目名标记，如 fp-prod-forgepilot:latest 和 fp-prod-runner:latest。不会构建或拉取服务镜像。'
+        : '服务器需启用 BuildKit，能拉取基础镜像。预检和启动均会构建服务镜像，可能更新本地标签。';
+      get('doctor').textContent = prebuilt ? 'sh scripts/deploy.sh live doctor --prebuilt --secrets' : 'sh scripts/deploy.sh live doctor --secrets';
+      get('up').textContent = prebuilt ? 'sh scripts/deploy.sh live up --prebuilt --secrets' : 'sh scripts/deploy.sh live up --secrets';
+    }
+    get('build').onclick = () => installation(false);
+    get('prebuilt').onclick = () => installation(true);
 
     // Compare raw fields even if they are incomplete. Embedded editors own
     // their drafts, including policies for repositories outside the current
@@ -752,7 +785,7 @@ sh scripts/deploy.sh live status --secrets</pre>
     function move(to) {
       if (step === 3 && to !== 3) {
         preview = undefined;
-        for (const id of ['summary', 'preview', 'prepare', 'secrets', 'provider-files', 'env']) get(id).textContent = '';
+        for (const id of ['summary', 'preview', 'prepare', 'secrets', 'provider-files', 'env', 'source-hint', 'doctor', 'up']) get(id).textContent = '';
       }
       step = to;
       error.hidden = true;
@@ -879,6 +912,7 @@ sh scripts/deploy.sh live status --secrets</pre>
           if (!current()) return;
           if (submitted !== signature()) throw new Error('校验期间配置已变化，请重新校验。');
           showPreview(dlg, config, value('auth') === 'app');
+          installation(get('prebuilt').getAttribute('aria-pressed') === 'true');
           preview = {signature: submitted, json: get('preview').textContent};
           busy = false;
           move(3);
