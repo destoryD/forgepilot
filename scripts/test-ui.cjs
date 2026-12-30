@@ -840,6 +840,7 @@ async function main() {
     assert.ok(await reviewCard.locator('[data-key="top_p"]').isEnabled());
     await page.selectOption('.setup-provider [name="provider_protocol"]',"gemini");
     assert.equal(await reviewCard.locator('[data-key="cache_write_per_million_usd"]').isVisible(),false);
+    await require("./test-inactive-agents.cjs").wizard(page);
     await page.selectOption('.setup-provider [name="provider_protocol"]',"anthropic");
     await reviewCard.locator('[data-key="cache_write_per_million_usd"]').waitFor();
     await snap("native");
@@ -1255,6 +1256,7 @@ async function main() {
     await page.waitForFunction(()=>document.querySelector("#workers").textContent==="/ 2");
     await page.selectOption("#pref-mobile","agents");
     assert.equal(await page.locator(field("main","model")).inputValue(),"");
+    await require("./test-inactive-agents.cjs").demo({page,url,saved});
     const roleAction=key=>'#pref-agents [data-rl="'+key+'"]';
     await click("#pref-agents .role-library > summary");
     assert.equal(await page.locator(roleAction("preset")+" option").count(),15);

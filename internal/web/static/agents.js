@@ -42,11 +42,23 @@
   const specialist = role => role === "specialist";
   const optional = role => !["main","reviewer"].includes(role);
 
+  function inheritedModel(config, role, profile) {
+    if (role === "main") return config.model || "";
+    const main = config.agents?.main?.model || config.model || "";
+    return (role === "reviewer" || profile.stage === "review") && config.review_model || main;
+  }
+
+  // As in Config.validateAgents, validate explicit IDs on every profile.
+  // Only enabled roles participate in the second, inherited-model check.
+  function validationModel(config, role, profile) {
+    if (profile.model) return profile.model;
+    return optional(role) && !profile.enabled ? "" : inheritedModel(config,role,profile);
+  }
+
   function resolve(config, role, profile = {}) {
     const review = role === "reviewer" || profile.stage === "review";
     const plan = role === "planner" || profile.stage === "plan";
-    const main = config.agents?.main?.model || config.model;
-    const baseline = review && config.review_model || main;
+    const inherited = inheritedModel(config,role,profile);
     const context = review ? 64 : 48;
     const output = review ? 1536 : plan ? 2048 : 8192;
     const inputPrice = profile.input_per_million_usd || Number(config.input_per_million_usd) || 0;
@@ -60,8 +72,8 @@
       cost += (((profile.context_kib || context)*1024 + 2656)*highest(f) +
         (profile.max_tokens || output)*(f.output_per_million_usd || outputPrice))/1e6;
     }
-    return {cost,context,output,model:profile.model || baseline || (config.mode==="demo" ? "内置样例" : "未指定"),
-      inherited:role === "main" ? config.model : baseline, priced:inputPrice > 0 && outputPrice > 0};
+    return {cost,context,output,model:profile.model || inherited || (config.mode==="demo" ? "内置样例" : "未指定"),
+      inherited, priced:inputPrice > 0 && outputPrice > 0};
   }
 
   const routeSources = {manual:"手动创建",goal:"长期目标",issue:"GitHub Issue",ci:"CI 失败",todo:"代码待办",
@@ -533,16 +545,17 @@
           el.removeAttribute("aria-invalid");
           if (el.type==="number" && !el.validity.valid) problem(el,"请检查备用单价。");
         }
+        const primary = validationModel(cfg,role,p);
         if (f) {
           const input=card.querySelector('[data-fb="model"]');
-          if (!f.model || f.model.trim()!==f.model || byteLength(f.model)>256) problem(input,"请填写有效的备用模型 ID，或清空所有备用字段。");
+          if (!f.model || f.model.trim()!==f.model || /[\p{Cc}]/u.test(f.model) || byteLength(f.model)>256) problem(input,"请填写有效的备用模型 ID，或清空所有备用字段。");
           if (f.provider && !ids.includes(f.provider)) problem(card.querySelector('[data-fb="provider"]'),"请重新选择备用服务商。");
           const normalize = id => protocol(cfg,p.provider)==="gemini" ? id.replace(/^models\//,"") : id;
-          if ((p.provider||"")===f.provider && normalize(resolve(cfg,role,p).model)===normalize(f.model)) problem(input,"备用模型与主模型重复。");
+          if ((p.provider||"")===f.provider && normalize(primary)===normalize(f.model)) problem(input,"备用模型与主模型重复。");
         }
         for (const [route,attr] of [[p,"data-key"],[f,"data-fb"]]) {
           if (!route || protocol(cfg,route.provider)!=="gemini") continue;
-          const id = route.model || resolve(cfg,role,p).inherited;
+          const id = route===p ? primary : route.model;
           if (id && !/^(?:models\/)?[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id))
             problem(card.querySelector("["+attr+"=model]"),"请核对 Gemini 模型 ID，可使用 models/ 前缀。");
           if (route.cache_write_per_million_usd)
@@ -694,5 +707,5 @@
     setValue(initial || {});
     return {getValue, setValue, validate, refresh, focusError,setPromptTemplate};
   }
-  window.ForgeAgents = {mount,reservation,budget,reviewLimit,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
+  window.ForgeAgents = {mount,validationModel,reservation,budget,reviewLimit,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
 })();

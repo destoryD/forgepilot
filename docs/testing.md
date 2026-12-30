@@ -1,5 +1,15 @@
 # 测试与验收
 
+## 停用角色与重审审批
+
+`TestTeamInactiveModelInheritance` 使用本地实仓测试配置，分别核对停用的规划、返修和自定义审查角色。检查启用后的冲突、停用时明确填写的冲突以及更正模型后派发使用的主备配置。
+
+`test-inactive-agents.cjs` 在向导检查 Gemini 显式模型和继承模型。在演示实例设置备用模型并切换主 Agent 模型，验证停用角色可保存、其他设置能单独更新、导出再导入内容一致，以及重新启用或明确填写重复模型时拒绝保存。
+
+`test-review-budget.cjs` 对暂停的本机实例提交只读试算，核对仓库默认自动发布时的完整执行和两种重审。切换阶段后，审批摘要和流程图须一致，仓库限制保留。没有创建真实 PR。
+
+`TestWorkflowTemplateReviewApprovalWarning` 核对草稿关闭常规审批时仍保留单次重审提示。向导回归另外切换全局编码模型、审查模型及服务协议，确认错误标记随配置变化出现和消失。
+
 ## 回退启动前核对
 
 `test_rollback_rejects_changed_config_after_switch_marker` 在写入切换记录后更换配置，确认不会启动容器。`test_rollback_rechecks_prepared_services_before_start` 模拟容器创建后项目、镜像、配置、卷和数据变化。`test_rollback_requires_the_prepared_containers_after_start` 检查启动后替换容器不能标记成功。`test_rollback_cli_preserves_checkpoint_when_creation_fails` 从命令行入口核对创建失败时的备份、记录和重启保护。

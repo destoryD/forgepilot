@@ -60,7 +60,7 @@
     check(!/(?:-----BEGIN [\w ]*PRIVATE KEY-----|github_pat_|gh[opsur]_[a-z0-9_]{20,}|sk-[a-z0-9_-]{16,}|AIza[a-z0-9_-]{30,}|AKIA[A-Z0-9]{16}|fp1_[a-f0-9]{24}_|bearer\s+\S{8,}|(?:api[_ -]?key|password|secret|token)\s*[:=]\s*\S+|https?:\/\/[^\s/]+@)/i.test(s),
       "字段疑似包含凭据，请清除后再导入或导出。");
   }
-  function profile(p,role,cfg,team) {
+  function profile(p,role,cfg) {
     const optional = ["planner","repair","specialist"].includes(role);
     const custom = role==="specialist";
     record(p,[...fieldNames,...(optional ? ["enabled"] : []),...(custom ? ["stage","name","when","parallel","depends_on"] : [])]);
@@ -71,7 +71,7 @@
       record(p.fallback,["model","provider","input_per_million_usd","output_per_million_usd","cache_read_per_million_usd","cache_write_per_million_usd"]);
       check(typeof p.fallback.model==="string" && p.fallback.model && typeof p.fallback.provider==="string","请明确指定备用模型与服务商。");
     }
-    const primary = p.model || ((role==="reviewer" || p.stage==="review") && cfg.review_model) || team.main.model || cfg.model || "";
+    const primary = window.ForgeAgents.validationModel(cfg,role,p);
     const routes = [p,...(p.fallback?[p.fallback]:[])];
     for(const route of routes) {
       for(const [key,value] of Object.entries(route)) {
@@ -93,7 +93,7 @@
       const protocol = provider ? provider.protocol : cfg.model_protocol;
       if(protocol==="gemini") {
         check(!route.cache_write_per_million_usd,"Gemini 不提供缓存写入数量，请清空写入单价。");
-        const model = route.model || primary;
+        const model = route===p ? primary : route.model;
         check(!model || /^(?:models\/)?[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(model),"Gemini 模型 ID 格式错误。");
       }
       if(route.model) check(size(route.model)<=256,"模型 ID 过长。");
@@ -108,12 +108,13 @@
   function allowed(team,cfg) {
     const fixed = ["main","reviewer","planner","repair"];
     record(team,[...fixed,"specialists"]);
-    for(const role of fixed) profile(team[role],role,cfg,team);
+    const config = {...cfg,agents:team};
+    for(const role of fixed) profile(team[role],role,config);
     if(team.specialists!==undefined) {
       check(Array.isArray(team.specialists) && team.specialists.length<=6,"最多可配置 6 个自定义子 Agent。");
       const previous = new Map([["规划",{stage:"plan",enabled:team.planner.enabled}],["审查",{stage:"review",enabled:true}]]);
       for(const s of team.specialists) {
-        profile(s,"specialist",cfg,team);
+        profile(s,"specialist",config);
         check(s.when===undefined || ["first","repair"].includes(s.when),"执行条件仅支持首次或返修，不限条件请省略 when。");
         check(s.parallel===undefined || typeof s.parallel==="boolean","并行选项必须为布尔值。");
         if(s.depends_on!==undefined) {

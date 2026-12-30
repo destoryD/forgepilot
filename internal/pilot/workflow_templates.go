@@ -300,7 +300,11 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 		warn("此来源的扫描器未启用，试算不会打开扫描器。")
 	}
 	if current.effectivePolicy(req.Repo).Approval && !cfg.Approval {
-		warn("当前草稿已关闭原配置的发布审批，请在保存前核对。")
+		message := "当前草稿已关闭常规执行的发布审批，请在保存前核对。"
+		if cfg.Mode == "live" {
+			message += "单次重审仍需人工批准发布。"
+		}
+		warn(message)
 	}
 	if cfg.Mode == "demo" {
 		out.Test.Kind = "demo"

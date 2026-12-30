@@ -10,7 +10,7 @@
     if (cls) el.className = cls;
     return el;
   }
-  function diagram(root, data, phase) {
+  function diagram(root, data, phase, approval) {
     const flow=data[phase], demo=data.mode==="demo", review=phase.startsWith("review_");
     const timeline=element("ol","","wt-flow");
     function step(title,info) {
@@ -46,7 +46,7 @@
       }
       if (wave.stage==="code") test();
     }
-    if (review || data.require_approval) step("人工审批","批准后复用已验证的补丁");
+    if (approval) step("人工审批","批准后复用已验证的补丁");
     step(demo?"模拟草稿 PR":"创建或更新草稿 PR",demo?"不会写入 GitHub":"由维护者在 GitHub 决定合并");
     root.replaceChildren(timeline);
     if (flow.waves?.some(wave=>wave.roles.some(r=>r.rate_limit_retries>0))) {
@@ -78,7 +78,7 @@
           <button id="wt-first" type="button"></button><button id="wt-repair" type="button"></button>
           <button id="wt-review-first" type="button" hidden></button><button id="wt-review-repair" type="button" hidden></button>
         </div>
-        <p id="wt-review-help" hidden>单次重审跳过规划和编码，只按原轮次适用的审查组重新选择模型。仅在有可重审补丁且人工确认后单独计费。</p>
+        <p id="wt-review-help" hidden></p>
         <div id="wt-graph"></div>
         <details id="wt-details"><summary>核对模板产生的 Agent 配置</summary><pre id="wt-json"></pre></details>
       </div>`;
@@ -170,16 +170,29 @@
       get("match").classList.toggle("wt-warn",blocked);
       get("cap").classList.toggle("wt-warn",blocked);
       get("cap").textContent=choice.blocked_reason || (choice.blocked?"以下为默认角色试算，当前不能执行":"预留金额含备用模型");
-      get("review-help").hidden=result.mode!=="live" || !(result.review_first || result.review_repair);
       for (const [k,title] of Object.entries(phases)) {
         const button=phaseButton(k), item=result[k];
         button.hidden=!item || (k.startsWith("review_") && result.mode!=="live");
         button.setAttribute("aria-pressed",String(k===key));
         if (!button.hidden) {
-          button.textContent=title+(item.blocked || item.blocked_reason?"超限 · 需 ":" · ")+money(item.reserved_usd);
+          button.textContent=title+(item.blocked || item.blocked_reason?" · 超限，需 ":" · ")+money(item.reserved_usd);
         }
       }
-      diagram(get("graph"),result,key);
+      // A one-off re-review always returns the patch for a human decision.
+      // Leave the repository defaults intact when switching back to a full run.
+      const review=key.startsWith("review_");
+      const approval=review || result.require_approval || result.policy?.require_approval;
+      const hint=get("review-help");
+      hint.hidden=result.mode!=="live" || !(result.review_first || result.review_repair);
+      hint.textContent=review ?
+        "单次重审跳过规划和编码，按原轮次选择审查组。人工确认后才单独计费，通过后仍需人工批准发布。" :
+        (approval ? "常规执行和单次重审均需人工批准发布。" :
+          "常规执行默认自动发布草稿。若新 PR 额度用尽或补丁重叠，仍需人工审批。");
+      const policy=get("policy");
+      policy.hidden=!result.policy;
+      policy.textContent=result.policy ? (review?"单次重审 · ":"仓库策略 · ")+
+        window.ForgeRepoPolicies.describe({...result.policy,require_approval:approval}) : "";
+      diagram(get("graph"),result,key,approval);
     }
     async function preview() {
       if (!catalog || pending) return;
@@ -195,8 +208,6 @@
         if (!root.isConnected || version!==id) return;
         if (key!==JSON.stringify(request())) return reset("参数已更改，请重新试算。");
         result=res;
-        get("policy").hidden=!res.policy;
-        if (res.policy) get("policy").textContent="仓库策略 · "+window.ForgeRepoPolicies.describe(res.policy);
         const changes=res.changes || [], warnings=res.warnings || [];
         const list=get("changes");
         list.replaceChildren(...changes.map(c=>element("li",c)), ...warnings.map(w=>element("li",w,"wt-warn")));

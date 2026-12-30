@@ -1,5 +1,7 @@
 # HTTP 接口参考
 
+1.68 保留 `POST /api/workflows/preview` 的响应结构。`require_approval` 表示常规执行的审批要求。`review_first` 和 `review_repair` 为单次重审，成功后仍需人工批准才能发布或更新草稿 PR。
+
 1.66 在管理员 `GET /api/schedules` 和 `GET /api/v1/schedules` 中为每个计划增加可选的 `next_group`。只有下次预计与其他计划合并时才返回。`plans` 是参与数，包含当前计划。`effective_limit` 为该次合并后的共同上限，0 表示无额外单次上限。计划本身的 `effective_limit` 仍只合并全局和本计划的限制。预测不会更新 `revision`。 服务器时间回拨时，`next_run` 跳过同一仓库、分支和来源已有领取记录的分钟。
 
 1.65 的长期目标页在 `remaining` 为 0 时仍可调用 `POST /api/goals/plan/lookup` 读取已保存的成功结果。该操作只查找现有记录，不要求剩余任务名额。管理员身份、输入匹配和仓库范围检查不变。 索引被清理后，可在找回请求中提供原来的 `context_paths`。原输入、仓库范围与当前许可仍须匹配。估价与生成继续要求当前索引中有对应文件。

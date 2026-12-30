@@ -182,6 +182,25 @@ func TestWorkflowPreviewRejectsConflictsAndLimits(t *testing.T) {
 	}
 }
 
+func TestWorkflowTemplateReviewApprovalWarning(t *testing.T) {
+	e, rec := liveHarness(t)
+	applyPolicy(t, e, `{"require_approval":true}`)
+	draft := workflowInput(t, e, "", `{"require_approval":false}`)
+	p, err := e.PreviewWorkflow(draft)
+	if err != nil || p.Approval || p.Policy.Approval || p.ReviewFirst == nil || p.ReviewRepair == nil {
+		t.Fatal("expected automatic draft policy and two manual review phases", err)
+	}
+	msg := strings.Join(p.Warnings, " ")
+	if !strings.Contains(msg, "常规执行") || !strings.Contains(msg, "单次重审仍需人工批准发布") {
+		t.Fatal("preview conflated default and one-off approval", msg)
+	}
+	current, err := e.PreviewWorkflow(workflowInput(t, e, "", `{}`))
+	if err != nil || !current.Approval || strings.Contains(strings.Join(current.Warnings, " "), "已关闭") ||
+		e.revision() != draft.Revision || len(rec.publications) != 0 || len(rec.requested) != 0 {
+		t.Fatal("preview changed settings or issued requests", err)
+	}
+}
+
 func TestWorkflowTemplateApprovalAndRollback(t *testing.T) {
 	e, rec := liveHarness(t)
 	applyPolicy(t, e, `{"require_approval":true}`)

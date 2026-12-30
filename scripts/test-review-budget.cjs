@@ -117,7 +117,20 @@ module.exports=async function reviewBudget({page,url,id,snap=async()=>{}}) {
     assert.equal(first.review_repair.route,2);
     assert.equal(first.review_first.reserved_usd,.69728);
     assert.equal(first.review_repair.reserved_usd,3.4864);
+    const automatic=await page.innerText("#wt-policy");
+    assert.match(automatic,/通过检查后自动发布草稿.*涉及文件数/);
+    assert.match(await page.innerText("#wt-review-help"),/新 PR 额度用尽或补丁重叠.*人工审批/);
+    assert.doesNotMatch(await page.innerText("#wt-graph"),/人工审批/);
+    const approval=async () => {
+      const text=await page.innerText("#wt-policy");
+      assert.match(text,/单次重审.*发布前需人工审批/);
+      assert.doesNotMatch(text,/自动发布草稿/);
+      assert.match(await page.innerText("#wt-review-help"),/单独计费.*人工批准发布/);
+      assert.ok(text.includes(automatic.slice(automatic.indexOf("涉及文件数"))),"repository limits changed");
+      assert.match(await page.innerText("#wt-graph"),/人工审批/);
+    };
     await page.click("#wt-review-first");
+    await approval();
     assert.match(await page.innerText("#wt-cap"),/全局每日预算/);
     assert.match(await page.innerText("#wt-graph"),/核对基准并复测[\s\S]*review-simple[\s\S]*人工审批/);
     assert.doesNotMatch(await page.innerText("#wt-graph"),/规划|编写/);
@@ -128,7 +141,15 @@ module.exports=async function reviewBudget({page,url,id,snap=async()=>{}}) {
     assert.ok(await page.isHidden("#wt-result"));
     const raised=await preview();
     assert.ok(!raised.review_first.blocked_reason);
+    await page.click("#wt-review-first");
+    await approval();
+    for (const phase of ["repair","first"]) {
+      await page.click("#wt-"+phase);
+      assert.equal(await page.innerText("#wt-policy"),automatic);
+      assert.doesNotMatch(await page.innerText("#wt-graph"),/人工审批/);
+    }
     await page.click("#wt-review-repair");
+    await approval();
     assert.match(await page.innerText("#wt-cap"),/仓库每日预算/);
     assert.match(await page.innerText("#wt-graph"),/review-complex/);
     await theme("dark");

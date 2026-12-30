@@ -907,8 +907,12 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       error.hidden = true;
       if (step === 1) {
         if (event.target.closest('.setup-provider')) refreshProviders();
-        else agentEditor?.refresh();
-        if (event.target===get('prompts')) agentEditor?.validate();
+        else {
+          agentEditor?.refresh();
+          if (['prompts', 'model', 'review_model', 'model_protocol'].some(key => event.target === get(key))) {
+            agentEditor?.validate();
+          }
+        }
       }
       if (step === 2) workflowEditor?.refresh?.();
       updateHints();

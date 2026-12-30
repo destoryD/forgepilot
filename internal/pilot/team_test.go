@@ -266,6 +266,44 @@ func TestTeamSettingsValidationReplacementAndReset(t *testing.T) {
 	}
 }
 
+func TestTeamInactiveModelInheritance(t *testing.T) {
+	for _, role := range []string{"planner", "repair", "specialists"} {
+		t.Run(role, func(t *testing.T) {
+			e, _ := liveHarness(t)
+			patch := func(enabled bool, model string) string {
+				row := fmt.Sprintf(`"enabled":%t,"model":%q,"fallback":{"provider":"","model":"writer-b"}`, enabled, model)
+				profile := "{" + row + "}"
+				if role == "specialists" {
+					profile = `[{"name":"Audit","stage":"review",` + row + "}]"
+				}
+				return fmt.Sprintf(`{"agents":{"main":{"model":"writer-b"},%q:%s}}`, role, profile)
+			}
+			applyPolicy(t, e, patch(false, ""))
+			applyPolicy(t, e, `{"workers":3}`)
+			valid := e.Settings(false)
+			for _, input := range []string{patch(true, ""), patch(false, "writer-b")} {
+				err := e.UpdateSettings(policyPatch(t, e, input))
+				if err == nil || !strings.Contains(err.Error(), "备用模型与主模型重复") ||
+					!reflect.DeepEqual(valid, e.Settings(false)) {
+					t.Fatal("duplicate effective or explicit model changed settings", err)
+				}
+			}
+			applyPolicy(t, e, patch(true, "writer-a"))
+			path := e.cfg.route(role == "repair")
+			got := path.writer
+			switch role {
+			case "planner":
+				got = path.before[0]
+			case "specialists":
+				got = path.after[1]
+			}
+			if got.profile.Model != "writer-a" || got.fallback().profile.Model != "writer-b" {
+				t.Fatal("enabled role did not use both selected models")
+			}
+		})
+	}
+}
+
 func TestTeamRoleDefaultsAndLegacyReservation(t *testing.T) {
 	e, _ := liveHarness(t)
 	applyPolicy(t, e, `{"input_per_million_usd":3,"output_per_million_usd":7}`)
