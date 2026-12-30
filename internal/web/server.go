@@ -168,9 +168,37 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 			reply(w, 200, "message", msg)
 		})
 	}
+	// A preview is an admin-only read. Unlike applying settings it neither
+	// records a write audit event nor revokes any queued review grants.
+	mux.HandleFunc("POST /api/settings/impact", func(w http.ResponseWriter, r *http.Request) {
+		var p pilot.SettingsPatch
+		if !decode(w, r, &p) {
+			return
+		}
+		if p.ReviewGuard != "" {
+			reply(w, http.StatusBadRequest, "error", "预览设置变更时请勿提交重审确认凭据")
+			return
+		}
+		impact, err := e.PreviewSettingsImpact(p)
+		if err != nil {
+			reply(w, http.StatusConflict, "error", err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		json.NewEncoder(w).Encode(impact)
+	})
 	bind("settings", func() (any, func(*http.Request) (string, error)) {
 		var p pilot.SettingsPatch
-		return &p, func(*http.Request) (string, error) { return "系统设置已保存", e.UpdateSettings(p) }
+		return &p, func(*http.Request) (string, error) {
+			impact, err := e.ApplySettings(p)
+			if err != nil {
+				return "", err
+			}
+			if impact.QueuedReviews > 0 {
+				return fmt.Sprintf("系统设置已保存，已撤销 %d 项排队中的单次重审授权。补丁已保留，请重新核价确认。", impact.QueuedReviews), nil
+			}
+			return "系统设置已保存", nil
+		}
 	})
 	bind("config/validate", func() (any, func(*http.Request) (string, error)) {
 		cfg := pilot.Defaults()

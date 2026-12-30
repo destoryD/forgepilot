@@ -2,8 +2,10 @@ package pilot
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -123,21 +125,49 @@ func (e *Engine) RetryReview(actor AccessEntry, id string, input ReviewRetryInpu
 	return nil
 }
 
-// Invalidate every unclaimed paid decision before saving a changed
-// configuration, including a rollback to otherwise identical values.
-func (e *Engine) revokeQueuedReviews() (undo func()) {
+// Only unclaimed one-shot grants are revoked, including paused ones. A
+// running review has already consumed and removed its saved candidate.
+func (e *Engine) queuedReviewGrants() []*Task {
 	if len(e.db.ReviewCandidates) == 0 {
+		return nil
+	}
+	var grants []*Task
+	for _, t := range e.db.Tasks {
+		if t.ReviewSource != 0 {
+			grants = append(grants, t)
+		}
+	}
+	slices.SortFunc(grants, func(a, b *Task) int { return strings.Compare(a.ID, b.ID) })
+	return grants
+}
+
+func (e *Engine) settingsReviewGuard(req SettingsPatch, candidate Config, tasks []*Task) string {
+	// A preflight cooldown can return the same patch and source attempt for
+	// fresh consent. Bind the task update too, not just the proposal digest.
+	type grant struct {
+		ID, Digest, Authorization string
+		Source                    sourceAttempt
+		Updated                   time.Time
+	}
+	grants := make([]grant, 0, len(tasks))
+	for _, t := range tasks {
+		c := e.db.ReviewCandidates[t.ID]
+		grants = append(grants, grant{t.ID, c.Digest, c.AuthorizedRevision, t.ReviewSource, t.Updated})
+	}
+	return digest([]any{"settings-review-v1", req.Revision, req.Reset, req.Rollback, candidate.settingsBase(), grants})
+}
+
+func (e *Engine) revokeQueuedReviews(tasks []*Task, version uint64) (undo func()) {
+	if len(tasks) == 0 {
 		return func() {}
 	}
 	prior := maps.Clone(e.db.ReviewCandidates)
-	updated := make(map[*Task]Task)
-	for _, t := range e.db.Tasks {
-		if t.ReviewSource == 0 {
-			continue
-		}
+	updated := make(map[*Task]Task, len(tasks))
+	message := fmt.Sprintf("设置版本 %d 已生效，已撤销单次重审授权并保留原补丁。请重新确认复测和审查费用", version)
+	for _, t := range tasks {
 		updated[t] = *t
 		t.Logs = slices.Clone(t.Logs)
-		e.invalidateReview(t, prior[t.ID])
+		e.stopQueuedReview(t, prior[t.ID], message)
 	}
 	return func() {
 		e.db.ReviewCandidates = prior

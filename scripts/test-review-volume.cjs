@@ -6,7 +6,8 @@ const {createHash}=require("node:crypto");
 const digest=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 
 // A separate temporary copy of a stopped controller. It stays paused and
-// has no runner. All API responses and the restart come from real Go code.
+// has no runner. Only the explicit malformed and stale previews below are
+// simulated. The queue, restart and all writes use the actual controller.
 module.exports=async function reviewVolume({page,url,repo,data,headers,snap,startControl,stopControl}) {
   assert.equal(new URL(url).hostname,"127.0.0.1");
   const original=fs.readFileSync(path.join(data,"live.json"));
@@ -81,9 +82,14 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     const pause='#pref-workflow [data-work="pause_review_failure"]';
     assert.ok(await page.isChecked(pause));
     await page.uncheck(pause);
+    const previewing=page.waitForResponse(r=>r.url()===url+"/api/settings/impact" && r.request().method()==="POST");
     const saving=page.waitForResponse(r=>r.url()===url+"/api/settings" && r.request().method()==="POST");
-    await page.click("#pref-save");
+    await slowSave(page,url,pause,saving);
     assert.equal((await saving).status(),200);
+    const preview=await previewing,empty=await preview.json();
+    assert.equal(empty.queued_reviews,0);
+    assert.match(empty.review_guard,/^[a-f0-9]{64}$/);
+    assert.deepEqual((await saving).request().postDataJSON(),{...preview.request().postDataJSON(),review_guard:empty.review_guard});
     await page.waitForFunction(()=>!document.getElementById("pref-editor").disabled);
     await page.click("#pref-close");
     const current=(await get(detail)).review_retry;
@@ -202,6 +208,19 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     await page.waitForSelector("#task-detail-page:not([aria-busy]) #queue-gate-refresh");
     assert.equal(await schedule.evaluate(el=>el.open),true);
     assert.equal((await get("/api/state?view=summary")).spent_usd,after.spent_usd);
+    await settingsImpact({page,url,get,detail,snap});
+    const revoked=await get(detail);
+    assert.equal(revoked.status,"failed");
+    assert.equal(revoked.attempt,t.attempt);
+    assert.equal(revoked.review_retry.queued,false);
+    assert.equal(revoked.review_retry.base_sha,c.base_sha);
+    assert.equal(revoked.review_retry.source_attempt,1);
+    assert.match(revoked.review_retry.revision,/^[a-f0-9]{64}$/);
+    assert.equal((await get("/api/state?view=summary")).spent_usd,after.spent_usd);
+    const saved=JSON.parse(fs.readFileSync(volume,"utf8"));
+    assert.ok(saved.paused && !saved.review_candidates[id].authorized_revision);
+    assert.equal(saved.review_candidates[id].digest,c.digest);
+    assert.deepEqual(saved.review_candidates[id].changes,c.changes);
     console.log("Real review retry confirmation, stale revision, atomic audit and queued restart verified without dispatch");
   } finally {
     await page.goto("about:blank").catch(()=>{});
@@ -211,3 +230,169 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.ok(fs.readFileSync(path.join(data,"live.json")).equals(original));
   }
 };
+
+// Let the real zero-impact write finish on the paused controller, but keep
+// its response in transit while exercising both alternate submit paths.
+async function slowSave(page,url,pause,saving) {
+  const endpoint=url+"/api/settings",posts=[];
+  const record=req=>{
+    if (req.method()==="POST" && [endpoint,endpoint+"/impact"].includes(req.url())) posts.push(req.url());
+  };
+  // Pause delivery to the page only after the real server has answered.
+  // Avoid replaying a request through a second client or intercepting the stream.
+  await page.evaluate(() => {
+    const api=window.pilotAPI;
+    let release;
+    const gate=new Promise(resolve=>{release=resolve;});
+    window.pilotAPI=async (path,body,signal)=>{
+      const result=await api(path,body,signal);
+      if (path==="/api/settings" && body) await gate;
+      return result;
+    };
+    window.finishSettingsWrite=()=>{
+      window.pilotAPI=api;
+      delete window.finishSettingsWrite;
+      release();
+    };
+  });
+  page.on("request",record);
+  try {
+    await page.click("#pref-save");
+    assert.equal((await saving).status(),200);
+    assert.equal(await page.innerText("#pref-message"),"正在保存设置…");
+    const controls=["#pref-editor",pause,"#pref-save","#pref-discard","#pref-reset","#pref-reload","#pref-close"];
+    for (const selector of controls) {
+      assert.ok(await page.locator(selector).evaluate(el=>el.matches(":disabled")),selector+" unlocked during save");
+    }
+    await page.locator("#pref-tab-workflow").press("Control+s");
+    await page.locator("#pref-form").evaluate(form=>form.requestSubmit());
+    assert.ok(await page.isDisabled("#pref-save"));
+    assert.ok(await page.isHidden("#pref-prompt"));
+    await page.evaluate(()=>window.finishSettingsWrite());
+    await page.waitForSelector("#pref-editor:enabled");
+    assert.deepEqual(posts,[endpoint+"/impact",endpoint]);
+    assert.ok(await page.isEnabled(pause));
+    assert.equal(await page.isChecked(pause),false);
+    assert.ok(await page.isEnabled("#pref-close") && await page.isEnabled("#pref-reload"));
+    assert.ok(await page.isDisabled("#pref-save") && await page.isDisabled("#pref-discard"));
+    assert.equal(await page.textContent("#pref-dirty"),"");
+  } finally {
+    page.off("request",record);
+    await page.evaluate(()=>window.finishSettingsWrite?.());
+  }
+}
+
+async function settingsImpact({page,url,get,detail,snap}) {
+  const settings=url+"/api/settings",impact=settings+"/impact";
+  const before=await get("/api/settings"),original=page.viewportSize();
+  const next=before.config.daily_tasks===1000000?999999:before.config.daily_tasks+1;
+  const field="#pref-daily_tasks",warning="#pref-prompt[open] #pref-review-impact";
+  const patch={revision:before.revision,values:{daily_tasks:next}};
+  const writes=[];
+  const record=r=>{if (r.url()===settings && r.method()==="POST") writes.push(r.postDataJSON());};
+  const post=path=>page.waitForResponse(r=>r.url()===path && r.request().method()==="POST");
+  const ready=()=>page.waitForFunction(()=>!document.getElementById("pref-editor")?.disabled);
+  async function check(button,body) {
+    const [response]=await Promise.all([post(impact),page.click(button)]);
+    assert.equal(response.status(),200);
+    assert.deepEqual(response.request().postDataJSON(),body);
+    const quote=await response.json();
+    assert.equal(quote.revision,before.revision);
+    assert.equal(quote.queued_reviews,1);
+    assert.match(quote.review_guard,/^[0-9a-f]{64}$/);
+    await page.waitForSelector(warning);
+    assert.match(await page.innerText(warning),/撤销 1 项排队中的单次重审授权/);
+    assert.match(await page.innerText(warning),/补丁.*保留.*失败.*重新核价确认/);
+    return quote;
+  }
+  await page.goto(url);
+  await page.click("#settings-open");
+  await page.click("#pref-tab-jobs");
+  await page.fill(field,String(next));
+  page.on("request",record);
+  try {
+    // Reset and rollback must explain the same side effect in their existing
+    // confirmation, without first losing the draft or bypassing approval.
+    await check("#pref-reset",{revision:before.revision,reset:true});
+    const reset=await page.innerText("#pref-prompt-copy");
+    assert.match(reset,/当前未保存的修改/);
+    assert.match(reset,/取消发布前人工审批/);
+    await page.click("#pref-back");
+    await page.click("#pref-tab-history");
+    await check("[data-rollback]",{revision:before.revision,rollback:before.versions[0].id});
+    assert.match(await page.innerText("#pref-prompt-copy"),/未保存的编辑将被丢弃/);
+    await page.keyboard.press("Escape");
+    await page.click("#pref-tab-jobs");
+    assert.equal(await page.inputValue(field),String(next));
+    const quote=await check("#pref-save",patch);
+    await snap("settings-review-impact");
+    await page.setViewportSize({width:320,height:640});
+    for(const q of ["#pref-prompt","#pref-prompt-copy",warning]) {
+      assert.ok(await page.locator(q).evaluate(el=>el.scrollWidth<=el.clientWidth+1),q+" overflow");
+    }
+    await snap("mobile-settings-review-impact");
+    await page.click("#pref-back");
+    await page.setViewportSize(original);
+    assert.ok((await get(detail)).review_retry.queued);
+    assert.equal((await get("/api/settings")).revision,before.revision);
+
+    // Never treat a missing or malformed preview as an empty queue.
+    async function simulate(handler) {
+      await page.route(impact,handler);
+      try {
+        await Promise.all([post(impact),page.click("#pref-save")]);
+        await ready();
+      } finally {await page.unroute(impact,handler);}
+    }
+    for (const json of [null,{...quote,revision:"stale"},{...quote,queued_reviews:-1},
+      {...quote,queued_reviews:"0"},{...quote,queued_reviews:0,review_guard:"invalid"}]) {
+      await simulate(route=>route.fulfill({body:JSON.stringify(json),contentType:"application/json"}));
+      assert.match(await page.innerText("#pref-message"),/无法核实/);
+      assert.ok(await page.isHidden("#pref-prompt"));
+    }
+    await simulate(route=>route.fulfill({status:503,json:{error:"影响预览暂不可用"}}));
+    assert.equal(await page.innerText("#pref-message"),"影响预览暂不可用");
+    // A delayed change from an editor must invalidate even a zero-impact preview.
+    const changed=next===5?"6":"5";
+    await simulate(async route=>{
+      assert.ok(await page.isDisabled(field));
+      await page.locator(field).evaluate((el,v)=>{el.value=v;},changed);
+      await route.fulfill({json:{...quote,queued_reviews:0}});
+    });
+    assert.match(await page.innerText("#pref-message"),/草稿已变化/);
+    assert.equal(await page.inputValue(field),changed);
+    assert.deepEqual(writes,[]);
+    await page.fill(field,String(next));
+
+    // A syntactically valid but stale guard is rejected by the real server.
+    const stale={...quote,review_guard:"0".repeat(64)};
+    await simulate(route=>route.fulfill({json:stale}));
+    await page.waitForSelector(warning);
+    const [conflict]=await Promise.all([post(settings),page.click("#pref-accept")]);
+    assert.equal(conflict.status(),409);
+    await ready();
+    assert.equal(await page.innerText("#pref-message"),(await conflict.json()).error);
+    assert.equal(await page.inputValue(field),String(next));
+    assert.ok(await page.isEnabled("#pref-save"));
+    assert.ok((await get(detail)).review_retry.queued);
+    assert.equal((await get("/api/settings")).revision,before.revision);
+
+    const fresh=await check("#pref-save",patch);
+    const [result]=await Promise.all([post(settings),page.click("#pref-accept")]);
+    assert.equal(result.status(),200);
+    assert.deepEqual(writes,[{...patch,review_guard:stale.review_guard},{...patch,review_guard:fresh.review_guard}]);
+    await ready();
+    const message=(await result.json()).message;
+    assert.match(message,/已撤销 1 项.*重审.*补丁已保留.*重新核价确认/);
+    assert.equal(await page.innerText("#pref-message"),message);
+    const latest=await get("/api/settings");
+    assert.notEqual(latest.revision,before.revision);
+    assert.equal(latest.config.daily_tasks,next);
+    assert.match(latest.changes[0].message,/撤销.*1/);
+    await page.click("#pref-tab-history");
+    assert.ok((await page.innerText("#pref-panel-history")).includes(latest.changes[0].message));
+  } finally {
+    page.off("request",record);
+    await page.setViewportSize(original);
+  }
+}

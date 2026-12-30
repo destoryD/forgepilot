@@ -84,6 +84,8 @@ func accessPolicy(r *http.Request) (scope, action string) {
 			return "approver", "decide"
 		case "/api/settings":
 			return "admin", "settings"
+		case "/api/settings/impact":
+			return "admin", ""
 		case "/api/schedules":
 			return "admin", "schedules"
 		case "/api/knowledge":

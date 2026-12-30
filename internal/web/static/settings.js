@@ -291,9 +291,15 @@
       if (!e.target.closest("#pref-agents,#pref-workflow,#pref-routes,#pref-templates,#pref-prompts,#pref-policies")) modified();
     };
     byId("back").onclick = () => byId("prompt").close();
+    byId("prompt").onclose = event => {
+      if (!event.target.open && event.target === byId("prompt")) confirmation = null;
+    };
     byId("accept").onclick = () => {
+      if (!byId("prompt").open || !confirmation) return;
+      const accept = confirmation;
+      confirmation = null;
       byId("prompt").close();
-      confirmation();
+      accept();
     };
     for (const tab of all("[data-page]")) tab.onclick = () => choose(tab.dataset.page);
     byId("nav").onkeydown = e => {
@@ -532,6 +538,9 @@
     confirmation = fn;
     byId("prompt-title").textContent = title;
     byId("prompt-copy").innerHTML = copy;
+    byId("prompt-copy").scrollTop = 0;
+    if (byId("review-impact")) byId("prompt").setAttribute("aria-describedby","pref-review-impact");
+    else byId("prompt").removeAttribute("aria-describedby");
     byId("accept").textContent = action;
     byId("latest").hidden = !alternate;
     byId("latest").onclick = () => {
@@ -618,47 +627,88 @@
       return;
     }
     if (!dirty()) return;
-    const commit = () => persist({revision:snapshot.revision,values:edits});
-    const warning=approvalWarning(edits);
-    if (!isDemo() && warning) {
-      prompt("关闭发布前审批？",warning,"保存并关闭审批",commit);
-    } else commit();
+    const warning = !isDemo() && approvalWarning(edits);
+    prepare({revision:snapshot.revision,values:structuredClone(edits)}, warning ?
+      {title:"关闭发布前审批？",copy:warning,action:"保存并关闭审批"} : null);
   }
 
-  async function preview(versionID) {
+  function preview(versionID) {
     const version = snapshot.versions.find(v => v.id === versionID);
-    if (!version || busy) return;
-    const id = generation;
-    busy = true;
-    updateControls();
-    message("正在对比版本…");
-    try {
-      const data = await window.pilotAPI("/api/settings/versions/" + encodeURIComponent(versionID));
-      if (!current(id)) return;
-      if (data.revision !== snapshot.revision) throw new Error("配置已更新，请重新加载后再对比。");
-      const items = Object.keys(data.changes).map(key =>
-        `<li><b>${escape(names[key]?.[1] || key)}</b>${comparison(key,setting(key),setting(key,data.changes))}</li>`).join("");
-      if (!items) return message("当前设置与这个版本相同。");
-      message("");
-      const warning = approvalWarning(data.changes);
-      const draft = dirty() ? "<p>未保存的编辑将被丢弃。</p>" : "";
-      prompt("回滚到版本 " + version.version + "？",
-        "左侧为当前设置，右侧为目标设置。确认后立即生效，任务记录将保留。" + warning + draft +
-          '<ul class="pf-deltas">' + items + '</ul>',
-        "确认回滚", () => persist({revision:data.revision,rollback:versionID}));
-    } catch (err) {
-      if (current(id)) message(err.message,true);
-    } finally {
-      if (current(id)) { busy=false; updateControls(); }
-    }
+    if (version) prepare({revision:snapshot.revision,rollback:versionID},{title:"回滚到版本 " + version.version + "？",action:"确认回滚"});
   }
 
   function restore() {
     const deltas = snapshot.overrides.map(key => `<li><b>${escape(names[key]?.[1] || key)}</b>${comparison(key,
       setting(key),setting(key,snapshot.defaults))}</li>`).join("");
-    prompt("恢复部署默认值？",
-      `这将清除已保存的覆盖值和当前未保存的修改。任务记录及部署文件会保留。${approvalWarning({...snapshot.defaults,repo_policies:snapshot.defaults.repo_policies || []})}<ul class="pf-deltas">${deltas}</ul>`,
-      "确认恢复",() => persist({revision:snapshot.revision,reset:true}));
+    prepare({revision:snapshot.revision,reset:true},{
+      title:"恢复部署默认值？",action:"确认恢复",
+      copy:`这将清除已保存的覆盖值和当前未保存的修改。任务记录及部署文件会保留。${approvalWarning({...snapshot.defaults,repo_policies:snapshot.defaults.repo_policies || []})}<ul class="pf-deltas">${deltas}</ul>`
+    });
+  }
+
+  // A live impact preview authorizes only the exact patch and queue it saw.
+  // Keep it local to this attempt, including when the user cancels or edits.
+  async function prepare(body, dialog) {
+    if (busy || byId("prompt").open || snapshot.runtime.storage_fault) return;
+    const id = generation;
+    const draft = serialized(fields.map(read));
+    function unchanged() {
+      if (!current(id) || snapshot.revision !== body.revision) return false;
+      if (draft === serialized(fields.map(read))) return true;
+      evaluate();
+      message("草稿已变化，未保存。请重新核对后再试。",true);
+      return false;
+    }
+    busy = true;
+    updateControls();
+    try {
+      if (body.rollback) {
+        message("正在对比版本…");
+        const data = await window.pilotAPI("/api/settings/versions/" + encodeURIComponent(body.rollback));
+        if (!unchanged()) return;
+        if (data.revision !== body.revision) throw new Error("配置已更新，请重新加载后再对比。");
+        const items = Object.keys(data.changes).map(key =>
+          `<li><b>${escape(names[key]?.[1] || key)}</b>${comparison(key,setting(key),setting(key,data.changes))}</li>`).join("");
+        if (!items) return message("当前设置与这个版本相同。");
+        dialog.copy = "左侧为当前设置，右侧为目标设置。确认后立即生效，任务记录将保留。" +
+          approvalWarning(data.changes) + (dirty() ? "<p>未保存的编辑将被丢弃。</p>" : "") +
+          '<ul class="pf-deltas">' + items + '</ul>';
+      }
+      if (!isDemo()) {
+        message("正在核对排队中的单次重审…");
+        const impact = await window.pilotAPI("/api/settings/impact",body);
+        if (!unchanged()) return;
+        if (!impact || !impact.revision || impact.revision !== body.revision ||
+            !Number.isSafeInteger(impact.queued_reviews) || impact.queued_reviews < 0 ||
+            typeof impact.review_guard !== "string" || !/^[0-9a-f]{64}$/.test(impact.review_guard)) {
+          throw new Error("无法核实设置变更的影响，未写入修改。请刷新后重新核对。");
+        }
+        body = {...body,review_guard:impact.review_guard};
+        if (impact.queued_reviews > 0) {
+          dialog ??= {title:"确认保存设置？",action:"保存并撤销授权",copy:""};
+          dialog.copy = `<div id="pref-review-impact"><strong>将撤销 ${impact.queued_reviews} 项排队中的单次重审授权</strong>
+            <p>原补丁会保留，相关任务将转为失败。请到任务详情重新核价确认后再排队。</p></div>` + dialog.copy;
+        }
+      }
+      message("");
+      if (dialog) prompt(dialog.title,dialog.copy,dialog.action,() => { if (unchanged()) persist(body); });
+      else await persist(body);
+    } catch (err) {
+      if (current(id)) await failedChange(err,body,id);
+    } finally {
+      if (current(id)) { busy=false; updateControls(); }
+    }
+  }
+
+  async function failedChange(err,body,id) {
+    message(err.message,true);
+    if (err.status !== 409 && err.status !== 412) return;
+    try {
+      const latest = await window.pilotAPI("/api/settings");
+      if (current(id) && latest.revision !== snapshot.revision) conflict(latest,body.reset || body.rollback);
+    } catch {
+      if (current(id)) message("无法读取最新设置。请检查连接后再试。",true);
+    }
   }
 
   // Rebase only fields touched here. Conflicting fields are listed explicitly
@@ -709,17 +759,7 @@
       if (!current(id)) return;
       if (result) {
         message("保存已完成，但无法重新获取设置。请重新加载后确认。",true);
-      } else {
-        message(err.message,true);
-        if (err.status === 409 || err.status === 412) {
-          try {
-            const latest = await window.pilotAPI("/api/settings");
-            if (current(id) && latest.revision !== snapshot.revision) conflict(latest,body.reset || body.rollback);
-          } catch (e) {
-            if (current(id)) message("无法读取最新设置。请检查连接后再试。",true);
-          }
-        }
-      }
+      } else await failedChange(err,body,id);
     } finally {
       if (current(id)) {
         busy = false;

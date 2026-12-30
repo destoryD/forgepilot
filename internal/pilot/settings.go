@@ -17,7 +17,7 @@ import (
 )
 
 // SoftwareVersion identifies both offline executables and the dashboard.
-const SoftwareVersion = "1.58.0"
+const SoftwareVersion = "1.59.0"
 
 // Only policy values can be overridden. Endpoints, commands, credentials,
 // repository scopes and listener settings remain under deployment control.
@@ -54,10 +54,11 @@ type preferences struct {
 	Changes []Event           `json:"changes"`
 }
 type SettingsPatch struct {
-	Rollback string `json:"rollback,omitempty"`
-	Revision string `json:"revision"`
-	Values   fields `json:"values"`
-	Reset    bool   `json:"reset"`
+	ReviewGuard string `json:"review_guard,omitempty"`
+	Rollback    string `json:"rollback,omitempty"`
+	Revision    string `json:"revision"`
+	Values      fields `json:"values"`
+	Reset       bool   `json:"reset"`
 }
 type RuntimeInfo struct {
 	Ready    bool      `json:"ready"`
@@ -284,81 +285,143 @@ func (e *Engine) PreviewVersion(id string) (VersionPreview, error) {
 	return VersionPreview{e.revision(), diff}, nil
 }
 
-func (e *Engine) UpdateSettings(req SettingsPatch) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+// SettingsImpact describes the settings revision that was checked, before
+// any write. Do not expose the identities or contents of saved proposals.
+type SettingsImpact struct {
+	Revision      string `json:"revision"`
+	QueuedReviews int    `json:"queued_reviews"`
+	ReviewGuard   string `json:"review_guard"`
+}
+
+var ErrSettingsImpactChanged = errors.New("排队中的单次重审或设置内容已变化，请重新核对后再保存")
+
+type settingsChange struct {
+	candidate Config
+	values    fields
+	message   string
+	reviews   []*Task
+	impact    SettingsImpact
+}
+
+// The preview and write paths share validation, normalization and the
+// exact list of grants affected. A change is valid only while holding e.mu.
+func (e *Engine) prepareSettingsLocked(req SettingsPatch) (settingsChange, error) {
 	if e.fault != nil {
-		return errors.New("请先修复数据存储")
+		return settingsChange{}, errors.New("请先修复数据存储")
 	}
 	if req.Revision != e.revision() {
-		return errors.New("设置已被其他操作更新，请重新加载后修改")
+		return settingsChange{}, errors.New("设置已被其他操作更新，请重新加载后修改")
 	}
 	if req.Rollback != "" {
 		if req.Reset || len(req.Values) != 0 {
-			return errors.New("回滚不能同时提交其他修改")
+			return settingsChange{}, errors.New("回滚不能同时提交其他修改")
 		}
 	} else if req.Reset == (len(req.Values) > 0) {
-		return errors.New("请提交修改或选择恢复默认值")
+		return settingsChange{}, errors.New("请提交修改或选择恢复默认值")
 	}
 	candidate := e.defaults
 	prefix := "更新了"
 	if req.Rollback != "" {
 		cfg, version, err := e.rollbackTarget(req.Rollback)
 		if err != nil {
-			return err
+			return settingsChange{}, err
 		}
 		candidate = cfg
 		prefix = fmt.Sprintf("回滚到版本 %d · ", version)
 	} else if !req.Reset {
 		cfg, err := applyOverlay(e.cfg, req.Values, e.ValidateConfig)
 		if err != nil {
-			return err
+			return settingsChange{}, err
 		}
 		candidate = cfg
 	} else if err := e.ValidateConfig(candidate); err != nil {
-		return err
+		return settingsChange{}, err
 	}
 	// Older deployments may contain a comma even though GitHub scanning
 	// requires one label. Keep the volume readable so it can be corrected.
 	if candidate.Mode == "live" && candidate.Label != e.cfg.Label && strings.Contains(candidate.Label, ",") {
-		return errors.New("请填写单个 Issue 标签，不支持英文逗号")
+		return settingsChange{}, errors.New("请填写单个 Issue 标签，不支持英文逗号")
 	}
 	old, base, next := configFields(e.cfg), configFields(e.defaults), configFields(candidate)
-	p := *e.db.Settings
-	p.Values = fields{}
+	change := settingsChange{candidate: candidate, values: fields{}}
 	var changed []string
 	keys := maps.Clone(old)
 	maps.Copy(keys, next)
 	for _, k := range slices.Sorted(maps.Keys(keys)) {
 		if next[k] != nil && !bytes.Equal(next[k], base[k]) {
-			p.Values[k] = next[k]
+			change.values[k] = next[k]
 		}
 		if !bytes.Equal(old[k], next[k]) {
 			changed = append(changed, fieldName(k, candidate.Mode == "live"))
 		}
 	}
-	if len(changed) == 0 {
-		return nil
+	if len(changed) > 0 {
+		if req.Reset {
+			prefix = "恢复部署默认值 · "
+		}
+		change.message = prefix + strings.Join(changed, "、")
+		change.reviews = e.queuedReviewGrants()
+		if n := len(change.reviews); n != 0 {
+			change.message += fmt.Sprintf(" · 已撤销 %d 项排队中的单次重审授权", n)
+		}
 	}
-	if req.Reset {
-		prefix = "恢复部署默认值 · "
+	change.impact = SettingsImpact{
+		Revision: req.Revision, QueuedReviews: len(change.reviews),
+		ReviewGuard: e.settingsReviewGuard(req, candidate, change.reviews),
 	}
-	message := prefix + strings.Join(changed, "、")
-	previous := settingsVersion{VersionInfo{e.revision(), p.Version, now(), message}, e.db.Settings.Values}
-	p.History = append([]settingsVersion{previous}, p.History[:min(19, len(p.History))]...)
-	p.record(message)
+	return change, nil
+}
+
+func (e *Engine) PreviewSettingsImpact(req SettingsPatch) (SettingsImpact, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	change, err := e.prepareSettingsLocked(req)
+	return change.impact, err
+}
+
+// UpdateSettings preserves the trusted in-process interface. HTTP callers
+// must use ApplySettings to require confirmation of revoked review grants.
+func (e *Engine) UpdateSettings(req SettingsPatch) error {
+	_, err := e.applySettings(req, false)
+	return err
+}
+
+func (e *Engine) ApplySettings(req SettingsPatch) (SettingsImpact, error) {
+	return e.applySettings(req, true)
+}
+
+func (e *Engine) applySettings(req SettingsPatch, requireGuard bool) (SettingsImpact, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	change, err := e.prepareSettingsLocked(req)
+	if err != nil {
+		return SettingsImpact{}, err
+	}
+	impact := change.impact
+	if (req.ReviewGuard != "" || requireGuard && impact.QueuedReviews > 0) && req.ReviewGuard != impact.ReviewGuard {
+		return SettingsImpact{}, ErrSettingsImpactChanged
+	}
+	if change.message == "" {
+		return impact, nil
+	}
 	prev := e.db.Settings
+	p := *prev
+	p.Values = change.values
+	previous := settingsVersion{VersionInfo{impact.Revision, p.Version, now(), change.message}, prev.Values}
+	p.History = append([]settingsVersion{previous}, p.History[:min(19, len(p.History))]...)
+	p.record(change.message)
 	e.db.Settings = &p
-	undoReview := e.revokeQueuedReviews()
+	undoReview := e.revokeQueuedReviews(change.reviews, p.Version)
 	if err := e.save(); err != nil {
 		undoReview()
 		e.db.Settings = prev
-		return errors.New("设置写入失败，调度已暂停")
+		return SettingsImpact{}, errors.New("设置写入失败，调度已暂停")
 	}
+	candidate := change.candidate
 	if e.cfg.ScanEvery != candidate.ScanEvery || e.cfg.PollEvery != candidate.PollEvery {
 		close(e.changed)
 		e.changed = make(chan struct{})
 	}
 	e.cfg = candidate
-	return nil
+	return impact, nil
 }
