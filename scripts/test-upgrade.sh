@@ -254,6 +254,23 @@ if isolated docker image inspect "$tag" >/dev/null 2>&1; then exit 1; fi
 rollback=$tag
 cp .env "$tmp/new/.env"
 cd "$tmp/new"
+if [[ $release == 1.23.0 ]]; then
+  # Exercise a real failed candidate before the normal successful migration.
+  # The running service retains its original environment and locked volume.
+  container=$(compose ps -q forgepilot)
+  started=$(isolated docker inspect -f '{{.State.StartedAt}}' "$container")
+  compose exec -T forgepilot cat /var/lib/forgepilot/demo.json >"$tmp/preflight.json"
+  if isolated FORGEPILOT_TOKEN=invalid-candidate sh scripts/deploy.sh demo upgrade >"$tmp/preflight.log" 2>&1; then
+    echo 'Upgrade accepted invalid dashboard credentials' >&2
+    exit 1
+  fi
+  grep -Fq 'Control preflight:' "$tmp/preflight.log"
+  if grep -Fq 'invalid-candidate' "$tmp/preflight.log"; then exit 1; fi
+  [[ ! -e backups && $(compose ps -q forgepilot) == "$container" && $(image_id) == "$previous" ]]
+  [[ $(isolated docker inspect -f '{{.State.StartedAt}}' "$container") == "$started" ]]
+  compose exec -T forgepilot cat /var/lib/forgepilot/demo.json | cmp - "$tmp/preflight.json"
+  cmp .env "$tmp/old/.env"
+fi
 deploy upgrade
 current=$(image_id)
 [[ $current != "$previous" ]]

@@ -1648,6 +1648,114 @@ class Compatibility(unittest.TestCase):
         self.d.start.assert_not_called()
         self.assertFalse(self.d.release.exists())
 
+    def live_candidates(self):
+        d = self.d
+        d.mode, d.secrets, d.runner_image = "live", True, "project-runner"
+        d.compose += ["--env-file", "deployment.env", "--project-name", "project", "-f", "compose.yaml",
+                      "-f", "compose.live.yaml", "-f", "compose.secrets.yaml"]
+        d.release = self.path / "rollback-project-live.json"
+        d.config_bytes = Mock(return_value=b'{"mode":"live"}')
+        d.containers.return_value = {"forgepilot": "container", "runner": "runner-container"}
+        self.change(mode="live", schema_version=ops.CURRENT_SCHEMA, tasks=[])
+        old_runner = "sha256:" + "3" * 64
+        self.candidate_runner = "sha256:" + "4" * 64
+
+        def image(*args):
+            if args[-1] in ("runner-container", ops.rollback_tag(old_runner)):
+                return old_runner.encode()
+            if args[-1] == d.runner_image:
+                return self.candidate_runner.encode()
+            return self.output(*args)
+
+        self.fake("output", image)
+        once = (*d.compose, "run", "--rm", "--no-deps", "-T", "--pull", "never")
+        return [(*once, "forgepilot", "-doctor", "-listen", ":8080", "-config", ops.CONFIG,
+                 "-runner-socket", "/run/forgepilot/runner.sock"),
+                (*once, "runner", "-doctor", "-config", ops.CONFIG)]
+
+    def test_upgrade_doctors_use_built_services_and_rollback_skips_doctors(self):
+        checks = self.live_candidates()
+        self.d.upgrade()
+        compose = self.d.compose
+        commands = [c.args for c in self.run.call_args_list if c.args[:2] == ("docker", "compose")]
+        self.assertEqual(commands, [(*compose, "build"), *checks, (*compose, "stop")])
+        self.d.start.assert_called_once_with(compose)
+        self.d.start.reset_mock()
+        self.run.reset_mock()
+        self.running = self.new
+        self.d.rollback()
+        self.run.assert_called_once_with(*compose, "stop")
+        self.d.start.assert_called_once()
+
+    def test_failed_candidate_doctor_preserves_running_services_and_previous_checkpoint(self):
+        checks = self.live_candidates()
+        self.path.mkdir()
+        self.d.release.write_bytes(b"previous")
+        for index, failing in enumerate(checks):
+            def reject(*args):
+                if args == failing:
+                    raise ops.subprocess.CalledProcessError(1, args)
+
+            self.run.reset_mock()
+            self.run.side_effect = reject
+            with self.subTest(service=failing[failing.index("-doctor")-1]), \
+                    self.assertRaises(ops.subprocess.CalledProcessError):
+                self.d.upgrade()
+            commands = [c.args for c in self.run.call_args_list if c.args[:2] == ("docker", "compose")]
+            self.assertEqual(commands, [(*self.d.compose, "build"), *checks[:index+1]])
+            self.d.start.assert_not_called()
+            self.d.read_offline.assert_not_called()
+            self.assertEqual(list(self.path.iterdir()), [self.d.release])
+            self.assertEqual(self.d.release.read_bytes(), b"previous")
+
+    def test_demo_doctor_failure_never_reaches_stop(self):
+        def reject(*args):
+            if "-doctor" in args:
+                raise ops.subprocess.CalledProcessError(1, args)
+        self.run.side_effect = reject
+        with self.assertRaises(ops.subprocess.CalledProcessError):
+            self.d.upgrade()
+        self.assertEqual(self.run.call_args.args, (*self.d.compose, "run", "--rm", "--no-deps", "-T",
+                                                  "--pull", "never", "forgepilot", "-doctor", "-listen", ":8080"))
+        self.assertFalse(any(c.args[-1] == "stop" for c in self.run.call_args_list))
+        self.d.start.assert_not_called()
+        self.d.read_offline.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_recheck_after_doctors_before_stop(self):
+        self.live_candidates()
+        for change, message in (("runner", "runner image changed"), ("config", "configuration changed"),
+                                ("resumed", "Pause scheduling")):
+            def alter(*args):
+                if "-doctor" not in args or "runner" not in args:
+                    return
+                if change == "runner":
+                    self.candidate_runner = "sha256:" + "5" * 64
+                elif change == "config":
+                    self.d.config_bytes.return_value = b'{"mode":"live","workers":3}'
+                else:
+                    self.change(mode="live", paused=False)
+
+            self.run.side_effect = alter
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                self.d.upgrade()
+            self.assertFalse(any(c.args[-1] == "stop" for c in self.run.call_args_list))
+            self.d.start.assert_not_called()
+            self.assertFalse(self.path.exists())
+
+    def test_runner_retag_after_shutdown_blocks_start(self):
+        self.live_candidates()
+
+        def alter(*args):
+            if args[-1] == "stop":
+                self.candidate_runner = "sha256:" + "5" * 64
+
+        self.run.side_effect = alter
+        with self.assertRaisesRegex(ValueError, "runner image changed"):
+            self.d.upgrade()
+        self.assertTrue(self.d.release.exists())
+        self.d.start.assert_not_called()
+
     def test_retag_during_preflight_stops_before_downtime(self):
         with patch.object(ops, "image_id", side_effect=[self.new, self.old, self.old]):
             with self.assertRaisesRegex(ValueError, "Candidate image changed"):

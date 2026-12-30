@@ -806,6 +806,7 @@ class Deployment:
         service = config["services"]["forgepilot"]
         self.helper = service.get("image") or project + "-forgepilot"
         if self.mode == "live":
+            self.runner_image = config["services"].get("runner", {}).get("image") or project + "-runner"
             mounts = [v for v in service["volumes"] if v["target"] == CONFIG]
             require(len(mounts) == 1 and mounts[0]["type"] == "bind" and mounts[0].get("read_only"),
                     "Expected one read-only configuration bind mount")
@@ -947,6 +948,18 @@ class Deployment:
     def read_offline(self, image=None):
         return output(*self.offline(image=image), 'cat "$1"', "read", f"{DATA}/{self.mode}.json")
 
+    def preflight(self):
+        # Unlike the offline state probes, these one-off services need the
+        # deployment's real mounts and environment. Doctor never opens state.
+        # Do not restart dependencies or fetch replacements for built images.
+        once = [*self.compose, "run", "--rm", "--no-deps", "-T", "--pull", "never"]
+        control = ["forgepilot", "-doctor", "-listen", ":8080"]
+        if self.mode == "live":
+            control += ["-config", CONFIG, "-runner-socket", "/run/forgepilot/runner.sock"]
+        run(*once, *control)
+        if self.mode == "live":
+            run(*once, "runner", "-doctor", "-config", CONFIG)
+
     def upgrade(self):
         idle(snapshot(self.current(), self.mode))
         prior_config = self.config_bytes(mounted=True)
@@ -960,15 +973,23 @@ class Deployment:
         # final state after graceful shutdown. No automatic schema downgrade.
         run(*self.compose, "build")
         candidate = image_id(self.helper)
+        runner = image_id(self.runner_image) if self.mode == "live" else None
+
+        def check_candidates():
+            require(image_id(self.helper) == candidate, "Candidate image changed")
+            if runner is not None:
+                require(image_id(self.runner_image) == runner, "Candidate runner image changed")
+
         target = pinned_image(images["forgepilot"])
         controller = controller_hash(target)
         config = self.config_bytes()
+        self.preflight()
         current = self.current()
         state = snapshot(current, self.mode)
         idle(state)
         validate_image(candidate, self.mode, current, state, config)
         require(self.containers() == containers, "Deployment changed during the build")
-        require(image_id(self.helper) == candidate, "Candidate image changed")
+        check_candidates()
         require(self.config_bytes() == config, "Deployment configuration changed during upgrade")
         run(*self.compose, "stop")
         raw = self.read_offline(target)
@@ -982,7 +1003,7 @@ class Deployment:
         require(self.config_bytes() == config, "Deployment configuration changed during upgrade")
         if raw != current:
             validate_image(candidate, self.mode, raw, state, config)
-        require(image_id(self.helper) == candidate, "Candidate image changed")
+        check_candidates()
         self.start(self.compose)
         print("Upgrade healthy. Scheduling remains paused until operator review.")
 

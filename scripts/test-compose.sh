@@ -826,6 +826,29 @@ with tempfile.TemporaryDirectory() as directory:
                  "scripts/deploy.sh", "scripts/state-fields.json"):
         shutil.copyfile(file, Path(directory, file))
     assert not api("restore-review")["required"] and not api("state")["tasks"]
+    # Run the same post-build upgrade checks using the already built images.
+    # Only the one-off services see the alternate bind source. A missing
+    # test image must fail locally, without touching either running service.
+    ids = [compose("ps", "-q", service) for service in ("forgepilot", "runner")]
+    before = compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/live.json")
+    config = json.loads(Path(os.environ["FORGEPILOT_CONFIG"]).read_bytes())
+    config["repositories"][0]["test_image"] = project + ":missing"
+    candidate = Path(directory, "candidate.json")
+    candidate.write_text(json.dumps(config))
+    candidate.chmod(0o644)
+    check = ('import runpy, sys; deployment = runpy.run_path("scripts/maintenance.py")["Deployment"]; '
+             'deployment("live", sys.argv[1:]).preflight()')
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", check, *dc[2:]], cwd=directory,
+                            env=dict(os.environ, FORGEPILOT_CONFIG=str(candidate)), capture_output=True, timeout=120)
+    diagnostic = result.stdout + result.stderr
+    assert result.returncode == 1 and b"Control preflight passed." in diagnostic
+    assert b"Runner preflight:" in diagnostic and b"test_image" in diagnostic
+    for key in ("FORGEPILOT_TOKEN", "FORGEPILOT_GITHUB_TOKEN", "FORGEPILOT_MODEL_KEY", "TEST_CRITIC_KEY"):
+        assert os.environ[key].encode() not in diagnostic
+    assert not Path(directory, "backups").exists()
+    assert ids == [compose("ps", "-q", service) for service in ("forgepilot", "runner")]
+    assert before == compose("exec", "-T", "forgepilot", "cat", "/var/lib/forgepilot/live.json")
+    assert api("runner")["ready"]
     deploy("backup")
     backup, = Path(directory, "backups").glob("live-*.json")
     raw = backup.read_bytes()
