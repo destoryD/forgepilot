@@ -280,13 +280,13 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 		return TaskView{}, ErrNoTask
 	}
 	task := *e.visibleTaskPaths([]*Task{t})[0]
-	review := e.reviewQuoteLocked(actor, t)
+	review, selection := e.reviewSelectionLocked(actor, t)
 	goal, _ := e.goalContextLocked(t)
 	overlap := e.overlapDetailLocked(actor, t)
 	stage := e.db.Proofs[t.ID].Stage
 	identity := e.identityStage(&task)
 	issueGuard := e.issueGuard(t)
-	queue := e.queueDetails(actor, t)
+	queue := e.queueDetails(actor, t, selection)
 	canCheck := (actor.Role == "admin" || actor.Role == "operator") && e.canCheckFailedPR(t, nil) && e.canSyncTaskLocked(actor, t)
 	if task.JournalDigest == "" || stage == "ready" {
 		stage = ""
@@ -294,6 +294,10 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	out := TaskView{StateTag: actor.ViewTag(e.revisionPulse.tag)}
 	e.mu.Unlock()
 	publicTextCache{}.task(e, &task)
+	// A plan can reveal the length or presence of the routing inputs.
+	if task.Title == privateText || task.Description == privateText || task.Feedback == privateText {
+		queue.Plan = nil
+	}
 	body, err := json.Marshal(struct {
 		Task
 		Stage            string              `json:"publication_stage,omitempty"`
@@ -303,7 +307,7 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 		Overlap          *PublicationOverlap `json:"publication_overlap,omitempty"`
 		CanCheckFailedPR bool                `json:"can_check_failed_pr,omitempty"`
 		IssueGuard       string              `json:"issue_guard,omitempty"`
-		queueDiagnosis
+		queueProjection
 	}{task, stage, identity, review, goal, overlap, canCheck, issueGuard, queue})
 	if err != nil {
 		return TaskView{}, err

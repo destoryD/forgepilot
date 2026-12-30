@@ -200,14 +200,24 @@ func previewRole(r role, demo bool) workflowRole {
 }
 
 func previewAttempt(c Config, repair bool, choice TaskEstimate) (workflowAttempt, error) {
+	return previewStages(c.withModelRoute(choice.Route), repair, false, choice)
+}
+
+// The caller has applied the selected route and repository policy. A
+// previously tested patch skips planning and coding, but keeps every
+// applicable review wave, including the original first/repair condition.
+func previewStages(c Config, repair, reviewOnly bool, choice TaskEstimate) (workflowAttempt, error) {
 	out := workflowAttempt{TaskEstimate: choice, Reserved: choice.AttemptUSD}
-	c = c.withModelRoute(choice.Route)
 	task := Task{dispatch: &c}
 	if repair {
 		task.Feedback = "repair"
 	}
 	path := c.route(repair)
-	for _, roles := range [][]role{path.before, {path.writer}, path.after} {
+	stages := [][]role{path.before, {path.writer}, path.after}
+	if reviewOnly {
+		stages = [][]role{path.after}
+	}
+	for _, roles := range stages {
 		waves, err := roleWaves(task, roles)
 		if err != nil {
 			return workflowAttempt{}, err

@@ -30,35 +30,43 @@ func (e *Engine) reviewReady(t *Task, c reviewCandidate) bool {
 }
 
 func (e *Engine) reviewQuoteLocked(actor AccessEntry, t *Task) *ReviewRetryQuote {
+	q, _ := e.reviewSelectionLocked(actor, t)
+	return q
+}
+
+// Share one draft validation and route selection with the queue diagnosis.
+// A valid authorization can still hit a route cap. Return the blocked
+// estimate internally, never as a quote that could be accepted.
+func (e *Engine) reviewSelectionLocked(actor AccessEntry, t *Task) (*ReviewRetryQuote, *TaskEstimate) {
 	c, ok := e.db.ReviewCandidates[t.ID]
-	if !ok || e.fault != nil || (actor.Role != "admin" && actor.Role != "operator") || !actor.AllowsRepo(t.Repo) {
-		return nil
+	if !ok || (actor.Role != "admin" && actor.Role != "operator") || !actor.AllowsRepo(t.Repo) {
+		return nil, nil
 	}
 	if _, current := e.currentActorLocked(actor); !current || !e.reviewReady(t, c) {
-		return nil
+		return nil, nil
+	}
+	queued := t.Status == "queued"
+	if queued {
+		if t.ReviewSource == 0 || c.AuthorizedRevision != e.revision() {
+			return nil, nil
+		}
+	} else if t.Status != "failed" {
+		return nil, nil
 	}
 	next := *t
 	next.ReviewSource = sourceAttempt(c.SourceAttempt)
 	choice := e.cfg.routeEstimates().forTask(&next, false)
-	if choice.Blocked {
-		return nil
+	if choice.Blocked || e.fault != nil {
+		return nil, &choice
 	}
-	q := &ReviewRetryQuote{SourceAttempt: c.SourceAttempt, BaseSHA: c.BaseSHA, EstimateUSD: choice.AttemptUSD}
+	q := &ReviewRetryQuote{SourceAttempt: c.SourceAttempt, BaseSHA: c.BaseSHA, EstimateUSD: choice.AttemptUSD, Queued: queued}
 	if e.showPlanning(actor) {
 		q.WaitUntil = knownGitHubDeadline(e.githubLimit(), now())
 	}
-	switch t.Status {
-	case "queued":
-		if t.ReviewSource == 0 || c.AuthorizedRevision != e.revision() {
-			return nil
-		}
-		q.Queued = true
-	case "failed":
+	if !queued {
 		q.Revision = digest([]any{e.started, actor.ID, e.revision(), c.Digest, t.ID, t.Updated, choice})
-	default:
-		return nil
 	}
-	return q
+	return q, &choice
 }
 
 // Re-read both the current grant and the immutable estimate under the claim

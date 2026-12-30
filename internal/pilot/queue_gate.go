@@ -58,6 +58,11 @@ type queueDiagnosis struct {
 	BudgetSlot    string `json:"role_budget_slot,omitempty"`
 }
 
+type queueProjection struct {
+	queueDiagnosis
+	Plan *dispatchPlan `json:"dispatch_plan,omitempty"`
+}
+
 func (q *queueDiagnosis) first(gate string) {
 	if q.Gate == "" {
 		q.Gate = gate
@@ -66,8 +71,8 @@ func (q *queueDiagnosis) first(gate string) {
 
 // Check one waiting task without mutating the dispatch caches, consuming
 // review authorization, claiming a worker or reserving role budgets.
-func (e *Engine) queueDetails(actor AccessEntry, t *Task) queueDiagnosis {
-	var q queueDiagnosis
+func (e *Engine) queueDetails(actor AccessEntry, t *Task, review *TaskEstimate) queueProjection {
+	var q queueProjection
 	if !e.showPlanning(actor) || t.Status != "queued" {
 		return q
 	}
@@ -96,17 +101,22 @@ func (e *Engine) queueDetails(actor AccessEntry, t *Task) queueDiagnosis {
 		q.first("pr_limit")
 	}
 	_, replay := e.db.Pending[t.ID]
-	if t.ReviewSource != 0 {
-		draft := e.db.ReviewCandidates[t.ID]
-		if replay || !e.reviewReady(t, draft) || draft.AuthorizedRevision != e.revision() {
+	var choice TaskEstimate
+	switch {
+	case t.ReviewSource != 0:
+		// Only a currently authorized draft has a route selection.
+		if replay || review == nil {
 			q.first("review")
 			return q
 		}
+		choice = *review
+	case replay:
+		if q.Gate != "" {
+			return q
+		}
+	default:
+		choice = e.cfg.routeEstimates().forTask(t, false)
 	}
-	if replay && q.Gate != "" {
-		return q
-	}
-	choice := e.cfg.routeEstimates().forTask(t, replay)
 	if choice.Blocked {
 		q.first("route")
 		return q
@@ -130,6 +140,12 @@ func (e *Engine) queueDetails(actor AccessEntry, t *Task) queueDiagnosis {
 			q.first("role_budget")
 		} else if claim == nil {
 			q.first("policy")
+			return q
+		}
+	}
+	if !replay && !t.Archived && t.JournalDigest == "" && e.fault == nil && !e.db.needsReview() && e.active[t.ID] == nil {
+		if _, current := e.currentActorLocked(actor); current {
+			q.Plan = e.dispatchPlan(cfg, t, choice)
 		}
 	}
 	q.first("ready")

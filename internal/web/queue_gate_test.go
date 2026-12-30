@@ -41,7 +41,7 @@ func queueGateTask(t *testing.T, h http.Handler) string {
 
 func checkNoQueueGate(t *testing.T, raw string) {
 	t.Helper()
-	for _, field := range []string{`"queue_gate"`, `"github_retry_at"`, "private-adapter"} {
+	for _, field := range []string{`"queue_gate"`, `"github_retry_at"`, `"dispatch_plan"`, "private-adapter"} {
 		if strings.Contains(raw, field) {
 			t.Fatal("unexpected dispatch detail", field)
 		}
@@ -117,11 +117,20 @@ func TestTaskQueueGateHTTP(t *testing.T) {
 			ID, Status string
 			Gate       string `json:"queue_gate"`
 			Retry      string `json:"github_retry_at"`
+			Plan       struct {
+				Waves []struct {
+					Stage string `json:"stage"`
+				} `json:"waves"`
+				Reserved float64 `json:"reserved_usd"`
+			} `json:"dispatch_plan"`
 		}
 		raw := w.Body.String()
 		if json.Unmarshal(w.Body.Bytes(), &d) != nil || "tasks/"+d.ID != path || d.Status != "queued" || d.Gate != gate ||
 			strings.Contains(raw, "private-adapter") {
 			t.Fatalf("unexpected task detail, got gate %q want %q", d.Gate, gate)
+		}
+		if len(d.Plan.Waves) < 2 || d.Plan.Waves[len(d.Plan.Waves)-1].Stage != "review" || d.Plan.Reserved <= 0 {
+			t.Fatalf("missing live dispatch plan at gate %q", gate)
 		}
 		if gate == "github" {
 			if d.Retry != gh.until.UTC().Format(time.RFC3339Nano) {
