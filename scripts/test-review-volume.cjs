@@ -189,6 +189,19 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.match(body,/「审查」的今日额度不足/);
     assert.equal(body.split("的今日额度不足").length,2);
     await snap("review-volume-queued");
+    await page.click("#detail-page-open");
+    await page.waitForSelector("#task-detail-page[open] #dispatch-plan-summary");
+    await page.click("#dispatch-plan-summary");
+    assert.equal(await schedule.locator(".dp-role").count(),roles.length);
+    assert.match(await page.innerText("#review-retry-title"),/单次重审已排队/);
+    const [reread]=await Promise.all([
+      page.waitForResponse(r=>r.url()===url+detail && r.request().method()==="GET"),
+      page.click("#queue-gate-refresh")
+    ]);
+    assert.equal(reread.status(),304);
+    await page.waitForSelector("#task-detail-page:not([aria-busy]) #queue-gate-refresh");
+    assert.equal(await schedule.evaluate(el=>el.open),true);
+    assert.equal((await get("/api/state?view=summary")).spent_usd,after.spent_usd);
     console.log("Real review retry confirmation, stale revision, atomic audit and queued restart verified without dispatch");
   } finally {
     await page.goto("about:blank").catch(()=>{});

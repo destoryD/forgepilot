@@ -1108,6 +1108,7 @@ async function main() {
     await pauseOutsidePage(false);
     const [cached]=await Promise.all([page.waitForResponse(r=>r.url()===url+"/api/state?view=summary" && r.status()===304),click("#refresh")]);
     assert.ok(cached.headers().etag);
+    await require("./test-task-page.cjs")({page,url,token,snap});
     await require("./test-inbox-navigation.cjs")({page,url,snap});
     await click("#inbox-open");
     await visible("#inbox-list [data-inbox-task]");
@@ -1622,6 +1623,7 @@ async function main() {
     await snap("access");
     await require("./test-session-restore.cjs")({browser,url,token,viewerToken});
     const viewer=await browser.newPage({viewport:{width:375,height:800}});
+    const reader=await browser.newPage({viewport:{width:375,height:800}});
     try {
       await viewer.goto(url);
       await viewer.fill("#token",viewerToken);
@@ -1645,6 +1647,14 @@ async function main() {
       assert.equal((await fetch(url+"/api/schedules",{headers})).status,403);
       assert.equal((await fetch(url+"/api/attempts?id=invalid",{headers})).status,403);
       assert.equal((await fetch(url+"/api/pause",{headers,method:"POST",body:'{"paused":true}'})).status,403);
+      const readID=await viewer.evaluate(()=>state.tasks.find(t=>!t.archived).id);
+      await reader.goto(url+"/#/tasks/"+readID);
+      await reader.fill("#token",viewerToken);
+      await reader.click("#login-form .primary");
+      await reader.waitForSelector("#task-detail-page[open] .meta");
+      assert.equal(await reader.innerText("#detail-body .ref"),readID);
+      assert.equal(await reader.locator("#detail-actions button,#attempts-open,.task-tools,#dispatch-plan,#queue-gate").count(),0);
+      await reader.waitForFunction(()=>eventStream?.active);
       await page.setViewportSize({width:375,height:800});
       await layout("#access");
       await snap("mobile-access");
@@ -1654,9 +1664,13 @@ async function main() {
       assert.equal((await revoked).status(),200);
       assert.equal((await fetch(url+"/api/state",{headers})).status,401);
       await viewer.locator("#login[open]").waitFor({timeout:5000});
+      await reader.waitForSelector("#login[open]",{timeout:5000});
+      assert.equal(await reader.locator("#task-detail-page[open],#detail-body > *,#detail-actions > *,#attempts-dialog").count(),0);
+      assert.equal(await reader.getAttribute("#detail-page-link","href"),null);
+      assert.equal(await reader.isVisible("#detail-copy-link"),false);
       await viewer.reload();
       await viewer.locator("#login[open]").waitFor();
-    } finally { await viewer.close(); }
+    } finally { await reader.close(); await viewer.close(); }
     await click("#access-audit-tab");
     await visible("#access-audit");
     await snap("mobile-audit");
