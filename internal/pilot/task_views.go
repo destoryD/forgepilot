@@ -287,6 +287,7 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	identity := e.identityStage(&task)
 	issueGuard := e.issueGuard(t)
 	queue := e.queueDetails(actor, t, selection)
+	pending := e.pendingCallsLocked(actor, t)
 	canCheck := (actor.Role == "admin" || actor.Role == "operator") && e.canCheckFailedPR(t, nil) && e.canSyncTaskLocked(actor, t)
 	if task.JournalDigest == "" || stage == "ready" {
 		stage = ""
@@ -297,6 +298,7 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	// A plan can reveal the length or presence of the routing inputs.
 	if task.Title == privateText || task.Description == privateText || task.Feedback == privateText {
 		queue.Plan = nil
+		pending = nil
 	}
 	body, err := json.Marshal(struct {
 		Task
@@ -307,8 +309,9 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 		Overlap          *PublicationOverlap `json:"publication_overlap,omitempty"`
 		CanCheckFailedPR bool                `json:"can_check_failed_pr,omitempty"`
 		IssueGuard       string              `json:"issue_guard,omitempty"`
+		PendingCalls     []pendingCall       `json:"pending_calls,omitempty"`
 		queueProjection
-	}{task, stage, identity, review, goal, overlap, canCheck, issueGuard, queue})
+	}{task, stage, identity, review, goal, overlap, canCheck, issueGuard, pending, queue})
 	if err != nil {
 		return TaskView{}, err
 	}

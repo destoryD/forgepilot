@@ -23,17 +23,17 @@ func (e *Engine) dispatchPlan(cfg Config, t *Task, choice TaskEstimate) *dispatc
 	}
 	// Suppress an ambiguous plan instead of showing indistinguishable
 	// redacted names or publishing a URL masquerading as a model ID.
-	valid := func(label string) bool {
-		return strings.IndexFunc(label, visiblePlanRune) >= 0 && !attemptSensitive.MatchString(label) &&
-			!strings.Contains(label, "://") && !e.containsModelCredential(label)
+	repo, ok := cfg.repo(t.Repo)
+	if !ok {
+		return nil
 	}
 	for _, wave := range attempt.Waves {
 		for _, item := range wave.Roles {
-			if !valid(item.Name) {
+			if !e.safeDispatchLabel(repo, item.Name) {
 				return nil
 			}
 			for r := &item; r != nil; r = r.Fallback {
-				if !valid(r.Model) || !valid(r.Provider) {
+				if !e.safeDispatchLabel(repo, r.Model) || !e.safeDispatchLabel(repo, r.Provider) {
 					return nil
 				}
 			}
@@ -48,6 +48,11 @@ func (e *Engine) dispatchPlan(cfg Config, t *Task, choice TaskEstimate) *dispatc
 		workflowAttempt: attempt, Repair: repair, ReviewOnly: reviewOnly,
 		Approval: approval, TestTimeout: cfg.Workflow.effective().TestTimeout,
 	}
+}
+
+func (e *Engine) safeDispatchLabel(repo Repo, label string) bool {
+	return label != privateText && strings.IndexFunc(label, visiblePlanRune) >= 0 &&
+		!attemptSensitive.MatchString(label) && !namesExcludedPath(repo, label) && e.providerLabel(label) != hiddenProviderLabel
 }
 
 func visiblePlanRune(r rune) bool {

@@ -203,7 +203,9 @@ func TestDispatchPlanPrivacy(t *testing.T) {
 	noDispatchPlan(t, e, AdminEntry(), task)
 	task.Files = nil
 	e.SetProviderKeys(map[string]string{"partner": "private-key-value"})
-	for _, model := range []string{"copy-private-key-value", "https://private.invalid", "token=hidden", "\ufeff", " \u200b\u0300"} {
+	e.cfg.Repos[0].ExcludePaths = []string{"src/private/"}
+	for _, model := range []string{"copy-private-key-value", "https://private.invalid", "token=hidden", "\ufeff", " \u200b\u0300",
+		"//private.invalid/path", privateText, hiddenProviderLabel, "src/private/file", "hidden\u202eoverride"} {
 		e.cfg.Team = &AgentTeam{Main: agent.Profile{Fallback: &agent.Fallback{Model: model}}}
 		noDispatchPlan(t, e, AdminEntry(), task)
 	}
