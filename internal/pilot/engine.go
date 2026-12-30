@@ -18,7 +18,10 @@ import (
 func (e *Engine) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	spawn := func(f func()) { wg.Add(1); go func() { defer wg.Done(); f() }() }
-	if e.runnerProbe != nil {
+	e.mu.Lock()
+	probeConfigured := e.runnerProbe != nil
+	e.mu.Unlock()
+	if probeConfigured {
 		spawn(func() {
 			for ctx.Err() == nil {
 				e.checkRunner(ctx)

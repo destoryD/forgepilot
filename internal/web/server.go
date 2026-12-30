@@ -70,6 +70,10 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 		reply(w, http.StatusOK, "status", "ok")
 	})
 	mux.HandleFunc("GET /api/metrics", metrics(e))
+	// Deliberately uses the default admin-only policy, unlike /api/metrics.
+	mux.HandleFunc("GET /api/runner", func(w http.ResponseWriter, r *http.Request) {
+		send(w, e.RunnerStatus())
+	})
 	mux.HandleFunc("GET /api/events", events(e))
 	taskQueryRoutes(mux, e)
 	mux.HandleFunc("GET /api/settings", func(w http.ResponseWriter, r *http.Request) {

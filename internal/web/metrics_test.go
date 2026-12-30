@@ -81,6 +81,7 @@ func TestMetricsAuthAndLiveChanges(t *testing.T) {
 	scrape(t, handler, "", 401)
 	scrape(t, handler, "wrong", 401)
 	before := scrape(t, handler, "private-token", 200)
+	checkRunnerSeries(t, before, nil)
 	if n, ok := before["forgepilot_github_cooldown_seconds"]; !ok || n != 0 {
 		t.Fatal("demo cooldown must be zero")
 	}
@@ -99,10 +100,105 @@ func TestMetricsAuthAndLiveChanges(t *testing.T) {
 	}
 	e.SetRunnerProbe(func(context.Context) error { return nil })
 	after := scrape(t, handler, "private-token", 200)
+	checkRunnerSeries(t, after, nil)
 	if after["forgepilot_ready"] != 0 || after["forgepilot_runner_unavailable"] != 1 ||
 		after["forgepilot_paused"] != 1 || after["forgepilot_tasks{state=\"queued\"}"] != 1 ||
 		after["forgepilot_daily_tasks"] != 1 || len(before) != len(after) {
 		t.Fatal("stale scrape or cardinality change")
+	}
+}
+
+// Keep the metrics surface fixed even if more detailed runner diagnostics
+// are added to the administrator-only API in the future.
+func checkRunnerSeries(t *testing.T, values map[string]float64, sample *pilot.RunnerStatus) {
+	t.Helper()
+	want := map[string]float64{}
+	if sample != nil {
+		want["checks_total"] = float64(sample.Checks)
+		want["failed_checks_total"] = float64(sample.FailedChecks)
+		want["consecutive_failures"] = float64(sample.ConsecutiveFailures)
+		want["last_check_timestamp_seconds"] = float64(sample.CheckedAt.Unix())
+		want["last_check_duration_seconds"] = float64(*sample.LatencyMS) / 1000
+		want["last_change_timestamp_seconds"] = float64(sample.ChangedAt.Unix())
+	}
+	for key, value := range values {
+		name, ok := strings.CutPrefix(key, "forgepilot_runner_")
+		if !ok || name == "configured" || name == "unavailable" {
+			continue
+		}
+		if expected, ok := want[name]; !ok || value != expected {
+			t.Fatal("unexpected or incorrect runner series", key)
+		}
+		delete(want, name)
+	}
+	if len(want) != 0 {
+		t.Fatal("missing runner series", want)
+	}
+}
+
+func TestMetricsRunnerHTTP(t *testing.T) {
+	const root = "private-deployment"
+	cfg := pilot.Defaults()
+	cfg.Mode, cfg.Data, cfg.Model, cfg.Endpoint = "live", t.TempDir(), "private-model", "https://private-endpoint.invalid"
+	cfg.InputPrice, cfg.OutputPrice = 1, 1
+	cfg.Repos = []pilot.Repo{{Name: "private-owner/repo", Base: "main", Paths: []string{"src/"}, Image: "private-image", Command: []string{"check"}}}
+	var offline struct{ pilot.Forge }
+	e, err := pilot.Open(cfg, offline, &agent.Client{}, func(context.Context, string, []string, map[string]string) (string, error) {
+		t.Error("scrape started a test job")
+		return "", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if err := e.Pause(true); err != nil {
+		t.Fatal(err)
+	}
+	viewer, _, err := e.MintForRepos("monitor", "viewer", 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoped, _, err := e.MintForRepos("scoped", "viewer", 1, []string{cfg.Repos[0].Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Handler(e, root)
+	scrape(t, h, scoped, 403)
+	accountHTTP(t, h, viewer, "runner", "", 403)
+	checkRunnerSeries(t, scrape(t, h, viewer, 200), nil)
+	var calls int
+	e.SetRunnerProbe(func(context.Context) error { calls++; return runnerHTTPError{} })
+	checkRunnerSeries(t, scrape(t, h, viewer, 200), nil)
+	if calls != 0 {
+		t.Fatal("scrape triggered a probe")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); e.Run(ctx) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for e.RunnerStatus().Checks == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	got := runnerResponse(t, accountHTTP(t, h, root, "v1/runner", "", 200), true)
+	if got.Checks != 1 || got.FailedChecks != 1 || got.Reason != "unreachable" || got.LatencyMS == nil {
+		t.Fatal("fake sidecar did not finish a failed check")
+	}
+	checkRunnerSeries(t, scrape(t, h, viewer, 200), &got)
+	raw := accountHTTP(t, h, viewer, "v1/metrics", "", 200)
+	if calls != 1 || strings.Contains(raw, "private-") || strings.Contains(raw, got.Reason) {
+		t.Fatal("metrics leaked a diagnostic or triggered another check")
+	}
+	for _, suffix := range []string{"checks_total", "failed_checks_total", "consecutive_failures", "last_check_timestamp_seconds", "last_check_duration_seconds", "last_change_timestamp_seconds"} {
+		kind := "gauge"
+		if strings.HasSuffix(suffix, "_total") {
+			kind = "counter"
+		}
+		name := "forgepilot_runner_" + suffix
+		if strings.Count(raw, "# HELP "+name+" ") != 1 || strings.Count(raw, "# TYPE "+name+" "+kind+"\n") != 1 {
+			t.Fatal("wrong Prometheus metadata for", name)
+		}
 	}
 }
 

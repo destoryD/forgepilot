@@ -147,7 +147,7 @@ type Engine struct {
 	active          map[string]context.CancelFunc
 	reserved        float64
 	fault           error
-	runnerProbe     func(context.Context) error
+	runnerProbe     *runnerProbe
 	localProbe      bool
 	runnerDown      bool
 	delay           time.Duration

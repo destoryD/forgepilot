@@ -26,6 +26,10 @@ func metrics(e *pilot.Engine) http.HandlerFunc {
 			describe(name, help, "gauge")
 			fmt.Fprintf(&b, "forgepilot_%s %v\n", name, value)
 		}
+		counter := func(name, help string, value any) {
+			describe(name, help, "counter")
+			fmt.Fprintf(&b, "forgepilot_%s %v\n", name, value)
+		}
 		flag := func(name, help string, state bool) {
 			value := 0
 			if state {
@@ -39,6 +43,15 @@ func metrics(e *pilot.Engine) http.HandlerFunc {
 		flag("storage_fault", "A state write failed.", m.StorageFault)
 		flag("runner_configured", "Independent runner probe is configured.", m.RunnerConfigured)
 		flag("runner_unavailable", "Independent runner or local Docker has no current successful probe.", m.RunnerDown)
+		// An unobserved runner has no measured duration or transition time.
+		if m.RunnerChecks > 0 {
+			counter("runner_checks_total", "Completed readiness checks by the current runner probe.", m.RunnerChecks)
+			counter("runner_failed_checks_total", "Failed readiness checks by the current runner probe.", m.RunnerFailedChecks)
+			gauge("runner_consecutive_failures", "Consecutive failed runner checks since the last success.", m.RunnerConsecutiveFailures)
+			gauge("runner_last_check_timestamp_seconds", "Unix time of the last completed runner check.", m.RunnerLastCheckSeconds)
+			gauge("runner_last_check_duration_seconds", "Duration of the last completed runner check in seconds.", m.RunnerLastCheckDurationSeconds)
+			gauge("runner_last_change_timestamp_seconds", "Unix time of the first runner observation or latest readiness transition.", m.RunnerLastChangeSeconds)
+		}
 		gauge("github_cooldown_seconds", "Seconds remaining in the shared GitHub API cooldown.", m.GitHubCooldownSeconds)
 		gauge("workers", "Configured concurrent task limit.", m.Workers)
 		gauge("workers_active", "Slots claimed by tasks and goal planning.", m.Active)
@@ -86,8 +99,7 @@ func metrics(e *pilot.Engine) http.HandlerFunc {
 			gauge("go_heap_objects_bytes", "Go heap memory occupied by allocated objects.", samples[0].Value.Uint64())
 		}
 		if samples[1].Value.Kind() == rt.KindFloat64 {
-			describe("go_user_cpu_seconds_total", "Estimated user Go CPU time since process start.", "counter")
-			fmt.Fprintf(&b, "forgepilot_go_user_cpu_seconds_total %g\n", samples[1].Value.Float64())
+			counter("go_user_cpu_seconds_total", "Estimated user Go CPU time since process start.", samples[1].Value.Float64())
 		}
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")

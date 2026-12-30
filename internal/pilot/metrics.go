@@ -4,6 +4,9 @@ package pilot
 // patches, prompts, credentials, names or arbitrary strings to the exporter.
 type MetricSnapshot struct {
 	Ready, Paused, StorageFault, RunnerConfigured, RunnerDown, Demo bool
+	RunnerChecks, RunnerFailedChecks, RunnerConsecutiveFailures     int
+	RunnerLastCheckSeconds, RunnerLastChangeSeconds                 int64
+	RunnerLastCheckDurationSeconds                                  float64
 	Workers, Active, DailyTasks, TaskLimit, DailyPRs, PRLimit       int
 	Spent, Reserved, Budget, OldestQueuedSeconds                    float64
 	Tasks                                                           map[string]int
@@ -26,7 +29,7 @@ func (e *Engine) Metrics() MetricSnapshot {
 	at := now()
 	m := MetricSnapshot{
 		TaskInFlight: len(e.db.Inflight),
-		Ready:        e.fault == nil && !e.runnerDown, Paused: e.db.Paused,
+		Ready:        e.readyLocked(), Paused: e.db.Paused,
 		StorageFault: e.fault != nil, RunnerConfigured: e.runnerProbe != nil && !e.localProbe, RunnerDown: e.runnerDown,
 		Demo: e.db.Mode == "demo", Workers: e.cfg.Workers, Active: e.runningCount(),
 		Budget: e.cfg.Budget, Reserved: e.reserved, TaskLimit: e.cfg.Daily, PRLimit: e.cfg.PRs,
@@ -37,6 +40,13 @@ func (e *Engine) Metrics() MetricSnapshot {
 		},
 	}
 	if e.db.Mode == "live" {
+		// Copy only completed observations under the scheduler lock. The
+		// runner endpoint is admin-only; never export its failure reason.
+		if p := e.runnerProbe; p != nil && p.checks > 0 {
+			m.RunnerChecks, m.RunnerFailedChecks, m.RunnerConsecutiveFailures = p.checks, p.failed, p.consecutive
+			m.RunnerLastCheckSeconds, m.RunnerLastChangeSeconds = p.checked.Unix(), p.changed.Unix()
+			m.RunnerLastCheckDurationSeconds = float64(p.latencyMS) / 1000
+		}
 		if until := githubRetryAt(e.githubLimit()); until.After(at) {
 			m.GitHubCooldownSeconds = until.Sub(at).Seconds()
 		}

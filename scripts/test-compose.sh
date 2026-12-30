@@ -76,17 +76,29 @@ request("/api/state", expected=401)
 request("/api/v1/schedules", expected=401)
 request("/api/settings", expected=401)
 request("/api/v1/providers", expected=401)
+request("/api/v1/runner", expected=401)
 request("/api/config/validate", post={}, expected=401)
 mode = sys.argv[1]
 settings = request("/api/settings", auth=True)
 assert settings["runtime"]["auth"] and settings["config"]["mode"] == mode
 center = request("/api/v1/providers", auth=True)
 assert center["mode"] == mode
+runner = request("/api/v1/runner", auth=True)
+assert runner["mode"] == mode and runner["ready"] and "reason" not in runner
 if mode == "demo":
+    assert runner["kind"] == runner["status"] == "demo" and runner["checks"] == 0
+    assert runner["slots"] == runner["required_images"] == 0 and "checked_at" not in runner
     assert center["providers"] == [] and center["message"]
     request("/api/providers/check", auth=True, post={"provider": "default"}, expected=409)
 else:
     # Only read local data. The live stack uses unreachable .invalid domains.
+    assert runner["kind"] == "sidecar" and runner["status"] == "ready"
+    assert runner["checks"] > 0 and runner["consecutive_failures"] == 0
+    assert runner["required_images"] == runner["slots"] == 1
+    assert (runner["cpu"], runner["memory_mib"], runner["pids"]) == (1.5, 768, 96)
+    assert all(value not in json.dumps(runner) for value in ["sample/offline", "alpine:", "runner.sock"])
+    if "recovered" in sys.argv:
+        assert 0 < runner["failed_checks"] < runner["checks"]
     primary, critic = center["providers"]
     assert (primary["id"], primary["host"]) == ("default", "model.invalid")
     assert (critic["id"], critic["host"]) == ("critic", "critic.invalid")
@@ -99,6 +111,7 @@ for key in ("FORGEPILOT_TOKEN", "FORGEPILOT_GITHUB_TOKEN", "FORGEPILOT_MODEL_KEY
     if os.environ.get(key):
         assert os.environ[key] not in json.dumps(settings), "settings exposed credentials"
         assert os.environ[key] not in json.dumps(center), "provider summary exposed credentials"
+        assert os.environ[key] not in json.dumps(runner), "runner summary exposed credentials"
 
 # Validate an export in both modes without deploying it or contacting a provider.
 draft = {
@@ -742,9 +755,23 @@ wait_ready() {
   return 1
 }
 wait_ready 503
+python3 -I - <<'PY'
+import http.client
+import json
+import os
+
+conn = http.client.HTTPConnection("127.0.0.1", int(os.environ["FORGEPILOT_PORT"]), timeout=10)
+conn.request("GET", "/api/v1/runner", headers={"Authorization": "Bearer " + os.environ["FORGEPILOT_TOKEN"]})
+result = conn.getresponse()
+assert result.status == 200
+runner = json.loads(result.read())
+conn.close()
+assert not runner["ready"] and runner["status"] == "unavailable"
+assert runner["reason"] == "unreachable" and runner["failed_checks"] >= runner["consecutive_failures"] > 0
+PY
 "${dc[@]}" start runner
 wait_ready 200
-check_dashboard live
+check_dashboard live recovered
 
 echo 'Checking a paused live restore with no tasks, scans or external services'
 python3 -I -B - "${dc[@]}" <<'PY'
