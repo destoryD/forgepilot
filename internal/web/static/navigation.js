@@ -229,7 +229,14 @@
     }
     route(current);
     window.scrollTo(0,0);
-    panel.querySelector("[aria-current]")?.focus({preventScroll:true});
+    // The mobile panel is inside a closed drawer. Return focus to a visible
+    // control without moving a phone user past the dashboard overview.
+    const targetButton=mobile.matches ? by("tabs").querySelector('[aria-pressed="true"]') :
+      panel.querySelector("[aria-current]");
+    const rect=targetButton?.getBoundingClientRect();
+    const visible=rect?.height && rect.top>=0 && rect.bottom<=innerHeight &&
+      rect.left>=0 && rect.right<=innerWidth;
+    (visible ? targetButton : toggle).focus({preventScroll:true});
   }
   window.addEventListener("forgepilot:page-close",pageClosed);
   function mount(view, param, push) {
@@ -344,6 +351,13 @@
     if (e.key!=="Escape" || e.isComposing || e.defaultPrevented || e.repeat ||
         !pages.current || document.querySelector("dialog[open]")) return;
     e.preventDefault();
+    const field=e.target;
+    if (field instanceof HTMLInputElement && field.type==="search" && field.value &&
+        !field.readOnly && pages.current.contains(field)) {
+      field.value="";
+      field.dispatchEvent(new Event("input",{bubbles:true}));
+      return;
+    }
     pages.leave(()=>pages.reset());
   });
 

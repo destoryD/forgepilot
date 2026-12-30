@@ -103,7 +103,8 @@
       };
       const created = recordDay(t.created_at);
       if (Number.isFinite(created) && created <= end) {
-        history.push({repo,day:created,summary});
+        history.push({repo,day:created,summary,
+          missingCalls:demo && !t.agent_calls?.length && ["pr_open","merged","closed"].includes(t.status)});
       } else issues.push({repo,noDate:true});
       if (t.pr_number) {
         const key = pullKey(t), prior = latest.get(key);

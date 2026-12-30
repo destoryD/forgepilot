@@ -108,6 +108,7 @@
 #page-workspace #report-snapshot {flex:1 1 160px}
 #page-workspace #report-body :is(.rp-stats,section) {background:var(--nav-paper)}
 #page-workspace #report-body .rp-pager {flex-wrap:wrap}
+#page-workspace #report-body .rp-scroll {scroll-margin-top:calc(var(--page-top) + 12px)}
 #page-workspace #providers-dialog > footer {gap:10px 18px;padding-inline:0}
 #page-workspace #providers-panel aside {border-radius:var(--page-radius) 0 0 var(--page-radius)}
 #page-workspace #providers-demo {width:100%;max-width:none;padding-block:52px}

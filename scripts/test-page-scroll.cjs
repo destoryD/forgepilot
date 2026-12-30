@@ -58,6 +58,75 @@ module.exports = async ({page,url}) => {
       "New page should focus "+region+" with first result visible "+JSON.stringify(bounds));
   };
   const api = origin+"/api/**";
+  // The goal poll can contain steps that have not reached the summary yet.
+  // Delay the first summary only. Its completion must not open a second
+  // dialog or replace the task chosen while that request was in flight.
+  const delayedGoal = async search=>{
+    await page.evaluate(()=>window.refreshPilot());
+    const baseline = await page.evaluate(()=>state);
+    const goal = await page.getAttribute("#goal-content [data-goal-id][aria-pressed=true]","data-goal-id");
+    const buttons = page.locator("#goal-selected [data-goal-task]");
+    const tasks = (await buttons.evaluateAll(bs=>bs.map(b=>b.dataset.goalTask))).map((id,i)=>({
+      id,repo,goal_id:goal,source:"goal",status:"queued",title:"步骤 "+(i+1),prioritized:false,
+      archived:false,attempt:0,max_attempts:3,pr_number:0,pr_url:"",created_at:time,updated_at:time,
+      cost_usd:0,next_run:time
+    }));
+    assert.ok(tasks.length>=2 && !baseline.tasks.some(t=>tasks.some(step=>step.id===t.id)));
+    const tag = '"goal-'+goal+'"';
+    let release,first = true;
+    const hold = new Promise(resolve=>{release=resolve;});
+    const summary = req=>new URL(req.url()).pathname==="/api/state" && new URL(req.url()).searchParams.get("view")==="summary";
+    const local = async route=>{
+      const req = route.request();
+      if (req.method()!=="GET") return route.fallback();
+      const send = (json,name)=>route.fulfill({json,headers:{"X-State-Tag":tag,"ETag":'"'+name+'"'}});
+      if (summary(req)) {
+        if (first) {first=false;await hold;}
+        return send({...baseline,tasks},"summary-"+goal);
+      }
+      const task = tasks.find(t=>new URL(req.url()).pathname==="/api/tasks/"+t.id);
+      if (task) return send({...task,base:"main",branch:"",description:"",logs:[]},task.id);
+      return route.fallback();
+    };
+    await page.route(api,local);
+    // Observe completion of the original refresh, including response parsing,
+    // without changing its result or relying on network timing or a sleep.
+    const observer = await page.evaluateHandle(()=>{
+      const observed = {original:window.refreshPilot};
+      window.refreshPilot = ()=>{
+        window.refreshPilot=observed.original;
+        return observed.pending=window.refreshPilot();
+      };
+      return observed;
+    });
+    try {
+      const pending = page.waitForRequest(summary);
+      await buttons.first().click();
+      await pending;
+      if (search) {
+        await page.keyboard.press("Control+k");
+        await page.locator("#nav-launcher[open] #nav-command").waitFor();
+      } else {
+        await buttons.nth(1).click();
+        await page.locator("#detail[open] #detail-body .ref").waitFor();
+        assert.equal(await page.innerText("#detail-body .ref"),tasks[1].id);
+      }
+      release();
+      assert.ok(await observer.evaluate(async observed=>{await observed.pending;return !!observed.pending;}));
+      assert.deepEqual(await page.locator("dialog[open]").evaluateAll(ds=>ds.map(d=>d.id)),[search?"nav-launcher":"detail"]);
+      if (search) assert.ok(await page.locator("#nav-command").evaluate(el=>el===document.activeElement));
+      else assert.equal(await page.innerText("#detail-body .ref"),tasks[1].id);
+      await page.keyboard.press("Escape");
+      await page.locator("dialog[open]").waitFor({state:"detached"});
+      assert.equal(new URL(page.url()).hash,"#/goals");
+    } finally {
+      release();
+      await observer.evaluate(observed=>{window.refreshPilot=observed.original;});
+      await observer.dispose();
+      await page.unroute(api,local);
+      await page.evaluate(()=>window.refreshPilot());
+    }
+  };
   await page.route(api,fixtures);
   try {
     await page.bringToFront();
@@ -99,6 +168,7 @@ module.exports = async ({page,url}) => {
         before.text,{timeout:8000});
       assert.ok(await page.evaluate(y=>document.activeElement.id==="goal-selected" && Math.abs(scrollY-y)<2,before.y),
         "Background goal refresh moved focus or the reading position");
+      await delayedGoal(viewport.width<=710);
     }
     assert.deepEqual(writes,[]);
   } finally {

@@ -45,6 +45,9 @@
 #costs-page #costs-group {width:auto;height:34px;font-size:13px}
 #costs-groups {display:grid;gap:4px;padding:10px;grid-template-columns:minmax(0,1fr)}
 #costs-groups:empty {display:none}
+#costs-page .cs-ranking:has(#costs-empty:not([hidden])) {grid-column:1/-1}
+#costs-page #costs-empty {padding:26px var(--page-pad);text-align:center}
+#costs-empty button {display:block;margin:16px auto 0}
 #costs-page .cs-rank {
   min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:9px;white-space:normal;overflow-wrap:anywhere;
   border:1px solid transparent;text-align:left;padding:14px 12px;border-radius:9px;color:var(--ink);background:none

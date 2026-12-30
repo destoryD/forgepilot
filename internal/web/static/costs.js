@@ -268,6 +268,17 @@
       }
       el("empty").hidden=ranking.length>0;
       el("empty").textContent=unavailable?"请先更新筛选条件。":"该范围暂无调用记录。";
+      if (!unavailable && !ranking.length && s.demo && !fine && kind.value==="all" &&
+          !s.calls.some(c=>!repo || c.repo===repo)) {
+        const previous=s.history.filter(h=>h.missingCalls && (!repo || h.repo===repo)).length;
+        if (previous) {
+          el("empty").textContent="所选仓库有 "+count(previous)+" 个任务生成过模拟 PR，但未保存调用明细。运行新任务后，点击刷新即可查看模拟调用。";
+          const report=element("button","btn","查看运行报告");
+          report.type="button";
+          report.onclick=()=>window.ForgeNavigation.open("reports");
+          el("empty").append(report);
+        }
+      }
       el("note").textContent=s.demo?"演示使用本地样例，模拟调用不产生模型费用。":
         "按调用记账日统计，含归档任务。估算、备用和失败金额可能重叠，均已计入总额。每个任务最多保留最近 100 次调用，独立规划最多保留 64 条。核账请以服务商账单为准。";
       rankPage=0;

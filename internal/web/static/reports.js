@@ -127,8 +127,14 @@
       pager.querySelector("span").textContent=(start+1)+"–"+end+" / "+rows.length;
       prev.disabled=page===0;
       next.disabled=page===last;
-      prev.onclick=()=>show(page-1);
-      next.onclick=()=>show(page+1);
+      prev.onclick=()=>turn(page-1);
+      next.onclick=()=>turn(page+1);
+    }
+    function turn(page) {
+      show(page);
+      const table=list.parentElement;
+      table.focus({preventScroll:true});
+      table.scrollIntoView({block:"start",inline:"nearest"});
     }
     show(Math.min(pages.get(id) || 0,last));
   }

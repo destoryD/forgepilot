@@ -272,6 +272,26 @@ module.exports = async ({page,url,snap}) => {
     await total(10);
     assert.equal(reads,9);
     assert.deepEqual(blocked,[]);
+    const old={...demo,tasks:[{repo:demo.repositories[0],id:"b".repeat(16),source:"manual",
+      status:"pr_open",created_at:demo.day+"T10:20:59Z",attempt:1,pr_number:0,cost_usd:0}]};
+    await refresh(old);
+    await total(0);
+    assert.match(await el("empty").innerText(),/1 个任务生成过模拟 PR，但未保存调用明细/);
+    assert.equal(await calls.count(),0);
+    await page.evaluate(async()=>{await Promise.allSettled(document.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished));});
+    await snap("costs-legacy");
+    await page.setViewportSize({width:320,height:640});
+    await el("empty").scrollIntoViewIfNeeded();
+    await snap("mobile-costs-legacy");
+    next={json:old,status:200};
+    await read(()=>page.locator("#costs-empty button").click());
+    await page.waitForFunction(()=>location.hash==="#/reports");
+    await page.locator("#pilot-report[data-phase=ready]").waitFor();
+    assert.equal(await page.locator("dialog[open]").count(),0);
+    assert.equal(reads,11);
+    assert.deepEqual(blocked,[]);
+    await page.click("#report-close");
+    await page.locator("#task-workspace").waitFor();
   } finally {
     try {
       await page.setViewportSize(desktop);

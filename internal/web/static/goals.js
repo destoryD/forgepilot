@@ -104,6 +104,7 @@
     awaiting_approval:"待审批",merged:"已合并",closed:"已关闭",cancelled:"已取消",failed:"失败",pr_open:"等待合并"
   };
   let board, selected, timer, serial = 0, counter = 0, loading = false, saving = false, dirty = false;
+  let taskChoice = 0;
   let lastRender;
   const ai = id => byId("goal-plan"+(id?"-"+id:""));
   const canPlan = () => state?.mode==="live" && board?.mode==="live" && window.pilotIsAdmin() && operate();
@@ -468,6 +469,7 @@
     dialog.close();
   }
   function reset() {
+    taskChoice++;
     index.reset();
     clearPlan();
     ai().hidden=true;
@@ -630,6 +632,7 @@
   }
   function start() {
     if (!board || !operate() || saving) return;
+    taskChoice++;
     closeHistory();
     serial++;
     loading = false;
@@ -731,15 +734,29 @@
     const target = event.target.closest("button");
     if (!target) return;
     if (target.dataset.goalId) {
+      taskChoice++;
       selected = target.dataset.goalId;
       render();
       const panel = byId("goal-selected");
       panel.scrollIntoView({block:"start"});
       panel.focus({preventScroll:true});
     } else if (target.dataset.goalTask) {
-      await window.refreshPilot();
-      if (!dialog.open || !form.hidden) return;
-      window.openPilotTask(target.dataset.goalTask);
+      const id = target.dataset.goalTask, goal = selected, choice = ++taskChoice;
+      // A goal poll can show a new step before the dashboard knows its ID.
+      // Only wait in that case. A later click or modal supersedes this choice,
+      // even if the user closes the modal before the summary arrives.
+      if (!state?.tasks.some(t=>t.id===id)) {
+        const supersede = event => {
+          if (choice===taskChoice && event.target.closest("dialog[open]")) taskChoice++;
+        };
+        document.addEventListener("focusin",supersede);
+        try { await window.refreshPilot(); }
+        finally { document.removeEventListener("focusin",supersede); }
+      }
+      if (choice!==taskChoice || !dialog.open || !form.hidden || selected!==goal ||
+          document.querySelector("dialog[open]") ||
+          !board?.goals.find(g=>g.id===goal)?.steps.some(t=>t.id===id)) return;
+      window.openPilotTask(id);
     }
   };
   byId("goal-new").onclick = start;

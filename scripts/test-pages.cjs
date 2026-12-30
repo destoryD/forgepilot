@@ -86,6 +86,17 @@ module.exports = async ({page,url,snap}) => {
     }
 
     await visit("tasks");
+    for (const id of ["issues","logs","prs"]) {
+      await visit(id);
+      const box=page.locator("#"+(id==="prs"?"pulls":id)+"-q");
+      await box.fill("keep-page");
+      await box.press("Escape");
+      await check(id);
+      assert.equal(await box.inputValue(),"");
+      assert.ok(await box.evaluate(node=>node===document.activeElement));
+      await box.press("Escape");
+      await check("tasks");
+    }
     await visit("goals");
     await page.keyboard.press("Control+k");
     await visible("#nav-launcher[open]");
@@ -223,6 +234,13 @@ module.exports = async ({page,url,snap}) => {
     await visible("#inbox-all[aria-pressed=true]");
     await click("#inbox-close");
     await check("tasks");
+    assert.ok(await page.evaluate(()=>{
+      const button=document.activeElement, r=button.getBoundingClientRect();
+      return button.matches('#nav-toggle,#tabs [aria-pressed="true"]') && r.height && r.top>=0 && r.bottom<=innerHeight;
+    }),"mobile return focus must be visible outside the drawer");
+    await page.keyboard.press("Tab");
+    assert.ok(await page.evaluate(()=>document.activeElement!==document.body &&
+      !document.activeElement.closest("dialog,#page-workspace")),"Tab must stay in the visible dashboard");
     await page.setViewportSize(desktop);
     await visible('#nav-panel [data-nav="tasks"]');
     if (await page.getAttribute("#nav-toggle","aria-expanded")==="false") await click("#nav-toggle");
@@ -232,6 +250,7 @@ module.exports = async ({page,url,snap}) => {
     await visible("#empty-action");
     await require("./test-runner.cjs")({page,url,snap});
     await require("./test-page-scroll.cjs")({page,url});
+    await require("./test-report-paging.cjs")({page,url});
     assert.deepEqual(writes,[],"page navigation attempted to modify demo data");
   } finally {
     await page.unroute(api,guard);
