@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import posixpath
 import re
 import secrets
 import subprocess
@@ -15,6 +16,8 @@ BACKUPS = Path("backups")
 DATA = "/var/lib/forgepilot"
 CURRENT_SCHEMA = 10
 CONFIG = "/etc/forgepilot/config.json"
+CONFIRM_VOLUME = ("Cannot verify the original rollback volume. Check its contents and set "
+                  "FORGEPILOT_ROLLBACK_VOLUME to the exact Docker volume name for this command.")
 PROOFS = ("controller_sha256", "config_sha256", "backup_sha256")
 ACTIVE = {"running", "testing", "reviewing", "publishing"}
 SERVICES = {"demo": ("forgepilot",), "live": ("forgepilot", "runner")}
@@ -55,7 +58,7 @@ FIELD_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZſK", "abcdefghijklmnopq
 # needed on the host. A stale manifest fails the Go release tests.
 def field_specs():
     records = read_json(Path(__file__).with_name("state-fields.json").read_bytes())
-    records["rollback"] = dict.fromkeys(("images", "schema", "backup", "secrets", *PROOFS), "")
+    records["rollback"] = dict.fromkeys(("images", "schema", "backup", "secrets", "volume", *PROOFS), "")
     return {kind: {name.translate(FIELD_FOLD): (name, child) for name, child in row.items()}
             for kind, row in records.items()}
 
@@ -802,6 +805,30 @@ def restore_bytes(state, source=None, *, legacy=False):
     return (json.dumps(state, ensure_ascii=False, allow_nan=False) + "\n").encode()
 
 
+def matches_checkpoint(raw, state, original, before):
+    """No container or recorded volume: accept only an exact backup or our clean restore."""
+    if raw == original:
+        return True
+    legacy = state.get("schema_version", 0) == before.get("schema_version", 0)
+    clean = restore_bytes(before, original, legacy=legacy)
+    if "restore_source_schema" not in state:
+        return raw == clean
+    # A guarded restore regenerates only the timestamp and the nonces.
+    # Keep the exact source digest, queue, accounting and review counts.
+    expected = read_json(clean)
+    if "restore_review" not in expected:
+        return False
+    for key in ("id", "restored_at"):
+        expected["restore_review"][key] = state["restore_review"][key]
+    for old, task, current in zip(before["tasks"] or [], expected["tasks"] or [], state["tasks"] or []):
+        if task["status"] == "awaiting_approval":
+            token = current.get("approval_id")
+            if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token) or token == old.get("approval_id"):
+                return False
+            task["approval_id"] = token
+    return raw == (json.dumps(expected, ensure_ascii=False, allow_nan=False) + "\n").encode()
+
+
 def compatible_state(state, before):
     # Different controller binaries can share a schema but interpret overrides
     # differently. Only reuse policies already known to the target or cleared
@@ -864,25 +891,73 @@ sync
 """
 
 
+def covers_data(path):
+    target = posixpath.normpath("/" + path.lstrip("/"))
+    return target == DATA or target.startswith(DATA + "/")
+
+
 class Deployment:
+    def compose_config(self):
+        # Errors from Compose may include an offending line of .env.
+        return json.loads(output(*self.compose, "config", "--format", "json", stderr=subprocess.PIPE))
+
+    @staticmethod
+    def data_volume(config):
+        # Compose resolves the service mount by logical key. Offline helpers
+        # mount the entire named volume by its actual Docker name.
+        service = config["services"]["forgepilot"]
+        mounts = [v for v in service.get("volumes", []) if covers_data(v["target"])]
+        require(len(mounts) == 1 and mounts[0]["target"] == DATA
+                and mounts[0]["type"] == "volume" and mounts[0].get("source") == "data"
+                and not mounts[0].get("read_only") and not (mounts[0].get("volume") or {}).get("subpath"),
+                "Expected one writable data volume at " + DATA)
+        require(not any(covers_data(v.split(":", 1)[0]) for v in service.get("tmpfs", []))
+                and not any(covers_data(v.get("target", "")) for key in ("configs", "secrets")
+                            for v in service.get(key, [])), "Unexpected data volume overlay")
+        volume = config["volumes"]["data"]["name"]
+        require(isinstance(volume, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", volume),
+                "Invalid data volume name")
+        return volume
+
+    @staticmethod
+    def live_config_path(config):
+        paths = set()
+        for name in SERVICES["live"]:
+            service = config["services"].get(name, {})
+            mounts = [v for v in service.get("volumes", []) if v["target"] == CONFIG]
+            require(len(mounts) == 1 and mounts[0]["type"] == "bind" and mounts[0].get("read_only") is True
+                    and isinstance(mounts[0].get("source"), str) and mounts[0]["source"],
+                    "Expected one read-only configuration bind mount per service")
+            paths.add(mounts[0]["source"])
+        require(len(paths) == 1, "Controller and runner must bind the same configuration")
+        return Path(paths.pop())
+
     def __init__(self, mode, compose_args):
         self.mode = mode
         self.secrets = "compose.secrets.yaml" in compose_args
         self.compose = ["docker", "compose", *compose_args]
         # Never log resolved environment values.
-        config = json.loads(output(*self.compose, "config", "--format", "json"))
+        config = self.compose_config()
         project = config["name"]
         require(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project), "Invalid Compose project")
-        self.volume = config["volumes"]["data"]["name"]
+        self.project = project
+        self.volume = self.data_volume(config)
         service = config["services"]["forgepilot"]
         self.helper = service.get("image") or project + "-forgepilot"
         if self.mode == "live":
             self.runner_image = config["services"].get("runner", {}).get("image") or project + "-runner"
-            mounts = [v for v in service["volumes"] if v["target"] == CONFIG]
-            require(len(mounts) == 1 and mounts[0]["type"] == "bind" and mounts[0].get("read_only"),
-                    "Expected one read-only configuration bind mount")
-            self.config_path = Path(mounts[0]["source"])
+            self.config_path = self.live_config_path(config)
         self.release = BACKUPS / f"rollback-{project}-{mode}.json"
+
+    def check_volume(self, config=None):
+        # Each Compose command resolves its files and environment again.
+        if config is None:
+            config = self.compose_config()
+        require(config["name"] == self.project and self.data_volume(config) == self.volume,
+                "Compose project or data volume changed during maintenance")
+        if self.mode == "live":
+            require(self.live_config_path(config) == self.config_path,
+                    "Deployment configuration path changed during maintenance")
 
     def config_bytes(self, mounted=False):
         if self.mode == "demo":
@@ -912,8 +987,9 @@ class Deployment:
         return result
 
     def current(self):
-        self.containers()
-        return output(*self.compose, "exec", "-T", "forgepilot", "cat", f"{DATA}/{self.mode}.json")
+        controller = self.containers()["forgepilot"]
+        self.require_data_volume(controller)
+        return output("docker", "exec", controller, "cat", f"{DATA}/{self.mode}.json")
 
     def offline(self, writable=False, image=None):
         require(not output(*self.compose, "ps", "-q", "forgepilot").strip(),
@@ -960,7 +1036,8 @@ class Deployment:
         require(release["schema"] == state.get("schema_version", 0)
                 and release.get("backup_sha256") == digest(source),
                 "Legacy restore requires the exact last upgrade checkpoint")
-        original, _ = self.upgrade_backup(release)
+        known_volume = self.rollback_volume_known(release)
+        original, before = self.upgrade_backup(release)
         require(original == source, "Upgrade checkpoint differs")
         config = self.config_bytes()
         require(digest(config) == release["config_sha256"], "Restore the original deployment configuration")
@@ -969,6 +1046,13 @@ class Deployment:
         image = release["images"]["forgepilot"]
         require(controller_hash(image) == release["controller_sha256"], "Previous controller changed")
         validate_image(image, self.mode, source, state, config)
+        if not known_volume:
+            try:
+                raw = self.read_offline(image)
+                current = snapshot(raw, self.mode)
+            except (ValueError, subprocess.CalledProcessError):
+                raise ValueError(CONFIRM_VOLUME) from None
+            require(matches_checkpoint(raw, current, original, before), CONFIRM_VOLUME)
         return image
 
     def restore(self, path, *, legacy=False):
@@ -1014,6 +1098,8 @@ class Deployment:
             else:
                 require(image_id(self.helper) == image, "Controller image changed during live restore")
                 require(self.config_bytes() == config, "Deployment configuration changed during live restore")
+        if legacy:
+            self.check_volume()
         previous = f"{self.mode}.json.before-restore-{secrets.token_hex(6)}"
         run(*self.offline(writable=True, image=image), RESTORE, "restore", self.mode, digest(raw), previous,
             checker, str(source_schema(state)), str(CURRENT_SCHEMA), data=raw)
@@ -1060,16 +1146,19 @@ class Deployment:
         require(result.returncode == 0, "Compose must support !reset to run prebuilt images")
         config = read_json(result.stdout)
         services = config["services"]
-        require(set(services) == tags.keys() and config["volumes"]["data"]["name"] == self.volume
+        require(set(services) == tags.keys()
                 and all(services[name].get("build") is None and services[name].get("image") == tag
                         and services[name].get("pull_policy") == "never" for name, tag in tags.items()),
                 "Compose did not resolve the expected prebuilt images, volume and no-build policy")
+        self.check_volume(config)
         return data
 
     def preflight(self, *, prebuilt=False):
         # Unlike the offline state probes, these one-off services need the
         # deployment's real mounts and environment. Doctor never opens state.
         # Do not restart dependencies or fetch replacements for built images.
+        if self.mode == "live" and not prebuilt:
+            self.check_volume()
         opts = {"data": self.doctor_overlay()} if prebuilt else {}
         once = [*self.compose, *(["-f", "-"] if prebuilt else []), "run", "--rm", "--no-deps", "-T", "--pull", "never"]
         control = ["forgepilot", "-doctor", "-listen", ":8080"]
@@ -1079,10 +1168,45 @@ class Deployment:
         if self.mode == "live":
             run(*once, "runner", "-doctor", "-config", CONFIG, **opts)
 
+    def require_data_volume(self, controller):
+        # One inspect. Effective mounts cover legacy Binds. A volume subpath
+        # may only appear in the corresponding HostConfig mount options.
+        fields = ('{{range .Mounts}}{{if eq .Destination "/var/lib/forgepilot"}}'
+                  '{{println .Type .Name .RW}}{{else}}{{println (json .Destination)}}{{end}}{{end}}'
+                  '{{range .HostConfig.Mounts}}{{if eq .Target "/var/lib/forgepilot"}}'
+                  '{{with .VolumeOptions}}{{println (json .)}}{{end}}'
+                  '{{else}}{{println (json .Target)}}{{end}}{{end}}'
+                  '{{range $path, $_ := .HostConfig.Tmpfs}}{{println (json $path)}}{{end}}')
+        rows = output("docker", "inspect", "-f", fields, controller, stderr=subprocess.PIPE).strip().split(b"\n")
+        expected = f"volume {self.volume} true".encode()
+        require(rows.count(expected) == 1, "Unexpected data volume")
+        for row in rows:
+            if row == expected:
+                continue
+            try:
+                value = json.loads(row)
+            except ValueError:
+                raise ValueError("Unexpected data volume inspection") from None
+            require((isinstance(value, dict) and not value.get("Subpath"))
+                    or (isinstance(value, str) and not covers_data(value)), "Unexpected data volume overlay")
+
+    def rollback_volume_known(self, release, *, running=False):
+        # Older release records have no volume name. A stopped container can
+        # still identify its original data; compose down leaves no container.
+        supplied = os.environ.get("FORGEPILOT_ROLLBACK_VOLUME")
+        if "volume" not in release and supplied is not None:
+            require(supplied == self.volume, "FORGEPILOT_ROLLBACK_VOLUME does not match the Compose data volume")
+        if running:
+            return True  # current() inspects the online controller before stop.
+        ids = output(*self.compose, "ps", "--all", "-q", "forgepilot").decode().split()
+        require(len(ids) <= 1, "Expected at most one stopped controller")
+        if ids:
+            self.require_data_volume(ids[0])
+            return True
+        return "volume" in release or supplied is not None
+
     def attached_images(self, containers):
-        mount = '{{range .Mounts}}{{if eq .Destination "/var/lib/forgepilot"}}{{.Type}} {{.Name}} {{.RW}}{{end}}{{end}}'
-        actual = output("docker", "inspect", "-f", mount, containers["forgepilot"]).decode().strip()
-        require(actual == f"volume {self.volume} true", "Unexpected data volume")
+        self.require_data_volume(containers["forgepilot"])
         return {name: output("docker", "inspect", "-f", "{{.Image}}", cid).decode().strip()
                 for name, cid in containers.items()}
 
@@ -1091,6 +1215,7 @@ class Deployment:
         # image IDs and the data mount before letting either process start.
         require(self.local_images() == images and self.config_bytes() == config,
                 "Local images or configuration changed before container creation")
+        self.check_volume()
         run(*self.compose, "create", "--no-build", "--pull", "never",
             "--force-recreate" if upgrade else "--no-recreate")
         prepared = self.containers(created=True)
@@ -1098,6 +1223,7 @@ class Deployment:
                 "Prepared prebuilt images changed")
         require(self.config_bytes() == config and self.initial_state(images["forgepilot"]) == raw,
                 "Configuration or data changed before startup")
+        self.check_volume()
         self.start(self.compose, recreate=False)
         require(self.containers() == prepared and self.config_bytes(mounted=True) == config,
                 "Deployment changed during startup")
@@ -1227,7 +1353,9 @@ class Deployment:
             require(final == raw, "State changed during reload. Review the stopped deployment.")
             require(self.config_bytes() == config, "Deployment configuration changed during reload")
             unchanged()
+            self.check_volume()
 
+        self.check_volume()
         run(*self.compose, "stop")
         check_stopped()
         run(*self.compose, "create", "--no-build", "--pull", "never", "--force-recreate")
@@ -1275,11 +1403,12 @@ class Deployment:
         require(self.containers() == containers, "Deployment changed during the build")
         check_candidates()
         require(self.config_bytes() == config, "Deployment configuration changed during upgrade")
+        self.check_volume()
         run(*self.compose, "stop")
         raw = self.read_offline(target)
         state = snapshot(raw, self.mode)
         path = backup(raw, self.mode)
-        release = {"images": images, "schema": state.get("schema_version", 0),
+        release = {"images": images, "schema": state.get("schema_version", 0), "volume": self.volume,
                    "backup": str(path), "secrets": self.secrets, "controller_sha256": controller,
                    "config_sha256": digest(prior_config), "backup_sha256": digest(raw)}
         write_private(self.release, json.dumps(release).encode())
@@ -1291,6 +1420,7 @@ class Deployment:
         if prebuilt:
             self.start_prebuilt(local, config, raw, upgrade=True)
         else:
+            self.check_volume()
             self.start(self.compose)
         print("Upgrade healthy. Scheduling remains paused until operator review.")
 
@@ -1301,6 +1431,7 @@ class Deployment:
                 and type(release.get("schema")) is int and 0 <= release["schema"] <= CURRENT_SCHEMA
                 and isinstance(release.get("backup"), str), "Invalid rollback metadata")
         require(release.get("secrets") is self.secrets, "Use the original --secrets setting")
+        require("volume" not in release or release["volume"] == self.volume, "Rollback data volume changed")
         require(set(release["images"]) == set(SERVICES[self.mode]), "Rollback services differ")
         if any(k in release for k in PROOFS):
             require(all(isinstance(release.get(k), str) and re.fullmatch(r"[0-9a-f]{64}", release[k])
@@ -1332,6 +1463,7 @@ class Deployment:
             require(digest(config) == release["config_sha256"], "Restore the original deployment configuration")
             require(controller_hash(target) == release["controller_sha256"], "Previous controller changed")
         running = output(*self.compose, "ps", "-q", "forgepilot").decode().strip()
+        known_volume = self.rollback_volume_known(release, running=bool(running))
         same_binary = False
         if running and known:
             image = output("docker", "inspect", "-f", "{{.Image}}", running).decode().strip()
@@ -1346,6 +1478,8 @@ class Deployment:
                 require(known and state["restore_source_schema"] == release["schema"]
                         and state["restore_review"]["source_sha256"] == release["backup_sha256"],
                         "Restore review does not match the upgrade backup")
+            if not known_volume:
+                require(matches_checkpoint(raw, state, original, before), CONFIRM_VOLUME)
             if not same_binary and raw != original and (guarded or raw != restore_bytes(before, legacy=True)):
                 require(known, "Legacy rollback metadata. Restore the verified upgrade backup first.")
                 compatible_state(state, before)
@@ -1354,13 +1488,16 @@ class Deployment:
         if running:
             preflight(self.current())
             pinned_services()
+            require(self.containers()["forgepilot"] == running, "Deployment changed during rollback")
             require(self.config_bytes() == config, "Deployment configuration changed during rollback")
+            self.check_volume()
             run(*self.compose, "stop")
         raw = self.read_offline(target)
         require(self.config_bytes() == config, "Deployment configuration changed during rollback")
         preflight(raw)
         backup(raw, self.mode)
         pinned_services()
+        self.check_volume()
         self.start([*self.compose, "-f", "-"], json.dumps({"services": services}).encode())
         print("Previous images healthy. Review data and configuration before resuming.")
 

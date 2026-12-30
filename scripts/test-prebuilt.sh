@@ -16,6 +16,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir "$tmp"/{bin,home,scripts}
 # No inherited .env, registry credentials, Docker context or source tree.
 cp "$repo/compose.yaml" "$tmp/"
+cp "$tmp/compose.yaml" "$tmp/base.yaml"
 cp "$repo"/scripts/{deploy.sh,maintenance.py,state-fields.json} "$tmp/scripts/"
 cd "$tmp"
 isolated() {
@@ -34,6 +35,10 @@ for source in "$target" "$original"; do
   [[ $(local_docker image inspect -f '{{len .RepoTags}}' "$source") =~ ^[1-9][0-9]*$ ]]
 done
 rollback="forgepilot-rollback:${original#sha256:}"
+other="$project-other"
+owned_volume() {
+  [[ $(local_docker volume inspect --format '{{index .Labels "forgepilot.test"}}' "$other") == "$project" ]]
+}
 
 # Refuse collisions before taking responsibility for any Docker resources.
 # In particular, rollback tags are global to this daemon, not the project.
@@ -52,7 +57,11 @@ available image ls -q --filter "reference=$rollback"
 cleanup() {
   local result=$? tag current
   set +e
-  compose down --volumes --remove-orphans >/dev/null || result=1
+  local_docker compose -f base.yaml down --volumes --remove-orphans >/dev/null || result=1
+  if [[ -e volume-created ]]; then
+    if owned_volume; then local_docker volume rm "$other" >/dev/null || result=1
+    else echo 'Test volume ownership changed, leaving it intact.' >&2; result=1; fi
+  fi
   for tag in "$image" "$rollback"; do
     if [[ $tag == "$rollback" && ! -e rollback-created ]]; then continue; fi
     if current=$(image_id "$tag" 2>/dev/null); then
@@ -198,6 +207,34 @@ grep -Fq 'demo upgrade --prebuilt' refusal
 reject 'Pause scheduling' upgrade --prebuilt
 [[ $(compose ps -q forgepilot) == "$container" && ! -e backups ]]
 exercise pause
+# The same Compose project may be pointed at another perfectly valid
+# data volume. Do not stop the serving container, tag an image or back up
+# either state via the wrong deployment. Only touch the disposable copy.
+local_docker exec "$container" cat /var/lib/forgepilot/demo.json >running.json
+isolated python3 -I -c 'import json
+with open("running.json") as f: state = json.load(f)
+assert state["paused"] and len(state["tasks"]) == 1
+state["tasks"][0]["title"] = "Different installation"
+print(json.dumps(state))' >other.json
+[[ $(local_docker volume create --label "forgepilot.test=$project" "$other") == "$other" ]]
+owned_volume
+: >volume-created
+other_state() {
+  owned_volume || return 1
+  local_docker run --rm -i --network none --read-only --pull=never --user=10001:10001 \
+    --security-opt=no-new-privileges --cap-drop=ALL --mount "type=volume,src=$other,dst=/var/lib/forgepilot$1" \
+    --entrypoint /bin/sh "$target" -ec "$2"
+}
+other_state "" 'cat >/var/lib/forgepilot/demo.json && forgepilot -check-state demo </var/lib/forgepilot/demo.json' <other.json
+cp base.yaml different.yaml
+printf '\n    name: %s\n    external: true\n' "$other" >>different.yaml
+cp different.yaml compose.yaml
+reject 'Unexpected data volume' backup
+reject 'Unexpected data volume' upgrade
+reject 'Unexpected data volume' upgrade --prebuilt
+[[ $(compose ps -q forgepilot) == "$container" && ! -e backups && ! -e rollback-created ]]
+local_docker exec "$container" cat /var/lib/forgepilot/demo.json | cmp - running.json
+cp base.yaml compose.yaml
 deploy upgrade --prebuilt
 active=$(compose ps -q forgepilot)
 [[ -n $active && $active != "$container" && $(local_docker inspect -f '{{.Image}}' "$active") == "$target" ]]
@@ -208,5 +245,42 @@ backup=(backups/demo-*.json)
 deploy verify "${backup[0]}"
 cmp -s .env original.env
 exercise upgraded
+local_docker exec "$active" cat /var/lib/forgepilot/demo.json >upgraded.json
+schema() { isolated python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("schema_version", 0))' <"$1"; }
+before_schema=$(schema running.json)
+after_schema=$(schema upgraded.json)
+cp different.yaml compose.yaml
+reject 'Rollback data volume changed' rollback
+[[ $(compose ps -q forgepilot) == "$active" ]]
+cp base.yaml compose.yaml
+compose stop
+cp different.yaml compose.yaml
+reject 'Rollback data volume changed' rollback
+[[ -z $(compose ps -q forgepilot) ]]
+# Prior releases did not record the volume. A stopped container still
+# identifies it. After down, the other state cannot prove it came from
+# the upgrade backup. Neither case may authorize a switch.
+record="backups/rollback-$project-demo.json"
+cp "$record" original-release.json
+isolated python3 -I -c 'import json,sys
+with open("original-release.json") as f: record = json.load(f)
+assert record.pop("volume") == sys.argv[1] + "_data"
+print(json.dumps(record))' "$project" >"$record"
+reject 'Unexpected data volume' rollback
+cp base.yaml compose.yaml
+deploy down
+cp different.yaml compose.yaml
+reject 'FORGEPILOT_ROLLBACK_VOLUME' rollback
+cp original-release.json "$record"
+other_state ",readonly" 'cat /var/lib/forgepilot/demo.json' | cmp - other.json
+cp base.yaml compose.yaml
+if [[ $before_schema != "$after_schema" ]]; then
+  reject 'Schema mismatch' rollback
+  deploy restore "${backup[0]}"
+fi
+deploy rollback
+[[ $(local_docker inspect -f '{{.Image}}' "$(compose ps -q forgepilot)") == "$original" ]]
+exercise rollback
+echo 'Verified volume mismatch refusal while running and stopped, and rollback to the original volume.'
 [[ $(image_id "$1") == "$target" && $(image_id "${2:-$1}") == "$original" ]]
 echo 'Prebuilt offline demo install, upgrade protection, simulated task and backup verified.'

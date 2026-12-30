@@ -14,6 +14,8 @@ spec.loader.exec_module(ops)
 STATE = {"schema_version": 1, "mode": "demo", "paused": True,
          "tasks": [{"id": "abc", "status": "queued", "title": "待审批"}]}
 RAW = json.dumps(STATE).encode()
+DATA_MOUNT = {"type": "volume", "source": "data", "target": ops.DATA}
+CONFIG_MOUNT = {"type": "bind", "source": "/tmp/example.json", "target": ops.CONFIG, "read_only": True}
 REPO_POLICY = {"repo": "demo/checkout", "require_approval": True, "manual_ci": False,
                "manual_review": True, "manual_conflict": False, "max_files": 50, "max_lines": 5000,
                "test_timeout_seconds": 900, "code_prompt_template": "style_1", "review_prompt_template": "check-2"}
@@ -638,7 +640,7 @@ class Snapshots(unittest.TestCase):
         deployment.release = self.path.parent / "rollback.json"
         with patch.object(ops, "output") as output, patch.object(ops, "run") as run:
             for override in [rb'"schema": 3', rb'"\u0073chema": 3', rb'"Schema": 3', rb'"Secrets": true',
-                             rb'"future": {"value": 1, "value": 2}']:
+                             rb'"Volume": "other"', rb'"future": {"value": 1, "value": 2}']:
                 deployment.release.write_bytes(
                     b'{"schema": 4, "images": {}, "backup": "before", "secrets": false, ' + override + b'}')
                 with self.subTest(override=override), self.assertRaisesRegex(ValueError, "Duplicate|Noncanonical"):
@@ -1367,6 +1369,10 @@ class Snapshots(unittest.TestCase):
 class Compatibility(unittest.TestCase):
     """Run the full image-switch logic with fake Docker and a real backup directory."""
     def setUp(self):
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("FORGEPILOT_ROLLBACK_VOLUME", None)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "backups"
@@ -1374,6 +1380,7 @@ class Compatibility(unittest.TestCase):
         self.old = "sha256:" + "1" * 64
         self.new = "sha256:" + "2" * 64
         self.running = self.old
+        self.stopped = b""
         self.previous_hash = "a" * 64
         self.next_hash = "b" * 64
         self.original = dict(STATE, schema_version=4, access={"tokens": [{"scope": "all"}]},
@@ -1382,6 +1389,9 @@ class Compatibility(unittest.TestCase):
         self.raw = json.dumps(self.original).encode()
         d = self.d = object.__new__(ops.Deployment)
         d.mode, d.secrets, d.helper = "demo", False, "project-forgepilot"
+        d.project, d.volume = "project", "project_data"
+        self.composed = {"name": d.project, "services": {"forgepilot": {"volumes": [DATA_MOUNT]}},
+                         "volumes": {"data": {"name": d.volume}}}
         d.compose = ["docker", "compose"]
         d.release = self.path / "rollback-project-demo.json"
         d.containers = Mock(return_value={"forgepilot": "container"})
@@ -1398,9 +1408,15 @@ class Compatibility(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return value
 
-    def output(self, *args):
+    def output(self, *args, stderr=None):
+        if args[-3:] == ("config", "--format", "json"):
+            self.assertEqual(stderr, ops.subprocess.PIPE)
+            self.assertEqual(args[:-3], tuple(self.d.compose))
+            return json.dumps(self.composed).encode()
         if args[-3:] == ("ps", "-q", "forgepilot"):
-            return b"container" if self.running else b""
+            return self.d.containers.return_value["forgepilot"].encode() if self.running else b""
+        if args[-4:] == ("ps", "--all", "-q", "forgepilot"):
+            return self.stopped
         if args[-1] == "container":
             return self.running.encode()
         if args[-1] == self.d.helper:
@@ -1427,6 +1443,270 @@ class Compatibility(unittest.TestCase):
     def change(self, **fields):
         raw = json.dumps(dict(self.original, **fields)).encode()
         self.d.current.return_value = self.d.read_offline.return_value = raw
+
+    def volume_fixture(self, mode):
+        if mode == "live":
+            self.live_candidates()
+        d = self.d
+        del d.current  # Exercise the real online read, including its mount check.
+        self.mounted = d.volume
+        volumes = {name: json.dumps(schedule_snapshot(mode, max_new_tasks=n)).encode()
+                   for n, name in enumerate((d.volume, "other_data"), 1)}
+        for raw in volumes.values():
+            ops.idle(ops.snapshot(raw, mode))
+        self.assertNotEqual(volumes[d.volume], volumes["other_data"])
+        inspect = ops.output
+
+        def docker(*args, stderr=None):
+            if ".Mounts" in args[-2]:
+                self.assertEqual(args[-1], "container")
+                return f"volume {self.mounted} true".encode()
+            if args[-2:] == ("cat", f"{ops.DATA}/{mode}.json"):
+                self.assertEqual(args[:3], ("docker", "exec", "container"))
+                return volumes[self.mounted]
+            return inspect(*args, stderr=stderr)
+
+        self.fake("output", docker)
+        d.read_offline.side_effect = lambda image: volumes[d.volume]
+        return volumes
+
+    def check_online_volume(self, mode):
+        d = self.d
+        volumes = self.volume_fixture(mode)
+        release = self.upgrade()
+        self.assertEqual(Path(release["backup"]).read_bytes(), volumes[d.volume])
+        before = {p: p.read_bytes() for p in self.path.iterdir()}
+        d.read_offline.reset_mock()
+        self.mounted = "other_data"
+        for action in (d.current, d.upgrade, d.rollback):
+            with self.subTest(action=action.__name__):
+                with self.assertRaisesRegex(ValueError, "Unexpected data volume"):
+                    action()
+                self.run.assert_not_called()  # No tags, build, stop or write.
+                d.read_offline.assert_not_called()
+                d.start.assert_not_called()
+                self.assertEqual({p: p.read_bytes() for p in self.path.iterdir()}, before)
+        self.mounted = d.volume
+        d.rollback()
+        self.run.assert_called_once_with(*d.compose, "stop")
+        d.start.assert_called_once()
+
+    def test_demo_online_operations_check_volume_before_stop(self):
+        self.check_online_volume("demo")
+
+    def test_live_online_operations_check_volume_before_stop(self):
+        self.check_online_volume("live")
+
+    def test_live_upgrade_rechecks_volume_after_preflight(self):
+        self.volume_fixture("live")
+
+        def change(*args):
+            if "-doctor" in args and "runner" in args:
+                self.mounted = "other_data"
+
+        self.run.side_effect = change
+        with self.assertRaisesRegex(ValueError, "Unexpected data volume"):
+            self.d.upgrade()
+        self.assertFalse(any(c.args[-1] == "stop" for c in self.run.call_args_list))
+        self.d.read_offline.assert_not_called()
+        self.d.start.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_compose_volume_drift_blocks_normal_and_prebuilt_upgrades(self):
+        self.prebuilt_fixture()
+        d = self.d
+        for phase in ("doctor", "stop"):
+            for prebuilt in (False, True):
+                self.run.reset_mock()
+                self.composed["volumes"]["data"]["name"] = d.volume
+
+                def switch(*args, **kw):
+                    if (phase == "doctor" and "-doctor" in args) or (phase == "stop" and args[-1] == "stop"):
+                        self.composed["volumes"]["data"]["name"] = "other_data"
+
+                self.run.side_effect = switch
+                with self.subTest(phase=phase, prebuilt=prebuilt), self.assertRaisesRegex(ValueError, "volume changed"):
+                    d.upgrade(prebuilt=prebuilt)
+                self.assertEqual(any(c.args[-1] == "stop" for c in self.run.call_args_list), phase == "stop")
+                self.assertFalse(any("create" in c.args for c in self.run.call_args_list))
+                d.start.assert_not_called()
+                if phase == "doctor":
+                    self.assertFalse(self.path.exists())
+                else:
+                    self.assertEqual(d.read_release()["volume"], d.volume)
+
+    def test_rollback_rechecks_compose_project_and_volume_before_stop_and_start(self):
+        self.volume_fixture("demo")
+        self.upgrade()
+        d = self.d
+        self.composed["name"] = "other_project"
+        with self.assertRaisesRegex(ValueError, "project or data volume changed"):
+            d.rollback()
+        self.run.assert_not_called()
+        self.composed["name"] = d.project
+
+        def switch(*args):
+            if args[-1] == "stop":
+                self.composed["volumes"]["data"]["name"] = "other_data"
+
+        self.run.side_effect = switch
+        with self.assertRaisesRegex(ValueError, "volume changed"):
+            d.rollback()
+        self.run.assert_called_once_with(*d.compose, "stop")
+        self.running = None
+        with self.assertRaisesRegex(ValueError, "volume changed"):
+            d.rollback()
+        d.start.assert_not_called()
+
+    def test_stopped_rollback_checks_recorded_volume_and_accepts_older_metadata(self):
+        self.volume_fixture("live")
+        d = self.d
+        release = self.upgrade()
+        self.running = None
+        d.read_offline.reset_mock()
+        d.containers.reset_mock()
+        d.volume = "other_data"
+        with patch.dict(os.environ, FORGEPILOT_ROLLBACK_VOLUME=d.volume), \
+                self.assertRaisesRegex(ValueError, "Rollback data volume changed"):
+            d.rollback()
+        d.read_offline.assert_not_called()
+        d.start.assert_not_called()
+        d.volume = release.pop("volume")
+        self.assertEqual(d.volume, "project_data")
+        d.rollback()
+        d.start.assert_called_once()
+        d.start.reset_mock()
+        d.release.write_text(json.dumps(release))
+        d.rollback()
+        d.start.assert_called_once()
+        d.containers.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_older_rollback_record_checks_any_stopped_controller(self):
+        self.volume_fixture("live")
+        d = self.d
+        release = self.upgrade()
+        release.pop("volume")
+        d.release.write_text(json.dumps(release))
+        self.running = None
+        d.read_offline.reset_mock()
+        before = {p: p.read_bytes() for p in self.path.iterdir()}
+        self.stopped = b"container\nsecond"
+        with self.assertRaisesRegex(ValueError, "at most one"):
+            d.rollback()
+        self.stopped = b"container\n"
+        self.mounted = "other_data"
+        with patch.dict(os.environ, FORGEPILOT_ROLLBACK_VOLUME=d.volume), \
+                self.assertRaisesRegex(ValueError, "Unexpected data volume"):
+            d.rollback()
+        d.read_offline.assert_not_called()
+        d.start.assert_not_called()
+        self.assertEqual({p: p.read_bytes() for p in self.path.iterdir()}, before)
+        self.mounted = d.volume
+        d.rollback()
+        d.start.assert_called_once()
+        self.run.assert_not_called()
+
+    def test_old_offline_rollback_requires_volume_confirmation_only_for_unproven_data(self):
+        d = self.d
+        release = self.upgrade()
+        release.pop("volume")
+        d.release.write_text(json.dumps(release))
+        self.running = None
+        for bad in ("", "other_data", d.volume+" "):
+            with patch.dict(os.environ, FORGEPILOT_ROLLBACK_VOLUME=bad), \
+                    self.assertRaisesRegex(ValueError, "FORGEPILOT_ROLLBACK_VOLUME"):
+                d.rollback()  # A wrong explicit choice fails even with an exact backup.
+        for raw in (self.raw, ops.restore_bytes(self.original)):
+            d.read_offline.return_value = raw
+            d.rollback()
+            d.start.assert_called_once()
+            d.start.reset_mock()
+        self.change(spent_usd=1)
+        with self.assertRaisesRegex(ValueError, "FORGEPILOT_ROLLBACK_VOLUME"):
+            d.rollback()
+        d.start.assert_not_called()
+        with patch.dict(os.environ, FORGEPILOT_ROLLBACK_VOLUME=d.volume):
+            d.rollback()
+            d.start.assert_called_once()
+            d.start.reset_mock()
+            self.change(paused=False)
+            with self.assertRaisesRegex(ValueError, "Pause scheduling"):
+                d.rollback()
+            d.start.assert_not_called()
+
+    def test_guarded_restore_requires_the_entire_checkpoint_except_fresh_nonces(self):
+        before = dict(publication_snapshot("awaiting_approval"), schema_version=10)
+        original = json.dumps(before).encode()
+        raw = ops.restore_bytes(before, original)
+        restored = ops.snapshot(raw, "live")
+        self.assertTrue(ops.matches_checkpoint(raw, restored, original, before))
+        for invalid in (dict(restored, spent_usd=1),
+                        dict(restored, restore_review=dict(restored["restore_review"], interrupted_calls=1)),
+                        dict(restored, restore_review=dict(restored["restore_review"], source_sha256="1"*64)),
+                        dict(restored, tasks=[dict(restored["tasks"][0], approval_id="review")])):
+            raw = (json.dumps(invalid, ensure_ascii=False)+"\n").encode()
+            self.assertFalse(ops.matches_checkpoint(raw, ops.snapshot(raw, "live"), original, before))
+
+    def test_old_legacy_restore_checks_current_data_before_writable_mount(self):
+        path, _ = self.live_checkpoint(schedule_snapshot(version=9))
+        d = self.d
+        d.read_offline.return_value = json.dumps(schedule_snapshot(max_new_tasks=1)).encode()
+        with self.assertRaisesRegex(ValueError, "FORGEPILOT_ROLLBACK_VOLUME"):
+            d.restore(path, legacy=True)
+        d.read_offline.assert_called_once_with(self.old)
+        d.read_offline.side_effect = ops.subprocess.CalledProcessError(1, "mock")
+        with self.assertRaisesRegex(ValueError, "FORGEPILOT_ROLLBACK_VOLUME"):
+            d.restore(path, legacy=True)
+        d.read_offline.side_effect = None
+        with patch.dict(os.environ, FORGEPILOT_ROLLBACK_VOLUME="other_data"), \
+                self.assertRaisesRegex(ValueError, "FORGEPILOT_ROLLBACK_VOLUME"):
+            d.restore(path, legacy=True)
+        d.offline.assert_not_called()
+        self.run.assert_not_called()
+        with patch.dict(os.environ, FORGEPILOT_ROLLBACK_VOLUME=d.volume):
+            d.restore(path, legacy=True)
+        d.offline.assert_called_once_with(writable=True, image=self.old)
+
+    def test_live_mounted_subpaths_and_nested_overlays_are_rejected_before_writes(self):
+        self.live_candidates()
+        d = self.d
+        valid = b'volume project_data true\n"/tmp"\n"/etc/forgepilot/config.json"\n'
+        for extra in (b"", b"{}\n", b'{"NoCopy":true}\n', b'{"Subpath":""}\n',
+                      b'"/var/lib/forgepilot-other/config.json"\n'):
+            with patch.object(ops, "output", return_value=valid+extra) as inspect:
+                d.require_data_volume("controller")
+                inspect.assert_called_once()
+                self.assertEqual(inspect.call_args.kwargs["stderr"], ops.subprocess.PIPE)
+                fields = inspect.call_args.args[-2]
+                self.assertIn(".HostConfig.Mounts", fields)
+                self.assertIn(".VolumeOptions", fields)
+                self.assertIn(".HostConfig.Tmpfs", fields)
+                self.assertNotIn(".Source", fields)
+        del d.current
+        for invalid in (valid + b'{"Subpath":"private-path"}\n', valid + b'"/var/lib/forgepilot/live.json"\n',
+                        valid + b'"/var/lib/./forgepilot/private-path"\n', valid + b'private-path\n',
+                        valid * 2, b"volume project_data false", b"bind  true"):
+            with self.subTest(data=invalid), patch.object(ops, "output", return_value=invalid) as inspect:
+                with self.assertRaisesRegex(ValueError, "Unexpected data volume") as err:
+                    d.upgrade()
+                self.assertNotIn("private-path", str(err.exception))
+                inspect.assert_called_once()
+        self.run.assert_not_called()
+        d.start.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_legacy_restore_requires_the_original_upgrade_volume(self):
+        path, release = self.live_checkpoint(schedule_snapshot(version=9))
+        d = self.d
+        d.release.write_text(json.dumps(dict(release, volume="other_data")))
+        with self.assertRaisesRegex(ValueError, "Rollback data volume changed"):
+            d.restore(path, legacy=True)
+        d.offline.assert_not_called()
+        self.run.assert_not_called()
+        # Ordinary guarded restores remain portable to a different volume.
+        d.restore(path)
+        d.offline.assert_called_once_with(writable=True, image=self.new)
 
     def test_schedule_limit_blocks_rollback_to_schema_nine_before_stop(self):
         self.original = schedule_snapshot("demo", 9)
@@ -1580,6 +1860,7 @@ class Compatibility(unittest.TestCase):
         self.d.start.assert_called_once()
 
     def test_scan_receipt_restore_requires_positive_check_before_writable_mount(self):
+        self.live_mounts()
         self.d.offline = Mock(return_value=["mock"])
         self.probe.side_effect = self.reject_scan_receipts
         for mode in ("demo", "live"):
@@ -1840,8 +2121,14 @@ class Compatibility(unittest.TestCase):
         self.d.start.assert_not_called()
         self.assertFalse(self.d.release.exists())
 
+    def live_mounts(self):
+        self.d.config_path = Path(CONFIG_MOUNT["source"])
+        self.composed["services"]["forgepilot"]["volumes"] = [DATA_MOUNT, dict(CONFIG_MOUNT)]
+        self.composed["services"]["runner"] = {"volumes": [dict(CONFIG_MOUNT)]}
+
     def live_candidates(self):
         d = self.d
+        self.live_mounts()
         d.mode, d.secrets, d.runner_image = "live", True, "project-runner"
         d.compose += ["--env-file", "deployment.env", "--project-name", "project", "-f", "compose.yaml",
                       "-f", "compose.live.yaml", "-f", "compose.secrets.yaml"]
@@ -1852,12 +2139,12 @@ class Compatibility(unittest.TestCase):
         old_runner = "sha256:" + "3" * 64
         self.candidate_runner = "sha256:" + "4" * 64
 
-        def image(*args):
+        def image(*args, stderr=None):
             if args[-1] in ("runner-container", ops.rollback_tag(old_runner)):
                 return old_runner.encode()
             if args[-1] == d.runner_image:
                 return self.candidate_runner.encode()
-            return self.output(*args)
+            return self.output(*args, stderr=stderr)
 
         self.fake("output", image)
         once = (*d.compose, "run", "--rm", "--no-deps", "-T", "--pull", "never")
@@ -1875,8 +2162,11 @@ class Compatibility(unittest.TestCase):
         self.created = {cid: self.images[name] for name, cid in self.prepared.items()}
         self.existing = b""
         self.mounted = d.volume = "project_data"
-        self.merged = {"services": {name: {"image": tag, "pull_policy": "never"} for name, tag in tags.items()},
+        self.merged = {"name": d.project,
+                       "services": {name: {"image": tag, "pull_policy": "never"} for name, tag in tags.items()},
                        "volumes": {"data": {"name": d.volume}}}
+        for name, service in self.merged["services"].items():
+            service["volumes"] = [dict(v) for v in self.composed["services"][name]["volumes"]]
         self.render = self.fake_render()
         inspect = ops.output
 
@@ -1888,7 +2178,7 @@ class Compatibility(unittest.TestCase):
                 return f"volume {self.mounted} true".encode()
             if args[-1] in self.created:
                 return self.created[args[-1]].encode()
-            return inspect(*args)
+            return inspect(*args, stderr=stderr)
 
         def recreate(*args, **kwargs):
             if "create" in args:
@@ -1928,13 +2218,78 @@ class Compatibility(unittest.TestCase):
              "--no-recreate", "--wait", "--wait-timeout", "120")])
         self.assertFalse(self.path.exists())
 
+    def test_compose_service_must_use_the_full_writable_data_volume(self):
+        mount = dict(DATA_MOUNT, read_only=False, volume={"nocopy": True})
+        service = {"volumes": [mount]}
+        config = {"name": "project", "volumes": {"data": {"name": "fp_prod-v1.2"}},
+                  "services": {"forgepilot": service}}
+        with patch.object(ops, "output", side_effect=lambda *a, **kw: json.dumps(config).encode()):
+            self.assertEqual(ops.Deployment("demo", []).volume, "fp_prod-v1.2")
+            for bad in ([], [mount, mount], [dict(mount, type="bind")], [dict(mount, read_only=True)],
+                        [dict(mount, source="another")], [dict(mount, target="/other")],
+                        [dict(mount, volume={"subpath": "other"})],
+                        [mount, dict(CONFIG_MOUNT, target=ops.DATA+"/live.json")]):
+                service["volumes"] = bad
+                with self.subTest(mounts=bad), self.assertRaisesRegex(ValueError, "writable data volume"):
+                    ops.Deployment("demo", [])
+            service["volumes"] = [mount]
+            for field in ("tmpfs", "secrets", "configs"):
+                row = ops.DATA+"/demo.json:ro" if field == "tmpfs" else {"target": ops.DATA+"/tmp"}
+                with patch.dict(service, {field: [row]}), self.assertRaisesRegex(ValueError, "volume overlay"):
+                    ops.Deployment("demo", [])
+            config["volumes"]["data"]["name"] = ""
+            with self.assertRaisesRegex(ValueError, "Invalid data volume name"):
+                ops.Deployment("demo", [])
+        self.run.assert_not_called()
+
+    def test_live_requires_matching_read_only_config_on_both_services_including_overlay(self):
+        self.prebuilt_fixture()
+        for service in ("forgepilot", "runner"):
+            extra = [DATA_MOUNT] if service == "forgepilot" else []
+            for bad in ([], [CONFIG_MOUNT, CONFIG_MOUNT], [dict(CONFIG_MOUNT, type="volume")],
+                        [dict(CONFIG_MOUNT, read_only=False)], [dict(CONFIG_MOUNT, source="/private-path")]):
+                with self.subTest(service=service, bad=bad), \
+                        patch.dict(self.composed["services"][service], {"volumes": extra+bad}), \
+                        patch.object(ops, "output", return_value=json.dumps(self.composed).encode()), \
+                        self.assertRaisesRegex(ValueError, "configuration") as err:
+                    ops.Deployment("live", [])
+                self.assertNotIn("private-path", str(err.exception))
+            self.merged["services"][service]["volumes"][-1]["source"] = "/private-path"
+            with self.assertRaisesRegex(ValueError, "configuration"):
+                self.d.prebuilt("doctor")
+        self.run.assert_not_called()
+
+    def test_live_configuration_path_change_blocks_upgrade_and_rollback(self):
+        self.prebuilt_fixture()
+        d = self.d
+
+        def switch(*args, **kw):
+            if "-doctor" in args:
+                for service in self.composed["services"].values():
+                    service["volumes"][-1]["source"] = "/private-path"
+
+        self.run.side_effect = switch
+        for prebuilt in (False, True):
+            self.live_mounts()
+            with self.assertRaisesRegex(ValueError, "configuration path changed"):
+                d.upgrade(prebuilt=prebuilt)
+            self.assertFalse(any(c.args[-1] == "stop" for c in self.run.call_args_list))
+            self.assertFalse(self.path.exists())
+        self.live_mounts()
+        self.run.side_effect = None
+        self.upgrade()
+        switch("-doctor")
+        with self.assertRaisesRegex(ValueError, "configuration path changed"):
+            d.rollback()
+        self.run.assert_not_called()
+        d.start.assert_not_called()
+
     def test_prebuilt_tags_are_scoped_to_resolved_project_and_service(self):
         for mode, project in (("demo", "fp-preview"), ("live", "fp-prod")):
             config = {"name": project, "volumes": {"data": {"name": project+"_data"}},
-                      "services": {"forgepilot": {"volumes": [{"target": ops.CONFIG, "type": "bind",
-                                              "read_only": True, "source": "/tmp/example.json"}]}}}
+                      "services": {"forgepilot": {"volumes": [DATA_MOUNT, CONFIG_MOUNT]}}}
             if mode == "live":
-                config["services"]["runner"] = {}
+                config["services"]["runner"] = {"volumes": [CONFIG_MOUNT]}
             with patch.object(ops, "output", return_value=json.dumps(config).encode()):
                 d = ops.Deployment(mode, ["-f", "compose.yaml"])
             self.assertEqual(d.image_tags(), {name:project+"-"+name for name in ops.SERVICES[mode]})
@@ -2077,7 +2432,7 @@ class Compatibility(unittest.TestCase):
             with patch.dict(self.merged["services"]["runner"], override), self.assertRaisesRegex(ValueError, "resolve"):
                 self.d.prebuilt("up")
         self.merged["volumes"]["data"]["name"] = "another_data"
-        with self.assertRaisesRegex(ValueError, "resolve"):
+        with self.assertRaisesRegex(ValueError, "project or data volume changed"):
             self.d.prebuilt("up")
         self.render.side_effect = None
         self.render.return_value = Mock(returncode=1, stderr=b"private-example")
@@ -2184,12 +2539,12 @@ class Compatibility(unittest.TestCase):
         self.loaded = {"fresh-api": self.new, "fresh-runner": self.candidate_runner}
         inspect = ops.output
 
-        def inspect_reload(*args):
+        def inspect_reload(*args, stderr=None):
             if ".Mounts" in args[-2]:
                 return f"volume {self.mounted} true".encode()
             if args[-1] in self.loaded:
                 return self.loaded[args[-1]].encode()
-            return inspect(*args)
+            return inspect(*args, stderr=stderr)
 
         self.fake("output", inspect_reload)
         return checks
@@ -2420,8 +2775,8 @@ class Compatibility(unittest.TestCase):
         path = self.path.parent / "config.json"
         path.write_bytes(updated)
         compose = {"name": "project", "volumes": {"data": {"name": "project_data"}}, "services": {
-            "forgepilot": {"volumes": [{"type": "bind", "source": str(path),
-                                        "target": ops.CONFIG, "read_only": True}]}}}
+            "forgepilot": {"volumes": [DATA_MOUNT, dict(CONFIG_MOUNT, source=str(path))]},
+            "runner": {"volumes": [dict(CONFIG_MOUNT, source=str(path))]}}}
         with patch.object(ops, "output", side_effect=[json.dumps(compose).encode(), original]) as output:
             live = ops.Deployment("live", ["-f", "compose.yaml", "-f", "compose.live.yaml"])
             self.assertEqual(live.config_bytes(mounted=True), original)
@@ -2440,6 +2795,7 @@ class Compatibility(unittest.TestCase):
 
     def live_checkpoint(self, state=None):
         d = self.d
+        self.live_mounts()
         d.mode = "live"
         d.config_bytes = Mock(return_value=b'{"mode":"live"}')
         d.offline = Mock(return_value=["mock"])
@@ -2592,6 +2948,7 @@ class Compatibility(unittest.TestCase):
                 self.d.restore(path, legacy=True)
         self.run.assert_not_called()
         self.d.offline.assert_not_called()
+        self.d.read_offline.return_value = ops.restore_bytes(original, path.read_bytes())
         self.d.restore(path, legacy=True)
         self.d.offline.assert_called_once_with(writable=True, image=self.old)
         self.assertEqual(self.run.call_args.args[-3:], ("-check-state", "6", str(ops.CURRENT_SCHEMA)))
