@@ -109,6 +109,7 @@
     "replay": "",
     "review": "",
     "review_source_attempt": "",
+    "settings_at_claim": "pilot.attemptSettings",
     "simulated": "",
     "started_at": "",
     "status": "",
@@ -444,6 +445,10 @@
     "scan_limit": "",
     "scan_timeout_seconds": "",
     "test_timeout_seconds": ""
+  },
+  "pilot.attemptSettings": {
+    "revision": "",
+    "version": ""
   },
   "pilot.bulkReceipt": {
     "key_digest": "",

@@ -115,6 +115,7 @@ func legacyPull(t *testing.T, stage string) (*Engine, *recorder, *Task) {
 	f.status = taskSignal(task, "open", "")
 	e.db.Bindings = nil
 	e.db.Schema = 7
+	omitClaimSettings(&e.db)
 	raw := encodeCallState(t, e.db)
 	if err := CheckState("live", bytes.NewReader(raw)); err != nil {
 		t.Fatal("legacy validation", err)

@@ -31,6 +31,7 @@ func TestPublicationProofUpgrade(t *testing.T) {
 			}
 			e.db.Proofs = nil
 			e.db.Schema = 5
+			omitClaimSettings(&e.db)
 			raw, err := json.MarshalIndent(e.db, "", " ")
 			if err != nil || CheckState("live", bytes.NewReader(raw)) != nil {
 				t.Fatal("invalid v5 input")

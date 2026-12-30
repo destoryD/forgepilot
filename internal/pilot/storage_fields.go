@@ -90,12 +90,23 @@ func decodeStoredState(raw []byte, dst *State) bool {
 	// encoding/json decodes null into an int as if the field were absent.
 	// Only receipt-bound tasks require a concrete issue number when present.
 	var nullIssues []int
+	var nullVersion, nullAttemptFlag bool
 	valid := stateObject.ObjectWithNulls(raw, 128, func(record, field string, index int) {
-		if record == "pilot.Task" && field == "issue_number" {
-			nullIssues = append(nullIssues, index)
+		switch record {
+		case "pilot.Task":
+			if field == "issue_number" && index >= 0 {
+				nullIssues = append(nullIssues, index)
+			}
+		case "pilot.preferences":
+			nullVersion = nullVersion || field == "version"
+		case "pilot.AttemptRecord":
+			nullAttemptFlag = nullAttemptFlag || field == "replay" || field == "simulated"
 		}
 	})
 	if !valid || json.Unmarshal(raw, dst) != nil || !dst.unwrapRestore() {
+		return false
+	}
+	if (nullVersion || nullAttemptFlag) && !dst.validClaimNulls(raw, nullVersion) {
 		return false
 	}
 	if len(nullIssues) == 0 || len(dst.ScanReceipts) == 0 {

@@ -490,8 +490,8 @@ func TestCallRecoveryRejectsInvalidRegistrations(t *testing.T) {
 	e, _ := liveHarness(t)
 	raw := snapshotWriter(t, e)
 	for name, mute := range map[string]func(*State){
-		"legacy":            func(s *State) { s.Schema = 3 },
-		"demo":              func(s *State) { s.Mode = "demo" },
+		"legacy":            func(s *State) { s.Schema = 3; omitClaimSettings(s) },
+		"demo":              func(s *State) { s.Mode = "demo"; omitClaimSettings(s) },
 		"duplicate":         func(s *State) { s.Inflight = append(s.Inflight, s.Inflight[0]) },
 		"orphan":            func(s *State) { s.Inflight[0].TaskID = "unknown" },
 		"stale":             func(s *State) { s.Inflight[0].Attempt++ },
@@ -525,6 +525,7 @@ func TestCallRecoveryRejectsInvalidRegistrations(t *testing.T) {
 	}
 	legacy := readCallState(t, raw)
 	legacy.Schema = 3
+	omitClaimSettings(&legacy)
 	legacy.Inflight = nil
 	x, _ := bootCallSnapshot(t, e, encodeCallState(t, legacy))
 	if x.db.Spent != 0 || x.db.Tasks[0].Status != "queued" {

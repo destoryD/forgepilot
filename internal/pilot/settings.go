@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -17,7 +18,7 @@ import (
 )
 
 // SoftwareVersion identifies both offline executables and the dashboard.
-const SoftwareVersion = "1.59.0"
+const SoftwareVersion = "1.60.0"
 
 // Only policy values can be overridden. Endpoints, commands, credentials,
 // repository scopes and listener settings remain under deployment control.
@@ -97,6 +98,9 @@ func versionID(version uint64, cfg Config) string {
 	cfg.Listen, cfg.Data = "", ""
 	return digest([]any{version, cfg})
 }
+
+var errSettingsVersionLimit = errors.New("设置版本号已达上限，无法写入新版本，请核对数据卷")
+
 func (p *preferences) record(msg string) {
 	p.Version++
 	p.Changes = append([]Event{{Time: now(), Message: msg}}, p.Changes[:min(99, len(p.Changes))]...)
@@ -180,6 +184,9 @@ func (e *Engine) restoreSettings() error {
 		e.db.Settings = p
 	}
 	if p.Base != hash {
+		if len(p.Values) > 0 && p.Version == math.MaxUint64 {
+			return errSettingsVersionLimit
+		}
 		p.Base = hash
 		p.History = nil // Old overrides must never be replayed onto a different deployment.
 		if len(p.Values) > 0 {
@@ -356,6 +363,9 @@ func (e *Engine) prepareSettingsLocked(req SettingsPatch) (settingsChange, error
 		}
 	}
 	if len(changed) > 0 {
+		if e.db.Settings.Version == math.MaxUint64 {
+			return settingsChange{}, errSettingsVersionLimit
+		}
 		if req.Reset {
 			prefix = "恢复部署默认值 · "
 		}

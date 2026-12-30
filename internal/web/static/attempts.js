@@ -15,6 +15,35 @@
     return el;
   };
   const date = value => stamp.format(new Date(value));
+  const settingStates = {current:"当前仍生效", retained:"历史版本已留存", unavailable:"原设置已不可查"};
+  const canViewSettings = () => state?.mode === "live" && window.pilotIsAdmin?.() && scopedAccess === false;
+
+  function claimSettings(box, a) {
+    const snapshot = a.settings_snapshot;
+    if (!canViewSettings() || !snapshot || typeof snapshot !== "object" || Array.isArray(snapshot) ||
+        Object.keys(snapshot).length !== 2 || !Number.isSafeInteger(snapshot.version) || snapshot.version < 0 ||
+        typeof snapshot.state !== "string" || !Object.hasOwn(settingStates,snapshot.state) ||
+        !Number.isSafeInteger(a.attempt) || a.attempt < 1 || !Object.hasOwn(status,a.status) ||
+        ["simulated","replay","hidden"].some(key => Object.hasOwn(a,key) && a[key] !== false)) return;
+    const row = node("div","","attempt-settings");
+    row.dataset.state = snapshot.state;
+    row.append(node("strong","领取时设置 · 版本 " + snapshot.version),node("span",settingStates[snapshot.state]));
+    // A version number alone cannot identify a restorable revision. Navigate
+    // to the history list, never open a comparison or initiate a rollback.
+    if (snapshot.state !== "unavailable" && window.ForgeNavigation?.open) {
+      const history = node("button","变更历史","plain");
+      history.type = "button";
+      history.setAttribute("aria-label","前往系统设置的变更历史");
+      history.onclick = () => {
+        const host = detailHost();
+        if (!history.isConnected || !canViewSettings() || !host.open || !host.contains(history)) return;
+        if (host.id === "detail") host.close();
+        window.ForgeNavigation.open("history");
+      };
+      row.append(history);
+    }
+    box.append(row);
+  }
 
   function changes(item) {
     const details = node("details", "", "attempt-diff");
@@ -101,6 +130,7 @@
     }
     const timing = node("p", date(a.started_at) + " — " + (a.finished_at ? date(a.finished_at) : "进行中"), "muted");
     box.append(top, metrics, timing);
+    claimSettings(box,a);
     const info = node("dl");
     function line(label,value) {
       if (!value) return;

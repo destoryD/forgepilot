@@ -7,7 +7,7 @@ const digest=value=>createHash("sha256").update(value).digest("hex");
 
 // A paused, disposable controller. The latest review lost its backup response
 // before shutdown. Let startup settle it, then restart from the resulting disk
-// state. All reads below come from the controller, including the browser UI.
+// state. Only the final UI checks for invalid or unexpected data use mocks.
 module.exports=async function attemptVolume({page,url,repo,data,headers,snap,startControl,stopControl}) {
   assert.equal(new URL(url).hostname,"127.0.0.1");
   assert.equal(page.url(),"about:blank");
@@ -58,6 +58,7 @@ module.exports=async function attemptVolume({page,url,repo,data,headers,snap,sta
     const body=await get("v1/"+endpoint);
     assert.deepEqual(await get(endpoint),body);
     assert.doesNotMatch(JSON.stringify(body),/inflight_calls|attempt_started_at|estimate_usd|journal_digest/);
+    assert.doesNotMatch(JSON.stringify(body),/settings_at_claim|revision/);
     const attempts=body.attempts;
     assert.deepEqual(attempts.map(a=>a.attempt),[3,2,2,1]);
     const [recovered,retry,interrupted,missing]=attempts;
@@ -91,10 +92,21 @@ module.exports=async function attemptVolume({page,url,repo,data,headers,snap,sta
     fs.writeFileSync(volume,JSON.stringify(seed),{flag:"wx"});
     await startControl(dir);
     const settled=await read();
+    assert.ok(settled.attempts.every(a=>!Object.hasOwn(a,"settings_snapshot")));
+    const settings=await get("settings");
+    assert.match(settings.revision,/^[a-f0-9]{64}$/);
     await stopControl();
     const disk=JSON.parse(fs.readFileSync(volume,"utf8"));
     assert.ok(disk.paused && !disk.inflight_calls && !disk.pending);
     assert.doesNotMatch(JSON.stringify(disk.history),/agent_calls|calls_incomplete/);
+    // Same counter, different deployments. An older reference must never
+    // point to the current or retained settings just because the numbers match.
+    assert.equal(disk.settings.version,0);
+    disk.history[id][3].settings_at_claim={version:0,revision:settings.revision};
+    disk.history[id][2].settings_at_claim={version:0,revision:digest("previous deployment")};
+    fs.writeFileSync(volume,JSON.stringify(disk));
+    settled.attempts[0].settings_snapshot={version:0,state:"current"};
+    settled.attempts[1].settings_snapshot={version:0,state:"unavailable"};
     await startControl(dir);
     assert.deepEqual(await read(),settled);
 
@@ -112,6 +124,14 @@ module.exports=async function attemptVolume({page,url,repo,data,headers,snap,sta
     const cards=page.locator("#attempts-list [data-attempt-number]");
     assert.deepEqual(await cards.evaluateAll(nodes=>nodes.map(n=>n.dataset.attemptNumber)),["3","2","2","1"]);
     const [latest,second,earlier,oldest]=[0,1,2,3].map(i=>cards.nth(i));
+    const line=".attempt-settings";
+    assert.equal(await cards.locator(line).count(),2);
+    assert.equal(await latest.locator(line+" strong").innerText(),"领取时设置 · 版本 0");
+    assert.equal(await latest.locator(line+" span").innerText(),"当前仍生效");
+    assert.match(await second.locator(line).innerText(),/原设置已不可查/);
+    assert.equal(await second.locator(line+" button").count(),0);
+    assert.equal(await earlier.locator(line).count(),0);
+    await snap("attempt-settings-current");
     assert.equal(await oldest.locator(".attempt-call,details.attempt-calls").count(),0);
     assert.ok((await oldest.locator(".attempt-incomplete").innerText()).trim());
     const expand=async(card,count)=>{
@@ -160,6 +180,55 @@ module.exports=async function attemptVolume({page,url,repo,data,headers,snap,sta
     await page.click("#detail [data-close]");
     await page.setViewportSize(desktop);
     if(!wasDark) await page.click("#nav-theme");
+    await page.locator("#rows .task-link").filter({hasText:title}).click();
+    await load("#attempts-open");
+    const openHistory=async()=>{
+      const requests=[];
+      const track=req=>{
+        const path=new URL(req.url()).pathname;
+        if (req.method()!=="GET" || path.startsWith("/api/settings/versions/")) requests.push(path);
+      };
+      page.on("request",track);
+      try {
+        await latest.locator(line+" button").click();
+        await page.waitForSelector("#pref-panel-history");
+        await page.waitForSelector("#attempts-dialog",{state:"detached"});
+        assert.equal(new URL(page.url()).hash,"#/history");
+        assert.equal(await page.locator("#attempts-dialog,dialog[open]").count(),0);
+        assert.deepEqual(requests,[]);
+      } finally {page.off("request",track);}
+    };
+    await openHistory();
+    assert.equal((await get("settings")).revision,settings.revision);
+    await page.click("#pref-tab-jobs");
+    await page.fill("#pref-daily_tasks",String(settings.config.daily_tasks===1000000?999999:settings.config.daily_tasks+1));
+    const [saved]=await Promise.all([
+      page.waitForResponse(r=>r.url()===url+"/api/settings" && r.request().method()==="POST"),
+      page.click("#pref-save")
+    ]);
+    assert.equal(saved.status(),200);
+    await page.waitForFunction(()=>!document.querySelector("#pref-editor").disabled && document.querySelector("#pref-save").disabled);
+    const changed=await get("settings");
+    assert.notEqual(changed.revision,settings.revision);
+    assert.equal(changed.versions[0].id,settings.revision);
+    assert.equal(changed.versions[0].version,0);
+    settled.attempts[0].settings_snapshot.state="retained";
+    assert.deepEqual(await read(),settled);
+    await page.goto(url+"/#/tasks/"+id);
+    await page.waitForSelector("#task-detail-page[open] #attempts-open");
+    await load("#attempts-open");
+    assert.match(await latest.locator(line).innerText(),/历史版本已留存/);
+    assert.equal(await second.locator(line+" button").count(),0);
+    await snap("attempt-settings-retained");
+    await page.setViewportSize({width:320,height:812});
+    assert.ok(await cards.locator(line).evaluateAll(rows=>rows.length===2 && rows.every(el=>
+      el.clientWidth>0 && el.scrollWidth<=el.clientWidth+1)));
+    await snap("mobile-attempt-settings");
+    await openHistory();
+    assert.match(await page.innerText("#pref-panel-history .pf-versions"),/版本 0/);
+    assert.equal((await get("settings")).revision,changed.revision);
+    await page.setViewportSize(desktop);
+    await checkVisibility({page,url,endpoint,id,rows:settled.attempts});
     console.log("Attempt details, reused numbers, missing history and single-charge recovery across restart verified");
   } finally {
     await page.goto("about:blank").catch(()=>{});
@@ -170,3 +239,45 @@ module.exports=async function attemptVolume({page,url,repo,data,headers,snap,sta
     await page.setViewportSize(desktop);
   }
 };
+
+// Deliberately return the administrator's attempt response for less privileged
+// identities to check the browser's independent visibility guard.
+async function checkVisibility({page,url,endpoint,id,rows}) {
+  const sample=rows[0],snapshot=sample.settings_snapshot;
+  const invalid=[
+    {simulated:true},{hidden:true},{replay:true},
+    ...[{version:"0"},{version:-1},{version:2**53},{state:"__proto__"},{revision:"private"}]
+      .map(fields=>({settings_snapshot:{...snapshot,...fields}}))
+  ].map(extra=>({...sample,...extra}));
+  let role="admin",selected=false,mode="live";
+  const match=url+"/api/**";
+  const inject=async route=>{
+    const request=route.request(),target=request.url();
+    if (request.method()!=="GET") return route.continue();
+    if (target===url+"/api/"+endpoint && role==="admin" && !selected && mode==="live")
+      return route.fulfill({json:{attempts:invalid}});
+    if (target===url+"/api/access/me" && (role!=="admin" || selected)) {
+      const response=await route.fetch({maxRedirects:0});
+      return route.fulfill({response,json:{...await response.json(),role,scope:selected?"selected":"all"}});
+    }
+    if (target===url+"/api/state?view=summary" && mode==="demo") {
+      const response=await route.fetch({maxRedirects:0});
+      return route.fulfill({response,json:{...await response.json(),mode}});
+    }
+    return route.continue();
+  };
+  await page.route(match,inject);
+  try {
+    for ([role,selected,mode] of [["admin",false,"live"],["operator",false,"live"],
+      ["admin",true,"live"],["admin",false,"demo"]]) {
+      await page.goto("about:blank");
+      await page.goto(url+"/#/tasks/"+id);
+      await page.click("#task-detail-page[open] #attempts-open");
+      await page.waitForSelector("#attempts-list .attempt-card");
+      assert.deepEqual(await page.evaluate(()=>[accessRole,scopedAccess,state.mode]),[role,selected,mode]);
+      const bad=role==="admin" && !selected && mode==="live";
+      assert.equal(await page.locator("#attempts-list .attempt-card").count(),bad?invalid.length:rows.length);
+      assert.equal(await page.locator(".attempt-settings").count(),0);
+    }
+  } finally { await page.unroute(match,inject); }
+}

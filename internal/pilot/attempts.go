@@ -22,26 +22,27 @@ const (
 // AttemptRecord is an observation of one dispatch, never an instruction to
 // resume it. The publication journal remains the sole authority for replay.
 type AttemptRecord struct {
-	ReviewSource sourceAttempt `json:"review_source_attempt,omitempty"`
-	PRRechecked  bool          `json:"pr_rechecked,omitempty"`
-	Estimated    bool          `json:"estimated,omitempty"`
-	Attempt      int           `json:"attempt"`
-	Started      time.Time     `json:"started_at"`
-	Finished     time.Time     `json:"finished_at,omitzero"`
-	Status       string        `json:"status"`
-	Replay       bool          `json:"replay,omitempty"`
-	Simulated    bool          `json:"simulated,omitempty"`
-	Decision     string        `json:"decision,omitempty"`
-	Cost         float64       `json:"cost_usd"`
-	Calls        int           `json:"calls"`
-	Files        []string      `json:"files,omitempty"`
-	Summary      string        `json:"summary,omitempty"`
-	Diff         string        `json:"diff,omitempty"`
-	Truncated    bool          `json:"truncated,omitempty"`
-	Hidden       bool          `json:"hidden,omitempty"`
-	Review       string        `json:"review,omitempty"`
-	Failure      string        `json:"failure,omitempty"`
-	PR           int           `json:"pr_number,omitempty"`
+	SettingsAtClaim attemptSettings `json:"settings_at_claim,omitzero"`
+	ReviewSource    sourceAttempt   `json:"review_source_attempt,omitempty"`
+	PRRechecked     bool            `json:"pr_rechecked,omitempty"`
+	Estimated       bool            `json:"estimated,omitempty"`
+	Attempt         int             `json:"attempt"`
+	Started         time.Time       `json:"started_at"`
+	Finished        time.Time       `json:"finished_at,omitzero"`
+	Status          string          `json:"status"`
+	Replay          bool            `json:"replay,omitempty"`
+	Simulated       bool            `json:"simulated,omitempty"`
+	Decision        string          `json:"decision,omitempty"`
+	Cost            float64         `json:"cost_usd"`
+	Calls           int             `json:"calls"`
+	Files           []string        `json:"files,omitempty"`
+	Summary         string          `json:"summary,omitempty"`
+	Diff            string          `json:"diff,omitempty"`
+	Truncated       bool            `json:"truncated,omitempty"`
+	Hidden          bool            `json:"hidden,omitempty"`
+	Review          string          `json:"review,omitempty"`
+	Failure         string          `json:"failure,omitempty"`
+	PR              int             `json:"pr_number,omitempty"`
 }
 
 // Called under the engine lock alongside each existing persistent transition.
@@ -52,6 +53,11 @@ func (e *Engine) beginAttempt(t *Task) {
 	}
 	_, replay := e.db.Pending[t.ID]
 	a := AttemptRecord{Attempt: t.Attempt, Started: t.Updated, Status: "running", Replay: replay, Simulated: e.cfg.Mode == "demo"}
+	if e.cfg.Mode == "live" && !replay {
+		// This is the version used to resolve the winning route and repo
+		// policy. Their derived worker config has no settings history ID.
+		a.SettingsAtClaim = attemptSettings{Version: e.db.Settings.Version, Revision: e.revision()}
+	}
 	history := e.db.History[t.ID]
 	if len(history) >= attemptsPerTask {
 		history = slices.Delete(history, 0, 1)
@@ -234,8 +240,9 @@ func (e *Engine) AttemptHistory(id string) ([]AttemptRecord, bool) {
 // copy of model usage, or expose a pending call as a settled one.
 type AttemptView struct {
 	AttemptRecord
-	AgentCalls      []CallRecord `json:"agent_calls,omitempty"`
-	CallsIncomplete bool         `json:"calls_incomplete,omitempty"`
+	SettingsSnapshot *AttemptSettingsSnapshot `json:"settings_snapshot,omitempty"`
+	AgentCalls       []CallRecord             `json:"agent_calls,omitempty"`
+	CallsIncomplete  bool                     `json:"calls_incomplete,omitempty"`
 }
 
 // appendCall records each charge and increments the open attempt together.
@@ -266,13 +273,19 @@ func (a AttemptRecord) takeCalls(remaining []CallRecord) (batch, older []CallRec
 	return batch, remaining[:start]
 }
 
-// AttemptViews applies the same scope and redaction to each card and its
-// settled calls under a single lock, even while parallel roles are returning.
+// AttemptViews preserves the original in-process history without any
+// privileged settings metadata.
 func (e *Engine) AttemptViews(id string) ([]AttemptView, bool) {
+	return e.AttemptViewsFor(id, AccessEntry{Scope: "all"})
+}
+
+// AttemptViewsFor applies the same scope and redaction to each card and its
+// settled calls under a single lock, even while parallel roles are returning.
+func (e *Engine) AttemptViewsFor(id string, actor AccessEntry) ([]AttemptView, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	t := e.find(id)
-	if t == nil {
+	if t == nil || !actor.AllowsRepo(t.Repo) {
 		return nil, false
 	}
 	repo, ok := e.cfg.repo(t.Repo)
@@ -282,6 +295,12 @@ func (e *Engine) AttemptViews(id string) ([]AttemptView, bool) {
 	out := []AttemptView{}
 	if e.hideTaskContent(t, nil) {
 		return out, true
+	}
+	var versions map[attemptSettings]string
+	if e.showPlanning(actor) && actor.validScope() {
+		if _, current := e.currentActorLocked(actor); current {
+			versions = make(map[attemptSettings]string)
+		}
 	}
 	remaining := t.Calls
 	cache := publicTextCache{}
@@ -302,7 +321,19 @@ func (e *Engine) AttemptViews(id string) ([]AttemptView, bool) {
 		a.Summary = cache.text(e.redactCredential(a.Summary))
 		a.Review = cache.text(e.redactCredential(a.Review))
 		a.Failure = cache.text(e.redactCredential(a.Failure))
+		// AttemptRecord is embedded in both the legacy and the public view.
+		// Strip the private reference even for the deployment administrator.
+		ref := a.SettingsAtClaim
+		a.SettingsAtClaim = attemptSettings{}
 		row := AttemptView{AttemptRecord: a}
+		if versions != nil && !a.Hidden && !a.Simulated && !a.Replay && ref.Revision != "" {
+			state, seen := versions[ref]
+			if !seen {
+				state = e.attemptSettingsState(ref)
+				versions[ref] = state
+			}
+			row.SettingsSnapshot = &AttemptSettingsSnapshot{Version: ref.Version, State: state}
+		}
 		if a.Calls > 0 {
 			if a.Hidden || len(batch) != a.Calls {
 				row.CallsIncomplete = true
@@ -337,6 +368,11 @@ func (e *Engine) validateAttempts() error {
 			return bad
 		}
 		for i, a := range records {
+			if ref := a.SettingsAtClaim; ref != (attemptSettings{}) &&
+				(e.db.Schema < 10 || e.db.Mode != "live" || a.Simulated || a.Replay || e.db.Settings == nil ||
+					ref.Version > e.db.Settings.Version || !accessDigest.MatchString(ref.Revision)) {
+				return errAttemptSettings
+			}
 			if a.ReviewSource != 0 && (e.db.Schema < 9 || e.db.Mode != "live" || a.Replay || a.Simulated || a.Attempt <= 1 || int(a.ReviewSource) != a.Attempt-1) {
 				return bad
 			}

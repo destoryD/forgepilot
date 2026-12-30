@@ -29,6 +29,24 @@ func TestRequest(t *testing.T) {
 	}
 }
 
+func TestObjectWithNulls(t *testing.T) {
+	s := New("state", Records{
+		"state":    {"settings": "settings", "history": "*[]row"},
+		"settings": {"version": ""},
+		"row":      {"replay": ""},
+	})
+	raw := []byte(`{"settings":{"version":null},"history":{"abc":[{},{"replay":null}],"def":[{"replay":false}]}}`)
+	var seen []int
+	if !s.ObjectWithNulls(raw, 128, func(record, field string, index int) {
+		if !(record == "settings" && field == "version" || record == "row" && field == "replay") {
+			t.Errorf("unexpected null field %s.%s", record, field)
+		}
+		seen = append(seen, index)
+	}) || len(seen) != 2 || seen[0] != -1 || seen[1] != 1 {
+		t.Errorf("null field indices %v", seen)
+	}
+}
+
 func FuzzRequest(f *testing.F) {
 	for _, s := range []string{`{}`, `{"a":"\ud800"}`, `{"n":1,"N":2}`, `{"a":[[1]]}`, `{"a":1e+100}`} {
 		f.Add(s)

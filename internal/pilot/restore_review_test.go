@@ -30,6 +30,7 @@ func TestRestoreReviewGuardAcrossUpgradeAndRestart(t *testing.T) {
 	sendSignal(t, e, webhook(2, "issue"))
 	job.ManualRepair = true
 	e.db.Schema = 7
+	omitClaimSettings(&e.db)
 	e.db.Bindings = nil // 1.17 had no persistent numeric bindings
 	e.db.RestoreSource = restoreSchema(6 + 1)
 	e.db.Paused = true

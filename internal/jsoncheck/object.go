@@ -103,8 +103,9 @@ func (s *Schema) Object(raw []byte, limit int) bool {
 	return s.ObjectWithNulls(raw, limit, nil)
 }
 
-// ObjectWithNulls also reports explicit null fields on records in arrays.
-// The index is local to the containing array. Ignore reports on invalid input.
+// ObjectWithNulls reports explicit null fields. The index is local to the
+// containing array, or -1 for a record outside an array. Ignore reports
+// on invalid input.
 func (s *Schema) ObjectWithNulls(raw []byte, limit int, onNull func(record, field string, index int)) bool {
 	if !validText(raw) {
 		return false
@@ -165,7 +166,7 @@ func (s *Schema) value(d *json.Decoder, kind string, depth, limit, index int, on
 			if !valid {
 				return nil, false
 			}
-			if value == nil && index >= 0 && onNull != nil {
+			if value == nil && onNull != nil {
 				onNull(kind, key, index)
 			}
 			seen[key] = true

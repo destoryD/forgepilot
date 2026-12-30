@@ -93,6 +93,9 @@ func TestAttemptRouteIsScopedAndReadOnly(t *testing.T) {
 				continue
 			}
 			s := request("GET", token, prefix+path, 200)
+			if strings.Contains(s, `"settings_snapshot"`) || strings.Contains(s, `"settings_at_claim"`) {
+				t.Fatal("attributed deployed settings to a demo attempt")
+			}
 			if !strings.Contains(s, "only-in-older-patch") || strings.Contains(s, "generated/preview") || strings.Contains(s, token) {
 				t.Fatal("incorrect attempt response")
 			}

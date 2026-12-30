@@ -524,6 +524,19 @@ for index, data in enumerate(fixtures["invalid_scan_receipt_snapshots"]()):
     check(data, 1, ("invalid scan selection", index), scan_flag)
 print("Offline checker validated scan selection receipts and rejected missing or corrupt bindings")
 
+claim_flag = "-check-attempt-settings"
+dispatch = fixtures["attempt_settings_snapshot"]()
+check(dispatch, 0, "dispatch settings reference")
+check(dispatch, 0, "dispatch settings support", claim_flag)
+dispatch["settings"]["version"] = 2
+check(dispatch, 0, "historical dispatch settings", claim_flag)
+del dispatch["history"]["abc"][0]["settings_at_claim"]
+check(dispatch, 0, "older dispatch without a settings reference")
+check(dispatch, 1, "missing dispatch settings", claim_flag)
+for index, data in enumerate(fixtures["invalid_attempt_settings_snapshots"]()):
+    check(data, 1, ("invalid dispatch settings", index))
+print("Offline checker validated dispatch settings references and older history")
+
 decision_flag = "-check-review-decisions"
 decision = fixtures["review_decision_snapshot"]()
 check(decision, 0, "recorded review decision")

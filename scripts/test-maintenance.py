@@ -374,6 +374,33 @@ def review_history_snapshot():
     return dict(STATE, mode="live", schema_version=9, tasks=[task], history={"abc": [row]})
 
 
+def attempt_settings_snapshot():
+    state = dict(review_history_snapshot(), schema_version=10, settings={"version": 0})
+    row, = state["history"]["abc"]
+    del row["review_source_attempt"]
+    row["settings_at_claim"] = {"version": 0, "revision": "a" * 64}
+    return state
+
+
+def invalid_attempt_settings_snapshots():
+    state = attempt_settings_snapshot()
+    yield dict(state, mode="demo")
+    old = dict(state, schema_version=9)
+    yield old
+    yield json.loads(ops.restore_bytes(old, json.dumps(old).encode()))
+    yield dict(state, settings=None)
+    yield dict(state, settings={"version": None})
+    row, = state["history"]["abc"]
+    claim = row["settings_at_claim"]
+    for invalid in (None, False, 1, [], {}, {"version": 0}, {"revision": "a" * 64},
+                    *[dict(claim, version=v) for v in (None, False, -1, 1, "0", 2**64)],
+                    *[dict(claim, revision=v) for v in (None, 0, "", "a" * 63, "A" * 64, "a" * 65)]):
+        yield dict(state, history={"abc": [dict(row, settings_at_claim=invalid)]})
+    for change in ({"simulated": True}, {"replay": True}, {"simulated": None}, {"replay": None},
+                   {"Settings_At_Claim": claim}):
+        yield dict(state, history={"abc": [dict(row, **change)]})
+
+
 def invalid_review_snapshots():
     failed, queued = review_snapshot(), review_snapshot(True)
     task, = failed["tasks"]
@@ -783,6 +810,19 @@ class Snapshots(unittest.TestCase):
         for index, state in enumerate(invalid_scan_receipt_snapshots()):
             raw = json.dumps(state).encode()
             d.mode = state["mode"]
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                ops.backup(raw, d.mode)
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                d.restore(self.external_snapshot(raw))
+        self.assertFalse(self.path.exists())
+        d.offline.assert_not_called()
+
+    def test_invalid_attempt_settings_rejected_before_backup_or_restore(self):
+        d = object.__new__(ops.Deployment)
+        d.offline = Mock()
+        for index, state in enumerate(invalid_attempt_settings_snapshots()):
+            d.mode = state["mode"]
+            raw = json.dumps(state).encode()
             with self.subTest(index=index), self.assertRaises(ValueError):
                 ops.backup(raw, d.mode)
             with self.subTest(index=index), self.assertRaises(ValueError):
@@ -1881,6 +1921,68 @@ class Compatibility(unittest.TestCase):
         if "-check-scan-receipts" in command:
             raise ValueError("unsupported command")
         return self.inspect(image, command, data)
+
+    def reject_attempt_settings(self, image, command, data=None):
+        if "-check-attempt-settings" in command:
+            raise ValueError("old image")
+        return self.inspect(image, command, data)
+
+    def test_attempt_settings_upgrade_rechecks_after_stop(self):
+        self.prebuilt_fixture()
+        self.probe.side_effect = self.reject_attempt_settings
+        original = self.d.current.return_value
+        raw = json.dumps(attempt_settings_snapshot()).encode()
+        self.d.current.return_value = self.d.read_offline.return_value = raw
+        with self.assertRaisesRegex(ValueError, "dispatch settings support"):
+            self.d.prebuilt("upgrade")
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-attempt-settings live", raw)
+        self.assertFalse(any("stop" in c.args for c in self.run.call_args_list))
+        self.d.read_offline.assert_not_called()
+        self.d.current.return_value = original
+        with self.assertRaisesRegex(ValueError, "dispatch settings support"):
+            self.d.prebuilt("upgrade")
+        self.run.assert_any_call(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.assertEqual(self.d.upgrade_backup(self.d.read_release())[0], raw)
+
+    def test_attempt_settings_restore_requires_support_and_preserves_revision(self):
+        state = attempt_settings_snapshot()
+        state["settings"]["version"] = 2
+        path, _ = self.live_checkpoint(state)
+        self.probe.side_effect = self.reject_attempt_settings
+        with self.assertRaisesRegex(ValueError, "dispatch settings support"):
+            self.d.restore(path)
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-attempt-settings live", path.read_bytes())
+        self.d.offline.assert_not_called()
+        self.run.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.d.restore(path)
+        restored = self.d.read_offline.return_value
+        self.assertEqual(ops.snapshot(restored, "live")["history"], state["history"])
+
+    def test_attempt_settings_rollback_checks_before_and_after_stop(self):
+        previous = attempt_settings_snapshot()
+        del previous["history"]["abc"][0]["settings_at_claim"]
+        path, _ = self.live_checkpoint(previous)
+        self.running = self.new
+        self.run.side_effect = None
+        self.probe.side_effect = self.reject_attempt_settings
+        current = json.dumps(attempt_settings_snapshot()).encode()
+        self.d.current.return_value = self.d.read_offline.return_value = current
+        with self.assertRaisesRegex(ValueError, "dispatch settings support"):
+            self.d.rollback()
+        self.probe.assert_called_with(ops.rollback_tag(self.old), "exec forgepilot -check-attempt-settings live", current)
+        self.run.assert_not_called()
+        self.d.current.return_value = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "dispatch settings support"):
+            self.d.rollback()
+        self.run.assert_called_once_with(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.probe.reset_mock()
+        self.d.read_offline.return_value = path.read_bytes()
+        self.d.rollback()
+        self.d.start.assert_called_once()
+        self.assertFalse(any("-check-attempt-settings" in c.args[1] for c in self.probe.call_args_list))
 
     def reject_review_decisions(self, image, command, data=None):
         if "-check-review-decisions" in command:

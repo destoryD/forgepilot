@@ -145,6 +145,10 @@ def review_decisions(state):
             yield task, call
 
 
+def has_attempt_settings(state):
+    return any("settings_at_claim" in row for rows in (state.get("history") or {}).values() for row in rows or [])
+
+
 def retry_records(state):
     # Profiles are embedded in optional roles and specialists. The workflow's
     # retry_delay_seconds controls task scheduling and has different bounds.
@@ -610,6 +614,15 @@ def snapshot(raw, mode):
     for key, records in (state.get("history") or {}).items():
         for row in records or []:
             require(isinstance(row, dict), "Invalid task attempt")
+            if "settings_at_claim" in row:
+                claim, settings = row["settings_at_claim"], state.get("settings")
+                require(mode == "live" and version >= 10 and key in by_id
+                        and row.get("replay", False) is False and row.get("simulated", False) is False
+                        and isinstance(settings, dict) and type(settings.get("version", 0)) is int
+                        and isinstance(claim, dict) and set(claim) == {"version", "revision"}
+                        and type(claim["version"]) is int and 0 <= claim["version"] <= settings.get("version", 0) < 2**64
+                        and isinstance(claim["revision"], str) and re.fullmatch(r"[0-9a-f]{64}", claim["revision"]),
+                        "Invalid dispatch settings reference")
             source = review_attempt(row)
             if source:
                 require(mode == "live" and version >= 9 and key in by_id and type(row.get("attempt")) is int
@@ -822,6 +835,13 @@ def validate_image(image, mode, raw, state, config):
             probe(image, "exec forgepilot -check-review-decisions live", raw)
         except ValueError as exc:
             raise ValueError("Cannot verify review decision support in the target image") from exc
+    if has_attempt_settings(state):
+        # A schema-10 binary can pass -check-state yet erase the dispatch's
+        # settings reference on its first save. Require positive recognition.
+        try:
+            probe(image, "exec forgepilot -check-attempt-settings live", raw)
+        except ValueError as exc:
+            raise ValueError("Cannot verify dispatch settings support in the target image") from exc
     check = CONFIG_CHECK
     if any(retry_records(state)):
         # Check even when only old settings or task metrics use the feature.
