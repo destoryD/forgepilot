@@ -1,5 +1,7 @@
 # HTTP 接口参考
 
+实仓的 `POST /api/v1/workflows/preview` 与短路径在 `first`、`repair`、`review_first` 和 `review_repair` 中可返回 `role_budget_slot`。值为 `main`、`planner`、`repair`、`reviewer` 或 `specialist:1` 至 `specialist:6`。它表示当前账本下首个每日额度暂不足的角色。固定上限拦截时优先展示原有原因。该字段缺省不能证明可以派发。
+
 设置变更失败后，可调用 `GET /api/v1/settings` 核对 `runtime.storage_fault`。即使 `revision` 仍与提交前相同，存储也可能已故障。应保留未保存输入、停止写入并通知管理员。恢复后重新读取当前设置并执行新的影响预览，勿重放旧授权。
 
 1.68 保留 `POST /api/workflows/preview` 的响应结构。`require_approval` 表示常规执行的审批要求。`review_first` 和 `review_repair` 为单次重审，成功后仍需人工批准才能发布或更新草稿 PR。

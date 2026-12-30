@@ -78,6 +78,7 @@
           <button id="wt-first" type="button"></button><button id="wt-repair" type="button"></button>
           <button id="wt-review-first" type="button" hidden></button><button id="wt-review-repair" type="button" hidden></button>
         </div>
+        <p id="wt-role-budget" class="wt-warn" role="status" hidden></p>
         <p id="wt-review-help" hidden></p>
         <div id="wt-graph"></div>
         <details id="wt-details"><summary>核对模板产生的 Agent 配置</summary><pre id="wt-json"></pre></details>
@@ -99,6 +100,8 @@
       get("preview").disabled=!catalog || !get("repo").value;
       get("graph").replaceChildren();
       get("policy").textContent="";
+      get("role-budget").textContent="";
+      get("role-budget").hidden=true;
       get("json").textContent="";
       get("details").open=false;
       note(msg);
@@ -162,6 +165,13 @@
       if (key && key!==JSON.stringify(request())) reset("草稿已更改，请重新试算。");
       controls();
     }
+    function limitedRole(item) {
+      if (result.mode!=="live" || item.blocked || item.blocked_reason || typeof item.role_budget_slot!=="string") return "";
+      const slot=item.role_budget_slot, label=window.ForgeAllowance.label(slot);
+      if (!label || !slot.startsWith("specialist:")) return label;
+      const name=result.agents?.specialists?.[Number(slot.slice(-1))-1]?.name;
+      return name ? name+"（"+label+"）" : label;
+    }
     function phase(key) {
       if (!result?.[key]) return;
       const choice=result[key];
@@ -170,12 +180,20 @@
       get("match").classList.toggle("wt-warn",blocked);
       get("cap").classList.toggle("wt-warn",blocked);
       get("cap").textContent=choice.blocked_reason || (choice.blocked?"以下为默认角色试算，当前不能执行":"预留金额含备用模型");
+      const role=limitedRole(choice), budget=get("role-budget");
+      budget.hidden=!role;
+      budget.textContent=role ?
+        `「${role}」今日额度暂不足，无法预留本轮费用。试算已计入 UTC 当日支出和在途预留，额度恢复后仍须满足其他派发条件。`+
+        (choice.role_budget_slot.startsWith("specialist:")?"自定义角色按列表位置记账，调序不会重置用量。":"") : "";
       for (const [k,title] of Object.entries(phases)) {
         const button=phaseButton(k), item=result[k];
         button.hidden=!item || (k.startsWith("review_") && result.mode!=="live");
         button.setAttribute("aria-pressed",String(k===key));
         if (!button.hidden) {
-          button.textContent=title+(item.blocked || item.blocked_reason?" · 超限，需 ":" · ")+money(item.reserved_usd);
+          const over=item.blocked || item.blocked_reason;
+          button.replaceChildren(title,element("span",money(item.reserved_usd),"wt-stage-price"));
+          const warning=over?"超出上限":limitedRole(item)?"角色额度不足":"";
+          if (warning) button.append(element("span",warning,"wt-warn"));
         }
       }
       // A one-off re-review always returns the patch for a human decision.

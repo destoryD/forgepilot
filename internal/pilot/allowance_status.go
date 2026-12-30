@@ -62,6 +62,22 @@ func knownGitHubDeadline(cooldown error, at time.Time) string {
 	return ""
 }
 
+// This read-only projection shares maps with e and must stay under e.mu.
+func (e *Engine) allowanceViewLocked(day string) *Engine {
+	// Project day() without resetting tasks, invalidating views or persisting
+	// anything. Active holds and seats cross midnight until work settles.
+	// roleReservation reads active holds without changing them.
+	view := &Engine{
+		cfg: e.cfg, db: e.db, active: e.active, planCancel: e.planCancel,
+		allowance: allowanceState{claims: e.allowance.claims, seats: e.allowance.seats},
+	}
+	if view.db.Day != day {
+		view.db.Spent, view.db.PRs = 0, 0
+		view.db.RoleSpend, view.db.RepoSpend = nil, nil
+	}
+	return view
+}
+
 func (e *Engine) AllowanceStatus() AllowanceStatus {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -74,17 +90,7 @@ func (e *Engine) AllowanceStatus() AllowanceStatus {
 		out.QueueStatus = "demo"
 		return out
 	}
-	// Project day() without resetting tasks, invalidating views or persisting
-	// anything. Active holds and seats cross midnight until work settles.
-	// roleReservation reads active holds without changing them.
-	view := &Engine{
-		cfg: e.cfg, db: e.db, active: e.active, planCancel: e.planCancel,
-		allowance: allowanceState{claims: e.allowance.claims, seats: e.allowance.seats},
-	}
-	if view.db.Day != out.Day {
-		view.db.Spent, view.db.PRs = 0, 0
-		view.db.RoleSpend, view.db.RepoSpend = nil, nil
-	}
+	view := e.allowanceViewLocked(out.Day)
 	out.Daily, out.Spent, out.Reserved = e.cfg.Budget, view.db.Spent, e.reserved
 	out.Available = max(0, out.Daily-(out.Spent+out.Reserved))
 	out.Unattributed = view.unattributedSpend()

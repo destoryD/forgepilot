@@ -20,6 +20,13 @@
 #wt-review-help {color:var(--nav-text);font-size:12px;line-height:1.65}
 #pref-templates .wt-mode button {min-width:0;overflow-wrap:anywhere;padding:9px;font:inherit;color:var(--muted);border:1px solid var(--line);border-radius:8px;background:none}
 #pref-templates .wt-mode [aria-pressed=true] {color:var(--nav-active);border-color:currentColor;background:var(--nav-soft);font-weight:600}
+#pref-templates .wt-stage-price {font-variant-numeric:tabular-nums}
+#pref-templates .wt-mode button span::before {content:" · "}
+#wt-role-budget {font-size:12px;line-height:1.65;padding:9px 12px;border-inline-start:3px solid currentColor;background:var(--nav-soft);border-radius:6px}
+@container (max-width:470px) {
+  #pref-templates .wt-mode button span {display:block;line-height:1.5;margin-top:2px}
+  #pref-templates .wt-mode button span::before {content:none}
+}
 #wt-graph {min-width:0}
 #pref-templates .wt-flow {list-style:none;margin:0;padding:0;display:grid;gap:12px}
 #pref-templates .wt-flow li {display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;position:relative}

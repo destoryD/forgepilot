@@ -91,6 +91,7 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.match(empty.review_guard,/^[a-f0-9]{64}$/);
     assert.deepEqual((await saving).request().postDataJSON(),{...preview.request().postDataJSON(),review_guard:empty.review_guard});
     await page.waitForFunction(()=>!document.getElementById("pref-editor").disabled);
+    await require("./test-workflow-role-budget.cjs")({page,url,repo:repo.name,snap});
     await page.click("#pref-close");
     const current=(await get(detail)).review_retry;
     assert.equal(current.wait_until,until);

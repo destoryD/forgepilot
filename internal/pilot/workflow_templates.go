@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"forgepilot/internal/agent"
 )
@@ -162,9 +163,10 @@ type WorkflowPreview struct {
 }
 type workflowAttempt struct {
 	TaskEstimate
-	BlockedReason string         `json:"blocked_reason,omitempty"`
-	Reserved      float64        `json:"reserved_usd"`
-	Waves         []workflowWave `json:"waves"`
+	BlockedReason  string         `json:"blocked_reason,omitempty"`
+	RoleBudgetSlot string         `json:"role_budget_slot,omitempty"`
+	Reserved       float64        `json:"reserved_usd"`
+	Waves          []workflowWave `json:"waves"`
 }
 type workflowWave struct {
 	Stage string         `json:"stage"`
@@ -236,9 +238,39 @@ func previewStages(c Config, repair, reviewOnly bool, choice TaskEstimate) (work
 	return out, nil
 }
 
+// Price each alternative against the same ledger without claiming funds.
+// Follow roleReservation's admission order, which differs from wave order.
+func (view *Engine) previewRoleBudgets(cfg Config, out *WorkflowPreview) {
+	used := map[string]float64{}
+	check := func(a *workflowAttempt, repair, reviewOnly bool) {
+		if a.Blocked || a.BlockedReason != "" || a.AttemptUSD <= 0 {
+			return
+		}
+		for _, r := range cfg.withModelRoute(a.Route).attemptRoles(repair) {
+			if r.profile.DailyUSD <= 0 || reviewOnly && r.stage != "review" {
+				continue
+			}
+			slot := cfg.roleSlot(r.name)
+			committed, ok := used[slot]
+			if !ok {
+				committed = view.dailyCommitted(slot)
+				used[slot] = committed
+			}
+			if !canReserveDaily(committed, r.estimate(), r.profile.DailyUSD) {
+				a.RoleBudgetSlot = slot
+				return
+			}
+		}
+	}
+	check(&out.First, false, false)
+	check(&out.Repair, true, false)
+	check(out.ReviewFirst, false, true)
+	check(out.ReviewRepair, true, true)
+}
+
 func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, error) {
 	e.mu.Lock()
-	current, revision := e.cfg, e.revision()
+	current, revision, version := e.cfg, e.revision(), e.db.Settings.Version
 	e.mu.Unlock()
 	var out WorkflowPreview
 	if revision != req.Revision {
@@ -353,6 +385,12 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 		if err != nil {
 			return WorkflowPreview{}, err
 		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.db.Settings.Version != version {
+			return WorkflowPreview{}, errors.New("设置已被其他操作更新，请重新加载后修改")
+		}
+		e.allowanceViewLocked(now().Format(time.DateOnly)).previewRoleBudgets(cfg, &out)
 	}
 	return out, nil
 }

@@ -1,5 +1,11 @@
 # 测试与验收
 
+## 试算角色额度
+
+`TestWorkflowRoleBudgetRoutes` 覆盖两种重审各自命中的路由和固定上限。`TestWorkflowRoleBudgetUTCHolds` 核对主备预留、跨日占用和历史未归属支出。`TestWorkflowRoleBudgetDraftSlots` 调整自定义角色位置并核对启用条件。
+
+`test-workflow-role-budget.cjs` 使用已暂停的实仓测试卷，令审查角色已用金额达到当日上限。逐个切换四个阶段，再只在草稿里清空上限，核对提示消失、报价一致、未提交配置。
+
 ## 已计量的模型错误
 
 `TestChargedRejectionStopsAutomaticRequests` 检查三种协议、部分计量、缓存和冲突字段。`TestChargedRejectionScope` 验证普通拒绝仍可轮换，目录请求保留原语义。`TestModelErrorEnvelopeChargedStatus` 先返回未计量的限流，再模拟带完整计量但连接提前关闭的限流，验证第二次拒绝后停止发送。
