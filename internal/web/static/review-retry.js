@@ -11,6 +11,29 @@
     if (r.queued===true) return t.status==="queued" && t.review_source_attempt===r.source_attempt;
     return r.queued===false && t.status==="failed" && typeof r.revision==="string" && /^[0-9a-f]{64}$/.test(r.revision);
   }
+  // The quote may carry a separate GitHub deadline even when the queue's
+  // first gate is pause or runner health. It does not grant or block consent.
+  function waitNotice(r) {
+    const raw=r.wait_until;
+    if (!window.pilotIsAdmin() || scopedAccess || typeof raw!=="string" || raw.length>30) return "";
+    const match=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z$/.exec(raw);
+    if (!match || match[0]!==raw) return "";
+    const until=Date.parse(raw);
+    if (!(until>Date.now()) || new Date(until).toISOString().slice(0,19)!==match[1]) return "";
+    return `<p id="review-retry-wait" role="status">GitHub 限流预计持续至 <time datetime="${esc(raw)}">${match[1].replace("T"," ")} UTC</time>。${r.queued?"已排队":"提交后先排队"}，到期后仍需重新检查派发条件。</p>`;
+  }
+  // Expire the hint without re-rendering the form, losing a checkmark,
+  // making a request or assuming the task can now be dispatched.
+  let expiry;
+  function updateWait() {
+    clearTimeout(expiry);
+    const note=$("review-retry-wait");
+    if (!note) return;
+    const left=Date.parse(note.querySelector("time").dateTime)-Date.now();
+    if (!(left>0) || !window.pilotIsAdmin() || scopedAccess) return note.remove();
+    expiry=setTimeout(updateWait,Math.min(left,2147483647));
+  }
+  document.getElementById("detail").addEventListener("forgepilot:clear-detail",()=>clearTimeout(expiry));
   function panel(t) {
     if (!eligible(t)) return "";
     const r=t.review_retry;
@@ -19,16 +42,18 @@
         <h4 id="review-retry-title">${icon("refresh")}${r.queued?"单次重审已排队":"复用补丁，重新审查"}</h4>
         <span>第 ${r.source_attempt} 次执行</span>
       </div>
-      <p>跳过规划和编码，重新运行完整测试及全部独立审查。基准提交变化时停止。通过后仍须重新人工审批。</p>
+      <p>每次确认仅授权一轮完整复测和全部独立审查，跳过规划和编码。基准提交变化时停止。通过后仍须重新人工审批。</p>
       <dl>
         <dt>基准提交</dt><dd><code id="review-retry-base">${esc(r.base_sha)}</code></dd>
         <dt>预估费用</dt><dd><strong id="review-retry-cost">${esc(preciseMoney(r.estimate_usd))}</strong> · 含主备模型，受预算和并发限制</dd>
       </dl>
-      ${r.queued ? '<p class="muted">本次排队仅重审一次。调度暂停或额度不足时会继续等待。</p>' :
+      ${waitNotice(r)}
+      <p class="muted" id="review-retry-terms">若复测前读取仓库快照时遇到 GitHub 限流，且补丁仍符合重审条件，系统会保留补丁，但需重新确认。</p>
+      ${r.queued ? '<p class="muted">调度暂停或额度不足时会继续等待。</p>' :
         `<p class="muted">选择“重新执行”将重做整单。重新执行或归档都会清除这次重审机会。</p>
          ${state.restore_required ? "" : `<div class="rr-actions">
            <label><input type="checkbox" id="review-retry-checked" autocomplete="off" disabled>已核对补丁，同意承担本次审查费用</label>
-           <button class="btn primary" type="button" id="review-retry-submit" aria-describedby="review-retry-cost" disabled>提交单次重审</button>
+           <button class="btn primary" type="button" id="review-retry-submit" aria-describedby="review-retry-cost review-retry-terms" disabled>提交单次重审</button>
          </div>`}`}
     </section>`;
   }
@@ -39,6 +64,7 @@
     if (eligible(task) && !task.review_retry.queued) return task;
   }
   function update() {
+    updateWait();
     const check=$("review-retry-checked");
     if (!check) return;
     check.disabled=!active();

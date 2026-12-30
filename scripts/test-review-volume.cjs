@@ -32,6 +32,11 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
   state.role_spend_usd={...state.role_spend_usd,reviewer:(state.role_spend_usd?.reviewer||0)+2};
   const dir=fs.mkdtempSync(path.join(data,"review-"));
   const volume=path.join(dir,"live.json");
+  // Only this fresh, paused copy has a cooldown. Use Go's canonical
+  // RFC3339Nano representation (no trailing fractional zeroes).
+  const cooldown=path.join(dir,"live.github-cooldown");
+  const until=new Date(Date.now()+900000).toISOString().slice(0,19)+"Z";
+  const wait="#review-retry-wait",display=until.slice(0,19).replace("T"," ")+" UTC";
   const detail="/api/tasks/"+id, endpoint=detail+"/review-retry";
   const get=async route=>{
     const res=await fetch(url+route,{headers,redirect:"error"});
@@ -50,10 +55,15 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
   };
   try {
     fs.writeFileSync(volume,JSON.stringify(state),{flag:"wx"});
+    fs.writeFileSync(cooldown,JSON.stringify(until)+"\n",{flag:"wx",mode:0o600});
     await startControl(dir);
     const before=await get("/api/state");
     assert.ok(before.paused && !before.review_candidates && !before.tasks.find(t=>t.id===id).review_retry);
-    const prior=(await get(detail)).review_retry;
+    const candidate=await get(detail),prior=candidate.review_retry;
+    assert.equal(prior.wait_until,until);
+    assert.equal(Object.hasOwn(candidate,"github_retry_at"),false);
+    assert.equal(Object.hasOwn(candidate,"queue_gate"),false);
+    assert.equal((await get("/api/v1/tasks/"+id)).review_retry.wait_until,until);
     assert.equal(prior.base_sha,c.base_sha);
     assert.equal(prior.source_attempt,1);
     assert.ok(!prior.queued && prior.estimate_usd>0);
@@ -74,11 +84,15 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     await page.waitForFunction(()=>!document.getElementById("pref-editor").disabled);
     await page.click("#pref-close");
     const current=(await get(detail)).review_retry;
+    assert.equal(current.wait_until,until);
     assert.match(current.revision,/^[0-9a-f]{64}$/);
     assert.notEqual(current.revision,prior.revision);
     assert.equal((await submit(prior.revision)).status,409);
     await open();
+    assert.equal(await page.innerText(wait+" time"),display);
+    assert.match(await page.innerText(wait),/提交后先排队/);
     await page.check("#review-retry-checked");
+    assert.ok(await page.isEnabled("#review-retry-submit"));
     await snap("review-volume-confirm");
     const posted=page.waitForResponse(r=>r.url()===url+endpoint && r.request().method()==="POST");
     await page.click("#review-retry-submit");
@@ -86,10 +100,14 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.equal(sent.status(),200);
     assert.deepEqual(sent.request().postDataJSON(),{revision:current.revision,confirmed:true});
     await page.locator("#review-retry").filter({hasText:"单次重审已排队"}).waitFor();
+    assert.equal(await page.innerText(wait+" time"),display);
+    assert.match(await page.innerText(wait),/已排队.*到期后.*检查派发条件/);
     assert.equal((await submit(current.revision)).status,409);
     await page.goto("about:blank");
     await stopControl();
     const queued=JSON.parse(fs.readFileSync(volume,"utf8"));
+    assert.equal(JSON.parse(fs.readFileSync(cooldown,"utf8")),until);
+    assert.equal(Object.hasOwn(queued.review_candidates[id],"wait_until"),false);
     assert.ok(queued.paused && !queued.inflight_calls && !queued.pending && !queued.publication_proofs);
     assert.equal(queued.review_candidates[id].digest,c.digest);
     assert.match(queued.review_candidates[id].authorized_revision,/^[0-9a-f]{64}$/);
@@ -103,10 +121,13 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.equal(t.role_budget_slot,"reviewer");
     const allowance=await get("/api/allowance");
     assert.equal(allowance.blocked,0);
+    assert.equal(allowance.github_retry_at,until);
+    assert.equal(t.review_retry.wait_until,until);
     assert.ok(["runner","paused"].includes(t.queue_gate));
     assert.equal(t.queue_gate,allowance.queue_status);
     assert.equal(Object.hasOwn(t,"github_retry_at"),false);
     assert.equal(Object.hasOwn(after.tasks.find(item=>item.id===id),"queue_gate"),false);
+    assert.equal(Object.hasOwn(after.tasks.find(item=>item.id===id),"review_retry"),false);
     assert.equal(t.review_source_attempt,1);
     assert.equal(t.attempt,1);
     assert.equal(t.max_attempts,2);
@@ -116,6 +137,7 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     await open();
     assert.match(await page.innerText("#review-retry-title"),/单次重审已排队/);
     assert.equal(await page.locator("#review-retry-submit").count(),0);
+    assert.equal(await page.getAttribute(wait+" time","datetime"),until);
     const body=await page.innerText("#detail-body");
     assert.match(body,/调度已暂停|等待执行环境恢复/);
     const reason=t.queue_gate==="runner" ? /等待执行环境恢复/ : /调度已暂停/;
@@ -127,9 +149,11 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.equal(refresh.status(),304);
     await page.waitForSelector("#detail:not([aria-busy]) #queue-gate-refresh");
     assert.match(await page.innerText("#queue-gate .text"),reason);
+    assert.equal(await page.innerText(wait+" time"),display);
     const checked=await get(detail);
     assert.equal(checked.attempt,t.attempt);
     assert.equal(checked.review_retry.queued,true);
+    assert.equal(checked.review_retry.wait_until,until);
     assert.equal((await get("/api/state?view=summary")).spent_usd,after.spent_usd);
     assert.match(body,/「审查」的今日额度不足/);
     assert.equal(body.split("的今日额度不足").length,2);

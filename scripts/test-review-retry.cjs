@@ -10,9 +10,11 @@ module.exports=async function reviewRetryUI({page,url,id,snap=async()=>{}}) {
   assert.ok(await page.evaluate(()=>state.mode==="live" && state.paused && window.pilotIsAdmin()));
   const original=page.viewportSize(),endpoint=url+"/api/tasks/"+id;
   const check="#review-retry-checked",button="#review-retry-submit",panel="#review-retry";
+  const wait="#review-retry-wait",stamp=new Date(Date.now()+600000).toISOString().slice(0,19);
+  const until=stamp+".123456789Z",display=stamp.replace("T"," ")+" UTC";
   const posts=[],unexpected=[],sha="1a".repeat(20);
   const base={base_sha:sha,source_attempt:1,estimate_usd:.03,revision:"1".repeat(64),queued:false};
-  let role="approver",restore=false,offer={...base},status="failed",extra={};
+  let role="approver",restore=false,offer={...base,wait_until:until},status="failed",extra={};
   const match=u=>u.origin===url && u.pathname.startsWith("/api/");
   const inject=async route=>{
     const req=route.request(),path=req.url();
@@ -89,6 +91,56 @@ module.exports=async function reviewRetryUI({page,url,id,snap=async()=>{}}) {
       await close();
     }
     extra={};
+    // A deadline is an optional admin hint. Unknown, expired or malformed
+    // metadata must not hide a valid offer or appear as a current limit.
+    for (const wait_until of [undefined,null,0,[until],"private-invalid","2020-01-01T00:00:00Z",
+      "2099-02-29T00:00:00Z","2099-01-01T00:00:00+08:00",until+"\n"]) {
+      offer={...base,wait_until};
+      await open();
+      assert.equal(await page.locator(wait).count(),0);
+      assert.doesNotMatch(await page.innerText(panel),/private-invalid|2099|预计持续至/);
+      assert.ok(await page.isEnabled(check) && await page.isDisabled(button));
+      await close();
+    }
+    offer={...base,wait_until:until};
+    await open();
+    assert.equal(await page.getAttribute(wait+" time","datetime"),until);
+    assert.equal(await page.innerText(wait+" time"),display);
+    assert.match(await page.innerText(wait),/提交后先排队.*到期后.*检查派发条件/);
+    assert.match(await page.innerText(panel),/仅授权一轮完整复测和全部独立审查/);
+    assert.match(await page.innerText("#review-retry-terms"),/复测前读取仓库快照.*限流.*仍符合重审条件.*保留补丁.*重新确认/);
+    await page.check(check);
+    assert.ok(await page.isEnabled(button));
+    await snap("review-retry-wait");
+    await close();
+    // A higher-priority queue gate does not erase the review deadline.
+    status="queued";
+    offer={...base,queued:true,revision:undefined,wait_until:until};
+    extra={queue_gate:"paused",github_retry_at:undefined};
+    await page.evaluate(()=>window.refreshPilot());
+    await page.setViewportSize({width:320,height:720});
+    await open();
+    assert.match(await page.innerText("#queue-gate .text"),/调度已暂停/);
+    assert.equal(await page.innerText(wait+" time"),display);
+    assert.match(await page.innerText(wait),/已排队.*重新检查/);
+    assert.equal(await page.locator(button).count(),0);
+    for (const sel of [wait,panel,"#detail-body"]) await layout(sel);
+    await page.locator(wait).scrollIntoViewIfNeeded();
+    await snap("mobile-review-queued-wait");
+    await close();
+    await page.setViewportSize(original);
+    status="failed";
+    extra={};
+    await page.evaluate(()=>window.refreshPilot());
+    offer={...base,wait_until:new Date(Date.now()+2500).toISOString()};
+    await open();
+    await page.waitForSelector(wait);
+    await page.check(check);
+    await page.waitForSelector(wait,{state:"detached"});
+    assert.ok(await page.isChecked(check) && await page.isEnabled(button));
+    assert.deepEqual(posts,[]);
+    await close();
+    offer={...base};
     await open();
     assert.equal(await page.innerText("#review-retry-base"),sha);
     assert.equal(await page.innerText("#review-retry-cost"),"$0.03");
@@ -111,8 +163,11 @@ module.exports=async function reviewRetryUI({page,url,id,snap=async()=>{}}) {
     await layout(panel);
     await snap("review-retry");
     await close();
+    offer={...base,wait_until:until};
     await reload("operator");
     await open();
+    assert.equal(await page.locator(wait).count(),0);
+    assert.ok(!(await page.innerText(panel)).includes(display));
     await page.setViewportSize({width:375,height:812});
     await page.focus(check);
     await page.keyboard.press("Space");
