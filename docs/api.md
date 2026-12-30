@@ -1,5 +1,24 @@
 # HTTP 接口参考
 
+## 直接扫描的范围核对
+
+`POST /api/v1/scan` 和 `POST /api/scan` 接受可选的 `expected_scope`。它约束当前扫描，不授予额外权限。指定单仓或单来源时，列表只放那一项。省略某一项或给空字符串表示全部，此时把确认时启用的对应完整列表放在 `expected_scope` 中。示例为只扫描一个仓库的所有已启用来源。
+
+```json
+{
+  "repo": "team/checkout",
+  "source": "",
+  "expected_scope": {
+    "repositories": ["team/checkout"],
+    "sources": ["issue", "todo"]
+  }
+}
+```
+
+两个列表都是必填的非空字符串数组，不能有空白项和重复项，顺序不限。格式无效返回 400，缺少操作权限返回 403。范围不一致时返回 409、`code=conflict` 和响应头 `X-Scan-Scope: changed`，尚未读取仓库或新增任务。其他 409 可能已处理部分候选，需先查看队列和扫描结果，勿自动重放。
+
+省略整个 `expected_scope` 的旧客户端仍按服务器当时启用的仓库和来源执行。演示页面沿用原请求。如果客户端主动约束演示扫描，来源只列本地文件扫描器。预览和按候选入队仍使用原契约。
+
 1.57 的任务执行计划使用原有字段标记确定超限的最早阶段。计算时会考虑尚未执行的规划角色至少需要提供的非空建议及标记开销。执行计划和任务历史不会返回规划建议原文。
 
 1.56 没有新增 HTTP 写接口。部署工具在离线容器中使用 `forgepilot -check -config <文件> -settings-base <原指纹>`。只有确认配置指纹变化时才输出单行 `FORGEPILOT_SETTINGS_BASE_CHANGED_V1`。空输出、运行失败或其他输出均不能作为丢弃旧覆盖的依据。
@@ -92,7 +111,7 @@
 | POST /api/config/validate | 实仓 config.json 对象，只验证配置，不写入 |
 | POST /api/scan/preview | [单仓预览](#单仓扫描预览)，必填 `repo`，可选 `source`，不创建任务 |
 | POST /api/scan/selected | [按预览选择入队](#按预览选择入队)，管理员或操作员 |
-| POST /api/scan | `{}` 扫描全部已启用来源，或 `{"source":"issue","repo":"owner/name"}` 指定来源和仓库，两个字段均可选 |
+| POST /api/scan | `{}` 扫描全部已启用来源，或 `{"source":"issue","repo":"owner/name"}` 指定来源和仓库，两个字段均可选。已确认范围的客户端应提交 [`expected_scope`](#直接扫描的范围核对)。 |
 | POST /api/tasks | `{"repo":"demo/checkout","title":"修正收据","description":"验收条件"}`。取消后仍有费用、PR 或待结算记录的任务继续去重，重复请求返回 409，见[取消与重试](task-controls.md) |
 | POST /api/tasks/bulk/preview | `{"items":[{"repo":"demo/checkout","title":"补充退款测试","priority":true,"labels":["QA"]}]}`，返回逐行查重、每日余量、首轮费用和 preview_id。提交前检查 ready 是否为 true |
 | POST /api/tasks/bulk | 提交同一 items、必填随机 idempotency_key 和可选 preview_id。跨仓库整批入队，最多 100 行。默认阻止重复，可显式传 skip_duplicates。最近 256 个成功批次支持幂等核对，详见[批量创建](bulk-tasks.md) |
