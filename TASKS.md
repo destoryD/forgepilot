@@ -96,12 +96,15 @@
 
 1.26.0 通过 Go 全量、三轮专项、Windows 全量竞态、两轮回环 TCP、84 项 Python、545 个离线 CLI 场景、Linux 双架构交叉构建和脚本语法检查。新增 10 个并发时序单独通过五轮竞态检测。Edge 核实暂停实仓测试卷的详情、扫描设置校验和窄屏深色展示。Issue 授权与模型费用使用本地协议模拟，尚未直接连接第三方服务。远程推送受限，本版未在 Linux Docker 上执行。
 
+1.27.0 已验证 Windows 全量及竞态、三轮专项、回环 TCP 两轮、84 项维护、545 项离线 CLI、Edge 向导与桌面和移动端回归、部署脚本离线测试、两种架构的 QEMU Linux 启动。AMD64 离线虚拟机中 Docker 与 Compose 执行结果和限制见[验证记录](docs/testing.md#linux-部署预检)。远端 CI 未同步。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 部署预检 | 首次安装或运行环境变更 | 本地已验 | 向导显式单核 | 控制服务与执行器共用 Docker 检查 | 格式 10 不变 | readyz、metrics、两端 CLI | Windows、Linux 双架构服务、AMD64 容器 | ARM64 实机、镜像在线构建和端口回环待验 | P0 | 缺密钥、缺测试镜像或 CPU 超配阻止启动，掉线不领取任务，恢复后可用 | TestLocalDockerProbeGate、TestControlDoctor、TestRunnerDoctor、test-linux.sh、test-deploy.sh、TestRunnerDocker |
 | 发布文件重叠 | 同仓多个草稿 | 已有 | 手动核对、异常关闭、移动端 | 重新校验全部路径，串行授权 | 格式 9 原发布记录及审计 | tasks/{id}、decide | 双审批、并发、重启、Edge、回滚 | 本卷可知路径，外部 PR 须另查 | P0 | 相同待审补丁和目录冲突禁止批准，普通重叠须额外确认，其他任务无法抢在授权发布前写入 | TestPublicationOverlapConcurrentReviewAndRecovery、TestPublicationOverlapBusyPatchStopsPaidRetries、TestPublicationOverlapHTTP、test-overlap-volume.cjs |
 | 未写入返修 | 返修期间原 PR 已合并或关闭 | 已有 | 任务状态和历史摘要 | 只读复核身份、终态、进度 | 同次清理未发布记录，保留原路径和费用 | 沿用同步与重试 | 模拟、故障、重启 | 不能自动解除不确定写入 | P0 | 已尝试写入、身份异常或查询失败时保留原发布记录 | TestUnsentCorrectionTerminal、TestUnsentCorrectionPreservesJournal、TestUnsentCorrectionReleasesOverlappingApproval |
 | 实仓备份核对 | 从旧快照还原 | 部分 | 提示、核对、移动端、审计 | 权限、过期保护、事件隔离、单独暂停 | 格式 7，首次迁移前拒绝旧程序 | restore-review 两种版本 | 临时卷、并发、旧程序、Edge、Python | Docker 待测，实际账单和远端写入仍需人工核对 | P0 | 核对前不能派发，确认后仍暂停，已付费阶段不自动重复 | TestRestoreReviewGuardAcrossUpgradeAndRestart、TestRestoreReviewAPI、TestRestoreReviewHoldAlreadyPaidStage、test-publication-volume.cjs |

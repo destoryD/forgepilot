@@ -14,9 +14,11 @@
 - **运行报告**按仓库和时间查看任务趋势、PR 状态、失败分布与费用。可按筛选导出不含源码和日志的 JSON 摘要。
 - 默认 `demo` 完全离线。启动 `live` 需要明确选择目标仓库、允许修改的路径、模型和测试环境。
 
-### 1.26 使用指南
+### 1.27 使用指南
 
-升级前暂停调度，等待任务、规划与定时扫描结束，核对未完成的 GitHub 发布并备份卷。同步更新控制服务、执行器和整个 `scripts` 目录。1.26 沿用 1.24 的[格式 10](docs/deployment.md#升级到-124)，首次启动会备份格式 0 至 9 的原文件。普通升级保留用户与令牌，服务重启后需重新登录。1.6 之前的令牌仍有全部仓库权限，请审核并按需换发。
+**启动前检查。** `sh scripts/deploy.sh live doctor --secrets` 构建镜像，并用临时容器检查挂载、凭据、Docker 权限、CPU 与本地测试镜像。首次启动也会自动检查。新向导按 1 核生成配置，旧配置未指定 `sandbox.cpu` 时继续使用 2 核。见[部署预检](docs/docker.md#部署预检)。
+
+升级前暂停调度，等待任务、规划与定时扫描结束，核对未完成的 GitHub 发布并备份卷。同步更新控制服务、执行器和整个 `scripts` 目录。1.27 沿用 1.24 的[格式 10](docs/deployment.md#升级到-124)，首次启动会备份格式 0 至 9 的原文件。普通升级保留用户与令牌，服务重启后需重新登录。1.6 之前的令牌仍有全部仓库权限，请审核并按需换发。
 
 **控制 Issue 的模型费用。** 在「系统设置 → 扫描」指定一个 GitHub 标签，仅给允许自动处理的开放 Issue 加上它。现在每次模型请求前都会[核对来源](docs/discovery.md#调用模型前核对-issue)，关闭 Issue、撤掉标签或更改任务使用的正文会阻止后续调用。系统不会撤回已经发出的请求。审批已提交的补丁前，请再核对最新需求。
 
@@ -66,7 +68,7 @@
 
 ## Linux 服务器部署
 
-启动需要 Docker Engine 和支持 `up --wait` 的 Docker Compose 插件。备份、校验、升级和恢复另需 Python 3.8+ 和 flock。下面的命令启动离线演示，无需在宿主机安装 Go、Node.js 或数据库。私有仓库需要读取权限，也可以解压源码包后直接进入 forgepilot 目录。
+启动需要 Docker Engine 和支持 `up --wait` 的 Docker Compose 插件，以及 util-linux 的 `flock`。备份、校验、升级和恢复另需 Python 3.8+。下面的命令启动离线演示，无需在宿主机安装 Go、Node.js 或数据库。私有仓库需要读取权限，也可以解压源码包后直接进入 forgepilot 目录。
 
 ```sh
 git clone https://github.com/destoryD/forgepilot.git
@@ -127,7 +129,7 @@ go run ./cmd/forgepilot -config config.json -check
 go run ./cmd/forgepilot -config config.json
 ```
 
-`-check` 只校验配置结构。它不会验证令牌、网络、模型兼容性或容器运行时。
+`-doctor` 还会从部署环境读取凭据，使用独立执行器时需同时对执行器运行 `-doctor`。`-check` 只校验配置结构。它不会验证令牌、网络、模型兼容性或容器运行时。
 
 | 环境变量 | 用途 |
 |---|---|

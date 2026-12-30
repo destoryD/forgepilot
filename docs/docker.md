@@ -95,10 +95,20 @@ FORGEPILOT_INSTALLATION_ID=5678
 FORGEPILOT_PRIVATE_KEY_FILE=/run/secrets/forgepilot/app.pem
 ```
 
+## 部署预检
+
 ```sh
+# 只运行预检可停在第一条命令。up 会自动重复检查。
+sh scripts/deploy.sh live doctor --secrets
 sh scripts/deploy.sh live up --secrets
 sh scripts/deploy.sh live status --secrets
 ```
+
+`doctor` 先校验 Compose 并构建镜像，然后用 [`compose run --rm --no-deps -T`](https://docs.docker.com/reference/cli/docker/compose/run/) 启动一次性检查。它可能拉取构建依赖、更新本地标签、创建卷和网络。程序不打开状态文件，不生成 `.env`，不发布端口或执行仓库代码。演示用 `demo doctor`，已有管理员令牌才会通过。首次演示可直接 `demo up` 自动生成令牌。
+
+- `Control preflight` 提示配置、文件读取权限、令牌冲突、GitHub App 签名或服务商密钥问题。管理员令牌至少 24 字节。默认模型可使用无密钥网关。不会联网验证 GitHub 权限、模型额度或连通性。
+- `Runner preflight` 提示 Docker 权限、`sandbox.cpu` 或 `test_image` 问题。用 `docker info --format '{{.NCPU}}'` 检查核数，显式设置不超过该值的 CPU 配额。使用 `docker pull` 准备每个测试镜像。在 `.env` 使用自定义 `FORGEPILOT_DOCKER_SOCKET` 时同时填写数字 `FORGEPILOT_DOCKER_GID`。执行器不应收到应用凭据。
+- `up` 只有在两端适用检查通过后才会启动服务并等待就绪。预检不证明服务端口可用、卷可写或沙箱内测试命令正确。仍应检查 `/readyz` 并运行首个任务。
 
 私仓请优先安装 GitHub App，确保 Checks 和 Commit statuses 可读。细粒度 PAT 无法读取私仓 Checks。使用其他受支持的 GitHub 令牌时，可将 App 的三项设置换成 `FORGEPILOT_GITHUB_TOKEN_FILE=/run/secrets/forgepilot/github-token`。不要同时设置同一个密钥的明文和文件变量。
 
@@ -123,7 +133,7 @@ curl -fsS http://127.0.0.1:8080/readyz
 sh scripts/deploy.sh live logs --secrets
 ```
 
-- `/healthz` 表示 HTTP 进程存活。`/readyz` 同时检查已知状态写入故障和独立执行器最近一次探测结果。正常为 200，未就绪为 503。不验证 GitHub 权限或模型额度。
+- `/healthz` 表示 HTTP 进程存活。`/readyz` 同时检查已知状态写入故障和独立执行器或本机 Docker 最近一次探测结果。正常为 200，未就绪为 503。不验证 GitHub 权限或模型额度。
 - 初次启动应看到两个健康容器。若执行器失联，主服务会在探测失败后停止领取新任务，连接恢复后继续。探测周期约 10 秒，已开始的任务仍可能失败。手动暂停不影响健康状态。
 - 登录后打开 **系统设置 → 状态与诊断**，检查实仓模式、仓库基准分支、执行器和模型目录。只对授权测试仓库的一个小 Issue 加标签，手动扫描。在 **待审批** 中检查补丁，批准后再核对 GitHub 草稿。
 - runner 启动失败时，检查 `docker image inspect 镜像名`、套接字组号、配置可读权限和 0700 的 IPC 目录。确认镜像不需要在运行时下载依赖。禁止为解决权限问题挂载整个宿主机或改用 privileged。

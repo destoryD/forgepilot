@@ -66,7 +66,7 @@
 - `workflow.goal_context_files` 可在线修改，0 至 8 的整数，省略或 0 表示关闭。值为 1–8 时，实仓目标的规划和编码会优先考虑至多该数量的直接前置改动路径，仅用于同分排序。领取时生效，保留当前模型上下文上限。见[使用前置任务文件](goals.md#使用前置任务文件)。
 - `workflow.pause_review_failure` 是可在线修改的布尔值，默认 false。开启后，未发布的实仓任务若通过测试且独立审查仅发生临时服务故障，立即停止整单重试。关闭时，整单次数耗尽后仍会尝试保留候选。可在[任务详情](agents.md#单次重审)核对费用后提交单次复测和重审。配置发生变化会撤销已排队的重审授权。
 - workflow 的 retry_delay_seconds、retry_cap_seconds 默认 5、320，上限 3600、86400。scan_timeout_seconds、poll_timeout_seconds、test_timeout_seconds 默认 180、45、900，上限 220、120、900。0 取默认。scan_limit 单轮上限 0–10000。branch_group 最多 48 字符，pr_title_prefix 最多 80 字节，pr_body_suffix 最多 4000 字节。manual_ci、manual_review、manual_conflict 各自控制是否遇到相应反馈即暂停自动返修。
-- sandbox 的 cpu 默认 2，范围 0.25–16。memory_mib 默认 1024，范围 256–32768。pids 默认 256，范围 32–4096。workspace_mib 默认 128，范围 32–16384。tmp_mib 默认 768，范围 64–32768。slots 为 1–64，默认继承部署 workers。0 代表使用原默认值，在线编辑不能更改这些项。
+- sandbox 的 cpu 省略或为 0 时按 2 核运行，显式范围 0.25–16。1.27 起向导与样例显式使用 1 核。实际配额不能超过 Docker 主机可用 CPU 核数。memory_mib 默认 1024，范围 256–32768。pids 默认 256，范围 32–4096。workspace_mib 默认 128，范围 32–16384。tmp_mib 默认 768，范围 64–32768。slots 为 1–64，默认继承部署 workers。0 代表使用原默认值，在线编辑不能更改这些项。
 
 ## 仓库策略字段
 

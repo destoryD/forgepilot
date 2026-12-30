@@ -2,6 +2,14 @@
 
 每次验收都记录提交、系统、测试数据来源与边界。不能将离线模拟、回环 HTTP 协议验证、真实容器执行和生产第三方调用等同。当前版本及缺口见[功能矩阵](../TASKS.md)。工作流入口为 [CI](../.github/workflows/ci.yml) 和 [Compose](../.github/workflows/compose.yml)。
 
+## Linux 部署预检
+
+`bash scripts/test-deploy.sh` 用临时替身检查命令顺序、失败即停、令牌保护与首次初始化。`bash scripts/test-compose.sh` 需可丢弃的 Linux Docker 环境，包含镜像构建、错误凭据、两端 `-doctor` 和实容器测试。
+
+在已有 Go、Python 3.8+、GNU timeout 和 QEMU TCG 的机器上，可运行 `bash scripts/test-linux.sh amd64 ./linux-amd64 arm64 ./linux-arm64`。只需一种架构时省略另一组参数。提供可信本地 Linux 内核，要求内置 gzip initramfs、devtmpfs、tmpfs、回环与串口。可在架构前加 `-L` 指定 QEMU 固件目录。脚本不下载依赖，临时虚拟机不接网卡、磁盘或宿主目录。核对非 root、卷锁、模拟任务至草稿、重启和离线状态校验。此脚本不启动 Docker。
+
+1.27 的额外本地验收使用 QEMU AMD64、Alpine Linux 6.18.60-0-virt、Docker 29.10.2、Compose 5.8.1、cgroup v2 和 VFS。离线导入 Alpine 与本次构建的二进制，覆盖 Compose 的镜像来源，关闭网络和发布端口。验证演示卷重建保留同一模拟 PR、测试凭据 live 双服务、CPU 超配与缺镜像拒绝、执行器断开再恢复。通过只读 IPC 卷发起沙箱请求，成功、命令失败、未授权命令分别返回 200、422、403。沙箱内确认 UID 65534、1 核、512 MiB、256 个 PID 和无应用令牌。该环境缺少 swap 限制，未覆盖原始 Dockerfile 在线构建、主机发布端口、ARM64 Docker、真实凭据和外部写入。
+
 ## 可复现实验
 
 1.26 使用 `go test -count=3 -run 'Issue|KeyPool|PublicationBindsFullContent|ReviewCandidate' ./internal/forge ./internal/agent ./internal/pilot` 验证扫描与单条 Issue 摘录一致、撤销、换钥、退避、备用模型、重审、审批恢复与历史去重。设置 `FORGEPILOT_TEST_LOOPBACK=1` 后运行 TestCheckIssueMatchesScan，使用本机 TCP 复验请求路径和响应。并发测试明确控制模型席位和角色完成顺序，需再跑 `go test -race ./...`。
