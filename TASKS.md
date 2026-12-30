@@ -77,7 +77,7 @@
 - [x] P0 修正安装说明中覆盖向导配置、缺少密钥挂载和端口复用的风险。
 - [x] P0 首次启动端口被占用后，区分尚未启动的容器与运行中的服务，给出安全恢复步骤。
 - [x] P1 在接入向导选择本机构建或预构建镜像，分开给出启动与检查命令。
-- [ ] P0 核对 1.39.0 至 1.54.0 GitHub Actions 在分配运行器前失败的注释。恢复条件为能够读取该注释并解决启动阻碍，原提交实际执行远端检查。
+- [ ] P0 核对 1.39.0 至 1.54.0 GitHub Actions 在分配运行器前失败的注释。逐次记录启动失败原因，以原提交实际执行检查作为恢复依据。1.54.0 的 Compose 已通过，CI 仍未执行。
 - [x] P1 可按全局和仓库策略要求缺少诊断的 PR 失败检查先人工核对。
 - [x] P0 还原旧版实仓备份时，先确认安装的镜像能够读取当前部署文件和合并后的在线设置。
 - [x] P0 争用每日最后一个 PR 名额时，保留已通过编码与审查的补丁，避免跨日重新付费。
@@ -204,9 +204,9 @@
 
 1.53.0 的[知识库返修记录验证](docs/testing.md#知识库返修记录验证)覆盖独立审查结论、原始失败类别、历史保护、重复轮次、关键词、分页和权限。[发布提交](https://github.com/destoryD/forgepilot/commit/81aa84d3902c34a5a9dd05c10459264a5d05483f) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52758888755) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52758888666) 共 8 项均失败，未分配运行器，执行步骤为零。
 
-1.54.0 的[重审预算验证](docs/testing.md#重审预算验证)覆盖模型路由、原补丁复用、固定日限、临时余额、旧授权处理与只读试算。[执行器启动验证](docs/testing.md#执行器启动验证)覆盖超时、取消、权限与镜像故障。[发布提交](https://github.com/destoryD/forgepilot/commit/08241e5f32d99369b2170deebbe587cbaf77f74e) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52786408532) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52786408893) 共 8 项均失败，未分配运行器，执行步骤为零。
+1.54.0 的[重审预算验证](docs/testing.md#重审预算验证)覆盖模型路由、原补丁复用、固定日限、临时余额、旧授权处理与只读试算。[执行器启动验证](docs/testing.md#执行器启动验证)覆盖超时、取消、权限与镜像故障。[发布提交](https://github.com/destoryD/forgepilot/commit/08241e5f32d99369b2170deebbe587cbaf77f74e) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52786408532) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52786408893) 首次运行合计 8 项均在分配运行器前失败，没有执行任何步骤。[dashboard 的作业注释](https://github.com/destoryD/forgepilot/actions/runs/52786408532/job/163388185474) 指向账户付款或消费限额。其余七项的注释查询遇到限流，不能据此判断原因。[Compose 的第二次运行](https://github.com/destoryD/forgepilot/actions/runs/52786408893/attempts/2) 已通过全部五项，CI 的三个作业尚无成功记录。
 
-1.55.0 的[离线回退验证](docs/testing.md#离线回退验证)覆盖镜像选择、原卷、回退清单、未确认的切换、预检、重载和两个程序的版本核对。
+1.55.0 的[离线回退验证](docs/testing.md#离线回退验证)覆盖镜像选择、原卷、回退清单、未确认的切换、预检、重载和两个程序的版本核对。两种架构均已完成回退、重载和移除容器后重启。第一轮虚拟机达到 40 分钟总时限，AMD64 停在重新升级，ARM64 停在新卷还原。后续复验单独登记。
 
 ## 功能矩阵
 
