@@ -5,6 +5,93 @@ const assert=require("node:assert/strict");
 const {randomBytes}=require("node:crypto");
 const path=require("node:path");
 
+async function cancelReload(page) {
+  // An actual reload tests the browser's native prompt, including dismissal.
+  const prompt=page.waitForEvent("dialog").then(async dialog=>{
+    const kind=dialog.type();
+    await dialog.dismiss();
+    assert.equal(kind,"beforeunload");
+  });
+  await Promise.all([prompt,page.evaluate(()=>location.reload())]);
+  assert.ok(await page.isVisible("#access[open]"));
+}
+
+// Playwright can disable BFCache. Exercise the persisted transitions explicitly
+// without navigating away from the disposable local origin.
+async function hideAccess(page) {
+  const cleared=await page.evaluate(()=>{
+    dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true}));
+    const empty=id=>!document.getElementById(id).value;
+    return ["access-token","access-name","user-invite-code","user-name","user-username","user-search"].every(empty) &&
+      ["access-issued","user-issued","user-form"].every(id=>document.getElementById(id).hidden) &&
+      !document.querySelector("#user-list li,#access-list li,#access-audit li") &&
+      dispatchEvent(new Event("beforeunload",{cancelable:true}));
+  });
+  assert.ok(cleared,"access data survived pagehide");
+}
+
+async function restoreAccess(page,url,endpoint) {
+  const loaded=page.waitForResponse(r=>r.url()===url+"/api/"+endpoint && r.request().method()==="GET");
+  await page.evaluate(()=>dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true})));
+  assert.equal((await loaded).status(),200);
+  await page.waitForSelector(endpoint==="users"?"#user-add:enabled":"#access-mint:enabled");
+  assert.ok(!(await page.inputValue("#user-invite-code")) && !(await page.inputValue("#access-token")));
+}
+
+async function tokenLifetime(page,url) {
+  const endpoint=url+"/api/access/tokens";
+  let posts=0;
+  const intercept=route=>{
+    posts++;
+    return route.fulfill({json:{token:"fp1_test_only"}});
+  };
+  await page.route(endpoint,intercept);
+  try {
+    await page.click("#access-tokens-tab");
+    await page.fill("#access-name","页面离开验证");
+    await page.check('#access-repos input[value="demo/checkout"]');
+    await page.click("#access-mint");
+    await page.waitForSelector("#access-dismiss:enabled");
+    await cancelReload(page);
+    assert.ok(await page.inputValue("#access-token"));
+    await hideAccess(page);
+    await restoreAccess(page,url,"access");
+    assert.equal(posts,1,"restoring a page must not issue another token");
+  } finally {
+    await page.unroute(endpoint,intercept);
+  }
+}
+
+async function interruptedInvite(page,url) {
+  // Simulate a transport delivering a late result despite client cancellation.
+  // Intercept this one invitation only; the existing lifecycle test below
+  // still creates and activates an account on the real local controller.
+  await page.click("#user-add");
+  await page.fill("#user-username","never.submitted");
+  await page.fill("#user-name","中断的邀请");
+  await page.check('#user-repos input[value="demo/checkout"]');
+  await page.evaluate(()=>{
+    const original=window.pilotAPI;
+    window.pilotAPI=(path,body,signal)=>{
+      if (path!=="users" || !body) return original(path,body,signal);
+      window.pilotAPI=original;
+      return new Promise(resolve=>{
+        window.finishTestInvite=()=>{
+          delete window.finishTestInvite;
+          resolve({user:{username:"never.submitted"},invite_code:"late-test-only"});
+          return signal?.aborted;
+        };
+      });
+    };
+  });
+  await page.click("#user-save");
+  await page.waitForFunction(()=>!!window.finishTestInvite);
+  await hideAccess(page);
+  await restoreAccess(page,url,"users");
+  assert.ok(await page.evaluate(()=>window.finishTestInvite()),"invite request not aborted");
+  assert.ok(await page.isHidden("#user-issued") && !(await page.inputValue("#user-invite-code")));
+}
+
 module.exports=async function accounts({browser,page,url,snap,layout,contrast,errors}) {
   const username="release.qa", name="发布验证组";
   const password="  离线演练 "+randomBytes(13).toString("base64url")+" ";
@@ -38,7 +125,9 @@ module.exports=async function accounts({browser,page,url,snap,layout,contrast,er
   const persisted=(p,secrets)=>p.evaluate(list=>list.some(x=>JSON.stringify([localStorage,sessionStorage]).includes(x)),secrets);
   try {
     await page.setViewportSize({width:1360,height:880});
+    await tokenLifetime(page,url);
     await page.click("#access-users-tab");
+    await interruptedInvite(page,url);
     await page.click("#user-add");
     assert.equal(await page.inputValue("#user-scope"),"selected");
     await page.fill("#user-username","admin");
@@ -46,6 +135,8 @@ module.exports=async function accounts({browser,page,url,snap,layout,contrast,er
     await page.click("#user-save");
     assert.match(await page.innerText("#user-message"),/root/);
     await page.fill("#user-username",username);
+    await cancelReload(page);
+    assert.equal(await page.inputValue("#user-username"),username);
     await page.click("#user-save");
     assert.match(await page.innerText("#user-message"),/仓库/);
     await page.check('#user-repos input[value="demo/checkout"]');
@@ -54,6 +145,8 @@ module.exports=async function accounts({browser,page,url,snap,layout,contrast,er
     await page.waitForSelector("#user-dismiss:enabled");
     const code=await page.inputValue("#user-invite-code");
     assert.ok(code.startsWith("fp1_") && !(await persisted(page,[code])));
+    await cancelReload(page);
+    assert.ok((await page.inputValue("#user-invite-code"))===code);
     await page.click("#user-dismiss");
     assert.ok(!(await page.inputValue("#user-invite-code")));
     await page.click("[data-user-reset]");
@@ -140,7 +233,9 @@ module.exports=async function accounts({browser,page,url,snap,layout,contrast,er
     await page.waitForSelector("#user-dismiss:enabled");
     const fresh=await page.inputValue("#user-invite-code");
     assert.ok(fresh.startsWith("fp1_") && fresh!==code);
-    await page.click("#user-dismiss");
+    await hideAccess(page);
+    await restoreAccess(page,url,"users");
+    await page.waitForSelector("[data-user-status=invited]");
     await page.click("#access-audit-tab");
     await page.waitForFunction(()=>document.querySelector("#access-audit").textContent.includes("重新邀请"));
     console.log("Invitation, activation, stale edits, scoped session, password, logout, revocation and audit verified");

@@ -70,7 +70,7 @@
       </div>`;
     const el=id=>root.querySelector("#user-"+id);
     const dialog=root.closest(".workspace-page"),form=el("form"),code=el("invite-code"),size=10;
-    let data,target,action="",page=1,busy=false,epoch=0;
+    let data,target,action="",page=1,busy=false,epoch=0,request;
     const valid=id=>id===epoch && dialog.open && !root.hidden && window.pilotIsAdmin();
     const active=()=>!form.hidden || !el("confirmation").hidden || !!code.value;
     const note=(text="",bad=false)=>{
@@ -98,6 +98,8 @@
     }
     function reset() {
       epoch++;
+      request?.abort();
+      request=undefined;
       busy=false;
       setBusy(false);
       root.setAttribute("aria-busy","false");
@@ -110,6 +112,9 @@
       if (busy) return false;
       if (code.value) return confirm("离开后无法再次查看该邀请码。确认已妥善交付或保存？");
       return form.hidden || confirm("放弃未提交的账户编辑？");
+    }
+    function hasDraft() {
+      return !!code.value || !form.hidden || (busy && !!action);
     }
     function disable(value) {
       busy=value;
@@ -230,8 +235,8 @@
       draw();
       el("add").focus();
     }
-    async function listUsers() {
-      const result=await window.pilotAPI("users",undefined,AbortSignal.timeout(15000));
+    async function listUsers(signal) {
+      const result=await window.pilotAPI("users",undefined,AbortSignal.any([signal,AbortSignal.timeout(15000)]));
       if (!result || !Array.isArray(result.users) || typeof result.managed!=="boolean" ||
           result.users.some(u=>!u?.id || typeof u.revision!=="string" || !u.revision ||
             !["selected","all"].includes(u.scope) ||
@@ -243,17 +248,19 @@
       if (!canLeave()) return;
       clearAction();
       const id=++epoch;
+      request=new AbortController();
+      const {signal}=request;
       disable(true);
       note("正在读取账户…");
       try {
-        const latest=await listUsers();
+        const latest=await listUsers(signal);
         if (!valid(id)) return;
         data=latest;
         note();
       } catch (err) {
         if (valid(id)) {clearList();note(err.message,true);}
       } finally {
-        if (valid(id)) disable(false);
+        if (valid(id)) {request=undefined;disable(false);}
       }
     }
     function issue(reply) {
@@ -269,6 +276,8 @@
     async function save(body) {
       if (busy || !action || !data?.managed) return;
       const id=++epoch, op=action, item=target;
+      request=new AbortController();
+      const {signal}=request;
       let posted=false, accepted=false;
       disable(true);
       note("正在核对账户…");
@@ -276,7 +285,7 @@
         if (item) {
           // Catch visible changes early. The server checks the original
           // revision atomically even if another tab writes after this read.
-          const latest=await listUsers();
+          const latest=await listUsers(signal);
           if (!valid(id)) return;
           data=latest;
           const now=latest.users.find(v=>v.id===item.id);
@@ -290,12 +299,12 @@
         }
         const path=item ? "users/"+encodeURIComponent(item.id)+"/"+(op==="edit"?"update":op) : "users";
         posted=true;
-        const reply=await window.pilotAPI(path,body,AbortSignal.timeout(30000));
+        const reply=await window.pilotAPI(path,body,AbortSignal.any([signal,AbortSignal.timeout(30000)]));
         if (!valid(id)) return;
         accepted=true;
         clearAction();
         if (op==="new" || op==="reset") issue(reply);
-        const latest=await listUsers();
+        const latest=await listUsers(signal);
         if (!valid(id)) return;
         data=latest;
         if (op==="new") {page=1;el("search").value="";}
@@ -315,7 +324,7 @@
           note("未能确认保存结果，请刷新账户列表。若已创建但未收到邀请码，请重新邀请。",true);
         } else note(err.status ? err.message : "无法核对最新账户，请稍后刷新。",true);
       } finally {
-        if (valid(id)) disable(false);
+        if (valid(id)) {request=undefined;disable(false);}
       }
     }
     form.onsubmit=event=>{
@@ -341,8 +350,7 @@
     el("search").oninput=()=>{page=1;draw();};
     el("prev").onclick=()=>{page--;draw();};
     el("next").onclick=()=>{page++;draw();};
-    window.addEventListener("pagehide",()=>{if (code.value) cancel();});
-    return {refresh,canLeave,reset};
+    return {refresh,canLeave,hasDraft,reset};
   }
   window.ForgeUsers={mount};
 })();

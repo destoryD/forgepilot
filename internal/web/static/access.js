@@ -96,13 +96,14 @@
     </div>`;
   window.ForgePages.register(dialog);
   let data, pending, page = 1, history = false, userView=false, busy = false, epoch = 0;
+  let requestController, resumeTab, writing=false;
   const users=window.ForgeUsers.mount(byId("access-users"),{roles,help,format,
     setBusy:value=>{
       for (const button of dialog.querySelectorAll(".access-switch button,#access-refresh")) button.disabled=value;
     }
   });
   const count = 10;
-  const form = byId("access-form"), token = byId("access-token");
+  const form = byId("access-form"), issued = byId("access-token");
   function message(text, error = false) {
     const box = byId("access-message");
     box.textContent = text;
@@ -110,7 +111,7 @@
     box.classList.toggle("bad",error);
   }
   function clearKey() {
-    token.value = "";
+    issued.value = "";
     byId("access-issued").hidden = true;
     byId("access-mint").disabled = busy;
   }
@@ -121,6 +122,9 @@
   }
   function wipe() {
     epoch++;
+    requestController?.abort();
+    requestController=resumeTab=undefined;
+    writing=false;
     users.reset();
     userView=false;
     busy = history = false;
@@ -142,7 +146,7 @@
       if (!el.closest("#access-users")) el.disabled = value;
     }
     if(!busy) {
-      byId("access-mint").disabled = !!token.value;
+      byId("access-mint").disabled = !!issued.value;
       byId("access-prev").disabled = page <= 1;
       byId("access-next").disabled = !data || page * count >= (history ? data.audit : data.tokens).length;
     }
@@ -237,14 +241,17 @@
     disabled(busy);
   }
   async function refresh(change) {
-    if(busy) return;
+    if(busy || resumeTab || !dialog.open || !window.pilotIsAdmin()) return;
     const request = ++epoch;
+    requestController=new AbortController();
+    const {signal}=requestController;
+    writing=!!change;
     message(change ? "正在保存…" : "正在读取权限…");
     disabled(true);
     try {
-      if(change) await change();
+      if(change) await change(signal);
       if(request!==epoch) return;
-      const received = await window.pilotAPI("/api/access");
+      const received = await window.pilotAPI("/api/access",undefined,signal);
       if(request!==epoch) return;
       data = received;
       drawRepos();
@@ -253,14 +260,18 @@
     } catch(err) {
       if(request===epoch) message(err.message,true);
     } finally {
-      if(request===epoch) disabled(false);
+      if(request===epoch) {
+        requestController=undefined;
+        writing=false;
+        disabled(false);
+      }
     }
   }
   function switchView(next,accounts=false) {
     if (busy || next===history && accounts===userView) return;
-    if(token.value) {
+    if(issued.value) {
       message("请先保存令牌并清除明文。",true);
-      token.focus();
+      issued.focus();
       return;
     }
     if (userView && !users.canLeave()) return;
@@ -284,28 +295,29 @@
   byId("access-refresh").onclick = () => {cancel(); if (userView) users.refresh(); else refresh();};
   byId("access-dismiss").onclick = () => {clearKey(); message(""); byId("access-name").focus()};
   byId("access-copy").onclick = async () => {
+    const request=epoch;
     try {
-      await navigator.clipboard.writeText(token.value);
-      if(dialog.open) message("已复制。保存后请清除明文。");
+      await navigator.clipboard.writeText(issued.value);
+      if(dialog.open && request===epoch && issued.value) message("已复制。保存后请清除明文。");
     } catch {
-      if(dialog.open) {token.focus(); token.select(); message("浏览器不允许直接复制，已选中令牌，请手动复制。",true)}
+      if(dialog.open && request===epoch && issued.value) {issued.focus(); issued.select(); message("浏览器不允许直接复制，已选中令牌，请手动复制。",true)}
     }
   };
   byId("access-cancel").onclick = cancel;
   byId("access-confirm").onclick = () => {
     const id = pending;
     if(!id) return;
-    refresh(async () => {
+    refresh(async signal => {
       const request = epoch;
-      await window.pilotAPI("/api/access/tokens/"+encodeURIComponent(id)+"/revoke",{});
+      await window.pilotAPI("/api/access/tokens/"+encodeURIComponent(id)+"/revoke",{},signal);
       if(request!==epoch) return;
       cancel();
-      if(token.value.startsWith("fp1_"+id+"_")) clearKey();
+      if(issued.value.startsWith("fp1_"+id+"_")) clearKey();
     });
   };
   form.onsubmit = event => {
     event.preventDefault();
-    if(!data?.managed || token.value || busy) return;
+    if(!data?.managed || issued.value || busy) return;
     const input = {name:byId("access-name").value.trim(),role:byId("access-role").value,days:byId("access-days").valueAsNumber};
     if(!input.name) {message("请填写访问令牌的名称。",true); return}
     if (byId("access-scope").value === "selected") {
@@ -317,20 +329,20 @@
       }
     }
     cancel();
-    refresh(async () => {
+    refresh(async signal => {
       const request = epoch;
-      const created = await window.pilotAPI("/api/access/tokens",input);
+      const created = await window.pilotAPI("/api/access/tokens",input,signal);
       if(!dialog.open || request!==epoch) return;
       page = 1;
       form.reset();
-      token.value = created.token;
+      issued.value = created.token;
       byId("access-issued").hidden = false;
-      token.focus();
-      token.select();
+      issued.focus();
+      issued.select();
     });
   };
   function close(event) {
-    if(busy || userView && !users.canLeave() || (token.value && !window.confirm("关闭后将无法再次查看完整令牌，确定关闭吗？"))) {
+    if(busy || userView && !users.canLeave() || (issued.value && !window.confirm("关闭后将无法再次查看完整令牌，确定关闭吗？"))) {
       event.preventDefault();
       return;
     }
@@ -348,4 +360,31 @@
     refresh();
   });
   window.addEventListener("forgepilot:logout",() => {wipe(); dialog.close()});
+  window.addEventListener("beforeunload",event=>{
+    if (!dialog.open || !(issued.value || writing || users.hasDraft())) return;
+    event.preventDefault();
+    event.returnValue=true;
+  });
+  // A discarded page may remain in the browser's back/forward cache.
+  // Retain the tab name only. In-flight writes must never be replayed.
+  window.addEventListener("pagehide",event=>{
+    if (!dialog.open) return;
+    const tab=userView ? "users" : history ? "audit" : "tokens";
+    wipe();
+    if (event.persisted) resumeTab=tab;
+  });
+  window.addEventListener("pageshow",event=>{
+    if (!event.persisted || !resumeTab || !dialog.open || !window.pilotIsAdmin()) return;
+    // A later document in this tab may have logged out or switched identity.
+    // Let normal startup reauthenticate instead of using the old in-memory key.
+    try {
+      if ((sessionStorage.getItem(tokenKey) || "")!==token) return location.reload();
+    } catch { /* Storage blocked: the server still authenticates the read. */ }
+    userView=resumeTab==="users";
+    history=resumeTab==="audit";
+    resumeTab=undefined;
+    draw();
+    if (userView) users.refresh();
+    else refresh();
+  });
 })();
