@@ -110,10 +110,7 @@ func (e *Engine) SyncTaskPR(ctx context.Context, actor AccessEntry, id string) (
 	// Only published paths belong to the PR. Do not fabricate a new attempt.
 	before := *t
 	t.Logs = slices.Clone(t.Logs)
-	t.Files = slices.Clone(t.PathInfo.Published)
-	t.Diff, t.Feedback, t.Error, t.Summary = "", "", "", summary
-	t.Next = time.Time{}
-	t.move(s.State, summary)
+	t.returnToPublishedPR(s.State, summary)
 	if e.save() != nil {
 		*t = before
 		return "", errors.New("无法保存核对结果，请检查数据卷")

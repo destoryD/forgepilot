@@ -239,7 +239,7 @@ func (e *Engine) QueryLogs(ctx context.Context, actor AccessEntry, q LogQuery, p
 			q.Task != "" && !strings.HasPrefix(t.ID, q.Task) || e.hideTaskContent(t, checked) {
 			continue
 		}
-		sources = append(sources, logSource{id: t.ID, repo: t.Repo, title: t.Title, logs: t.Logs, calls: t.Calls})
+		sources = append(sources, logSource{id: t.ID, repo: t.Repo, title: t.Title, logs: e.visibleTaskLogs(t), calls: t.Calls})
 	}
 	e.logReaders++
 	e.mu.Unlock()

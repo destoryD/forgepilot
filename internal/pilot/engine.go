@@ -508,7 +508,7 @@ func (e *Engine) stageLocked(ctx context.Context, id, status, msg string, p *age
 			return errors.New("另一个任务正在修改相同文件")
 		}
 		t.Summary = p.Summary
-		if fileScanner(t.Source) && len(t.PathInfo.Origin) == 0 && t.Diff == "" {
+		if fileScanner(t.Source) && len(t.PathInfo.Origin) == 0 && t.Number == 0 && t.Diff == "" {
 			t.PathInfo.Origin = slices.Clone(t.Files)
 		}
 		if r, ok := e.cfg.repo(t.Repo); ok {
@@ -861,6 +861,12 @@ func (e *Engine) SyncPRs(ctx context.Context, id string) error {
 				cur.fail("PR 目标分支或来源分支不匹配，已阻止后续任务，请人工核对")
 			case s.HeadSHA != t.Head:
 				cur.fail("PR 分支被外部修改，已停止自动更新，请人工处理")
+			case t.Status == "cancelled":
+				message := "已取消返修，原 PR 已关闭"
+				if s.State == "merged" {
+					message = "已取消返修，原 PR 已合并"
+				}
+				cur.returnToPublishedPR(s.State, message)
 			case s.State == "merged":
 				cur.move("merged", "GitHub 已合并")
 			case s.State == "closed":

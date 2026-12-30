@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -125,18 +126,28 @@ func (e *Engine) recheckRepair(ctx context.Context, t *Task, r Repo, baseSHA str
 	return nil
 }
 
+// Return to a verified original PR without attributing an unsubmitted
+// correction to it. Its own attempt retains the draft and charges. Unknown
+// legacy paths must still participate in the task's permission check.
+func (t *Task) returnToPublishedPR(status, message string) {
+	if len(t.PathInfo.Published) != 0 {
+		t.Files = slices.Clone(t.PathInfo.Published)
+	}
+	t.Diff, t.Feedback, t.Error, t.Summary = "", "", "", message
+	t.Next = time.Time{}
+	t.move(status, message)
+}
+
 func (e *Engine) finishRepairObservation(t *Task, state string) {
 	if a := e.openAttempt(t.ID); a != nil {
 		a.PRRechecked = true
 	}
-	t.Feedback, t.Error = "", ""
-	t.Next = time.Time{}
 	switch state {
 	case "merged":
-		t.move("merged", "返修前确认 PR 已合并，未调用模型")
+		t.returnToPublishedPR("merged", "返修前确认 PR 已合并，未调用模型")
 	case "closed":
-		t.move("closed", "返修前确认 PR 已关闭，未调用模型")
+		t.returnToPublishedPR("closed", "返修前确认 PR 已关闭，未调用模型")
 	default:
-		t.move("pr_open", "当前提交已无返修信号，继续跟踪原 PR，未调用模型")
+		t.returnToPublishedPR("pr_open", "当前提交已无返修信号，继续跟踪原 PR，未调用模型")
 	}
 }

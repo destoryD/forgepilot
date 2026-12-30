@@ -54,7 +54,7 @@ func taskPathsAllowed(r Repo, t *Task) bool {
 	if len(r.ExcludePaths) > 0 {
 		// Legacy records lack the original source or previous PR identity.
 		// Do not infer those paths from a different, newer draft.
-		if fileScanner(t.Source) && len(t.PathInfo.Origin) == 0 && t.Diff != "" {
+		if fileScanner(t.Source) && len(t.PathInfo.Origin) == 0 && (t.Diff != "" || t.Number > 0) {
 			return false
 		}
 		if t.Number > 0 && t.Status != "pr_open" && len(t.PathInfo.Published) == 0 {
@@ -114,6 +114,38 @@ func (e *Engine) hideTaskContent(t *Task, checked goalVisibility) bool {
 	return e.outsideTaskScope(t)
 }
 
+// A rejected repair can disappear from the current PR's files while its
+// test output remains in the task log. Unlike attempt cards, free-form
+// events have no reliable attempt or path binding. Check before searching
+// or displaying them, without removing the original records or charges.
+func (e *Engine) visibleTaskLogs(t *Task) []Event {
+	if t.Number == 0 || len(t.Logs) == 0 {
+		return t.Logs
+	}
+	r, ok := e.cfg.repo(t.Repo)
+	history := e.db.History[t.ID]
+	if !ok || len(history) == 0 && (t.Attempt > 1 || changedPathScope(r, t)) {
+		return nil
+	}
+	for _, a := range history {
+		if a.Hidden && len(a.Files) == 0 || slices.ContainsFunc(a.Files, func(path string) bool { return !allowed(r, path) }) {
+			return nil
+		}
+	}
+	// A newer proposal updates the task's scope fingerprint. It cannot
+	// vouch for earlier, now-evicted repairs. The dispatch event and its
+	// attempt share the exact start timestamp, even after a restart.
+	if len(history) != 0 && history[0].Attempt > 1 {
+		for i, entry := range slices.Backward(t.Logs) {
+			if entry.Time.Equal(history[0].Started) {
+				return t.Logs[i:]
+			}
+		}
+		return nil
+	}
+	return t.Logs
+}
+
 // Work only on the authenticated task selection. Never erase private
 // recovery data or change task identity while preparing the HTTP projection.
 func (e *Engine) visibleTaskPaths(tasks []*Task) []*Task {
@@ -133,6 +165,8 @@ func (e *Engine) visibleTaskPaths(tasks []*Task) []*Task {
 			item.Calls = hiddenCalls(item.Calls)
 			item.PR, item.Head, item.Branch, item.JournalDigest, item.Key, item.Base = "", "", "", "", "", ""
 			item.Error = errTaskPathScope.Error()
+		} else {
+			item.Logs = e.visibleTaskLogs(t)
 		}
 		out[i] = &item
 	}
