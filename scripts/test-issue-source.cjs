@@ -64,6 +64,17 @@ module.exports=async function issueSource({page,url,id,snap=async()=>{}}) {
       assert.equal(await page.locator(panel).count(),0);
       await close();
     }
+    for (const stage of ["ref","create","patch"]) {
+      await open({publication_stage:stage,journal_digest:"saved",issue_guard:undefined});
+      const note=await page.innerText("#publication-note");
+      if (stage==="ref") assert.match(note,/推送分支.*创建或更新 PR.*复核 Issue 授权.*不会自动撤回/);
+      else {
+        assert.match(note,/只会查询.*不会重发/);
+        assert.doesNotMatch(note,/复核 Issue 授权/);
+      }
+      assert.equal(await page.locator(panel).count(),0);
+      await close();
+    }
     await open();
     await page.waitForSelector("#detail-body .meta + "+panel);
     assert.equal(await page.getAttribute(link,"href"),"https://github.com/demo/sample/issues/317");
@@ -74,6 +85,7 @@ module.exports=async function issueSource({page,url,id,snap=async()=>{}}) {
     assert.match(text,/Issue #317/);
     assert.match(text,/付费模型前.*原任务标题.*截取的正文.*当前要求的标签/);
     assert.match(text,/关闭.*标签被移除.*内容有变.*停止自动执行/);
+    assert.match(text,/推送分支.*创建或更新 PR.*分别复核来源/);
     assert.match(text,/不会访问 GitHub/);
     assert.doesNotMatch(text,/已核对|已复查|已验证|状态正常/);
     await page.focus(link);

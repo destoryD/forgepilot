@@ -852,7 +852,11 @@ function paintDetail(task) {
   const identity=window.ForgePRIdentity.summary(task);
   const reviewRetry=window.ForgeReviewRetry.panel(task);
   const overlap=window.ForgePublicationOverlap.summary(task);
-  const publication=publicationNotes.get(task.publication_stage);
+  let publication=publicationNotes.get(task.publication_stage);
+  if (state.mode==="live" && task.source==="issue" && task.publication_stage==="ref") {
+    publication={...publication,
+      retry:"重新执行会先核对 GitHub。推送分支和准备创建或更新 PR 前会分别复核 Issue 授权。已写入的内容不会自动撤回。"};
+  }
   const hasJournal=Boolean(publication || task.journal_digest);
   const estimate=state.task_estimates?.[task.id];
   const attemptUSD=estimate?.attempt_usd ?? state.attempt_usd;

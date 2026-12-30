@@ -144,8 +144,8 @@ func TestPublicationProofRecovery(t *testing.T) {
 					t.Fatal("bad initial accounting")
 				}
 				publicationSnapshot(t, e, id, want)
-				// A ref, create or patch checkpoint needs reconciliation
-				// even when access to the source Issue has since been lost.
+				// The scripted adapter reconciles without sending an HTTP
+				// write. The request guards are exercised by the TCP tests.
 				unreadable := &checkedIssues{Forge: s, before: func(int, *forge.Issue) error {
 					return forge.ErrIssueDenied
 				}}

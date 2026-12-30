@@ -112,6 +112,43 @@ func issueRateLimit(until time.Time) error {
 	return errors.Join(errIssueLimited, &forge.RateLimitError{RetryAt: until})
 }
 
+// A saved ref does not tell us whether a branch was already pushed. Ask
+// GitHub again only on a path that can still modify it or submit a PR.
+// After sealing the PR receipt, verify the local grant again without adding
+// a new remote dependency between the last GitHub read and the write.
+func (e *Engine) guardIssueWrite(ctx context.Context, job Task, proof forge.PublicationProof, op forge.PublicationWrite) error {
+	switch op {
+	case forge.BeforeRefWrite, forge.BeforePullCheckpoint:
+		if proof.Stage != "ref" {
+			return forge.ErrPublicationConflict
+		}
+		if err := e.checkIssue(ctx, job); err != nil {
+			return err
+		}
+	case forge.BeforePullWrite:
+		if proof.Stage != "create" && proof.Stage != "patch" {
+			return forge.ErrPublicationConflict
+		}
+	default:
+		return forge.ErrPublicationConflict
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := e.issuePolicyLocked(job); err != nil {
+		return err
+	}
+	current := e.find(job.ID)
+	if current == nil || current.Status != "publishing" || e.active[job.ID] == nil ||
+		e.fault != nil || e.db.needsReview() || current.JournalDigest != proof.Digest ||
+		e.db.Proofs[job.ID] != proof || e.db.Bindings[job.ID] != job.binding {
+		return forge.ErrPublicationConflict
+	}
+	return nil
+}
+
 func issueStopReason(err error, a *AttemptRecord) error {
 	switch {
 	case errors.Is(err, errIssueDenied):

@@ -14,7 +14,7 @@
           aria-label="在新标签页查看 GitHub Issue #${t.issue_number}">查看 Issue ${icon("external")}</a>
       </div>
       <p>调用付费模型前，系统会核对原任务标题、当时截取的正文和当前要求的标签。若 Issue 已关闭、所需标签被移除或内容有变，系统将停止自动执行。</p>
-      <small>人工批准后，未写入分支的待发布补丁还会复核来源。打开任务详情不会访问 GitHub。</small>
+      <small>发布时，系统会在推送分支和准备创建或更新 PR 前分别复核来源。打开任务详情不会访问 GitHub。</small>
     </section>`;
   }
   window.ForgeIssueSource={render};

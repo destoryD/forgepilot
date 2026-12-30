@@ -129,6 +129,11 @@ func (e *Engine) savePublication(ctx context.Context, job Task, before, next for
 			return stopIssuePublication(before, err)
 		}
 		prev = forge.PublicationProof{}
+	} else if prev.Stage == "ref" {
+		// A ref may have been sent. Preserve its proof, even on revocation.
+		if err := e.issuePolicyLocked(job); err != nil {
+			return err
+		}
 	}
 	if !prev.CanAdvance(next) || e.disabled(t.Repo) || e.db.Bindings[t.ID] != job.binding || !job.binding.admits(pub, next) {
 		return forge.ErrPublicationConflict
@@ -177,6 +182,11 @@ func (e *Engine) publish(ctx context.Context, t Task, pub forge.Publication, res
 		}
 		stored = next
 		return nil
+	}
+	if t.Source == "issue" && (stored.Stage == "ready" || stored.Stage == "ref") {
+		ctx = forge.WithPublicationGuard(ctx, func(ctx context.Context, op forge.PublicationWrite) error {
+			return e.guardIssueWrite(ctx, t, stored, op)
+		})
 	}
 	pr, err := e.forge.PublishTracked(ctx, pub, checkpoint, save)
 	if errors.Is(err, forge.ErrPublicationConflict) && stored.Stage == "ready" && pub.ExpectedPR > 0 {

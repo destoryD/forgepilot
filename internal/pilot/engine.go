@@ -235,7 +235,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			return nil, Task{}, false
 		}
 		job := *t
-		if !replay && cfg.Mode == "live" && t.Source == "issue" {
+		if cfg.Mode == "live" && t.Source == "issue" {
 			job.issueCheck = &issueObservation{}
 		}
 		if source != 0 {
@@ -495,10 +495,10 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 			res.permanent = true
 			return errors.New("待发布补丁与审查记录不匹配，已停止发布")
 		}
-		// A human approval or a restart may be arbitrarily old. Recheck
-		// before reserving today's PR slot, only for an unsent intent.
+		// Recheck unsent approvals before reserving today's PR slot. A
+		// saved ref may only need a terminal PR read, so defer its Issue
+		// request until we know there is a new write to authorize.
 		if cfg.Mode == "live" && t.Source == "issue" && proof.Stage == "ready" {
-			t.issueCheck = &issueObservation{}
 			if err := e.checkIssue(ctx, t); err != nil {
 				return stopIssuePublication(proof, err)
 			}
@@ -629,7 +629,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		return err
 	}
 	// Review may outlast the original authorization. Check before creating
-	// a new approval or journal. An immediate publication uses this check.
+	// a new approval or journal. Later writes use their own checks.
 	if err = e.checkIssue(ctx, t); err != nil {
 		return err
 	}

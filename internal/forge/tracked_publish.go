@@ -223,6 +223,9 @@ func (c *Client) applyTrackedRef(ctx context.Context, p Publication, q Publicati
 		if err = c.trackedWriteBase(ctx, p, q); err != nil {
 			return Pull{}, err
 		}
+		if err = checkPublicationGuard(ctx, BeforeRefWrite); err != nil {
+			return Pull{}, err
+		}
 		root := "/repos/" + p.Repo + "/git/refs"
 		if p.ExpectedPR == 0 {
 			err = c.trackedAPI(ctx, "POST", root, map[string]string{"ref": "refs/heads/" + p.Branch, "sha": q.HeadSHA}, nil)
@@ -280,12 +283,18 @@ func (c *Client) applyTrackedRef(ctx context.Context, p Publication, q Publicati
 	if next.Stage == "create" {
 		data["head"], data["base"], data["title"], data["draft"] = p.Branch, p.Base, p.Title, true
 	}
+	if err = checkPublicationGuard(ctx, BeforePullCheckpoint); err != nil {
+		return Pull{}, err
+	}
 	if err = checkpointPublication(ctx, p, q, next, save); err != nil {
 		return Pull{}, err
 	}
 	// The checkpoint may have waited on local persistence. Never knowingly
 	// overwrite a maintainer's intervening body edit or publish a moved ref.
 	if err = c.checkTrackedWrite(ctx, p, next, body); err != nil {
+		return Pull{}, err
+	}
+	if err = checkPublicationGuard(ctx, BeforePullWrite); err != nil {
 		return Pull{}, err
 	}
 	var reply trackedPull
