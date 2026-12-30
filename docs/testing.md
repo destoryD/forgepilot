@@ -1,5 +1,11 @@
 # 测试与验收
 
+## 回退启动前核对
+
+`test_rollback_rejects_changed_config_after_switch_marker` 在写入切换记录后更换配置，确认不会启动容器。`test_rollback_rechecks_prepared_services_before_start` 模拟容器创建后项目、镜像、配置、卷和数据变化。`test_rollback_requires_the_prepared_containers_after_start` 检查启动后替换容器不能标记成功。`test_rollback_cli_preserves_checkpoint_when_creation_fails` 从命令行入口核对创建失败时的备份、记录和重启保护。
+
+`test-deploy.sh` 对比冲突、空导出、项目相同、未导出、带引号或注释的值及离线校验。`test-prebuilt.sh` 在演示副本中使用不同名称运行只读状态查询，检查冲突提示、环境文件和原容器。
+
 ## 定时扫描合并预告
 
 `TestScheduleNextGroupMatchesAdmission` 将高低频计划放在同一个固定时段，核对预估、实际扫描一次的新增量及只读查询不改变卷。`TestScheduleNextGroupEligibility` 检查停用、暂停、错开分钟、不同目标、未来更新时间和已领取分钟。`TestScheduleNextGroupDuringScan` 核对上一轮仍在运行时，两条计划对未来同一分钟的预测保持一致，领取时仍检查实际运行状态。`TestScheduleNextGroupHTTP` 核对两个 API 前缀、管理员权限和省略规则。

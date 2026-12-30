@@ -240,6 +240,8 @@
 
 1.66.0 的[定时扫描合并预告](docs/testing.md#定时扫描合并预告)核对不同执行频率、上限继承、实际新增数、访问权限、浏览器交互和停用变化。
 
+1.67.0 的[回退启动前核对](docs/testing.md#回退启动前核对)覆盖终端残留项目名、停机数据变化、检查前后容器切换和证据保留。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -247,6 +249,7 @@
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 执行器启动 | Docker 响应缓慢时仍要检查完毕再监听，失败可排查 | 本地已验 | 沿用执行器状态页面 | Compose 直接查询引擎，启动检查超时最多复查一次 | 仅服务日志 | 日常就绪检查保持单次 | Linux 进程、Unix 套接字、日志 | 旧版没有错误分类 | P0 | 未就绪时不监听，不重叠执行，不记录底层输出 | TestServeStartupLinux、TestRunnerFailureLog、TestCheckEngineDocker |
+| 部署项目与回退核对 | 维护多套环境及切回上一组镜像 | 验收中 | 命令行诊断 | 先创建后启动并复核 | 复用 switching、active 与升级备份 | 部署命令，HTTP 不变 | Python、Shell、Compose | 无显式项目名或插值交由 Compose | P0 | 冲突不调用 Docker，容器未核对不启动，失败后原记录可查 | test_rollback_rechecks_prepared_services_before_start、test-deploy.sh、test-prebuilt.sh |
 | 定时扫描合并预告 | 解释下次扫描可新增的任务数 | 验收中 | 定时扫描列表 | 预览与实际领取共用匹配规则 | 按需计算，不入卷 | schedules 的 next_group | Go、HTTP、Edge | 预估不保证届时必有任务或额度 | P1 | 覆盖不同频率与最小正上限，单独执行或停用不显示 | TestScheduleNextGroupMatchesAdmission、TestScheduleNextGroupHTTP、test-schedule-limits.cjs |
 | 只读找回规划草稿 | 当日名额用尽时查看已保存的规划结果 | 验收中 | 长期目标内找回与依赖列表 | 校验管理员与原输入 | 沿用规划记录 | 沿用 goals/plan/lookup | Go、HTTP、Edge | 仅可找回仍保留且范围有效的成功草稿 | P0 | 不调用模型、不扣费、不创建任务，恢复名额后能按原流程填入 | TestGoalLookupAfterTaskQuotaExhaustion、test-goal-recovery.cjs |
 | 任务列表往返 | 处理多页任务后继续核对同一批仓库 | 验收中 | 详情返回、列表和扫描确认 | 沿用扫描范围校验 | 仅限当前页面，不保存筛选内容 | 沿用任务和扫描接口 | 桌面、手机、浏览器历史、仓库变动 | 整页刷新后重新筛选 | P0 | 返回原列表保持筛选和有效页码，原仓库消失时要求重新选择 | test-task-scope.cjs、test-task-page.cjs |

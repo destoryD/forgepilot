@@ -171,14 +171,66 @@ expect "${header[@]}" "$base config --quiet"
 grep -qx 'COMPOSE_PROJECT_NAME=fp-first' .env || fail 'failed startup lost the project'
 fail_at=
 cp .env original
-vars=('COMPOSE_PROJECT_NAME=temporary')
+reject_project() {
+  deploy reject "$@"
+  [[ ! -s trace ]] || expect 'flock -n 9'
+  grep -Fq 'unset COMPOSE_PROJECT_NAME' output || fail 'missing project recovery instruction'
+  if grep -Fq 'fp-first' output; then fail 'persisted project name exposed'; fi
+}
+vars=('COMPOSE_PROJECT_NAME=forbidden-value')
+for action in up doctor down status logs backup reload upgrade rollback; do
+  reject_project demo "$action"
+done
+reject_project demo up --prebuilt
+reject_project demo restore file.json
+reject_project live restore file.json --legacy-restore --secrets
+reject_project live upgrade --prebuilt --secrets
+deploy ok demo verify file.json
+expect 'python3 -I scripts/maintenance.py demo verify file.json'
+vars=('COMPOSE_PROJECT_NAME=')
+reject_project demo down
+vars=('COMPOSE_PROJECT_NAME=fp-first')
 deploy ok demo up
 expect "${demo[@]}" "$base $up" "$base $port"
+vars=()
 deploy ok demo up --prebuilt
 expect "${header[@]}" "$base config --quiet" \
   "python3 -I scripts/maintenance.py demo prebuilt-up  -f compose.yaml" "$base $port"
 mv .env project-on-first-failure
 mv original original-project-on-first-failure
+
+# Compose accepts quoted literals, whitespace, export, comments and CRLF.
+vars=('COMPOSE_PROJECT_NAME=forbidden-value')
+for assignment in '  export COMPOSE_PROJECT_NAME = "fp-first" # retained' \
+                  "COMPOSE_PROJECT_NAME: 'fp-first'" 'COMPOSE_PROJECT_NAME=fp-first  # saved'; do
+  printf '\357\273\277%s\r\n' "$assignment" >.env
+  cp .env original
+  reject_project demo backup
+done
+
+# Only a final literal setting binds the project. Do not read assignments
+# from a multiline value, evaluate substitutions or invent an override.
+cat >.env <<'ENV'
+# COMPOSE_PROJECT_NAME=fp-first
+EXAMPLE='first line with an escaped \' quote
+COMPOSE_PROJECT_NAME=fp-first
+last line'
+EXAMPLE_TWO="another line
+COMPOSE_PROJECT_NAME=fp-first
+last line"
+EXECUTE=$(touch sourced)
+ENV
+cp .env original
+deploy ok demo status
+expect 'docker compose version' "$base ps --all"
+for value in '' 'forbidden-value' '${PREFIX:-fp-first}' '"${PREFIX}"'; do
+  printf 'COMPOSE_PROJECT_NAME=fp-first\nCOMPOSE_PROJECT_NAME=%s\n' "$value" >.env
+  cp .env original
+  deploy ok demo status
+  expect 'docker compose version' "$base ps --all"
+done
+mv .env project-formats
+mv original original-project-formats
 
 # Zero requests dynamic allocation. Empty and unset values default to 8080.
 for selected in 9090 0 65535 ''; do

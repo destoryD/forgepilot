@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 spec = importlib.util.spec_from_file_location("maintenance", Path(__file__).with_name("maintenance.py"))
 ops = importlib.util.module_from_spec(spec)
@@ -1481,15 +1481,6 @@ class Compatibility(unittest.TestCase):
         d.current = Mock(return_value=self.raw)
         d.read_offline = Mock(return_value=self.raw)
         d.start = Mock()
-        # Exercise the real startup check for every prepared deployment.
-        # Legacy rollback fixtures don't simulate the containers after rollback.
-        verify = d.verify_switch
-
-        def verify_prepared(images, config, *, prepared=None):
-            if prepared is not None:
-                verify(images, config, prepared=prepared)
-
-        d.verify_switch = verify_prepared
         self.run = self.fake("run", Mock())
         self.fake("output", self.output)
         self.probe = self.fake("probe", Mock(side_effect=self.inspect))
@@ -1565,6 +1556,17 @@ class Compatibility(unittest.TestCase):
         d.read_offline.side_effect = lambda image: volumes[d.volume]
         return volumes
 
+    def assert_rollback_start(self, *, offline=False):
+        d = self.d
+        command = [*d.compose, "-f", "-"]
+        calls = [] if offline else [call(*d.compose, "stop")]
+        data = self.run.call_args.kwargs["data"]
+        services = {name: {"image": ops.rollback_tag(image)} for name, image in d.read_release()["images"].items()}
+        self.assertEqual(json.loads(data), {"services": services})
+        calls.append(call(*command, "create", "--no-build", "--pull", "never", "--force-recreate", data=data))
+        self.assertEqual(self.run.call_args_list, calls)
+        d.start.assert_called_once_with(command, data=data, recreate=False)
+
     def check_online_volume(self, mode):
         d = self.d
         volumes = self.volume_fixture(mode)
@@ -1583,8 +1585,7 @@ class Compatibility(unittest.TestCase):
                 self.assertEqual({p: p.read_bytes() for p in self.path.iterdir()}, before)
         self.mounted = d.volume
         d.rollback()
-        self.run.assert_called_once_with(*d.compose, "stop")
-        d.start.assert_called_once()
+        self.assert_rollback_start()
 
     def test_demo_online_operations_check_volume_before_stop(self):
         self.check_online_volume("demo")
@@ -1669,13 +1670,13 @@ class Compatibility(unittest.TestCase):
         d.volume = release.pop("volume")
         self.assertEqual(d.volume, "project_data")
         d.rollback()
-        d.start.assert_called_once()
+        self.assert_rollback_start(offline=True)
         d.start.reset_mock()
+        self.run.reset_mock()
         d.release.write_text(json.dumps(release))
         d.rollback()
-        d.start.assert_called_once()
-        d.containers.assert_not_called()
-        self.run.assert_not_called()
+        self.assert_rollback_start(offline=True)
+        self.assertEqual(d.containers.call_args_list, [call(created=True), call()] * 2)
 
     def test_older_rollback_record_checks_any_stopped_controller(self):
         self.volume_fixture("live")
@@ -1699,8 +1700,7 @@ class Compatibility(unittest.TestCase):
         self.assertEqual({p: p.read_bytes() for p in self.path.iterdir()}, before)
         self.mounted = d.volume
         d.rollback()
-        d.start.assert_called_once()
-        self.run.assert_not_called()
+        self.assert_rollback_start(offline=True)
 
     def test_old_offline_rollback_requires_volume_confirmation_only_for_unproven_data(self):
         d = self.d
@@ -1845,7 +1845,6 @@ class Compatibility(unittest.TestCase):
         self.run.assert_not_called()
         self.d.offline.assert_not_called()
         self.running = self.new
-        self.run.side_effect = None
         current = json.dumps(schedule_snapshot(max_new_tasks=1)).encode()
         self.d.current.return_value = self.d.read_offline.return_value = current
         self.d.rollback()
@@ -1885,7 +1884,7 @@ class Compatibility(unittest.TestCase):
                     history={"new": [{"status": "failed", "cost_usd": 1.5}]})
         self.d.rollback()
         self.d.start.assert_called_once()
-        self.assertIn(ops.rollback_tag(self.old).encode(), self.d.start.call_args.args[1])
+        self.assertIn(ops.rollback_tag(self.old).encode(), self.d.start.call_args.kwargs["data"])
         self.assertEqual(sum("-check-state" in c.args[1] for c in self.probe.call_args_list), 2)
         self.assertEqual(len(list(self.path.glob("demo-*.json"))), 2)
 
@@ -1974,7 +1973,6 @@ class Compatibility(unittest.TestCase):
         del previous["history"]["abc"][0]["settings_at_claim"]
         path, _ = self.live_checkpoint(previous)
         self.running = self.new
-        self.run.side_effect = None
         self.probe.side_effect = self.reject_attempt_settings
         current = json.dumps(attempt_settings_snapshot()).encode()
         self.d.current.return_value = self.d.read_offline.return_value = current
@@ -2038,7 +2036,6 @@ class Compatibility(unittest.TestCase):
         del previous["tasks"][0]["agent_calls"][0]["review_rejected"]
         path, _ = self.live_checkpoint(previous)
         self.running = self.new
-        self.run.side_effect = None
         self.probe.side_effect = self.reject_review_decisions
         current = json.dumps(review_decision_snapshot()).encode()
         self.d.current.return_value = self.d.read_offline.return_value = current
@@ -2061,7 +2058,6 @@ class Compatibility(unittest.TestCase):
         previous = dict(STATE, mode="live", schema_version=10, tasks=[])
         self.live_checkpoint(previous)
         self.running = self.new
-        self.run.side_effect = None
         self.probe.side_effect = self.reject_scan_receipts
         current = json.dumps(scan_receipt_snapshot("live")).encode()
         self.d.current.return_value = self.d.read_offline.return_value = current
@@ -2110,7 +2106,6 @@ class Compatibility(unittest.TestCase):
         restored = self.d.read_offline.return_value
         self.assertNotIn("scan_receipts", ops.snapshot(restored, "live"))
         self.running = self.new
-        self.run.side_effect = None
         self.d.current.return_value = restored
         self.d.rollback()
         self.d.start.assert_called_once()
@@ -2130,7 +2125,6 @@ class Compatibility(unittest.TestCase):
         self.d.start.assert_not_called()
         self.probe.side_effect = self.inspect
         self.d.read_offline.return_value = self.d.current.return_value
-        self.run.side_effect = None
         self.d.rollback()
         self.d.start.assert_called_once()
 
@@ -2177,7 +2171,6 @@ class Compatibility(unittest.TestCase):
         state["tasks"][1]["labels"] = ["goal_context_files"]
         self.d.current.return_value = json.dumps(state).encode()
         self.d.read_offline.return_value = self.d.current.return_value
-        self.run.side_effect = None
         self.d.rollback()
         self.d.start.assert_called_once()
 
@@ -2387,9 +2380,9 @@ class Compatibility(unittest.TestCase):
         self.render = self.fake_render()
         d.initial_state = Mock(return_value=b"")
 
-    def prepared_fixture(self):
+    def prepared_fixture(self, images=None):
         d = self.d
-        self.images = d.local_images()
+        self.images = d.local_images() if images is None else images
         self.prepared = {name: "fresh-" + name for name in self.images}
         self.created = {cid: self.images[name] for name, cid in self.prepared.items()}
         self.existing = b""
@@ -2406,13 +2399,19 @@ class Compatibility(unittest.TestCase):
                 return self.created[args[-1]].encode()
             return inspect(*args, stderr=stderr)
 
-        def recreate(*args, **kwargs):
-            if "create" in args:
-                d.containers.return_value = self.prepared
-
         self.fake("output", local)
-        self.run.side_effect = recreate
+        self.run.side_effect = self.recreate
         d.initial_state = d.read_offline
+
+    def recreate(self, *args, data=None):
+        if "create" not in args:
+            return
+        if data is not None:
+            services = json.loads(data)["services"]
+            self.assertEqual(services.keys(), self.prepared.keys())
+            for name, cid in self.prepared.items():
+                self.created[cid] = ops.image_id(services[name]["image"])
+        self.d.containers.return_value = self.prepared
 
     def fake_render(self):
         # No Compose or Docker process is ever launched here.
@@ -2715,26 +2714,155 @@ class Compatibility(unittest.TestCase):
         self.running = self.new
         self.run.reset_mock()
         d.rollback()
-        self.assertEqual(self.run.call_count, 2)
-        self.assertEqual(self.run.call_args.args, (*d.compose, "-f", "-", "up", "-d", "--no-build",
-                         "--pull", "never", "--force-recreate", "--wait", "--wait-timeout", "120"))
+        command = [*d.compose, "-f", "-"]
+        data = self.run.call_args.kwargs["data"]
+        services = {name: {"image": ops.rollback_tag(image)} for name, image in release["images"].items()}
+        self.assertEqual(json.loads(data), {"services": services})
+        self.assertEqual(self.run.call_args_list, [
+            call(*d.compose, "stop"),
+            call(*command, "create", "--no-build", "--pull", "never", "--force-recreate", data=data),
+            call(*command, "up", "-d", "--no-build", "--pull", "never", "--no-recreate",
+                 "--wait", "--wait-timeout", "120", data=data)])
+
+    def test_rollback_cli_preserves_checkpoint_when_creation_fails(self):
+        d = self.d
+        d.compose += ["-f", "compose.yaml"]
+        release = self.upgrade()
+        self.running = None
+        checkpoint = d.release.read_bytes()
+        self.run.side_effect = ops.subprocess.CalledProcessError(1, "create")
+        with patch.object(ops.os, "umask"), patch.object(ops.Deployment, "read_offline", d.read_offline), \
+                self.assertRaises(ops.subprocess.CalledProcessError):
+            ops.main("demo", "rollback", "", "-f", "compose.yaml")
+        data = self.run.call_args.kwargs["data"]
+        self.assertEqual(json.loads(data), {"services": {"forgepilot": {"image": ops.rollback_tag(self.old)}}})
+        self.run.assert_called_once_with(*d.compose, "-f", "-", "create", "--no-build", "--pull", "never",
+                                         "--force-recreate", data=data)
+        self.assertEqual(d.switch_record()["phase"], "switching")
+        self.assertEqual(d.switch_record()["images"], release["images"])
+        self.assertEqual(d.release.read_bytes(), checkpoint)
+        self.assertEqual(d.upgrade_backup(release)[0], d.read_offline.return_value)
+        with self.assertRaisesRegex(ValueError, "Unconfirmed"):
+            d.restart_deployment()
+
+    def test_rollback_rejects_changed_config_after_switch_marker(self):
+        self.live_candidates()
+        release = self.upgrade()
+        d = self.d
+        checkpoint = d.release.read_bytes()
+        mark = d.mark_switch
+
+        def edited(phase, images):
+            mark(phase, images)
+            if phase == "switching":
+                d.config_bytes.return_value = b'{"mode":"live","workers":3}'
+
+        d.mark_switch = edited
+        with self.assertRaisesRegex(ValueError, "configuration changed before container creation"):
+            d.rollback()
+        self.run.assert_called_once_with(*d.compose, "stop")
+        d.start.assert_not_called()
+        self.assertEqual(d.switch_record()["phase"], "switching")
+        self.assertEqual(d.switch_record()["images"], release["images"])
+        self.assertEqual(d.release.read_bytes(), checkpoint)
+        self.assertEqual(d.upgrade_backup(release)[0], d.read_offline.return_value)
+
+    def test_rollback_rechecks_prepared_services_before_start(self):
+        self.live_candidates()
+        release = self.upgrade()
+        d = self.d
+        images = release["images"]
+        checkpoint = d.release.read_bytes()
+        original = d.containers.return_value
+        config = d.config_bytes.return_value
+        raw = d.read_offline.return_value
+        inspect = ops.output
+        for fault, error in (("controller", "Prepared service images"), ("runner", "Prepared service images"),
+                             ("volume", "Unexpected data volume"), ("project", "Compose project"),
+                             ("config", "configuration changed before startup"), ("state", "data changed"),
+                             ("tag", "Rollback image ID changed")):
+            d.containers.return_value = original
+            d.config_bytes.return_value = config
+            d.initial_state = Mock(return_value=raw)
+            self.composed["name"] = d.project
+            self.mounted = d.volume
+            self.run.reset_mock()
+            changed = False
+
+            def docker(*args, stderr=None):
+                if fault == "tag" and changed and args[-1] == ops.rollback_tag(images["runner"]):
+                    return self.new.encode()
+                return inspect(*args, stderr=stderr)
+
+            def create(*args, **kwargs):
+                nonlocal changed
+                if "create" not in args:
+                    return
+                self.assertEqual(d.switch_record()["phase"], "switching")
+                self.assertEqual(d.switch_record()["images"], images)
+                d.containers.return_value = self.prepared
+                self.created = {cid: images[name] for name, cid in self.prepared.items()}
+                changed = True
+                if fault in ("controller", "runner"):
+                    name = "forgepilot" if fault == "controller" else fault
+                    self.created[self.prepared[name]] = self.images[name]
+                elif fault == "volume":
+                    self.mounted = "other_data"
+                elif fault == "project":
+                    self.composed["name"] = "other_project"
+                elif fault == "config":
+                    d.config_bytes.return_value = config + b" "
+                elif fault == "state":
+                    d.initial_state.return_value = raw + b" "
+
+            self.run.side_effect = create
+            with self.subTest(fault=fault), patch.object(ops, "output", docker):
+                with self.assertRaisesRegex(ValueError, error):
+                    d.rollback()
+                self.assertTrue(changed)
+                self.assertFalse(any("up" in c.args for c in self.run.call_args_list))
+                d.start.assert_not_called()
+                self.assertEqual(d.switch_record()["phase"], "switching")
+                self.assertEqual(d.release.read_bytes(), checkpoint)
+                self.assertEqual(d.upgrade_backup(release)[0], raw)
+                with self.assertRaisesRegex(ValueError, "Unconfirmed"):
+                    d.restart_deployment()
+
+    def test_rollback_requires_the_prepared_containers_after_start(self):
+        self.live_candidates()
+        release = self.upgrade()
+        d = self.d
+        checkpoint = d.release.read_bytes()
+
+        def changed(*args, **kwargs):
+            # Even another controller with the correct image ID cannot prove
+            # it is the one whose configuration and volume were checked.
+            self.created["replacement"] = release["images"]["forgepilot"]
+            d.containers.return_value = dict(self.prepared, forgepilot="replacement")
+
+        d.start.side_effect = changed
+        with self.assertRaisesRegex(ValueError, "Deployment changed during startup"):
+            d.rollback()
+        d.start.assert_called_once()
+        self.assertEqual(d.switch_record()["phase"], "switching")
+        self.assertEqual(d.release.read_bytes(), checkpoint)
 
     def active_pair(self):
         """Upgrade A to B and switch back, leaving both project tags at B."""
         self.prebuilt_fixture()
         d = self.d
-        del d.verify_switch
         d.initial_state.return_value = d.read_offline.return_value
         d.prebuilt("upgrade")
         checkpoint = d.release.read_bytes()
         previous = d.read_release()["images"]
         self.assertNotEqual(self.images, previous)
 
-        def rollback(command, data):
+        def rollback(command, data, *, recreate):
+            self.assertFalse(recreate)
             self.assertEqual(command, [*d.compose, "-f", "-"])
             for name, image in previous.items():
                 self.assertEqual(json.loads(data)["services"][name], {"image": ops.rollback_tag(image)})
-                self.created[self.prepared[name]] = image
+                self.assertEqual(self.created[self.prepared[name]], image)
 
         d.start = rollback
         d.rollback()
@@ -2969,7 +3097,6 @@ class Compatibility(unittest.TestCase):
     def test_active_rollback_unconfirmed_switch_never_authorizes_an_implicit_start(self):
         self.prebuilt_fixture()
         d = self.d
-        del d.verify_switch
         d.initial_state.return_value = d.read_offline.return_value
         d.prebuilt("upgrade")
         d.start.side_effect = ops.subprocess.CalledProcessError(1, "up")
@@ -2981,7 +3108,10 @@ class Compatibility(unittest.TestCase):
             d.prebuilt("up")
         self.run.assert_not_called()
         # A successful command returning the wrong pair is still unsafe.
-        d.start.side_effect = None
+        def mismatched(*args, **kwargs):
+            self.created[self.prepared["runner"]] = self.images["runner"]
+
+        d.start.side_effect = mismatched
         with self.assertRaisesRegex(ValueError, "not confirmed"):
             d.rollback()
         self.assertEqual(d.switch_record()["phase"], "switching")
@@ -3175,8 +3305,7 @@ class Compatibility(unittest.TestCase):
         self.run.reset_mock()
         self.running = self.new
         self.d.rollback()
-        self.run.assert_called_once_with(*compose, "stop")
-        self.d.start.assert_called_once()
+        self.assert_rollback_start()
 
     def test_source_demo_upgrade_checks_prepared_image_before_start(self):
         self.prepared_fixture()
@@ -3477,7 +3606,15 @@ class Compatibility(unittest.TestCase):
                    "backup": str(path), "controller_sha256": self.previous_hash,
                    "config_sha256": ops.digest(d.config_bytes()), "backup_sha256": ops.digest(raw), "secrets": False}
         d.release.write_text(json.dumps(release))
-        self.run.side_effect = lambda *args, data: setattr(d.read_offline, "return_value", data)
+        self.prepared_fixture(release["images"])
+
+        def restore_or_recreate(*args, data=None):
+            if args[0] == "mock":
+                d.read_offline.return_value = data
+            else:
+                self.recreate(*args, data=data)
+
+        self.run.side_effect = restore_or_recreate
         return path, release
 
     def restore_volume_checks(self, *, exists=False, listing=b""):
@@ -4094,7 +4231,8 @@ class Compatibility(unittest.TestCase):
         self.d.offline.assert_called_once_with(writable=True, image=ops.rollback_tag(self.old))
         self.d.rollback()
         self.d.start.assert_called_once()
-        self.d.read_offline.assert_called_with(ops.rollback_tag(self.old))
+        self.assertEqual([c.args for c in self.d.read_offline.call_args_list[-2:]],
+                         [(ops.rollback_tag(self.old),), (self.old,)])
 
     def test_replaced_backup_or_configuration_is_not_evidence(self):
         release = self.upgrade()

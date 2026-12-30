@@ -145,6 +145,15 @@ port_override=()
 controller=$(compose ps -q forgepilot)
 [[ -n $controller && $(isolated env -u COMPOSE_PROJECT_NAME "$client" compose -f compose.yaml ps -q forgepilot) == "$controller" ]]
 cp .env original.env
+# A stale export must not redirect even status to a different project.
+if isolated env COMPOSE_PROJECT_NAME="$project-stale" sh scripts/deploy.sh demo status >conflict 2>&1; then
+  echo 'Accepted an exported project conflicting with the saved deployment' >&2
+  exit 1
+fi
+grep -Fq 'unset COMPOSE_PROJECT_NAME' conflict
+if grep -Fq "$project" conflict; then echo 'Project name exposed in diagnostic' >&2; exit 1; fi
+cmp -s original.env .env
+[[ $(compose ps -q forgepilot) == "$controller" ]]
 
 exercise() {
   local addr

@@ -1302,6 +1302,16 @@ class Deployment:
         require(self.attached_images(running) == images and self.config_bytes(mounted=True) == config,
                 "Image switch not confirmed. Check status, mounted configuration, data volume and both image IDs.")
 
+    def pinned_deployment(self, images):
+        # Derive only content-addressed tags, never Compose instructions, from
+        # the checkpoint or marker. Leave the staged project tags untouched.
+        target = copy.copy(self)
+        target.restart_images = images
+        target.helper = pinned_image(images["forgepilot"])
+        if self.mode == "live":
+            target.runner_image = pinned_image(images["runner"])
+        return target
+
     def restart_deployment(self, *, restore=False):
         record = self.switch_record()
         if record is None:
@@ -1312,14 +1322,8 @@ class Deployment:
             print("Unconfirmed image switch. Using installed images for explicit offline recovery.")
             return self
         require(record["phase"] == "active", UNCONFIRMED_SWITCH)
-        # Derive only content-addressed tags, never Compose instructions, from
-        # the marker. Do not retag the operator's staged next release.
-        target = copy.copy(self)
-        target.restart_images = record["images"]
         try:
-            target.helper = pinned_image(target.restart_images["forgepilot"])
-            if self.mode == "live":
-                target.runner_image = pinned_image(target.restart_images["runner"])
+            target = self.pinned_deployment(record["images"])
         except (ValueError, subprocess.CalledProcessError) as exc:
             raise ValueError("Active rollback image missing or changed. Restore the original forgepilot-rollback "
                              "tags by image ID before restarting. Project tags are reserved for upgrades.") from exc
@@ -1383,7 +1387,7 @@ class Deployment:
                 images[name] = image_id(tag)
             except subprocess.CalledProcessError as exc:
                 raise ValueError(f"Local {name} image missing or inaccessible. Check docker load and project tags.") from exc
-        require(self.restart_images is None or images == self.restart_images, "Active rollback image changed")
+        require(self.restart_images is None or images == self.restart_images, "Rollback image ID changed")
         return images
 
     def doctor_overlay(self):
@@ -1751,11 +1755,8 @@ class Deployment:
         release = self.read_release()
         original, before = self.upgrade_backup(release)
         known = "backup_sha256" in release
-        def pinned_services():
-            return {name: {"image": pinned_image(image)} for name, image in release["images"].items()}
-
-        services = pinned_services()
-        target = services["forgepilot"]["image"]
+        previous = self.pinned_deployment(release["images"])
+        target = previous.helper
         config = self.config_bytes()
         if known:
             require(digest(config) == release["config_sha256"], "Restore the original deployment configuration")
@@ -1785,7 +1786,7 @@ class Deployment:
 
         if running:
             preflight(self.current())
-            pinned_services()
+            previous.local_images()
             require(self.containers()["forgepilot"] == running, "Deployment changed during rollback")
             require(self.config_bytes() == config, "Deployment configuration changed during rollback")
             self.check_volume()
@@ -1794,11 +1795,10 @@ class Deployment:
         require(self.config_bytes() == config, "Deployment configuration changed during rollback")
         preflight(raw)
         backup(raw, self.mode)
-        pinned_services()
+        previous.local_images()
         self.check_volume()
         self.mark_switch("switching", release["images"])
-        self.start([*self.compose, "-f", "-"], json.dumps({"services": services}).encode())
-        self.verify_switch(release["images"], config)
+        previous.start_checked(release["images"], config, raw, upgrade=True)
         self.mark_switch("active", release["images"])
         print("Previous images healthy. Review data and configuration before resuming. "
               "doctor --prebuilt, up --prebuilt and reload use these rollback images. "

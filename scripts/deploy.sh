@@ -68,6 +68,46 @@ case "$action" in
     flock -n 9 || { echo 'Another deployment is in progress or flock is unavailable.' >&2; exit 1; }
     ;;
 esac
+
+# A leftover export takes precedence over the project saved on first up.
+# Compare only a literal assignment. Leave interpolation to Compose, and
+# ignore assignment-like lines inside other variables' quoted values.
+if [ -f .env ] && [ "${COMPOSE_PROJECT_NAME+x}" = x ]; then
+  saved_project=$(LC_ALL=C awk '
+    function closes(line, mark) {
+      gsub(/\\./, "", line)
+      return index(line, mark)
+    }
+    NR == 1 { sub(/^\357\273\277/, "") }
+    quote != "" {
+      if (closes($0, quote)) quote = ""
+      next
+    }
+    { sub(/^[[:space:]]*(export[[:space:]]+)?/, "") }
+    /^COMPOSE_PROJECT_NAME[[:space:]]*$/ { name = ""; next }
+    /^[^#:=]+[:=]/ {
+      project = /^COMPOSE_PROJECT_NAME[[:space:]]*[:=]/
+      if (project) name = ""
+      sub(/^[^:=]+[:=][[:space:]]*/, "")
+      if (/^["\047]/) {
+        mark = substr($0, 1, 1)
+        if (!closes(substr($0, 2), mark)) { quote = mark; next }
+        sub(/#.*/, "")
+        sub(/[[:space:]]+$/, "")
+        if (substr($0, length($0), 1) != mark) next
+        $0 = substr($0, 2, length($0)-2)
+      } else {
+        sub(/[[:space:]]+#.*/, "")
+        sub(/[[:space:]]+$/, "")
+      }
+      if (project && /^[a-z0-9][a-z0-9_-]*$/) name = $0
+    }
+    END { print name }' .env)
+  if [ -n "$saved_project" ] && [ "$saved_project" != "$COMPOSE_PROJECT_NAME" ]; then
+    echo 'COMPOSE_PROJECT_NAME conflicts with .env. Run unset COMPOSE_PROJECT_NAME and retry.' >&2
+    exit 1
+  fi
+fi
 docker compose version >/dev/null
 if [ "$action" = up ] && [ "$mode" = demo ] && [ -z "$secrets" ] &&
    [ ! -e .env ] && [ -z "${FORGEPILOT_TOKEN:-}" ] && [ -z "${FORGEPILOT_TOKEN_FILE:-}" ]; then
