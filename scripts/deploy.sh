@@ -125,6 +125,18 @@ compose() {
   fi
 }
 
+source_up() {
+  # Only a prior rollback needs an image selection cleared. Let Compose
+  # resolve the project name, including overrides supplied through .env.
+  for marker in backups/active-rollback-*-"$mode".json; do
+    if [ -e "$marker" ] || [ -L "$marker" ]; then
+      ( action=source-up; compose )
+      return
+    fi
+  done
+  compose up -d --no-build --wait --wait-timeout 120
+}
+
 case "$action" in
   doctor|up|reload|upgrade)
     if [ "$action" = upgrade ] && [ -z "$prebuilt" ]; then compose; exit 0; fi
@@ -143,7 +155,7 @@ case "$action" in
       fi
     fi
     if [ "$action" = up ]; then
-      if [ -z "$prebuilt" ]; then compose up -d --no-build --wait --wait-timeout 120; fi
+      if [ -z "$prebuilt" ]; then source_up; fi
       address=$(compose port forgepilot 8080)
       printf 'Dashboard: http://%s\n' "$address"
       if [ "$mode" = live ] || [ -n "$secrets" ]; then

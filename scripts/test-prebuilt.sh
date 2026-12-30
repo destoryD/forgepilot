@@ -94,7 +94,10 @@ case " $* " in
   ' image tag '*)
     [[ $4 == "forgepilot-rollback:${3#sha256:}" ]]
     previous=$("$FP_DOCKER" image ls -q --filter "reference=$4")
-    [[ -z $previous ]]
+    if [[ -n $previous ]]; then
+      # Only repeat the pin this run already created for this exact image.
+      [[ -e rollback-created && $("$FP_DOCKER" image inspect -f '{{.Id}}' "$4") == "$3" ]]
+    fi
     "$FP_DOCKER" "$@"
     : >rollback-created
     exit 0 ;;
@@ -282,5 +285,32 @@ deploy rollback
 [[ $(local_docker inspect -f '{{.Image}}' "$(compose ps -q forgepilot)") == "$original" ]]
 exercise rollback
 echo 'Verified volume mismatch refusal while running and stopped, and rollback to the original volume.'
+selection="backups/active-rollback-$project-demo.json"
+[[ -s $selection && $(image_id "$image") == "$target" ]]
+cmp -s "$record" original-release.json
+deploy doctor --prebuilt
+deploy reload
+[[ $(local_docker inspect -f '{{.Image}}' "$(compose ps -q forgepilot)") == "$original" ]]
+[[ $(image_id "$image") == "$target" ]]
+exercise reload
+deploy down
+deploy up --prebuilt
+[[ $(local_docker inspect -f '{{.Image}}' "$(compose ps -q forgepilot)") == "$original" ]]
+exercise restart
+# Even a removed project tag must not make the active pin ambiguous.
+deploy down
+[[ $(image_id "$image") == "$target" ]]
+local_docker image rm --no-prune "$image" >/dev/null
+deploy up --prebuilt
+available image ls -q --filter "reference=$image"
+[[ $(local_docker inspect -f '{{.Image}}' "$(compose ps -q forgepilot)") == "$original" ]]
+exercise untagged
+local_docker image tag "$target" "$image"
+deploy upgrade --prebuilt
+[[ ! -e $selection && $(image_id "$image") == "$target" ]]
+[[ $(local_docker inspect -f '{{.Image}}' "$(compose ps -q forgepilot)") == "$target" ]]
+exercise reupgraded
+cmp -s .env original.env
+echo 'Active rollback kept the intended release across offline reload and restart until explicit upgrade.'
 [[ $(image_id "$1") == "$target" && $(image_id "${2:-$1}") == "$original" ]]
 echo 'Prebuilt offline demo install, upgrade protection, simulated task and backup verified.'

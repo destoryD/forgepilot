@@ -1,4 +1,5 @@
 """Offline snapshots and reversible Compose image updates, called by deploy.sh."""
+import copy
 import hashlib
 import json
 import os
@@ -18,6 +19,9 @@ CURRENT_SCHEMA = 10
 CONFIG = "/etc/forgepilot/config.json"
 CONFIRM_VOLUME = ("Cannot verify the original rollback volume. Check its contents and set "
                   "FORGEPILOT_ROLLBACK_VOLUME to the exact Docker volume name for this command.")
+UNCONFIRMED_SWITCH = ("Unconfirmed image switch. Preserve the rollback checkpoint. Check status, logs, volume "
+                      "and backups, then run rollback or independently verify the intended release and retry "
+                      "a source-built up before any further upgrade.")
 PROOFS = ("controller_sha256", "config_sha256", "backup_sha256")
 ACTIVE = {"running", "testing", "reviewing", "publishing"}
 SERVICES = {"demo": ("forgepilot",), "live": ("forgepilot", "runner")}
@@ -918,6 +922,8 @@ class RestoreVolumeError(ValueError):
 
 
 class Deployment:
+    restart_images = None
+
     def compose_config(self):
         # Errors from Compose may include an offending line of .env.
         return json.loads(output(*self.compose, "config", "--format", "json", stderr=subprocess.PIPE))
@@ -1173,6 +1179,110 @@ class Deployment:
             tags["runner"] = self.runner_image
         return tags
 
+    @property
+    def switch_path(self):
+        # Keep the upgrade checkpoint byte-for-byte readable by older tools.
+        return BACKUPS / f"active-rollback-{self.project}-{self.mode}.json"
+
+    def switch_record(self):
+        path = self.switch_path
+        require(not path.is_symlink(), "Refusing symlinked rollback selection")
+        if not path.exists():
+            return None
+        require(not BACKUPS.is_symlink() and path.is_file(), "Invalid rollback selection path")
+        record = read_json(path.read_bytes())
+        require(isinstance(record, dict) and record.keys() == {"project", "mode", "volume", "secrets", "images", "phase"}
+                and record["phase"] in ("active", "switching") and record["project"] == self.project
+                and record["mode"] == self.mode and record["volume"] == self.volume and record["secrets"] is self.secrets
+                and isinstance(record["images"], dict) and set(record["images"]) == set(SERVICES[self.mode])
+                and all(isinstance(i, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", i) for i in record["images"].values()),
+                "Invalid rollback selection. Check the original project, volume, mode and --secrets setting.")
+        return record
+
+    def mark_switch(self, phase, images):
+        write_private(self.switch_path, json.dumps(dict(project=self.project, mode=self.mode, volume=self.volume,
+                                                       secrets=self.secrets, images=images, phase=phase)).encode())
+
+    def verify_switch(self, images, config):
+        self.check_volume()
+        require(self.attached_images(self.containers()) == images and self.config_bytes(mounted=True) == config,
+                "Image switch not confirmed. Check status, mounted configuration, data volume and both image IDs.")
+
+    def restart_deployment(self, *, restore=False):
+        record = self.switch_record()
+        if record is None:
+            return self
+        if restore and record["phase"] == "switching":
+            # An interrupted upgrade can require an explicit offline restore
+            # before rollback is possible. Do not authorize an implicit start.
+            print("Unconfirmed image switch. Using installed images for explicit offline recovery.")
+            return self
+        require(record["phase"] == "active", UNCONFIRMED_SWITCH)
+        # Derive only content-addressed tags, never Compose instructions, from
+        # the marker. Do not retag the operator's staged next release.
+        target = copy.copy(self)
+        target.restart_images = record["images"]
+        try:
+            target.helper = pinned_image(target.restart_images["forgepilot"])
+            if self.mode == "live":
+                target.runner_image = pinned_image(target.restart_images["runner"])
+        except (ValueError, subprocess.CalledProcessError) as exc:
+            raise ValueError("Active rollback image missing or changed. Restore the original forgepilot-rollback "
+                             "tags by image ID before restarting. Project tags are reserved for upgrades.") from exc
+        print("Using active rollback images. Project tags are unchanged. Use upgrade to switch versions.")
+        return target
+
+    def restart_command(self):
+        if self.restart_images is None:
+            return self.compose, {}
+        services = {name: {"image": tag} for name, tag in self.image_tags().items()}
+        return [*self.compose, "-f", "-"], {"data": json.dumps({"services": services}).encode()}
+
+    def source_up(self):
+        # The shell has already built and preflighted the local project tags.
+        # Preserve ordinary source-up semantics for unrelated projects.
+        active = self.switch_record()
+        if active is None:
+            run(*self.compose, "up", "-d", "--no-build", "--wait", "--wait-timeout", "120")
+            return
+        images, config = self.local_images(), self.config_bytes()
+        running = [bool(output(*self.compose, "ps", "-q", name, stderr=subprocess.PIPE).strip())
+                   for name in SERVICES[self.mode]]
+        current = None
+        if any(running):
+            require(all(running), "Incomplete deployment. Check status and recover the original services first.")
+            containers = self.containers()
+            attached = self.attached_images(containers)
+            require(attached == active["images"] or
+                    active["phase"] == "switching" and attached == self.read_release()["images"],
+                    "Running images differ from the expected release. Verify both images and recover with rollback.")
+            current = self.current()
+            state = snapshot(current, self.mode)
+            idle(state)
+            validate_image(images["forgepilot"], self.mode, current, state, config)
+            require(self.containers() == containers and self.attached_images(containers) == attached
+                    and self.current() == current and self.switch_record() == active
+                    and self.local_images() == images and self.config_bytes() == config,
+                    "Deployment changed before source switch. Check the running containers and state.")
+            self.check_volume()
+            run(*self.compose, "stop")
+        # A one-off doctor can create an empty volume under the original
+        # name. A rollback selection is never permission for a fresh install.
+        raw = self.initial_state(images["forgepilot"])
+        require(raw, "Rollback state missing. Check the original data volume or restore a verified backup.")
+        require(current is None or raw == current, "State changed during source switch. Check the stopped volume.")
+        state = snapshot(raw, self.mode)
+        idle(state)
+        if current is None:
+            validate_image(images["forgepilot"], self.mode, raw, state, config)
+        require(self.switch_record() == active and self.local_images() == images and self.config_bytes() == config,
+                "Deployment changed before source switch")
+        self.check_volume()
+        self.mark_switch("switching", images)
+        self.start_prebuilt(images, config, raw, upgrade=True)
+        self.verify_switch(images, config)
+        self.switch_path.unlink()
+
     def local_images(self):
         images = {}
         for name, tag in self.image_tags().items():
@@ -1180,6 +1290,7 @@ class Deployment:
                 images[name] = image_id(tag)
             except subprocess.CalledProcessError as exc:
                 raise ValueError(f"Local {name} image missing or inaccessible. Check docker load and project tags.") from exc
+        require(self.restart_images is None or images == self.restart_images, "Active rollback image changed")
         return images
 
     def doctor_overlay(self):
@@ -1268,15 +1379,16 @@ class Deployment:
         require(self.local_images() == images and self.config_bytes() == config,
                 "Local images or configuration changed before container creation")
         self.check_volume()
-        run(*self.compose, "create", "--no-build", "--pull", "never",
-            "--force-recreate" if upgrade else "--no-recreate")
+        command, overlay = self.restart_command()
+        run(*command, "create", "--no-build", "--pull", "never",
+            "--force-recreate" if upgrade else "--no-recreate", **overlay)
         prepared = self.containers(created=True)
         require(self.attached_images(prepared) == images and self.local_images() == images,
                 "Prepared prebuilt images changed")
         require(self.config_bytes() == config and self.initial_state(images["forgepilot"]) == raw,
                 "Configuration or data changed before startup")
         self.check_volume()
-        self.start(self.compose, recreate=False)
+        self.start(command, recreate=False, **overlay)
         require(self.containers() == prepared and self.config_bytes(mounted=True) == config,
                 "Deployment changed during startup")
 
@@ -1356,7 +1468,9 @@ class Deployment:
         require(action in ("doctor", "up", "upgrade"), "Unknown prebuilt action")
         if action == "upgrade":
             return self.upgrade(prebuilt=True)
+        return self.restart_deployment().prebuilt_start(action)
 
+    def prebuilt_start(self, action):
         if action == "up":
             self.require_unused_project()
         images = self.local_images()
@@ -1367,6 +1481,7 @@ class Deployment:
         if action == "doctor":
             return
         raw = self.initial_state(images["forgepilot"])
+        require(raw or self.restart_images is None, "Active rollback state missing. Check the original data volume.")
         if raw:
             state = snapshot(raw, self.mode)
             require(state["paused"], "Existing data must be paused before a prebuilt start")
@@ -1375,11 +1490,16 @@ class Deployment:
         self.start_prebuilt(images, config, raw)
 
     def reload(self):
+        return self.restart_deployment().reload_running()
+
+    def reload_running(self):
         # File contents are not part of Compose's service hash. Recreate
         # deliberately without building code or replacing an upgrade checkpoint.
         tags = self.image_tags()
         containers = self.containers()
         images = self.attached_images(containers)
+        require(self.restart_images is None or images == self.restart_images,
+                "Running images differ from the active rollback. Check status and the original release.")
 
         def unchanged():
             for name, tag in tags.items():
@@ -1390,7 +1510,7 @@ class Deployment:
         state = snapshot(raw, self.mode)
         idle(state)
         config = self.config_bytes()
-        self.preflight()
+        self.preflight(prebuilt=self.restart_images is not None)
         validate_image(images["forgepilot"], self.mode, raw, state, config)
         require(self.current() == raw and self.containers() == containers,
                 "Running deployment or state changed during preflight. Recheck pause and retry.")
@@ -1410,23 +1530,29 @@ class Deployment:
         self.check_volume()
         run(*self.compose, "stop")
         check_stopped()
-        run(*self.compose, "create", "--no-build", "--pull", "never", "--force-recreate")
+        command, overlay = self.restart_command()
+        run(*command, "create", "--no-build", "--pull", "never", "--force-recreate", **overlay)
         prepared = self.containers(created=True)
         require(all(prepared[name] != cid for name, cid in containers.items()), "Compose reused a running container")
         require(self.attached_images(prepared) == images, "Prepared images changed during reload")
         check_stopped()
-        self.start(self.compose, recreate=False)
+        self.start(command, recreate=False, **overlay)
         require(self.containers() == prepared, "Deployment changed during reload")
         require(self.config_bytes(mounted=True) == config, "Mounted configuration differs after reload")
         print("Running images recreated. Verify credentials before resuming scheduling.")
 
     def upgrade(self, *, prebuilt=False):
+        active = self.switch_record()
+        require(active is None or active["phase"] == "active", UNCONFIRMED_SWITCH)
         idle(snapshot(self.current(), self.mode))
         prior_config = self.config_bytes(mounted=True)
         containers = self.containers()
         if prebuilt:
             local = self.local_images()
+        if prebuilt or active is not None:
             images = self.attached_images(containers)
+            require(active is None or images == active["images"],
+                    "Running images differ from the active rollback. Verify both images before upgrading.")
         else:
             images = {name: output("docker", "inspect", "-f", "{{.Image}}", cid).decode().strip()
                       for name, cid in containers.items()}
@@ -1453,6 +1579,9 @@ class Deployment:
         idle(state)
         validate_image(candidate, self.mode, current, state, config)
         require(self.containers() == containers, "Deployment changed during the build")
+        if active is not None:
+            require(self.switch_record() == active and self.attached_images(containers) == active["images"],
+                    "Active rollback changed during the build. Verify both images before upgrading.")
         check_candidates()
         require(self.config_bytes() == config, "Deployment configuration changed during upgrade")
         self.check_volume()
@@ -1463,17 +1592,28 @@ class Deployment:
         release = {"images": images, "schema": state.get("schema_version", 0), "volume": self.volume,
                    "backup": str(path), "secrets": self.secrets, "controller_sha256": controller,
                    "config_sha256": digest(prior_config), "backup_sha256": digest(raw)}
-        write_private(self.release, json.dumps(release).encode())
+        if active is None:
+            write_private(self.release, json.dumps(release).encode())
         idle(state)
         require(self.config_bytes() == config, "Deployment configuration changed during upgrade")
         if raw != current:
             validate_image(candidate, self.mode, raw, state, config)
         check_candidates()
+        if active is not None:
+            # Never replace the rollback evidence before the durable switch
+            # guard exists. A crash on either side of this write leaves a
+            # checkpoint for A and forbids a mixed B from overwriting it.
+            require(self.switch_record() == active, "Rollback selection changed after shutdown")
+            self.mark_switch("switching", local)
+            write_private(self.release, json.dumps(release).encode())
         if prebuilt:
             self.start_prebuilt(local, config, raw, upgrade=True)
         else:
             self.check_volume()
             self.start(self.compose)
+        if active is not None:
+            self.verify_switch(local, config)
+            self.switch_path.unlink()
         print("Upgrade healthy. Scheduling remains paused until operator review.")
 
     def read_release(self):
@@ -1550,8 +1690,14 @@ class Deployment:
         backup(raw, self.mode)
         pinned_services()
         self.check_volume()
+        self.mark_switch("switching", release["images"])
         self.start([*self.compose, "-f", "-"], json.dumps({"services": services}).encode())
-        print("Previous images healthy. Review data and configuration before resuming.")
+        self.verify_switch(release["images"], config)
+        self.mark_switch("active", release["images"])
+        print("Previous images healthy. Review data and configuration before resuming. "
+              "doctor --prebuilt, up --prebuilt and reload use these rollback images. "
+              "Plain up switches to a source build. upgrade --prebuilt switches to the project tags. "
+              "Preserve the active rollback record and tags.")
 
     def check_rollback(self, raw, release):
         state = snapshot(raw, self.mode)
@@ -1604,9 +1750,13 @@ def main(mode, action, path, *compose_args):
     deployment = Deployment(mode, compose_args)
     if action in ("prebuilt-doctor", "prebuilt-up", "prebuilt-upgrade"):
         deployment.prebuilt(action.split("-", 1)[1])
+    elif action == "source-up":
+        deployment.source_up()
     elif action == "backup":
         backup(deployment.current(), mode)
     elif action in ("restore", "legacy-restore"):
+        if action == "restore":
+            deployment = deployment.restart_deployment(restore=True)
         deployment.restore(Path(path), legacy=action == "legacy-restore")
     elif action == "reload":
         deployment.reload()

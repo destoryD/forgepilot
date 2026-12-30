@@ -144,6 +144,19 @@ deploy ok live doctor --secrets
 expect "${checks[@]}"
 deploy ok live up --secrets
 expect "${checks[@]}" "$secure $up" "$secure $port"
+# With a rollback selection present the already-built images must be
+# verified before reporting success. The shell never interprets the marker.
+mkdir backups
+printf '%s\n' '$(touch sourced)' >backups/active-rollback-test-live.json
+source_switch="python3 -I scripts/maintenance.py live source-up  -f compose.yaml -f compose.live.yaml -f compose.secrets.yaml"
+deploy ok live up --secrets
+expect "${checks[@]}" "$source_switch" "$secure $port"
+fail_at="$source_switch"
+deploy reject live up --secrets
+expect "${checks[@]}" "$source_switch"
+if grep -Fq 'Dashboard:' output; then fail 'advertised an unverified image switch'; fi
+fail_at=
+rm backups/active-rollback-test-live.json
 deploy ok live status --secrets
 expect 'docker compose version' "$secure ps --all"
 for action in doctor up upgrade; do

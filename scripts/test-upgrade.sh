@@ -309,11 +309,14 @@ isolated docker image rm "$image" >/dev/null
 deploy restore "${backup[0]}"
 deploy rollback
 [[ $(image_id) == "$previous" ]]
+selection="backups/active-rollback-$project-demo.json"
+[[ -s $selection ]]
 if (( schema >= 5 )); then check_restored_registry; fi
 exercise restored
 compose exec -T forgepilot sh -ec 'cat /var/lib/forgepilot/demo.json.before-restore-*.v"$1".bak' \
   check "$schema" | cmp - "${backup[0]}"
 deploy up
+[[ ! -e $selection && $(image_id) != "$previous" ]]
 exercise remigrated
 compose exec -T forgepilot cat "/var/lib/forgepilot/demo.json.v$schema.bak" | old_check
 if (( schema >= 6 )); then

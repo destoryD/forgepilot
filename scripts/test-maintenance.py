@@ -573,6 +573,7 @@ class Snapshots(unittest.TestCase):
 
     def test_ambiguous_json_never_reaches_backup_restore_upgrade_or_rollback(self):
         deployment = object.__new__(ops.Deployment)
+        deployment.project = "project"
         deployment.mode = "live"
         deployment.offline = Mock()
         deployment.containers = Mock()
@@ -870,6 +871,7 @@ class Snapshots(unittest.TestCase):
         raw = json.dumps(state).encode()
         path = ops.backup(raw, "live")
         deployment = object.__new__(ops.Deployment)
+        deployment.project = "project"
         deployment.mode, deployment.helper = "live", "test-helper"
         deployment.config_bytes = Mock(return_value=b'{"mode":"live"}')
         deployment.release = self.path / "rollback.json"
@@ -1108,6 +1110,7 @@ class Snapshots(unittest.TestCase):
 
     def test_invalid_publication_proofs_rejected_before_docker(self):
         d = object.__new__(ops.Deployment)
+        d.project = "project"
         d.offline, d.containers = Mock(), Mock()
         for index, state in enumerate(invalid_publication_snapshots()):
             d.mode = state["mode"]
@@ -1393,6 +1396,7 @@ class Snapshots(unittest.TestCase):
     def test_failed_build_never_stops_running_service(self):
         deployment = object.__new__(ops.Deployment)
         deployment.mode = "demo"
+        deployment.project = "project"
         deployment.compose = ["docker", "compose"]
         deployment.current = Mock(return_value=RAW)
         deployment.containers = Mock(return_value={"forgepilot": "container"})
@@ -1437,6 +1441,9 @@ class Compatibility(unittest.TestCase):
         d.current = Mock(return_value=self.raw)
         d.read_offline = Mock(return_value=self.raw)
         d.start = Mock()
+        # These offline fixtures do not create containers. The switch tests
+        # below install a running pair and exercise the real post-start check.
+        d.verify_switch = Mock()
         self.run = self.fake("run", Mock())
         self.fake("output", self.output)
         self.probe = self.fake("probe", Mock(side_effect=self.inspect))
@@ -1452,8 +1459,8 @@ class Compatibility(unittest.TestCase):
             self.assertEqual(stderr, ops.subprocess.PIPE)
             self.assertEqual(args[:-3], tuple(self.d.compose))
             return json.dumps(self.composed).encode()
-        if args[-3:] == ("ps", "-q", "forgepilot"):
-            return self.d.containers.return_value["forgepilot"].encode() if self.running else b""
+        if args[-3:-1] == ("ps", "-q") and args[-1] in ops.SERVICES[self.d.mode]:
+            return self.d.containers.return_value[args[-1]].encode() if self.running else b""
         if args[-4:] == ("ps", "--all", "-q", "forgepilot"):
             return self.stopped
         if args[-1] == "container":
@@ -2595,6 +2602,287 @@ class Compatibility(unittest.TestCase):
         self.assertEqual(self.run.call_count, 2)
         self.assertEqual(self.run.call_args.args, (*d.compose, "-f", "-", "up", "-d", "--no-build",
                          "--pull", "never", "--force-recreate", "--wait", "--wait-timeout", "120"))
+
+    def active_pair(self):
+        """Upgrade A to B and switch back, leaving both project tags at B."""
+        self.prebuilt_fixture()
+        d = self.d
+        del d.verify_switch
+        d.initial_state.return_value = d.read_offline.return_value
+        d.prebuilt("upgrade")
+        checkpoint = d.release.read_bytes()
+        previous = d.read_release()["images"]
+        self.assertNotEqual(self.images, previous)
+
+        def rollback(command, data):
+            self.assertEqual(command, [*d.compose, "-f", "-"])
+            for name, image in previous.items():
+                self.assertEqual(json.loads(data)["services"][name], {"image": ops.rollback_tag(image)})
+                self.created[self.prepared[name]] = image
+
+        d.start = rollback
+        d.rollback()
+        self.assertEqual(d.release.read_bytes(), checkpoint)
+        self.assertEqual(d.switch_record()["phase"], "active")
+        self.assertEqual(d.switch_record()["images"], previous)
+        self.assertEqual(d.local_images(), self.images)
+        d.start = ops.Deployment.start
+        d.containers.return_value = {"forgepilot": "container", "runner": "runner-container"}
+        self.run.reset_mock()
+        self.render.reset_mock()
+        return previous
+
+    def test_active_rollback_pins_both_services_for_offline_restart_and_reload(self):
+        previous = self.active_pair()
+        d = self.d
+        selection = d.switch_path.read_bytes()
+        for name, image in previous.items():
+            self.merged["services"][name]["image"] = ops.rollback_tag(image)
+        inspect = ops.output
+
+        def unavailable(*args, stderr=None):
+            # Both project tags may even have been removed after rollback.
+            if args[-1] in d.image_tags().values():
+                self.fail("active rollback used the project tag")
+            return inspect(*args, stderr=stderr)
+
+        with patch.object(ops, "output", unavailable):
+            for action in ("doctor", "reload", "up"):
+                self.run.reset_mock()
+                if action == "reload":
+                    d.reload()
+                else:
+                    d.prebuilt(action)
+                ops_seen = []
+                for call in self.run.call_args_list:
+                    if call.args[-1] == "stop":
+                        self.assertEqual(action, "reload")
+                        continue
+                    self.assertEqual(call.args[:len(d.compose)+2], (*d.compose, "-f", "-"))
+                    ops_seen.append(call.args[len(d.compose)+2])
+                    for image in previous.values():
+                        self.assertIn(ops.rollback_tag(image).encode(), call.kwargs["data"])
+                self.assertEqual(ops_seen, ["run", "run"] + ([] if action == "doctor" else ["create", "up"]))
+                self.assertEqual(d.switch_path.read_bytes(), selection)
+
+    def test_active_rollback_rejects_missing_data_or_unverified_pin(self):
+        previous = self.active_pair()
+        d = self.d
+        record = d.switch_record()
+        for key, value in (("volume", "other"), ("secrets", False), ("mode", "demo"), ("project", "other"),
+                           ("phase", "unknown"), ("images", {"forgepilot": self.old}),
+                           ("images", dict(previous, runner="not-a-digest"))):
+            d.switch_path.write_text(json.dumps(dict(record, **{key: value})))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "rollback selection"):
+                d.prebuilt("up")
+        d.switch_path.write_text(json.dumps(record))
+        with patch.object(ops, "image_id", return_value=self.new), self.assertRaisesRegex(ValueError, "missing or changed"):
+            d.reload()
+        with patch.object(ops, "image_id", side_effect=ops.subprocess.CalledProcessError(1, "inspect")), \
+                self.assertRaisesRegex(ValueError, "missing or changed"):
+            d.prebuilt("up")
+        self.run.assert_not_called()
+        for name, image in previous.items():
+            self.merged["services"][name]["image"] = ops.rollback_tag(image)
+        d.initial_state.return_value = b""
+        with self.assertRaisesRegex(ValueError, "state missing"):
+            d.prebuilt("up")
+        self.assertFalse(any("create" in call.args for call in self.run.call_args_list))
+
+    def test_active_rollback_clears_only_after_verified_source_switch(self):
+        previous = self.active_pair()
+        d = self.d
+        for name, image in self.images.items():
+            self.created[self.prepared[name]] = image
+        # The compose command says success, but the runner now uses A.
+        def wrong_pair(*args, **kwargs):
+            if "create" in args:
+                d.containers.return_value = self.prepared
+            if "up" in args:
+                self.created[self.prepared["runner"]] = previous["runner"]
+        self.run.side_effect = wrong_pair
+        with self.assertRaisesRegex(ValueError, "not confirmed"):
+            d.source_up()
+        self.assertEqual(d.switch_record()["phase"], "switching")
+        self.run.reset_mock()
+        for action in (lambda: d.prebuilt("up"), lambda: d.prebuilt("doctor"), d.reload):
+            with self.assertRaisesRegex(ValueError, "Unconfirmed"):
+                action()
+        self.run.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "Running images differ"):
+            d.source_up()
+        self.run.assert_not_called()
+        self.run.side_effect = None
+        for name, image in self.images.items():
+            self.created[self.prepared[name]] = image
+        d.source_up()
+        self.assertFalse(d.switch_path.exists())
+        self.assertEqual(d.local_images(), self.images)
+
+    def test_active_rollback_explicit_prebuilt_upgrade_selects_staged_images(self):
+        previous = self.active_pair()
+        d = self.d
+        for name, image in self.images.items():
+            self.created[self.prepared[name]] = image
+        d.prebuilt("upgrade")
+        self.assertFalse(d.switch_path.exists())
+        self.assertEqual(d.read_release()["images"], previous)
+        self.assertEqual(d.attached_images(d.containers()), self.images)
+
+    def interrupted_upgrade(self, mixed):
+        previous = self.active_pair()
+        d = self.d
+        for name, image in self.images.items():
+            self.created[self.prepared[name]] = image
+
+        def switch(*args, **kwargs):
+            if "create" in args:
+                d.containers.return_value = self.prepared
+            if "up" in args:
+                if not mixed:
+                    raise ops.subprocess.CalledProcessError(1, "up --wait")
+                self.created[self.prepared["runner"]] = previous["runner"]
+
+        self.run.side_effect = switch
+        with patch.object(ops, "write_private", wraps=ops.write_private) as writes:
+            if mixed:
+                with self.assertRaisesRegex(ValueError, "not confirmed"):
+                    d.prebuilt("upgrade")
+            else:
+                with self.assertRaises(ops.subprocess.CalledProcessError):
+                    d.prebuilt("upgrade")
+        self.assertEqual([call.args[0] for call in writes.call_args_list if call.args[0] in (d.switch_path, d.release)],
+                         [d.switch_path, d.release])
+        self.assertEqual(d.switch_record()["phase"], "switching")
+        self.assertEqual(d.read_release()["images"], previous)
+        before = {p: p.read_bytes() for p in self.path.iterdir()}
+        self.run.reset_mock()
+        d.current.reset_mock()
+        d.containers.reset_mock()
+        for prebuilt in (False, True):
+            with self.assertRaisesRegex(ValueError, "Unconfirmed.*rollback"):
+                d.upgrade(prebuilt=prebuilt)
+        d.current.assert_not_called()
+        d.containers.assert_not_called()
+        self.run.assert_not_called()
+        self.assertEqual({p: p.read_bytes() for p in self.path.iterdir()}, before)
+
+    def test_active_rollback_wait_failure_protects_checkpoint_from_next_upgrade(self):
+        self.interrupted_upgrade(mixed=False)
+
+    def test_active_rollback_mixed_services_protect_checkpoint_from_next_upgrade(self):
+        self.interrupted_upgrade(mixed=True)
+
+    def test_active_rollback_checks_both_attached_images_before_build_and_stop(self):
+        previous = self.active_pair()
+        d = self.d
+        mixed = dict(previous, runner=self.images["runner"])
+        before = {p: p.read_bytes() for p in self.path.iterdir()}
+        for prebuilt in (False, True):
+            for responses in ([mixed], [previous, mixed]):
+                self.run.reset_mock()
+                with self.subTest(prebuilt=prebuilt, drift=len(responses)), \
+                        patch.object(d, "attached_images", side_effect=responses), \
+                        self.assertRaisesRegex(ValueError, "rollback"):
+                    d.upgrade(prebuilt=prebuilt)
+                if len(responses) == 1:
+                    self.run.assert_not_called()
+                self.assertFalse(any("stop" in call.args for call in self.run.call_args_list))
+                self.assertEqual({p: p.read_bytes() for p in self.path.iterdir()}, before)
+
+    def test_active_rollback_interrupted_writes_do_not_destroy_previous_checkpoint(self):
+        self.active_pair()
+        d = self.d
+        before = d.release.read_bytes()
+        save = ops.write_private
+        for failure, phase in ((d.switch_path, "active"), (d.release, "switching")):
+            def interrupt(path, raw):
+                if path == failure:
+                    raise OSError("disk full")
+                save(path, raw)
+
+            self.run.reset_mock()
+            with patch.object(ops, "write_private", side_effect=interrupt), self.assertRaises(OSError):
+                d.prebuilt("upgrade")
+            self.assertEqual(d.release.read_bytes(), before)
+            self.assertEqual(d.switch_record()["phase"], phase)
+            self.assertFalse(any("create" in call.args or "up" in call.args for call in self.run.call_args_list))
+
+    def test_active_rollback_offline_source_switch_requires_readable_idle_state(self):
+        previous = self.active_pair()
+        d = self.d
+        self.running = None
+        raw = d.initial_state.return_value
+        for phase, images in (("active", previous), ("switching", self.images)):
+            d.mark_switch(phase, images)
+            before = d.switch_path.read_bytes()
+            for invalid in (b"", b"{}", json.dumps(dict(json.loads(raw), paused=False)).encode(),
+                            json.dumps(dict(json.loads(raw), tasks=[{"id": "abc", "status": "running"}])).encode()):
+                d.initial_state.return_value = invalid
+                with self.assertRaises(ValueError):
+                    d.source_up()
+                self.assertEqual(d.switch_path.read_bytes(), before)
+            d.initial_state.return_value = raw
+            with patch.object(ops, "validate_image", side_effect=ValueError("image rejected")), \
+                    self.assertRaisesRegex(ValueError, "image rejected"):
+                d.source_up()
+            self.assertEqual(d.switch_path.read_bytes(), before)
+        self.run.assert_not_called()
+        for name, image in self.images.items():
+            self.created[self.prepared[name]] = image
+        d.source_up()
+        self.assertFalse(d.switch_path.exists())
+        self.assertEqual(d.attached_images(d.containers()), self.images)
+
+    def test_active_rollback_online_source_switch_checks_pause_and_state_drift(self):
+        self.active_pair()
+        d = self.d
+        selection = d.switch_path.read_bytes()
+        raw = d.current.return_value
+        d.current.return_value = json.dumps(dict(json.loads(raw), paused=False)).encode()
+        with self.assertRaisesRegex(ValueError, "Pause scheduling"):
+            d.source_up()
+        self.run.assert_not_called()
+        d.current.return_value = raw
+        d.initial_state.return_value = raw + b" "
+        with self.assertRaisesRegex(ValueError, "State changed"):
+            d.source_up()
+        self.run.assert_called_once_with(*d.compose, "stop")
+        self.assertEqual(d.switch_path.read_bytes(), selection)
+
+    def test_active_rollback_unconfirmed_switch_never_authorizes_an_implicit_start(self):
+        self.prebuilt_fixture()
+        d = self.d
+        del d.verify_switch
+        d.initial_state.return_value = d.read_offline.return_value
+        d.prebuilt("upgrade")
+        d.start.side_effect = ops.subprocess.CalledProcessError(1, "up")
+        with self.assertRaises(ops.subprocess.CalledProcessError):
+            d.rollback()
+        self.assertEqual(d.switch_record()["phase"], "switching")
+        self.run.reset_mock()
+        with self.assertRaisesRegex(ValueError, "Unconfirmed"):
+            d.prebuilt("up")
+        self.run.assert_not_called()
+        # A successful command returning the wrong pair is still unsafe.
+        d.start.side_effect = None
+        with self.assertRaisesRegex(ValueError, "not confirmed"):
+            d.rollback()
+        self.assertEqual(d.switch_record()["phase"], "switching")
+
+    def test_active_rollback_offline_restore_uses_selected_controller(self):
+        previous = self.active_pair()
+        d = self.d
+        with patch.object(ops.Deployment, "restore", autospec=True) as restore, \
+                patch.object(ops, "Deployment", return_value=d), patch.object(ops.os, "umask"):
+            ops.main("live", "restore", "snapshot")
+            self.assertEqual(restore.call_args.args[0].helper, ops.rollback_tag(previous["forgepilot"]))
+            ops.main("live", "legacy-restore", "checkpoint")
+            self.assertIs(restore.call_args.args[0], d)
+            d.mark_switch("switching", previous)
+            ops.main("live", "restore", "snapshot")
+            self.assertIs(restore.call_args.args[0], d)
+        self.assertEqual(d.switch_record()["phase"], "switching")
 
     def test_prebuilt_upgrade_doctor_and_state_failures_keep_running_container(self):
         self.prebuilt_fixture()
