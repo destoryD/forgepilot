@@ -55,7 +55,10 @@ func (e *Engine) Metrics() MetricSnapshot {
 		m.DailyTasks, m.DailyPRs, m.Spent = e.db.Today, e.db.PRs, e.db.Spent
 	}
 	for _, p := range e.db.Plans {
-		if p.Estimated {
+		// Standalone planning stores the estimate flag on its receipt.
+		// Pass it on the local call copy for the same latency rule as reports.
+		p.Call.Estimated = p.Estimated || p.Call.Estimated
+		if p.Call.Estimated {
 			m.PlanningEstimated++
 			m.PlanningEstimatedUSD += p.Call.Cost
 		}
