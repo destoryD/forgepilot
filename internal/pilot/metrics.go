@@ -27,7 +27,7 @@ func (e *Engine) Metrics() MetricSnapshot {
 	m := MetricSnapshot{
 		TaskInFlight: len(e.db.Inflight),
 		Ready:        e.fault == nil && !e.runnerDown, Paused: e.db.Paused,
-		StorageFault: e.fault != nil, RunnerConfigured: e.runnerProbe != nil, RunnerDown: e.runnerDown,
+		StorageFault: e.fault != nil, RunnerConfigured: e.runnerProbe != nil && !e.localProbe, RunnerDown: e.runnerDown,
 		Demo: e.db.Mode == "demo", Workers: e.cfg.Workers, Active: e.runningCount(),
 		Budget: e.cfg.Budget, Reserved: e.reserved, TaskLimit: e.cfg.Daily, PRLimit: e.cfg.PRs,
 		Tasks: map[string]int{

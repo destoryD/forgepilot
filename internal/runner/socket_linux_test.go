@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"forgepilot/internal/agent"
 )
 
 func socketPath(t *testing.T) string {
@@ -120,6 +122,7 @@ func TestRunnerDocker(t *testing.T) {
 		t.Skip("requires a local Linux Alpine image")
 	}
 	cfg := fixture(image)
+	cfg.Sandbox = &agent.Sandbox{CPU: 1}
 	path := socketPath(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

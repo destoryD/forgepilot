@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"forgepilot/internal/agent"
+	"forgepilot/internal/pilot"
 )
 
 const (
@@ -51,7 +52,7 @@ func NewClient(path string) *Client {
 }
 
 func (c *Client) Ping(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, pilot.RunnerProbeTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/healthz", nil)
 	if err != nil {

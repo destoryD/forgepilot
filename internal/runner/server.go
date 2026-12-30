@@ -5,12 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
 	"net"
 	"net/http"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -25,7 +23,7 @@ import (
 type service struct {
 	repos   []pilot.Repo
 	slots   chan struct{}
-	probe   chan struct{}
+	probe   healthProbe
 	timeout time.Duration
 	check   func(context.Context) error
 	test    pilot.Tester
@@ -44,30 +42,24 @@ func newService(c pilot.Config) *service {
 		sandbox = *c.Sandbox
 	}
 	slots := cmp.Or(sandbox.Slots, c.Workers)
-	return &service{repos: c.Repos, slots: make(chan struct{}, slots), probe: make(chan struct{}, 1),
+	return &service{repos: c.Repos, slots: make(chan struct{}, slots),
 		timeout: min(time.Duration(c.Timeout)*time.Minute, 15*time.Minute), test: sandbox.Test,
-		check: func(ctx context.Context) error {
-			args := append([]string{"image", "inspect", "--format={{.Id}}", "--"}, images...)
-			cmd := exec.CommandContext(ctx, "docker", args...)
-			cmd.WaitDelay = time.Second
-			if err := cmd.Run(); err != nil {
-				return fmt.Errorf("cannot inspect local test images; check Docker socket permissions and pull configured images: %w", err)
-			}
-			return nil
-		},
+		check: func(ctx context.Context) error { return checkDocker(ctx, sandbox, images) },
 	}
 }
 
-func (s *service) ready(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	select {
-	case s.probe <- struct{}{}:
-		defer func() { <-s.probe }()
-		return s.check(ctx)
-	case <-ctx.Done():
-		return ctx.Err()
+// CheckDeployment runs the same read-only Docker checks as Serve, without
+// creating a socket, launching a sandbox or reading application secrets.
+func CheckDeployment(ctx context.Context, c pilot.Config) error {
+	if c.Mode != "live" {
+		return errors.New("runner requires live configuration")
 	}
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	s := newService(c)
+	defer s.probe.stop()
+	return s.ready(ctx)
 }
 
 // Serve binds a Unix socket only. The caller supplies the exact same
@@ -80,6 +72,7 @@ func Serve(ctx context.Context, path string, c pilot.Config) error {
 		return err
 	}
 	s := newService(c)
+	defer s.probe.stop()
 	if err := s.ready(ctx); err != nil {
 		return err
 	}

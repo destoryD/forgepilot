@@ -27,7 +27,7 @@ USER 10001:10001
 FROM base AS runner
 COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=build /out/forgepilot-runner /usr/local/bin/forgepilot-runner
-HEALTHCHECK --start-period=15s --interval=15s --timeout=6s --retries=3 \
+HEALTHCHECK --start-period=15s --interval=15s --timeout=10s --retries=3 \
    CMD ["forgepilot-runner","-healthcheck"]
 ENTRYPOINT ["forgepilot-runner"]
 

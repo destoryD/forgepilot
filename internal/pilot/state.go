@@ -148,6 +148,7 @@ type Engine struct {
 	reserved        float64
 	fault           error
 	runnerProbe     func(context.Context) error
+	localProbe      bool
 	runnerDown      bool
 	delay           time.Duration
 }

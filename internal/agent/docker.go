@@ -66,6 +66,15 @@ func (s *Sandbox) Validate() error {
 	return nil
 }
 
+// EffectiveCPU uses Docker's nanocpu precision for both readiness and
+// container creation. Existing deployments with no limit specified use two.
+func (s *Sandbox) EffectiveCPU() float64 {
+	if s == nil || s.CPU == 0 {
+		return 2
+	}
+	return math.Round(s.CPU*1e9) / 1e9
+}
+
 // Work with local image names, registries with ports, tags or pinned digests.
 var imageRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9./_:-]*(@sha256:[a-f0-9]{64})?$`)
 
@@ -96,9 +105,8 @@ func (s *Sandbox) dockerArgs(name, image string, command []string) ([]string, er
 			return nil, fmt.Errorf("invalid test argument")
 		}
 	}
-	// Docker represents CPU limits in nanocpus. Keep swap tied to the memory
-	// limit and allow only numeric substitutions into the fixed isolation flags.
-	cpus := math.Round(cmp.Or(s.CPU, 2)*1e9) / 1e9
+	// Keep swap tied to memory and allow only numeric substitutions into
+	// the fixed isolation flags.
 	memory := "1g"
 	if s.MemoryMiB != 0 {
 		memory = fmt.Sprintf("%dm", s.MemoryMiB)
@@ -106,7 +114,7 @@ func (s *Sandbox) dockerArgs(name, image string, command []string) ([]string, er
 	args := []string{
 		"run", "--name", name, "--rm", "--pull=never", "--init", "-i",
 		"--network=none", "--read-only", "--user=65534:65534", "--cap-drop=ALL",
-		"--security-opt=no-new-privileges", fmt.Sprintf("--pids-limit=%d", cmp.Or(s.PIDs, 256)), fmt.Sprintf("--cpus=%g", cpus),
+		"--security-opt=no-new-privileges", fmt.Sprintf("--pids-limit=%d", cmp.Or(s.PIDs, 256)), fmt.Sprintf("--cpus=%g", s.EffectiveCPU()),
 		"--memory=" + memory, "--memory-swap=" + memory, "--log-driver=none",
 		"--tmpfs", fmt.Sprintf("/workspace:rw,nosuid,nodev,exec,size=%dm,mode=1777", cmp.Or(s.WorkspaceMiB, 128)),
 		"--tmpfs", fmt.Sprintf("/tmp:rw,nosuid,nodev,exec,size=%dm,mode=1777", cmp.Or(s.TmpMiB, 768)),
