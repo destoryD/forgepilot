@@ -424,8 +424,9 @@
         <div id="overlap-check-list"></div>
         <label><input id="overlap-checked" type="checkbox" autocomplete="off" disabled>我已核对文件重叠和相关改动，确认仍要发布</label>
       </div>
-      <label id="scan-repos" hidden>扫描范围<select id="scan-repo"></select></label>
-      <label id="scan-choices" hidden>扫描来源<select id="scan-source"></select></label>
+      <p class="error" id="scan-warning" role="status" hidden></p>
+      <label id="scan-repos" hidden>扫描范围<select id="scan-repo" aria-describedby="scan-warning"></select></label>
+      <label id="scan-choices" hidden>扫描来源<select id="scan-source" aria-describedby="scan-warning"></select></label>
       <button type="button" class="plain" id="scan-preview-link" hidden>先预览单个仓库的候选任务 →</button>
       <label id="reject-reason" hidden>修改意见<textarea rows="4" maxlength="1000" id="feedback" placeholder="说明补丁需要改进的地方"></textarea></label>
     </div>

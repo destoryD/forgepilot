@@ -151,8 +151,6 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 					allowed = e.AllowsTasks(actor, p.ID)
 				case *createInput:
 					allowed = actor.AllowsRepo(p.Repo)
-				case *scanInput:
-					allowed = actor.AllowsRepo(p.Repo)
 				default:
 					if path == "tasks/{id}/review-retry" || path == "tasks/{id}/labels" || path == "tasks/{id}/{action}" {
 						allowed = e.AllowsTasks(actor, r.PathValue("id"))
@@ -238,13 +236,7 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 	})
 	mux.HandleFunc("POST /api/scan/preview", scanPreview(e))
 	mux.HandleFunc("POST /api/scan/selected", scanSelected(e))
-	bind("scan", func() (any, func(*http.Request) (string, error)) {
-		var p scanInput
-		return &p, func(r *http.Request) (string, error) {
-			n, err := e.ScanRepository(r.Context(), p.Source, p.Repo)
-			return fmt.Sprintf("扫描完成，新增 %d 个任务", n), err
-		}
-	})
+	mux.HandleFunc("POST /api/scan", directScan(e))
 	mux.HandleFunc("GET /api/restore-review", func(w http.ResponseWriter, r *http.Request) {
 		view := e.RestoreStatus()
 		if !view.Required {

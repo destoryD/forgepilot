@@ -66,7 +66,7 @@
     const chosen=new Set(),selected=get("selected"),pick=get("select-page"),clear=get("clear");
     let active, result, fingerprint, initialLoad=true, pending, quota;
     const allowed=()=>page.open && state && window.pilotCanOperate();
-    const canRead=()=>allowed() && !document.getElementById("scan").disabled && repo.value;
+    const canRead=()=>allowed() && !document.getElementById("scan").disabled && scanReady(repo) && scanReady(source);
     const visible=row=>!filter.value || row.status===filter.value;
     const indices=()=>[...chosen].sort((a,b)=>a-b);
     function buttons() {
@@ -113,20 +113,17 @@
       quota=balance;
       if (key!==fingerprint) {
         fingerprint=key;
-        const selected=initialLoad ? initial?.repo || document.getElementById("repo-filter").value : repo.value;
-        const kind=initialLoad ? initial?.source : source.value;
-        repo.replaceChildren(...repos.map(name=>new Option(name,name)));
-        if (repos.includes(selected)) repo.value=selected;
-        source.replaceChildren(new Option("全部已启用来源",""),...choices.map(([id])=>new Option(sources.get(id),id)));
-        if (choices.some(([id])=>kind===id)) source.value=kind;
-        repo.disabled=!repos.length;
-        source.disabled=!choices.length;
+        const selected=initial?.repo || document.getElementById("repo-filter").value || repos[0] || "";
+        scanPicker(repo,repos.map(name=>[name,name]),"","请重新选择仓库",initialLoad ? selected : undefined);
+        scanPicker(source,choices.map(([id])=>[id,sources.get(id)]),"全部已启用来源","请重新选择扫描来源",
+          initialLoad ? initial?.source || "" : undefined);
         get("guide").textContent=state.mode==="demo" ?
           "演示模式只读取本地样例。预览不创建任务，不占用名额。" :
           "预览会读取所选 GitHub 仓库并记录操作。不会创建任务、调用模型或发布 PR。";
         const issue=state.restore_required ? "请先由管理员核对还原记录。" :
           state.storage_fault ? "存储异常，暂时无法预览。" :
           !repos.length || !choices.length ? "请管理员先启用仓库和扫描来源。" :
+          !scanReady(repo) || !scanReady(source) ? "原选择不可用或范围已变化，请核对仓库和来源。" :
           initialLoad || !active && !result ? "" : "仓库、来源或可用名额已变化，请重新预览。";
         resetResults(issue);
         initialLoad=false;
@@ -205,6 +202,7 @@
     function queue() {
       if (!canRead() || submit.disabled || !result) return;
       const shown=result, scope={repo:shown.repo,source:shown.source};
+      const body=scanRequest(scope);
       const name=sources.get(scope.source) || "全部已启用来源";
       ask("扫描全部匹配项","确认扫描",scope.repo+" · "+name+"。将重新扫描所有匹配项，不限于当前筛选结果。"+
         (state.mode==="live"?"新任务将自动入队，可能产生模型费用并创建 GitHub 草稿 PR。":"新增任务只在本地模拟执行。"),()=>{
@@ -213,11 +211,11 @@
             return;
           }
           resetResults("已提交扫描请求，请在任务看板核对结果。");
-          post("scan",scope,"已完成扫描",()=>{
+          post("scan",body,"已完成扫描",()=>{
             if (allowed()) window.ForgeNavigation.open("tasks");
           },err=>{
-            if (allowed()) resetResults("扫描未完整结束，请核对看板后重新预览。");
-            notify(err.message,true);
+            const changed=reportScanError(err);
+            if (allowed()) resetResults(changed ? "扫描范围已变化，请核对仓库和来源后重新预览。" : "扫描未完整结束，请核对看板后重新预览。");
           });
         });
     }

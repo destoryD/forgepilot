@@ -204,7 +204,7 @@
 
   function destinations() {
     const first=el("rows").firstElementChild, original=first && rowField(first,"repo").value;
-    const candidates=first ? repos.filter(repo=>repo!==original) : [];
+    const candidates=repos.includes(original) ? repos.filter(repo=>repo!==original) : [];
     el("distribute").hidden=!candidates.length;
     if (!candidates.length) el("distribute").open=false;
     el("repos").replaceChildren(...candidates.map(repo=>{
@@ -223,17 +223,17 @@
   }
 
   function controls() {
+    const count=el("rows").children.length;
+    const targets=rows().map(r=>rowField(r,"repo").value).filter(repo=>repos.includes(repo));
     if (state && el("policy")) {
-      const targets=rows().map(r=>rowField(r,"repo").value).filter(repo=>repos.includes(repo));
       const approval=window.ForgeRepoPolicies.approvalMode(state,targets);
-      const policy=!targets.length ? "请选择已启用的仓库。" :
+      const policy=!count || targets.length<count ? "请为每条候选选择已启用的仓库。" :
         approval==="mixed" ? "部分仓库需人工审批，其余仓库检查通过后自动发布草稿。" :
         approval==="manual" ? "任务检查通过后等待人工审批。" : "任务检查通过后自动创建草稿 PR。";
       el("policy").textContent=(state.mode==="demo"?"演示使用固定补丁，不会写入 GitHub。":"")+policy+
         (state.paused?" 调度已暂停，新任务会排队等待。":"")+" 预览不占用名额，费用以实际调用为准。";
     }
     const editing=mutable(), done=phase==="done", busy=phase==="submitting";
-    const count=el("rows").children.length;
     const enabled=!blocked && window.pilotCanOperate() && repos.length;
     const unapplied=editing && !!el("paste").value.trim();
     if (unapplied) el("summary").textContent="粘贴内容尚未应用，请在「导入清单」中应用或清空。";
@@ -245,7 +245,7 @@
     el("reset").textContent=done?"新建清单":"清空清单";
     el("back").disabled=busy;
     el("preview").hidden=done || pending();
-    el("preview").disabled=!editing || !enabled || !count || unapplied;
+    el("preview").disabled=!editing || !enabled || !count || targets.length<count || unapplied;
     el("preview").textContent=phase==="previewing" ? "预览中…" : phase==="preview" ? "重新预览" : "预览清单";
     el("submit").hidden=done;
     el("submit").disabled=!enabled || !request || unapplied || !(phase==="preview" || phase==="uncertain");
@@ -294,7 +294,7 @@
   }
 
   function blank() {
-    return {repo:repos.includes(by("repo").value) ? by("repo").value : repos[0]};
+    return {repo:by("repo").value};
   }
 
   function hasDraft() {
@@ -529,7 +529,9 @@
     el("skip").onchange=()=>invalidate();
     el("rows").oninput=event=>{
       if (!mutable()) return;
-      invalidate(event.target.dataset.bulk==="repo" && event.target.closest(".bu-row")===el("rows").firstElementChild);
+      const node=event.target.closest(".bu-row");
+      node.dataset.edited="true";
+      invalidate(event.target.dataset.bulk==="repo" && node===el("rows").firstElementChild);
     };
     el("preview").onclick=preview;
     el("submit").onclick=submit;
@@ -582,6 +584,10 @@
     if (!el("rows")) {
       mount();
       bind();
+      replace([blank()]);
+    } else if (phase==="edit" && !hasDraft() && !el("rows").querySelector("[data-edited]") && !el("paste").value &&
+               !el("load").open && !el("distribute").open) {
+      // A pristine row may have been opened under another dashboard filter.
       replace([blank()]);
     }
     dialog.showModal();

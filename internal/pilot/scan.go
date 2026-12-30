@@ -233,11 +233,15 @@ func (e *Engine) Scan(ctx context.Context, only string) (int, error) {
 	return e.ScanRepository(ctx, only, "")
 }
 func (e *Engine) ScanRepository(ctx context.Context, only, repo string) (int, error) {
+	return e.manualScan(ctx, only, repo, nil)
+}
+
+func (e *Engine) manualScan(ctx context.Context, only, repo string, guard *scanGuard) (int, error) {
 	if !e.scanning.TryLock() {
 		return 0, ErrScanBusy
 	}
 	defer e.scanning.Unlock()
-	return e.scanRepository(ctx, only, repo, 0)
+	return e.scanRepository(ctx, only, repo, 0, guard)
 }
 
 func (e *Engine) automaticScan(ctx context.Context, only, repo string, limit int) (int, error) {
@@ -245,25 +249,19 @@ func (e *Engine) automaticScan(ctx context.Context, only, repo string, limit int
 		return 0, err
 	}
 	defer e.scanning.Unlock()
-	return e.scanRepository(ctx, only, repo, limit)
+	return e.scanRepository(ctx, only, repo, limit, nil)
 }
 
 // Both callers hold the scan mutex through the final state write.
-func (e *Engine) scanRepository(ctx context.Context, only, repo string, planLimit int) (int, error) {
-	e.mu.Lock()
-	blocked, cfg := e.db.needsReview(), e.cfg
-	e.mu.Unlock()
-	if blocked {
-		return 0, ErrRestoreRequired
+func (e *Engine) scanRepository(ctx context.Context, only, repo string, planLimit int, guard *scanGuard) (int, error) {
+	cfg, kinds, err := e.scanSettings(only, repo, guard)
+	if err != nil {
+		return 0, err
 	}
 	limits := cfg.Workflow.effective()
 	limit := stricterScanLimit(int(limits.ScanLimit), planLimit)
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(limits.ScanTimeout)*time.Second)
 	defer cancel()
-	kinds, err := cfg.scanKinds(only, repo)
-	if err != nil {
-		return 0, err
-	}
 	n := 0
 	var problems []error
 scan:
@@ -271,9 +269,6 @@ scan:
 		if ctx.Err() != nil {
 			problems = append(problems, ctx.Err())
 			break
-		}
-		if slices.Contains(cfg.Disabled, r.Name) || (repo != "" && r.Name != repo) {
-			continue
 		}
 		batch, failed, stop := e.readScanBatch(ctx, cfg, r, kinds, "", nil)
 		problems = append(problems, failed...)

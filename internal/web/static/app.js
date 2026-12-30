@@ -112,6 +112,7 @@ function lock(message="",bad=false,keepCredential=false) {
   sessionID++;
   accessRole=accessName=accessIdentity="";
   scopedAccess=false;
+  reselectScan=false;
   $("scope-notice").hidden=true;
   $("task-page-context").hidden=true;
   for (const id of ["title","count","guide","repos","prs","kind","extra"]) $("task-page-"+id).textContent="";
@@ -197,7 +198,9 @@ async function resource(path, body, signal, cache) {
     throw new Error("服务返回了无法解析的响应，状态码 " + res.status);
   }
   if (session !== sessionID) throw new Error("会话已结束");
-  if (!res.ok) throw Object.assign(new Error(data.error || "请求失败，状态码 " + res.status),{status:res.status});
+  if (!res.ok) throw Object.assign(new Error(data.error || "请求失败，状态码 " + res.status),{
+    status:res.status,scanScopeChanged:path==="scan" && res.headers.get("X-Scan-Scope")==="changed"
+  });
   return {data,etag,tag};
 }
 async function api(path, body, signal) {
@@ -218,7 +221,7 @@ function scanOptions() {
     .map(k => [k,state.mode === "live" ? sources.get(k) : demo[k]]);
 }
 
-let accessRole = "", accessName = "", scopedAccess=false;
+let accessRole = "", accessName = "", scopedAccess=false, reselectScan=false;
 window.pilotCanOperate = () => accessRole==="admin" || accessRole==="operator";
 window.pilotIsAdmin = () => accessRole==="admin";
 
@@ -246,6 +249,7 @@ function updateButtons() {
   $("pause").disabled ||= review;
   $("pause").title=review?"请先由管理员核对还原记录":"";
   $("scan").title = review ? $("pause").title : noRepos || !scanOptions().length ? "请先在系统设置中启用仓库和扫描来源" : "";
+  refreshScanDialog();
   for (const button of document.querySelectorAll("#detail-actions [data-mutate],#batch-actions button")) {
     const guarded=review && (!button.dataset.action || ["retry","resume"].includes(button.dataset.action));
     button.disabled = guarded || offline || mutating || Boolean(button.closest("#detail-actions") && !detailReady());
@@ -451,12 +455,7 @@ function render() {
   // A hidden single-task draft survives the bulk dialog. Losing access to
   // its repository must not retarget that draft to the first remaining one.
   if (($("create").open || hasSingleDraft()) && !repositories.includes(targetBefore)) {
-    if (!$("repo").querySelector('option[value=""]')) {
-      const placeholder = new Option("请重新选择已启用的仓库","");
-      placeholder.disabled = true;
-      $("repo").prepend(placeholder);
-    }
-    $("repo").value = "";
+    clearTaskRepo();
   }
   if ($("create").open) updateApprovalHelp();
   options("repo-filter", [...new Set([...repositories, ...tasks.map(t => t.repo)])].sort().map(r => [r,r]), "全部仓库");
@@ -1151,6 +1150,7 @@ function ask(title, action, text, confirm, scan = false) {
   $("confirm-action").textContent = action;
   $("scan-choices").hidden = !scan;
   $("scan-preview-link").hidden = !scan;
+  $("scan-warning").hidden = true;
   $("scan-repos").hidden = !scan || state.mode === "demo" && !scopedAccess;
   $("reject-reason").hidden = true;
   $("confirm-action").disabled = false;
@@ -1158,6 +1158,7 @@ function ask(title, action, text, confirm, scan = false) {
   $("feedback").oninput = null;
   $("scan-source").value = "";
   $("confirm-action").onclick = () => {
+    if (scan && !refreshScanDialog()) return;
     $("confirm").close();
     confirm();
   };
@@ -1252,27 +1253,98 @@ $("prev").onclick = () => { page--; list(); };
 $("next").onclick = () => { page++; list(); };
 $("refresh").onclick = () => { window.refreshPilot(); probe(true); };
 $("pause").onclick = () => post("pause",{paused:!state.paused},state.paused ? "已恢复调度" : "已暂停调度");
+
+// Both scan entry points send "" for all. Keep that distinct from an
+// unavailable selection. On refresh retain a specific, still valid choice,
+// but require renewed consent if the set covered by "all" has changed.
+function scanPicker(select,choices,all,missing,initial) {
+  const key=JSON.stringify([all,choices]);
+  if (initial!==undefined || select.dataset.options!==key) {
+    const value=initial===undefined ? select.value || null : initial;
+    select.replaceChildren(...choices.map(([id,label])=>new Option(label,id)));
+    if (all) select.prepend(new Option(all,""));
+    if (choices.some(([id])=>id===value) || (all && value==="")) {
+      select.value=value;
+    } else {
+      const pick=new Option(missing,all ? "?" : "");
+      pick.disabled=true;
+      select.prepend(pick);
+      pick.selected=true;
+    }
+    select.dataset.options=key;
+  }
+  select.disabled=!choices.length;
+}
+function scanReady(select) {
+  return !select.disabled && select.selectedOptions[0]?.disabled===false;
+}
+function scanRequest({repo,source}) {
+  const body={repo,source};
+  if (state.mode==="live") {
+    body.expected_scope={
+      repositories:repo ? [repo] : [...state.repositories],
+      sources:source ? [source] : scanOptions().map(([id])=>id)
+    };
+  }
+  return body;
+}
+// post() refreshes the dashboard even on failure. Other 409s can follow
+// partial writes, so only promise that nothing ran on a scope rejection.
+function reportScanError(error) {
+  const changed=error.status===409 && error.scanScopeChanged;
+  notify(changed ? "扫描范围已变化，本次未启动扫描。正在刷新，请重新选择仓库和来源。" : error.message,true);
+  return changed;
+}
+function refreshScanDialog(initial=false) {
+  if (!$("confirm").open || $("scan-choices").hidden || !state) return false;
+  const repo=$("scan-repo"), source=$("scan-source"), demo=state.mode==="demo";
+  const start=$("repo-filter").value || (scopedAccess ? state.repositories[0] : "");
+  const onOpen=value=>!initial ? undefined : reselectScan && !demo ? null : value;
+  scanPicker(repo,state.repositories.map(r=>[r,r]),scopedAccess?"":"所有已启用仓库",
+    "请重新选择仓库范围",onOpen(start));
+  scanPicker(source,scanOptions(),demo?"全部样例":"所有已启用来源",
+    "请重新选择扫描来源",onOpen(""));
+  if (!scanReady(repo)) $("scan-repos").hidden=false;
+  const warning=$("scan-warning");
+  const message=!state.repositories.length || !scanOptions().length ? "当前没有可用的仓库或扫描来源。" :
+    !scanReady(repo) ? "原仓库不可用或范围已变化，请重新选择扫描范围。" :
+    !scanReady(source) ? "扫描来源已变化，请重新选择来源。" : "";
+  if (warning.textContent!==message) warning.textContent=message;
+  warning.hidden=!message;
+  const ready=!message && !$("scan").disabled && window.pilotCanOperate();
+  $("scan-preview-link").disabled=$("confirm-action").disabled=!ready;
+  return ready;
+}
+$("scan-repo").onchange=$("scan-source").onchange=()=>refreshScanDialog();
 $("scan-preview-link").onclick = () => {
-  if (!$("confirm").open || $("scan-choices").hidden || $("scan").disabled) return;
+  if (!refreshScanDialog()) return;
+  reselectScan=false;
   const scope={repo:$("scan-repo").value, source:$("scan-source").value};
   $("confirm").close();
   window.ForgeNavigation.open("discovery",scope);
 };
 $("scan").onclick = () => {
   const demo = state.mode === "demo";
-  options("scan-source",scanOptions(),demo?"全部样例":"所有已启用来源");
-  options("scan-repo",state.repositories.map(r=>[r,r]),scopedAccess?"":"所有已启用仓库");
-  $("scan-repo").value=state.repositories.includes($("repo-filter").value)?$("repo-filter").value:(scopedAccess?state.repositories[0]:"");
   ask("扫描仓库", "开始扫描", demo
     ? "扫描本地样例，发现的任务会自动排队。已存在的任务将跳过。"
     : "扫描选定范围。新任务会自动排队，可能产生模型费用并创建 GitHub 草稿 PR。",
     () => {
-      const source = $("scan-source").value;
+      const body=scanRequest({source:$("scan-source").value,repo:$("scan-repo").value});
+      reselectScan=false;
       notify("正在扫描仓库…");
-      post("scan",{source,repo:$("scan-repo").value},"已完成扫描",reset);
+      post("scan",body,"已完成扫描",reset,error=>{reselectScan=reportScanError(error);});
     }, true);
+  refreshScanDialog(true);
 };
 
+function clearTaskRepo() {
+  if (!$("repo").querySelector('option[value=""]')) {
+    const placeholder=new Option("请重新选择已启用的仓库","");
+    placeholder.disabled=true;
+    $("repo").prepend(placeholder);
+  }
+  $("repo").value="";
+}
 function hasSingleDraft() {
   return !!($("title").value || $("description").value);
 }
@@ -1288,10 +1360,11 @@ function openCreateForm(copy) {
   const demo = state.mode === "demo";
   $("create-error").hidden = true;
   if (!copy && !hasSingleDraft()) {
-    if (state.repositories.includes($("repo-filter").value)) $("repo").value = $("repo-filter").value;
+    if ($("repo-filter").value) $("repo").value = $("repo-filter").value;
     else if (!state.repositories.includes($("repo").value)) $("repo").value = state.repositories[0] || "";
   }
   if (copy) window.ForgeTasks.prefill(copy);
+  if (!state.repositories.includes($("repo").value)) clearTaskRepo();
   $("title").placeholder = demo ? "例如，修正收据上的英文拼写" : "例如，统一导出文件的命名规则";
   updateApprovalHelp();
   $("create").showModal();
