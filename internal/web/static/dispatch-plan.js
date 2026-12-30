@@ -2,6 +2,7 @@
 (() => {
   const stages = ["plan","code","review"];
   const labels = {plan:"任务规划",code:"编写代码",review:"独立审查"};
+  const contextStages = new Map([["plan","规划"],["code","编码"],["review","审查"]]);
   const count = n => Number.isSafeInteger(n) && n >= 0;
   const amount = n => Number.isFinite(n) && n >= 0;
   const label = s => typeof s === "string" && /[\p{L}\p{N}\p{P}\p{S}]/u.test(s) && !s.includes("://");
@@ -55,10 +56,27 @@
     </div>`;
   }
 
+  // This is a preflight warning for a planned stage, not a queue gate.
+  function limitedStage(p) {
+    const name = contextStages.get(p.context_limit_stage);
+    return name && p.waves.some(w=>w.stage===p.context_limit_stage) ? name : "";
+  }
+  function contextWarning(p) {
+    const name = limitedStage(p);
+    if (!name) return "";
+    return `<span class="dp-context-warning">
+      <b>${name}阶段的上下文不足</b>
+      仅任务内容就已超限。按当前设置，派发后将在首次调用模型前停止，本轮不产生模型费用。请调大角色的上下文上限，或精简内容后新建任务。
+    </span>`;
+  }
+
+  function visible(t) {
+    return t.status === "queued" && !t.archived && !t.journal_digest && !t.publication_stage &&
+      state?.mode === "live" && window.pilotIsAdmin() && !scopedAccess &&
+      state.repositories.includes(t.repo) && valid(t.dispatch_plan,t);
+  }
   function panel(t,open) {
-    if (t.status !== "queued" || t.archived || t.journal_digest || t.publication_stage ||
-        state?.mode !== "live" || !window.pilotIsAdmin() || scopedAccess ||
-        !state.repositories.includes(t.repo) || !valid(t.dispatch_plan,t)) return "";
+    if (!visible(t)) return "";
     const p = t.dispatch_plan, steps = [];
     let roles = 0;
     function step(stage,title,note,content="") {
@@ -80,6 +98,7 @@
       <summary id="dispatch-plan-summary">
         <span class="dp-line"><strong>${icon("right")}本轮执行计划</strong><span class="dp-cost">预计预留 ${esc(preciseMoney(p.reserved_usd))}</span></span>
         <span class="dp-lead">${kind} · ${roles} 个角色 · ${esc(window.ForgeAgents.describeRoute(p,preciseMoney))}</span>
+        ${contextWarning(p)}
       </summary>
       <div class="dp-body">
         <p>按当前配置预估，派发前会再次核对。角色金额已含备用模型，实际费用按调用结算。</p>
@@ -87,5 +106,5 @@
       </div>
     </details>`;
   }
-  window.ForgeDispatchPlan = {panel};
+  window.ForgeDispatchPlan = {panel, contextBlocked:t=>visible(t) && Boolean(limitedStage(t.dispatch_plan))};
 })();

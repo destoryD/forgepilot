@@ -94,7 +94,8 @@
         where+"含有未知字段或格式不正确。");
       check(textOnly(item.repo) && repos.includes(item.repo.trim()),where+"的仓库未启用或不在当前授权范围内。");
       item.repo=item.repo.trim();
-      check(textOnly(item.title) && item.title.trim() && !/\p{Cc}/u.test(item.title),where+"的标题不能为空或含控制字符。");
+      check(textOnly(item.title) && window.ForgeTasks.trimTitle(item.title) && !/[\p{Cc}\u2028\u2029]/u.test(item.title),
+        where+"的标题不能为空或含换行、控制字符。");
       check(!own(item,"description") || textOnly(item.description),where+"的描述须为文本。");
       check(!own(item,"priority") || typeof item.priority==="boolean",where+"的 priority 须为布尔值。");
       check(!own(item,"labels") || Array.isArray(item.labels) && item.labels.length<=12 &&
@@ -194,7 +195,7 @@
 
   function read(node) {
     const value=key=>rowField(node,key).value;
-    const item={repo:value("repo"),title:value("title").trim()};
+    const item={repo:value("repo"),title:window.ForgeTasks.trimTitle(value("title"))};
     if (value("description")) item.description=value("description");
     if (value("labels").trim()) item.labels=splitLabels(value("labels"));
     if (rowField(node,"priority").checked) item.priority=true;

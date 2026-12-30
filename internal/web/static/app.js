@@ -229,7 +229,7 @@ function updateButtons() {
   window.ForgePRIdentity.update();
   window.ForgeReviewRetry.update();
   window.ForgePublicationOverlap.update();
-  for (const id of ["new","scan","pause","submit"]) $(id).disabled = offline || mutating;
+  for (const id of ["new","scan","pause"]) $(id).disabled = offline || mutating;
   const noRepos = !state?.repositories.length;
   const operate=window.pilotCanOperate();
   for (const id of ["new","scan","pause","toggle-batch"]) $(id).hidden = !operate;
@@ -251,7 +251,7 @@ function updateButtons() {
     button.disabled = guarded || offline || mutating || Boolean(button.closest("#detail-actions") && !detailReady());
     button.title=guarded ? $("pause").title : "";
   }
-  window.ForgeTasks.update(offline || mutating);
+  window.ForgeTasks.update(offline || mutating,mutating);
   window.ForgeBulk.update(state,offline || mutating);
   $("environment").disabled = !state && !token;
   $("environment").title = token ? "运行环境与退出登录" : "查看运行环境";
@@ -372,10 +372,7 @@ async function post(path, body, success, onDone = () => {}, onError) {
   } catch (e) {
     if (session !== sessionID) return;
     if (onError) return onError(e);
-    if ($("create").open) {
-      $("create-error").hidden = false;
-      $("create-error").textContent = e.message;
-    } else if (!$("login").open) notify(e.message, true);
+    if (!$("login").open) notify(e.message, true);
   } finally {
     if (session === sessionID) {
       mutating = false;
@@ -957,6 +954,9 @@ function queueReason(task,roleNote) {
   if (task.status!=="queued" || state.mode!=="live" || !window.pilotIsAdmin() || scopedAccess) return "";
   const gate=task.queue_gate;
   if (gate==="role_budget" && roleNote) return roleNote;
+  if (gate==="ready" && window.ForgeDispatchPlan.contextBlocked(task)) {
+    return "队列当前满足派发条件，但上下文不足。建议先暂停排队，再调整设置。";
+  }
   if (gate!=="github" && gate!=="backoff") return queueReasons.get(gate) || "";
   const github=gate==="github";
   const label=github ? "GitHub 限流" : "等待重试间隔结束";
@@ -1300,24 +1300,14 @@ function openCreateForm(copy) {
 $("new").onclick = () => openCreateForm();
 $("create-form").onsubmit = event => {
   event.preventDefault();
-  if ($("submit").disabled || !window.pilotCanOperate()) return;
-  const data = {repo:$("repo").value, title:$("title").value.trim(), description:$("description").value.trim()};
-  if (!state?.repositories.includes(data.repo)) {
-    $("create-error").textContent = "目标仓库不可用，请重新选择。";
-    $("create-error").hidden = false;
-    $("repo").focus();
-    return;
-  }
-  if (!data.title) {
-    $("create-error").textContent = "请填写任务标题。";
-    $("create-error").hidden = false;
-    return;
-  }
+  const data=window.ForgeTasks.validateCreate();
+  if (!data || !window.pilotCanOperate()) return;
+  $("create-error").hidden = true;
   post("tasks",data,"任务已加入队列",() => {
     $("create").close();
     $("create-form").reset();
     reset();
-  });
+  },window.ForgeTasks.createError);
 };
 
 const accounts=window.ForgeAccounts.mount({api,lock,connect:async credential=>{

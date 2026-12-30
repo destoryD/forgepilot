@@ -15,6 +15,10 @@
 .dp-line .dp-cost {font-size:12px;font-weight:600;white-space:nowrap}
 .dp-lead,.dp-model span,.dp-fallback,.dp-body>p,.dp-step span {color:var(--muted);font-size:12px}
 .dp-lead {padding-left:21px}
+.dp-context-warning {
+  display:grid;gap:3px;margin-top:6px;padding:10px 12px;border-radius:8px;
+  background:var(--nav-soft);color:var(--nav-active);line-height:1.65
+}
 .dp-body {padding:0 15px 14px}
 .dp-body>p {border-top:1px solid var(--line);padding:11px 0 12px}
 .dp-body ol {list-style:none;padding:0;margin:0;counter-reset:stage}

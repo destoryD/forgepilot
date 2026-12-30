@@ -61,6 +61,7 @@ module.exports=async function dispatchPlanUI({page,url,id,snap=async()=>{}}) {
     return route.continue();
   };
   const panel=page.locator("details#dispatch-plan"),toggle=panel.locator("summary#dispatch-plan-summary");
+  const warning=toggle.locator(".dp-context-warning");
   const changes=page.locator("#task-diff"),stage=s=>panel.locator('li[data-stage="'+s+'"]');
   const loaded=()=>page.waitForSelector("#detail[open]:not([aria-busy]) .meta");
   const login=async()=>{
@@ -90,6 +91,7 @@ module.exports=async function dispatchPlanUI({page,url,id,snap=async()=>{}}) {
   const ordinary=async()=>{
     assert.equal(await page.locator("#dispatch-plan").count(),0);
     const text=await page.innerText("#detail-body");
+    assert.doesNotMatch(text,/上下文不足|首次调用模型前/);
     assert.match(text,/模型路由与预留/);
     assert.ok(text.includes("预计预留 $0.04"));
     assert.doesNotMatch(text,/plan-writer-v2|writer-backup|risk-v1/);
@@ -101,6 +103,7 @@ module.exports=async function dispatchPlanUI({page,url,id,snap=async()=>{}}) {
     await login();
     await open();
     await disclosure(false,true);
+    assert.equal(await warning.count(),0);
     assert.ok((await toggle.innerText()).includes("预计预留 $0.04"));
     assert.equal(await page.locator("#detail-body h4").filter({hasText:"模型路由与预留"}).count(),0);
     const before=detailReads;
@@ -152,6 +155,47 @@ module.exports=async function dispatchPlanUI({page,url,id,snap=async()=>{}}) {
     await close();
     await open();
     await disclosure(false,true);
+    // A later reviewer can prevent even the first paid model call. Keep the
+    // warning visible in the closed summary without changing the gate or quote.
+    extra={queue_gate:"ready"};
+    for (const [key,name] of [["plan","规划"],["code","编码"],["review","审查"]]) {
+      await refresh({...base,context_limit_stage:key});
+      await disclosure(false,true);
+      assert.ok(await warning.isVisible());
+      assert.equal(await warning.locator("b").innerText(),name+"阶段的上下文不足");
+      assert.match(await warning.innerText(),/仅任务内容.*派发后.*首次调用模型前停止.*本轮不产生模型费用.*角色的上下文上限.*精简内容后新建任务/);
+      assert.equal(await toggle.locator(".dp-cost").innerText(),"预计预留 $0.04");
+      assert.match(await page.innerText("#queue-gate"),/当前满足派发条件.*上下文不足.*暂停排队/);
+    }
+    await page.setViewportSize({width:320,height:640});
+    for (const mode of ["light","dark"]) {
+      await page.evaluate(t=>document.documentElement.dataset.theme=t,mode);
+      await toggle.evaluate(el=>el.scrollIntoView({block:"center"}));
+      for (const el of [warning,toggle,panel,page.locator("#detail-body")]) {
+        assert.ok(await el.evaluate(e=>e.scrollWidth<=e.clientWidth+1),"context warning overflow in "+mode);
+      }
+      await page.evaluate(async()=>{
+        // The button fill transitions after the theme switch.
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        await Promise.all(document.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished.catch(()=>{})));
+      });
+      await snap("mobile-dispatch-context-"+mode);
+    }
+    await page.setViewportSize(original);
+    await page.evaluate(t=>document.documentElement.dataset.theme=t||"light",theme);
+    await toggle.click();
+    assert.equal(await stage("code").locator(".dp-cost").innerText(),"$0.018");
+    await toggle.click();
+    extra={};
+    await refresh({...base,context_limit_stage:"plan",waves:[code,review,last],attempt_usd:.03,reserved_usd:.03});
+    assert.equal(await warning.count(),0);
+    assert.equal(await toggle.locator(".dp-cost").innerText(),"预计预留 $0.03");
+    for (const value of ["<b data-dp-injection>untrusted-stage</b>","__proto__",["review"],null]) {
+      await refresh({...base,context_limit_stage:value});
+      assert.equal(await warning.count(),0);
+      assert.equal(await panel.locator("[data-dp-injection]").count(),0);
+      assert.doesNotMatch(await toggle.innerText(),/untrusted-stage|__proto__/);
+    }
     // Untrusted role and model labels must not become nodes or executable markup.
     const marker="<script>window.dispatchLabelRan=true</script>";
     const names={...writer,name:marker,model:'</code><b data-dp-injection>writer</b>'};
@@ -172,7 +216,7 @@ module.exports=async function dispatchPlanUI({page,url,id,snap=async()=>{}}) {
       await ordinary();
     }
     extra={status:"running"};
-    await refresh(base);
+    await refresh({...base,context_limit_stage:"review"});
     await ordinary();
     await close();
     extra={};

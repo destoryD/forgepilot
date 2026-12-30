@@ -287,11 +287,19 @@
           <p id="copy-warning" aria-live="polite" hidden></p>
         </div>
         <label>目标仓库<select id="repo" required></select></label>
-        <label>任务标题<input id="title" autofocus required maxlength="160" placeholder="例如，统一导出文件的命名规则"></label>
-        <label>任务描述（选填）<textarea id="description" rows="6" maxlength="4000" placeholder="描述改动范围、预期行为和验证方式。请勿包含密钥。"></textarea></label>
+        <div class="create-field">
+          <label for="title">任务标题</label><span id="title-count">0 / 160</span>
+          <input id="title" autofocus required aria-describedby="title-count title-error" placeholder="例如，统一导出文件的命名规则">
+          <small id="title-error" role="alert" hidden></small>
+        </div>
+        <div class="create-field">
+          <label for="description">任务描述（选填）</label><span id="description-count">0 / 4000</span>
+          <textarea id="description" rows="6" aria-describedby="description-count description-error" placeholder="描述改动范围、预期行为和验证方式。请勿包含密钥。"></textarea>
+          <small id="description-error" role="alert" hidden></small>
+        </div>
         <p id="create-help" class="muted"></p>
-        <div class="error" id="create-error" role="alert" hidden></div>
       </div>
+      <div class="error" id="create-error" role="alert" tabindex="-1" hidden></div>
       <footer><button class="btn" type="button" data-close>取消</button><button class="btn primary" id="submit">创建任务</button></footer>
     </form>
   </dialog>

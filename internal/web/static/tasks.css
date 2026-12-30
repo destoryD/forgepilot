@@ -40,6 +40,14 @@
 }
 #copy-origin {font-weight:620;color:var(--ink)}
 #copy-warning {color:var(--nav-active,#a23f14);font-weight:600}
+.create-field {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;align-items:baseline}
+.create-field span {color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.create-field :is(input,textarea,small) {grid-column:1/-1}
+.create-field small {font-size:13px}
+#create-form [aria-invalid=true] {border-color:#d35346}
+.create-field:has([aria-invalid=true]) :is(span,small) {color:#b33426}
+[data-theme=dark] .create-field:has([aria-invalid=true]) :is(span,small) {color:#ffaba3}
+#create-error {flex:none;max-height:22dvh;margin:0 16px 12px;overflow-wrap:anywhere}
 #task-labels-dialog[open],#create[open] {overflow:hidden}
 #task-labels-form,#create-form {display:flex;flex-direction:column;max-height:calc(92dvh - 2px)}
 #task-labels-form .body,#create-form .body {overflow:auto;min-height:0;overscroll-behavior:contain}
