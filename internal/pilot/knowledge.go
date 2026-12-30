@@ -11,15 +11,16 @@ import (
 )
 
 type KnowledgeHistory struct {
-	ID       string    `json:"id"`
-	Title    string    `json:"title"`
-	Status   string    `json:"status"`
-	Updated  time.Time `json:"updated_at"`
-	Archived bool      `json:"archived"`
-	Files    []string  `json:"files,omitempty"`
-	PR       int       `json:"pr_number,omitempty"`
-	URL      string    `json:"pr_url,omitempty"`
-	Failure  string    `json:"failure,omitempty"`
+	ID       string           `json:"id"`
+	Title    string           `json:"title"`
+	Status   string           `json:"status"`
+	Updated  time.Time        `json:"updated_at"`
+	Archived bool             `json:"archived"`
+	Files    []string         `json:"files,omitempty"`
+	PR       int              `json:"pr_number,omitempty"`
+	URL      string           `json:"pr_url,omitempty"`
+	Failure  string           `json:"failure,omitempty"`
+	Lesson   *KnowledgeLesson `json:"lesson,omitempty"`
 }
 
 type KnowledgePage struct {
@@ -82,7 +83,11 @@ func searchMatch(words []string, text string) bool {
 // Short numeric keywords should match a title or path, not random fragments
 // of an opaque task ID. A hash-prefixed PR number selects that exact PR.
 func historyMatch(words []string, item KnowledgeHistory) bool {
-	text := strings.ToLower(strings.Join([]string{item.Title, item.Status, item.Failure, strings.Join(item.Files, " ")}, " "))
+	category := item.Failure
+	if item.Lesson != nil {
+		category = item.Lesson.Category
+	}
+	text := strings.ToLower(strings.Join([]string{item.Title, item.Status, category, strings.Join(item.Files, " ")}, " "))
 	number := ""
 	if item.PR > 0 {
 		number = fmt.Sprintf("#%d", item.PR)
@@ -100,6 +105,38 @@ func historyMatch(words []string, item KnowledgeHistory) bool {
 		}
 	}
 	return true
+}
+
+func knowledgeRow(t *Task, r Repo, live bool) KnowledgeHistory {
+	titleBytes := 480
+	if t.Source == "manual" {
+		titleBytes = 160 * utf8.UTFMax // retain all valid manual titles, including four-byte code points
+	}
+	item := KnowledgeHistory{ID: t.ID, Title: clip(publicText(t.Title), titleBytes), Status: t.Status, Updated: t.Updated, Archived: t.Archived, Failure: failureGroup(t)}
+	if live && t.Number > 0 {
+		item.PR = t.Number
+		// Never trust URLs returned by external services or old state.
+		item.URL = fmt.Sprintf("https://github.com/%s/pull/%d", r.Name, t.Number)
+	}
+	for _, p := range t.Files {
+		if indexPath(p) && allowed(r, p) {
+			item.Files = append(item.Files, p)
+		}
+		if len(item.Files) == 50 {
+			break
+		}
+	}
+	return item
+}
+
+func (k *KnowledgePage) matchHistory(item KnowledgeHistory, words []string, offset, limit int) {
+	if len(words) > 0 && !historyMatch(words, item) {
+		return
+	}
+	if k.HistoryMatches >= offset && len(k.History) < limit {
+		k.History = append(k.History, item)
+	}
+	k.HistoryMatches++
 }
 
 func matchingFiles(k *KnowledgePage, repo Repo, idx RepoIndex, words []string, offset, limit int, show bool) {
@@ -150,7 +187,7 @@ func (e *Engine) SearchKnowledge(name, query, kind string, page int) (KnowledgeP
 	if len(words) > 8 || !utf8.ValidString(query) || utf8.RuneCountInString(query) > 120 || strings.IndexFunc(query, unicode.IsControl) >= 0 {
 		return out, errors.New("搜索最多 120 个字符、8 个关键词")
 	}
-	if !slices.Contains([]string{"", "all", "files", "tasks", "prs", "failures"}, kind) || page < 1 || page > 100000 {
+	if !slices.Contains([]string{"", "all", "files", "tasks", "prs", "failures", "lessons"}, kind) || page < 1 || page > 100000 {
 		return out, errors.New("无效的筛选类型或页码")
 	}
 	const limit = 12
@@ -163,6 +200,7 @@ func (e *Engine) SearchKnowledge(name, query, kind string, page int) (KnowledgeP
 	}
 	out = KnowledgePage{Repo: name, Base: r.Base, Page: page, Languages: map[string]int{}, Files: []IndexFile{}, History: []KnowledgeHistory{}}
 	idx, indexed := e.db.Knowledge[name]
+	var lessons []lessonSnapshot
 	if kind != "files" {
 		checked := goalVisibility{}
 		for _, t := range e.db.Tasks {
@@ -173,34 +211,28 @@ func (e *Engine) SearchKnowledge(name, query, kind string, page int) (KnowledgeP
 			if e.hideTaskContent(t, checked) || e.containsModelCredential(t.Title) || slices.ContainsFunc(t.Files, e.privateKnowledge) {
 				continue
 			}
+			if kind == "lessons" {
+				if lesson, ok := e.captureLesson(r, t); ok {
+					lessons = append(lessons, lesson)
+				}
+				continue
+			}
 			if len(words) == 0 && (out.HistoryMatches < offset || len(out.History) >= limit) {
 				out.HistoryMatches++
 				continue
 			}
-			item := KnowledgeHistory{ID: t.ID, Title: clip(publicText(t.Title), 480), Status: t.Status, Updated: t.Updated, Archived: t.Archived, Failure: failureGroup(t)}
-			if e.cfg.Mode == "live" && t.Number > 0 {
-				item.PR = t.Number
-				// Never trust URLs returned by external services or old state.
-				item.URL = fmt.Sprintf("https://github.com/%s/pull/%d", name, t.Number)
-			}
-			for _, p := range t.Files {
-				if indexPath(p) && allowed(r, p) {
-					item.Files = append(item.Files, p)
-				}
-				if len(item.Files) == 50 {
-					break
-				}
-			}
-			if len(words) > 0 && !historyMatch(words, item) {
-				continue
-			}
-			if out.HistoryMatches >= offset && len(out.History) < limit {
-				out.History = append(out.History, item)
-			}
-			out.HistoryMatches++
+			out.matchHistory(knowledgeRow(t, r, e.cfg.Mode == "live"), words, offset, limit)
 		}
 	}
+	if len(lessons) > 0 {
+		r.ExcludePaths = slices.Clone(r.ExcludePaths)
+	}
 	e.mu.Unlock()
+	for _, lesson := range lessons {
+		if lesson.visible(r) {
+			out.matchHistory(lesson.row, words, offset, limit)
+		}
+	}
 	if indexed && idx.Scope == indexScope(r) {
 		idx = e.filteredKnowledge(idx)
 		out.Indexed = true

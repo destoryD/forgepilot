@@ -181,6 +181,10 @@ func (e *Engine) finishAttempt(t *Task, err error, interrupted bool) {
 		var repeated *repeatedFailure
 		if errors.As(err, &repeated) {
 			a.Failure = repeated.reason
+		} else if len(rejectingRoles(err)) > 0 {
+			// Review feedback can itself mention failing tests and timeouts.
+			// Use the recorded decision before inspecting free-form text.
+			a.Failure = "审查未通过"
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			a.Failure = "执行超时"
 		} else if err != nil {
