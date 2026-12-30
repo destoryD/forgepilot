@@ -784,9 +784,10 @@ function callContextFiles(item) {
 function agentHistory(task) {
   if(!task.agent_calls?.length) return "";
   const status={ok:"成功",failed:"失败",simulated:"模拟"};
-  const stage={plan:"分析",code:"编码",review:"审查"};
+  const stage={plan:"规划",code:"编码",review:"审查"};
   const items=task.agent_calls.slice().reverse().map(item=>{
     const demo=item.status==="simulated";
+    const rejected=window.ForgeReportData.reviewRejected(item,state.mode);
     const retry=Number.isInteger(item.rate_limit_retries) && item.rate_limit_retries>0 ?
       ` · 限流重试 ${item.rate_limit_retries} 次` : "";
     const context=!demo && hasGoalParents(task) && callContextFiles(item);
@@ -798,7 +799,7 @@ function agentHistory(task) {
       `用量未知 · 按预留额估算 ${preciseMoney(item.cost_usd)}，请核对账单` :
       `${item.estimated?"含估算 · ":""}${usage.prompt_tokens||0} 输入${cache} · ${usage.completion_tokens||0} 输出 · ${preciseMoney(item.cost_usd)} · ${callDuration(item.duration_ms)}`;
     return `<li><div><b>${esc(item.name)}${item.fallback?" · 备用":""}</b><span>第 ${item.attempt} 次 · ${stage[item.stage]||"执行"}</span>
-      <strong class="${item.status==="failed"?"call-failed":""}">${status[item.status]||"—"}</strong></div>
+      <strong class="${rejected?"call-rejected":item.status==="failed"?"call-failed":""}">${rejected?"要求修改":status[item.status]||"—"}</strong></div>
       <code>${esc(item.provider)} / ${esc(item.model)}</code>
       <small>${esc(cost)}${retry}</small>${files}</li>`;
   });

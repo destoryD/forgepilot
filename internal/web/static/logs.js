@@ -18,8 +18,9 @@
     const at=node("time",clock.format(when));
     at.dateTime=event.time;
     at.append(node("small",date.format(when)));
-    const badge=node("span",call?statuses.get(event.status)||"模型调用":"任务事件","lg-type");
-    if (call) badge.dataset.status=event.status;
+    const rejected=call && state.mode==="live" && event.status==="ok" && event.review_rejected===true;
+    const badge=node("span",rejected?"要求修改":call?statuses.get(event.status)||"模型调用":"任务事件","lg-type");
+    if (call) badge.dataset.status=rejected?"rejected":event.status;
     const detail=node("div",null,"lg-detail");
     if (call) {
       const name=node("strong",event.agent || "Agent");

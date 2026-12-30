@@ -4,7 +4,7 @@
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const states={ok:"成功",failed:"失败",interrupted:"中断",simulated:"模拟"};
   const failed=c=>c.status==="failed" || c.status==="interrupted";
-  const kinds={all:()=>true,estimated:c=>c.estimated,fallback:c=>c.fallback,failed};
+  const kinds={all:()=>true,estimated:c=>c.estimated,fallback:c=>c.fallback,failed,rejected:c=>c.rejected};
   const count=n=>n.toLocaleString("zh-CN");
   const ratio=(n,d)=>d?(n*100/d).toFixed(1)+"%":"—";
   const stamp=s=>new Date(s).toISOString().slice(0,19).replace("T"," ");
@@ -62,6 +62,7 @@
           <label>调用类型<select id="costs-kind">
             <option value="all">全部调用</option><option value="estimated">仅估算</option>
             <option value="fallback">仅备用</option><option value="failed">失败及中断</option>
+            <option value="rejected">审查要求修改</option>
           </select></label>
           <button class="plain" type="button" id="costs-advanced" aria-controls="costs-extra" aria-expanded="false">更多筛选</button>
           <button class="plain" id="costs-reset" type="button">重置</button>
@@ -142,8 +143,8 @@
       const role=element("span","cs-role",s.agents.get(c.agent));
       primary.append(role,element("strong","",usd(c.cost_usd)));
       secondary.append(element("span","",s.models.get(c.model)),element("span","",c.repo));
-      const badge=element("span","cs-badge",states[c.status]);
-      badge.dataset.tone=failed(c)?"failed":c.status==="ok"?"ok":"demo";
+      const badge=element("span","cs-badge",c.rejected?"要求修改":states[c.status]);
+      badge.dataset.tone=c.rejected?"rejected":failed(c)?"failed":c.status==="ok"?"ok":"demo";
       facts.append(badge);
       if (c.estimated) facts.append(element("span","cs-est","估算"));
       if (c.fallback) facts.append(element("span","cs-alt","备用"));
@@ -280,6 +281,7 @@
         }
       }
       el("note").textContent=s.demo?"演示使用本地样例，模拟调用不产生模型费用。":
+        el("kind").value==="rejected"?"只统计明确记录了「要求修改」的审查调用。历史失败记录没有单独标记，无法追溯结论。":
         "按调用记账日统计，含归档任务。估算、备用和失败金额可能重叠，均已计入总额。每个任务最多保留最近 100 次调用，独立规划最多保留 64 条。核账请以服务商账单为准。";
       rankPage=0;
       ranks();

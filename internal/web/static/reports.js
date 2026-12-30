@@ -251,7 +251,8 @@
     const ledger = period.daily_ledger_usd;
     const context = ledger == null ? "已记录 · "+date(s.end) : "当日调度计费 "+usd(ledger);
     const description = s.demo ? "演示只记录模拟调用，不产生模型用量。" :
-      "失败含审查未通过。平均耗时和 P95 取自 "+m.duration_samples+" 条实仓调用，不含调度排队。"+
+      "审查要求修改共 "+count(rows.filter(c=>c.rejected).length)+" 次，不计入调用失败。旧版失败记录可能包含审查退回。"+
+      "平均耗时和 P95 取自 "+m.duration_samples+" 条实仓调用，不含调度排队。"+
       (m.no_tokens ? "有 "+m.no_tokens+" 条调用没有正数 Token 记录，实际用量可能更高。" : "");
     return stats([
       ["调用记录",m.calls,"涉及 "+m.tasks+" 个任务","calls"],

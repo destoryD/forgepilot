@@ -8,6 +8,10 @@
     "$" + n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
   const stages = new Map([["code","编码"],["review","审查"],["plan","规划"],["goal","目标规划"]]);
   const pullKey = t => t.repo.toLowerCase()+"#"+t.pr_number;
+  // A completed request and a positive review are independent outcomes.
+  // Never infer a verdict from a historical failure or a role name.
+  const reviewRejected = (call,mode) => mode==="live" && call.stage==="review" &&
+    call.status==="ok" && call.review_rejected===true;
 
   // A missing call list means no retained calls only in the dedicated report
   // view. Never treat a dashboard summary or an old server as a zero report.
@@ -80,6 +84,7 @@
       const valid=units(read) && units(write) && read+write<=input;
       const cost=r.status==="simulated" ? 0 : r.cost_usd;
       calls.push({repo,day:completed,time:r.time,at:Date.parse(r.time),task,estimated,provider,model,agent,cost_usd:cost,status:r.status,
+        rejected:!planning && reviewRejected(r,state.mode),
         fallback:!!r.fallback,ms:r.status!=="interrupted" && !(estimated && !input && !r.usage.completion_tokens) && recorded(r.duration_ms) ? r.duration_ms : null,
         input,output:r.usage.completion_tokens,
         read:valid ? read : 0,write:valid ? write : 0,
@@ -138,5 +143,5 @@
       repos,providers,models,agents,latest,ledger};
   }
 
-  window.ForgeReportData = Object.freeze({snapshotOf,malformed,usd,date,day,pullKey});
+  window.ForgeReportData = Object.freeze({snapshotOf,malformed,usd,date,day,pullKey,reviewRejected});
 })();

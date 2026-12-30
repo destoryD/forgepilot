@@ -37,14 +37,15 @@
     const details = node("details", "", "attempt-calls");
     details.append(node("summary", (a.simulated ? "模拟调用" : "调用明细") + " · " + a.agent_calls.length + " 次"));
     const list=node("ol");
-    const stages={plan:"分析",code:"编码",review:"审查"};
+    const stages={plan:"规划",code:"编码",review:"审查"};
     for (const call of a.agent_calls) {
       const row=node("li","","attempt-call");
       const head=node("div","","attempt-call-head");
       head.append(node("b",call.name || stages[call.stage] || "Agent"));
       if (call.fallback) head.append(node("span","备用","attempt-backup"));
-      const status=node("span",({ok:"成功",failed:"失败",simulated:"模拟"})[call.status] || "未知","attempt-status");
-      status.dataset.outcome=call.status;
+      const rejected=!a.simulated && window.ForgeReportData.reviewRejected(call,state.mode);
+      const status=node("span",rejected?"要求修改":({ok:"成功",failed:"失败",simulated:"模拟"})[call.status] || "未知","attempt-status");
+      status.dataset.outcome=rejected?"rejected":call.status;
       head.append(status);
       if (!a.simulated) head.append(node("strong",(call.estimated?"估算 ":"")+preciseMoney(call.cost_usd)));
       row.append(head);

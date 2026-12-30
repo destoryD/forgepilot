@@ -289,6 +289,10 @@ pre span {display:block;width:max-content;min-width:100%;padding:0 16px}
 .agent-log li span,.agent-log li small {font-size:12px;color:var(--muted)}
 .agent-log li strong {font-size:12px;margin-left:auto;color:#157152}
 .agent-log li strong.call-failed {color:#b63628}
+.agent-log li strong.call-rejected {color:#895100}
+[data-theme=dark] .agent-log li strong.call-rejected {color:#ffcd86}
+.attempt-status[data-outcome=rejected],.cs-tags .cs-badge[data-tone=rejected],.lg-type[data-status=rejected] {background:#fff1d9;color:#895100}
+[data-theme=dark] :is(.attempt-status[data-outcome=rejected],.cs-tags [data-tone=rejected],.lg-type[data-status=rejected]) {background:#503919;color:#ffda9e}
 .heading-title {display:flex;align-items:center;flex-wrap:wrap;gap:14px}
 #system footer {flex-wrap:wrap}
 #goals-open {color:#556580;gap:5px}

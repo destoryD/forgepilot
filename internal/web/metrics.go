@@ -79,7 +79,7 @@ func metrics(e *pilot.Engine) http.HandlerFunc {
 		fmt.Fprintf(&b, "forgepilot_agent_calls{outcome=\"failed\"} %d\n", m.Failed)
 		fmt.Fprintf(&b, "forgepilot_agent_calls{outcome=\"simulated\"} %d\n", m.Simulated)
 		live := float64(max(1, m.OK+m.Failed))
-		gauge("agent_call_failure_ratio", "Failure fraction of retained live calls including rejected reviews.", float64(m.Failed)/live)
+		gauge("agent_call_failure_ratio", "Failure fraction of retained live calls. Explicit change requests count as completed calls.", float64(m.Failed)/live)
 		gauge("agent_call_mean_duration_seconds", "Mean duration of retained live calls with known duration.", m.DurationSeconds/float64(max(1, m.DurationSamples)))
 		gauge("task_calls_inflight", "Task model calls awaiting settlement.", m.TaskInFlight)
 		gauge("agent_rate_limit_retries", "Same-key HTTP 429 retries in retained task model calls.", m.RateLimitRetries)

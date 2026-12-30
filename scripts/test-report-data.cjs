@@ -23,6 +23,15 @@ assert.equal(usd(.00000004),"＜$0.000001");
 assert.equal(usd(.125),"$0.125");
 assert.equal(usd(0),"$0.00");
 {
+  const rejected={...call,stage:"review",review_rejected:true};
+  const s=snapshotOf(withCalls(rejected,{...rejected,status:"failed"},{...rejected,stage:"code"},
+    {...rejected,review_rejected:"true"},{...rejected,review_rejected:undefined},{...rejected,status:"simulated"}));
+  assert.deepEqual(s.calls.map(r=>r.rejected),[true,false,false,false,false,false]);
+  assert.equal(s.calls[0].cost_usd,.25);
+  assert.equal(s.calls[0].status,"ok");
+  assert.equal(snapshotOf({...withCalls(rejected),mode:"demo"}).calls[0].rejected,false);
+}
+{
   const earlier="2028-03-01T00:10:00+01:00";
   const retry={...call,provider:"second",time:earlier,estimated:true,fallback:true,status:"failed",usage:empty,cost_usd:.5};
   const state={...data,tasks:[{...task,title:"omitted",diff:"omitted",cost_usd:.75,agent_calls:[call,retry]}],
