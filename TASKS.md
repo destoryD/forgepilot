@@ -72,8 +72,11 @@
 - [x] P1 修正搜索框退出、手机返回、报告翻页和目标详情异步切换。
 - [x] P0 缩短一万条任务生成看板摘要时对调度锁的占用，保留权限和脱敏。
 - [x] P1 允许折叠导航分组，自动定位通过书签或快速查找打开的页面。
-- [ ] P0 三种模型协议出现互相冲突的完成或拒绝信号时停止采用结果，保留计量。
-- [ ] P1 从长期目标直接定位前置任务、阻断来源和仍需等待的步骤。
+- [x] P0 三种模型协议出现互相冲突的完成或拒绝信号时停止采用结果，保留计量。
+- [x] P1 从长期目标直接定位前置任务、阻断来源和仍需等待的步骤。
+- [x] P0 修正安装说明中覆盖向导配置、缺少密钥挂载和端口复用的风险。
+- [ ] P0 首次启动端口被占用后，区分尚未启动的容器与运行中的服务，给出安全恢复步骤。
+- [ ] P1 在接入向导选择本机构建或预构建镜像，分开给出启动与检查命令。
 
 ### 可复查的构建
 
@@ -147,7 +150,9 @@
 
 1.37.0 在断网 AMD64、ARM64 Linux 上完成 [1.36 到 1.37 的预构建升级](docs/testing.md#预构建与独立重审)。AMD64 另实测容器返修和独立审查重试。桌面及手机、命令行、回环、重启和路径授权均有独立测试。[发布提交](https://github.com/destoryD/forgepilot/commit/e20f29043faf2892183bf4185c89ff0d0de5b350) 的 [CI](https://github.com/destoryD/forgepilot/actions/runs/52681693472) 三项和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52681693447) 五项全部通过。
 
-1.38.0 完成[万条摘要、旧快照和折叠导航验收](docs/testing.md#摘要与侧栏)。授权范围在快照内固定，页面定位与手动折叠偏好分开保存。
+1.38.0 完成[万条摘要、旧快照和折叠导航验收](docs/testing.md#摘要与侧栏)。[发布提交](https://github.com/destoryD/forgepilot/commit/0d1255c05fa9f2eee240e340661ae4968597ffaf) 的 [CI](https://github.com/destoryD/forgepilot/actions/runs/52685107605) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52685107653) 共八项全部通过。
+
+1.39.0 增加[目标进度和计量验证](docs/testing.md#目标进度与计量)，覆盖真实演示 API、桌面及手机操作、三类本地模拟模型协议、核账后重试、重启和容器运行。未使用真实计费服务。
 
 ## 功能矩阵
 
@@ -155,6 +160,8 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 目标进度 | 多个步骤同时等待，定位共同原因 | 本地已验 | 列表、依赖分层、根因定位 | 同一任务快照按前置关系计算 | 读取既有目标、归档与执行历史 | goals | 菱形图、权限、重试、重启、桌面和手机 | 不支持运行中改图 | P1 | 统计去重，直接依赖与根因分开显示 | TestGoalDependencyDiamond、TestGoalsAPI、test-goal-dependencies.cjs |
+| 模型响应核对 | 截断或重复结果，避免错误批准和重复收费 | 本地已验 | 详情和费用估算标记 | 三类协议解析，停止自动重发 | 复用调用与中断记录 | 原有调用明细与目标规划 | 内存、TCP、重启 | 无法据此确认上游实际收费 | P0 | 冲突不放行，计量不被低值覆盖，自动重试次数为零 | TestAmbiguousCompletion、TestConflictingModelCounters、TestLostResponseStopsPaidRetries |
 | 摘要读取 | 大队列刷新时继续调度 | 本地已验 | 看板协议不变 | 快照后脱敏 | 不改卷 | state summary | 一万条、全量与受限角色 | 响应大小及脱敏总开销仍随任务量增长 | P0 | 减少持锁且可见字段一致 | TestSummarySnapshotRedaction、BenchmarkSummaryLock |
 | 分组侧栏 | 快速定位常用页面 | 本地已验 | 四组、快捷查找和书签 | 原有权限接口 | 浏览器偏好 | 无新增 | 桌面、移动、角色变化 | 无跨设备同步 | P1 | 隐藏无权入口，定位当前页，保留手动选择 | scripts/test-sidebar.cjs |
 | 离线安装 | 目标机无法拉取镜像 | 本地已验 | 运维 CLI | 预检、卷与镜像核对、暂停保护 | 复用卷和回退记录 | 无新 HTTP | 双架构容器、CLI、108 项维护 | 需先取得可信镜像 | P0 | 不拉取构建，旧镜像升级后任务和费用一致 | test-prebuilt.sh、test-deploy.sh、test-maintenance.py |

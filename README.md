@@ -14,7 +14,9 @@
 - **运行报告**按仓库和时间查看任务趋势、PR 状态、失败分布与费用。可按筛选导出不含源码和日志的 JSON 摘要。
 - 默认 `demo` 完全离线。启动 `live` 需要明确选择目标仓库、允许修改的路径、模型和测试环境。
 
-### 1.38 使用指南
+### 1.39 使用指南
+
+**找出目标卡在哪一步。** 从「长期目标」打开一个有依赖的计划，切换为[依赖分层](docs/goals.md#查看依赖和受阻原因)。点「定位」查看影响最多后续步骤的受阻源。下游任务会分别列出尚未完成的前置步骤和更上游的阻塞原因。
 
 **精简左侧菜单。** 点组名收起不常用的入口，或用快速查找旁的按钮一键收起全部。按 Ctrl+K 输入页面或组名即可打开对应页面。书签也能自动定位，不会改掉手动保存的布局。详见[侧栏与快捷键](docs/navigation.md#整理侧栏)。
 
@@ -105,7 +107,15 @@ curl -fsS http://127.0.0.1:8080/readyz
 
 首次启动时，如果没有 `.env` 且未提供令牌，脚本会生成权限为 0600 的 `.env`。在自己的电脑上运行 `ssh -N -L 18080:127.0.0.1:8080 user@server`，打开 [看板](http://127.0.0.1:18080)，使用服务器 `.env` 中的 `FORGEPILOT_TOKEN` 登录。将 `user@server` 换成实际 SSH 目标。
 
-**[实仓部署、密钥挂载、升级和备份](docs/docker.md)**。准备好 `config.json`、凭证和测试镜像后使用 `sh scripts/deploy.sh live`。只有独立的 `runner` 服务挂载 Docker 套接字，Web 服务通过私有 Unix 套接字请求测试。演示和实仓任务分别持久化到数据卷。
+**[首次接入实仓](docs/docker.md#选择一种凭证方式)**。在同一个项目切换模式前，先执行 `sh scripts/deploy.sh demo down`，保留数据卷。按向导准备 `config.json`、测试镜像、`.env` 与文件凭据。完成 GitHub 授权、费用和审批设置核对后，在部署目录执行以下命令。
+
+```sh
+sh scripts/deploy.sh live doctor --secrets
+sh scripts/deploy.sh live up --secrets
+sh scripts/deploy.sh live status --secrets
+```
+
+单独执行 `doctor` 只做预检。实仓启动后可能访问 GitHub、调用付费模型并提交草稿 PR。仅使用环境变量且无需挂载凭据时，三条命令均省略 `--secrets`。已导入镜像的服务器见[预构建安装和升级](docs/docker.md#使用预构建镜像)。只有独立的 `runner` 服务挂载 Docker 套接字，Web 服务通过私有 Unix 套接字请求测试。
 
 ## 本地源码体验
 
@@ -145,11 +155,19 @@ Windows 使用 `go build -trimpath -o forgepilot.exe ./cmd/forgepilot`，运行 
 2. 使用向导生成的 `config.json`，或复制 [config.example.json](config.example.json) 后替换仓库、分支、路径、模型地址、模型名和实际计价。目录必须以 `/` 结尾，单文件按完整仓库相对路径匹配。示例价格仅用于演示计算。
 3. 准备能在断网环境完成测试的 Linux 镜像。示例适合只有标准库依赖的 Go 1.24 仓库。按项目需要换成已预装依赖的镜像或将依赖纳入仓库。镜像需带 `/bin/sh` 和 `tar`，建议固定镜像摘要。先在宿主机拉取，运行时不会自动下载。
 4. 通过密钥管理器或进程环境注入下表中的值。不要提交私钥、令牌或真实运行数据。
-5. 检查配置并启动。在看板使用控制台令牌登录，选择**新建任务**或给目标仓库的 Issue 加上 `forgepilot` 标签后手动扫描。进入真实模式会向配置的模型服务发送代码片段和任务信息，可能产生费用并创建 GitHub 草稿 PR。
+5. Docker 部署按[上面的预检和启动步骤](#linux-服务器部署)操作。使用控制台令牌登录，选择**新建任务**或给目标仓库的 Issue 加上 `forgepilot` 标签后手动扫描。进入真实模式会向配置的模型服务发送代码片段和任务信息，可能产生费用并创建 GitHub 草稿 PR。
+
+### 可选的本机 Go 启动
+
+仅在直接运行本机二进制时使用此流程。需要本机 Go 和 Docker，凭据文件路径必须替换为本机可读的位置。若已下载向导配置，将文件放在项目根目录。缺少配置时可先复制样例，修改其中的示例值后再继续。
 
 ```sh
-cp config.example.json config.json
-# 填好本地配置与环境变量，再执行
+cp -n config.example.json config.json
+```
+
+确认配置、镜像名与环境变量正确后，以下示例使用指定的 Go 测试镜像。
+
+```sh
 docker pull golang:1.24-bookworm
 go run ./cmd/forgepilot -config config.json -check
 go run ./cmd/forgepilot -config config.json

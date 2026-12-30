@@ -147,37 +147,41 @@ sh scripts/deploy.sh live logs --secrets
 
 ```sh
 set -e
-docker build --target server -t forgepilot-server:1.37.0 .
-docker build --target runner -t forgepilot-runner:1.37.0 .
-docker image save -o ../forgepilot-1.37.0.tar forgepilot-server:1.37.0 forgepilot-runner:1.37.0
-(cd .. && sha256sum forgepilot-1.37.0.tar > forgepilot-1.37.0.tar.sha256)
+docker build --target server -t forgepilot-server:1.39.0 .
+docker build --target runner -t forgepilot-runner:1.39.0 .
+docker image save -o ../forgepilot-1.39.0.tar forgepilot-server:1.39.0 forgepilot-runner:1.39.0
+(cd .. && sha256sum forgepilot-1.39.0.tar > forgepilot-1.39.0.tar.sha256)
 ```
 
 将镜像归档和对应版本的项目文件传到目标机，独立核实来源及校验值。项目的 Linux 源码压缩包与 `docker image load` 所需的镜像归档格式不同。以下假设镜像与校验文件位于项目上一级目录。**已有部署沿用原项目名**，否则 Compose 会使用不同的数据卷。新环境为演示和实仓各用独立目录及项目名，之后的每次操作保持一致。
 
 ```sh
 set -e
-(cd .. && sha256sum -c forgepilot-1.37.0.tar.sha256)
-docker image load -i ../forgepilot-1.37.0.tar
+(cd .. && sha256sum -c forgepilot-1.39.0.tar.sha256)
+docker image load -i ../forgepilot-1.39.0.tar
 export COMPOSE_PROJECT_NAME=fp-demo
-docker image tag forgepilot-server:1.37.0 fp-demo-forgepilot:latest
+docker image tag forgepilot-server:1.39.0 fp-demo-forgepilot:latest
 sh scripts/deploy.sh demo up --prebuilt
 sh scripts/deploy.sh demo status
 ```
 
 演示首次启动可自动创建仅属主可读写的 `.env`。从中读取令牌登录。已有容器时会拒绝再次执行 `up --prebuilt`。停过但尚未移除的容器可用原 Compose 项目的 `docker compose start` 启动。正常升级请按[预构建升级流程](deployment.md#预构建升级与回退)操作。
 
-实仓另需在目标机准备所有配置引用的测试镜像与离线依赖，完成前述配置、仓库授权和文件密钥准备后再启动。先导入镜像，示例假定在单独目录中首次部署。演示不连接第三方，实仓启动后按配置访问 GitHub 和模型服务，可能产生费用。
+**切换前先确认宿主机端口。** 示例中的演示和实仓都默认绑定 `127.0.0.1:8080`。在上述演示目录仍选中 `fp-demo` 时执行 `sh scripts/deploy.sh demo down`，保留卷。希望同时运行两套服务时，改在另一个部署目录和独立终端设置 `COMPOSE_PROJECT_NAME=fp-prod`，并在实仓 `.env` 指定不同端口，例如 `FORGEPILOT_PORT=9090`，对应调整隧道和健康检查地址。请确保终端没有环境变量覆盖所选端口。
+
+实仓另需在目标机准备所有配置引用的测试镜像与离线依赖，完成前述配置、仓库授权和文件密钥准备后再启动。先导入镜像，以下示例假定在单独的实仓目录中首次部署。演示不连接第三方，实仓启动后按配置访问 GitHub 和模型服务，可能产生费用。
 
 ```sh
 set -e
 export COMPOSE_PROJECT_NAME=fp-prod
-docker image tag forgepilot-server:1.37.0 fp-prod-forgepilot:latest
-docker image tag forgepilot-runner:1.37.0 fp-prod-runner:latest
+docker image tag forgepilot-server:1.39.0 fp-prod-forgepilot:latest
+docker image tag forgepilot-runner:1.39.0 fp-prod-runner:latest
 sh scripts/deploy.sh live doctor --prebuilt --secrets
 sh scripts/deploy.sh live up --prebuilt --secrets
 sh scripts/deploy.sh live status --secrets
 ```
+
+如果首次启动遇到端口占用，已创建但从未启动的容器可能导致再次执行 `up --prebuilt` 被拒。先核对项目名，再执行 `docker ps -a --filter label=com.docker.compose.project=fp-prod --format '{{.Names}} {{.Status}}'` 查看该项目的容器。将 `fp-prod` 换成实际项目名。**仅当确认是本次全新安装、没有既有服务或需保留的在途工作时**，使用 `sh scripts/deploy.sh live down --secrets` 移除此项目的容器，保留数据卷。修正端口，再重复预检与首次启动。已有服务需先确认数据和容器状态，按[升级与回退](deployment.md#预构建升级与回退)处理。升级命令需要原服务正在运行且已暂停调度。
 
 单独执行 `doctor` 需要已有管理员令牌。预检会创建临时容器及命名卷。缺少镜像、文件权限不符或 Compose 无法移除构建配置时，命令停止并报告原因。可在各命令中省略 `--secrets` 使用原有环境变量配置。不要向未知来源的镜像提供凭据或 Docker 套接字。
 

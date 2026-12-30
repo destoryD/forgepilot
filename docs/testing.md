@@ -6,6 +6,14 @@
 
 每次版本更新，核对发布分支与版本号、变更范围、敏感文件、工作树和归档校验值。在本机验收、分模块提交并完成发布提交后，同步到 GitHub 的 `origin/main`，确认远端提交与本地一致。检查该提交触发的 CI 与 Compose 全部作业。失败时按日志重现、修正、重新提交并验证。推送与检查通过分别记录。将待验证或被阻塞的情况明确列出。历史版本随下一版一起推送时，只有实际运行过的提交有对应结果。
 
+## 目标进度与计量
+
+1.39 的 `TestGoalDependencyDiamond`、`TestGoalDependencyLive`、`TestGoalDependencyScope` 与 `TestGoalsAPI` 覆盖前向编号、共享前置、暂停、取消、归档、重试、关闭、合并、重启和路径范围变化。Edge 使用实际演示 API 创建两步目标，核对分层次序和任务详情。另用只读响应夹具复现共享阻断源、多次轮询、焦点恢复、旧版数据与 320 像素暗色布局。
+
+`TestAmbiguousCompletion` 模拟三种协议的截断、拒绝和完成字段重叠。`TestConflictingModelCounters` 等用例核对反向覆盖、分段计数、缓存与读取中断。`TestLostResponseStopsPaidRetries` 覆盖 HTTP 完整返回但结果冲突、无用量、重复计量等情形，断言没有切换备用模型、自动重试、重复记账或发布。保留实报输入 150,000、输出 20 的争议样例按测试单价计入 0.15002 美元，标记估算。重启后只在主动重试时重新生成。所有外部服务均为模拟。
+
+在 Windows 上通过全量 Go、vet、逐包竞态、三轮专项、两轮回环协议、配置检查、脚本语法、108 项维护和 597 次离线 CLI 校验。新增计量测试后另跑两轮 Agent 包竞态回归。AMD64 和 ARM64 Linux 隔离虚拟机均通过目标依赖、回环模型异常结算、独立重审、1.38 至 1.39 容器升级、数据和备份核验，以及挂载模拟凭据启动和升级后保持暂停。AMD64 双核环境另通过 `TestLiveDockerFlow`。
+
 ## 摘要与侧栏
 
 在 Windows AMD64、i5-12600KF 上，使用同一份 10,000 条任务夹具，包含四个仓库、归档任务、标签和受限路径。执行 `go test ./internal/pilot -run '^$' -bench '^BenchmarkSummaryLock$' -benchmem -cpu=1 -count=5 -benchtime=4x`。在 1.37 上只移植基准函数以对照，取五轮每次操作的中位时间。
