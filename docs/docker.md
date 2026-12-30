@@ -147,20 +147,20 @@ sh scripts/deploy.sh live logs --secrets
 
 ```sh
 set -e
-docker build --target server -t forgepilot-server:1.39.0 .
-docker build --target runner -t forgepilot-runner:1.39.0 .
-docker image save -o ../forgepilot-1.39.0.tar forgepilot-server:1.39.0 forgepilot-runner:1.39.0
-(cd .. && sha256sum forgepilot-1.39.0.tar > forgepilot-1.39.0.tar.sha256)
+docker build --target server -t forgepilot-server:1.40.0 .
+docker build --target runner -t forgepilot-runner:1.40.0 .
+docker image save -o ../forgepilot-1.40.0.tar forgepilot-server:1.40.0 forgepilot-runner:1.40.0
+(cd .. && sha256sum forgepilot-1.40.0.tar > forgepilot-1.40.0.tar.sha256)
 ```
 
 将镜像归档和对应版本的项目文件传到目标机，独立核实来源及校验值。项目的 Linux 源码压缩包与 `docker image load` 所需的镜像归档格式不同。以下假设镜像与校验文件位于项目上一级目录。**已有部署沿用原项目名**，否则 Compose 会使用不同的数据卷。新环境为演示和实仓各用独立目录及项目名，之后的每次操作保持一致。
 
 ```sh
 set -e
-(cd .. && sha256sum -c forgepilot-1.39.0.tar.sha256)
-docker image load -i ../forgepilot-1.39.0.tar
+(cd .. && sha256sum -c forgepilot-1.40.0.tar.sha256)
+docker image load -i ../forgepilot-1.40.0.tar
 export COMPOSE_PROJECT_NAME=fp-demo
-docker image tag forgepilot-server:1.39.0 fp-demo-forgepilot:latest
+docker image tag forgepilot-server:1.40.0 fp-demo-forgepilot:latest
 sh scripts/deploy.sh demo up --prebuilt
 sh scripts/deploy.sh demo status
 ```
@@ -174,14 +174,14 @@ sh scripts/deploy.sh demo status
 ```sh
 set -e
 export COMPOSE_PROJECT_NAME=fp-prod
-docker image tag forgepilot-server:1.39.0 fp-prod-forgepilot:latest
-docker image tag forgepilot-runner:1.39.0 fp-prod-runner:latest
+docker image tag forgepilot-server:1.40.0 fp-prod-forgepilot:latest
+docker image tag forgepilot-runner:1.40.0 fp-prod-runner:latest
 sh scripts/deploy.sh live doctor --prebuilt --secrets
 sh scripts/deploy.sh live up --prebuilt --secrets
 sh scripts/deploy.sh live status --secrets
 ```
 
-如果首次启动遇到端口占用，已创建但从未启动的容器可能导致再次执行 `up --prebuilt` 被拒。先核对项目名，再执行 `docker ps -a --filter label=com.docker.compose.project=fp-prod --format '{{.Names}} {{.Status}}'` 查看该项目的容器。将 `fp-prod` 换成实际项目名。**仅当确认是本次全新安装、没有既有服务或需保留的在途工作时**，使用 `sh scripts/deploy.sh live down --secrets` 移除此项目的容器，保留数据卷。修正端口，再重复预检与首次启动。已有服务需先确认数据和容器状态，按[升级与回退](deployment.md#预构建升级与回退)处理。升级命令需要原服务正在运行且已暂停调度。
+如果首次启动遇到端口占用，执行 `sh scripts/deploy.sh live status --secrets` 核对该项目的所有容器。控制服务可能尚未启动，执行器却已在运行。先查看[诊断和恢复步骤](deployment.md#首次启动失败后检查服务)。恢复时保留原数据卷、项目名和密钥。
 
 单独执行 `doctor` 需要已有管理员令牌。预检会创建临时容器及命名卷。缺少镜像、文件权限不符或 Compose 无法移除构建配置时，命令停止并报告原因。可在各命令中省略 `--secrets` 使用原有环境变量配置。不要向未知来源的镜像提供凭据或 Docker 套接字。
 

@@ -75,8 +75,10 @@
 - [x] P0 三种模型协议出现互相冲突的完成或拒绝信号时停止采用结果，保留计量。
 - [x] P1 从长期目标直接定位前置任务、阻断来源和仍需等待的步骤。
 - [x] P0 修正安装说明中覆盖向导配置、缺少密钥挂载和端口复用的风险。
-- [ ] P0 首次启动端口被占用后，区分尚未启动的容器与运行中的服务，给出安全恢复步骤。
-- [ ] P1 在接入向导选择本机构建或预构建镜像，分开给出启动与检查命令。
+- [x] P0 首次启动端口被占用后，区分尚未启动的容器与运行中的服务，给出安全恢复步骤。
+- [x] P1 在接入向导选择本机构建或预构建镜像，分开给出启动与检查命令。
+- [ ] P0 核对 1.39.0 GitHub Actions 在分配运行器前失败的注释。恢复条件为能够读取该注释并解决启动阻碍，原提交实际执行远端检查。
+- [ ] P1 可按全局和仓库策略要求缺少诊断的 PR 失败检查先人工核对。
 
 ### 可复查的构建
 
@@ -152,7 +154,9 @@
 
 1.38.0 完成[万条摘要、旧快照和折叠导航验收](docs/testing.md#摘要与侧栏)。[发布提交](https://github.com/destoryD/forgepilot/commit/0d1255c05fa9f2eee240e340661ae4968597ffaf) 的 [CI](https://github.com/destoryD/forgepilot/actions/runs/52685107605) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52685107653) 共八项全部通过。
 
-1.39.0 增加[目标进度和计量验证](docs/testing.md#目标进度与计量)，覆盖真实演示 API、桌面及手机操作、三类本地模拟模型协议、核账后重试、重启和容器运行。未使用真实计费服务。
+1.39.0 增加[目标进度和计量验证](docs/testing.md#目标进度与计量)，覆盖真实演示 API、桌面及手机操作、三类本地模拟模型协议、核账后重试、重启和容器运行。未使用真实计费服务。[发布提交](https://github.com/destoryD/forgepilot/commit/94ee02b4f0a38d9f2513f2ead5245d2b6cf85f81) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52688002589) 与 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52688002580) 共 8 项报告失败，均无运行器名和执行步骤。单独重跑 dashboard 仍未开始。无可下载日志，现有连接无法读取错误注释，具体原因未确认。
+
+1.40.0 完成[首次部署与诊断验证](docs/testing.md#首次部署与诊断)，覆盖模式切换、未启动容器、真实端口冲突与保留卷重新启动。
 
 ## 功能矩阵
 
@@ -160,6 +164,7 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 启动诊断 | 预构建首次启动中断 | 本地已验 | 向导两种镜像来源 | 状态、容器与挂载核对 | 原卷不变 | 仅 CLI | Edge、110 项维护、Docker | 无法仅凭容器判断有无业务数据 | P0 | 未启动时不建议升级，不重建已有容器，不输出密钥 | test-setup-draft.cjs、test-prebuilt.sh、test_prebuilt_existing_service_diagnostics |
 | 目标进度 | 多个步骤同时等待，定位共同原因 | 本地已验 | 列表、依赖分层、根因定位 | 同一任务快照按前置关系计算 | 读取既有目标、归档与执行历史 | goals | 菱形图、权限、重试、重启、桌面和手机 | 不支持运行中改图 | P1 | 统计去重，直接依赖与根因分开显示 | TestGoalDependencyDiamond、TestGoalsAPI、test-goal-dependencies.cjs |
 | 模型响应核对 | 截断或重复结果，避免错误批准和重复收费 | 本地已验 | 详情和费用估算标记 | 三类协议解析，停止自动重发 | 复用调用与中断记录 | 原有调用明细与目标规划 | 内存、TCP、重启 | 无法据此确认上游实际收费 | P0 | 冲突不放行，计量不被低值覆盖，自动重试次数为零 | TestAmbiguousCompletion、TestConflictingModelCounters、TestLostResponseStopsPaidRetries |
 | 摘要读取 | 大队列刷新时继续调度 | 本地已验 | 看板协议不变 | 快照后脱敏 | 不改卷 | state summary | 一万条、全量与受限角色 | 响应大小及脱敏总开销仍随任务量增长 | P0 | 减少持锁且可见字段一致 | TestSummarySnapshotRedaction、BenchmarkSummaryLock |
