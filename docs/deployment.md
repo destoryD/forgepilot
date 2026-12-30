@@ -1,5 +1,24 @@
 # ForgePilot 生产部署与恢复
 
+## 升级和回退核对
+
+1.46 的维护脚本会比较 Compose 配置、控制服务的实际挂载与回退清单。数据须来自同一个可写的完整命名卷，挂在 `/var/lib/forgepilot`。不要给这个目录指定子目录挂载，或用其他文件遮住其中的状态文件。实仓控制服务和执行器须只读绑定同一个配置文件。一次维护期间不要更改项目名、卷名或配置路径。
+
+若出现 `Unexpected data volume` 或 `Rollback data volume changed`，先保留容器、卷和备份，核对原始项目名、启动时的 Compose 文件与数据目录。以下示例适用于使用密钥文件的实仓，普通实仓省略最后一个 Compose 文件，演示只用第一个。第一条命令包括已停机的容器，第二条只显示挂载信息。
+
+```sh
+controller="$(docker compose -f compose.yaml -f compose.live.yaml -f compose.secrets.yaml ps --all -q forgepilot)"
+if [ -n "$controller" ]; then
+  docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/forgepilot"}}{{println .Type .Name .RW}}{{end}}{{end}}' "$controller"
+fi
+```
+
+若保留的是 1.45 或更早的回退记录，脚本会在没有控制容器时核对原始升级备份或按规则清理后的还原结果。确认不了原卷时，请从独立运维记录核实卷名和内容。只有核实无误，才在**该次命令**前传入目标卷名。例如原卷确认为 `fp-prod_data` 时，可使用 `FORGEPILOT_ROLLBACK_VOLUME=fp-prod_data sh scripts/deploy.sh live rollback --secrets`。不要将此变量写入常驻环境。该确认同样适用于旧记录对应的 `--legacy-restore`，不能忽略显式卷名或挂载冲突。普通的显式 `restore` 仍可用于迁卷。
+
+卷名无法识别删除后同名重建的卷。请独立保管备份和校验值，维护期间避免其他进程改动部署。若停机之后检查失败，先核对最后一次成功备份，再按下文恢复，勿清理原卷。
+
+## 历史版本注意事项
+
 **1.45 升级核验**　沿用原数据卷和格式 10。暂停派发并等待执行中的任务结束，再按正常流程升级。若上次重审在复测前因 GitHub 限流停止，核对失败历史的调用次数、费用和原始变更。仅在出现「复用补丁，重新审查」且费用符合预期时重新确认。旧程序可读相同格式，回退后再次遇到此类限流可能丢失重审候选。
 
 **1.44 升级核验**　原挂载、凭据和状态格式不变。升级前若有排队任务，保持暂停，升级后使用部署管理员打开它的详情，核对执行环境、还原或暂停状态。点击「刷新」不会派发任务。执行器恢复后再核对其余条件。

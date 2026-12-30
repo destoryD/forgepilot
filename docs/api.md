@@ -1,5 +1,7 @@
 # HTTP 接口参考
 
+1.46 继续沿用现有 API 和格式。模型适配器收到同时报告错误和结果的成功响应时，任务调用记录为 `failed`，费用按可核实的用量或已有保守估算结算。独立目标拆解不能取得该次失败请求的步骤。状态和日志不包含服务商的错误正文。参见[处理方法](call-recovery.md#模型响应含有冲突字段)。
+
 1.44 为实仓部署管理员的 `GET /api/v1/tasks/{id}` 与 `GET /api/tasks/{id}` 增加可选的 `queue_gate` 和 `github_retry_at`。它们只出现在排队任务详情。看板版本未变化时，详情 ETag 仍可能变化。参见[派发条件](task-queries.md#派发条件)。
 
 1.42 保留现有请求格式。每日新 PR 额度在审查期间耗尽时，实仓任务可从 `reviewing` 进入 `awaiting_approval`。按当前详情提供的 `approval_id` 调用 `POST /api/v1/decide`。批准后任务进入 `queued`，不保证立即发布。只有首次创建且未预留的任务才等待新 PR 名额。参阅[新 PR 名额与审批](task-controls.md#新-pr-名额与审批)。
