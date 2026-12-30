@@ -1,5 +1,19 @@
 # HTTP 接口参考
 
+## 预览设置变更的影响
+
+管理员向 `POST /api/v1/settings/impact` 或 `POST /api/settings/impact` 提交与保存相同的 `revision` 和以下三种内容之一。
+
+- 修改字段时提交非空的 `values` 对象。
+- 恢复部署默认值时提交 `reset: true`。
+- 恢复历史版本时提交 `rollback`，其值为目标版本 ID。
+
+返回 `revision`、非负整数 `queued_reviews` 和 64 位小写十六进制 `review_guard`。预览不撤销授权，不保存设置，不写操作审计。请求预览时带非空的 `review_guard` 返回 400。
+
+用户确认后，在相同请求中加入原样的 `review_guard`，提交到 `POST /api/v1/settings` 或 `POST /api/settings`。实际变更涉及未领取的单次重审授权时必须带此字段。没有影响时仍兼容未提供该字段的旧客户端。只要提供就会核对。设置版本、预期操作或重审授权变化导致的冲突返回 409。重新读取并预览，勿自动重放确认。
+
+预览和实际提交的请求体分别限制为 512 KiB。保存时需要为 `review_guard` 留出空间。超限返回 413，可移除多余的空格或缩小本次提交的字段范围后重新预览。预览不会写入访问审计，实际保存即使因冲突失败也可能记录操作尝试。
+
 ## 直接扫描的范围核对
 
 `POST /api/v1/scan` 和 `POST /api/scan` 接受可选的 `expected_scope`。它约束当前扫描，不授予额外权限。指定单仓或单来源时，列表只放那一项。省略某一项或给空字符串表示全部，此时把确认时启用的对应完整列表放在 `expected_scope` 中。示例为只扫描一个仓库的所有已启用来源。
@@ -103,7 +117,8 @@
 | GET /api/settings | 有效设置、部署默认值、revision、覆盖字段、变更历史和运行状态 |
 | GET /api/workflows/templates | 管理员读取内置 templates 列表与可试算的来源 sources |
 | POST /api/workflows/preview | 管理员提交 `{"revision":"当前版本","template":"tests","repo":"demo/checkout","source":"manual","values":{}}`。返回 agents、changes、warnings、first、repair、实仓的 review_first 和 review_repair、route、test、require_approval 和 policy（所选仓库的生效限制与模板 ID）。template 留空检查当前草稿，不修改设置。见[模板和试算](workflow-templates.md) |
-| POST /api/settings | `{"revision":"当前版本","values":{"workers":3}}` 或 `{"revision":"当前版本","reset":true}` |
+| POST /api/settings/impact | 管理员[预览设置变更的影响](#预览设置变更的影响)，请求与保存相同，返回 `revision`、`queued_reviews` 和 `review_guard`。 |
+| POST /api/settings | `{"revision":"当前版本","values":{"workers":3}}` 或 `{"revision":"当前版本","reset":true}`。有排队授权受影响时须加上预览的 `review_guard`。 |
 | GET /api/providers | 仅管理员。本地汇总 mode、message、providers、unassigned，演示返回空数组。见[字段和检查规则](#服务商检查) |
 | POST /api/providers/check | 仅管理员。提交 `{"provider":"default"}` 或已部署的服务商 ID。只请求该服务商的目录，返回对应服务商的单项汇总 |
 | POST /api/diagnostics | `{}` 返回 checks 数组，实仓会查询分支与模型目录 |
@@ -129,7 +144,7 @@
 | POST /api/decide | `{"id":"任务 ID","approval_id":"当前审批 ID","decision":"approve"}`，有[文件重叠](#发布文件重叠)时须额外确认。退回时使用 reject 并填写 feedback |
 | POST /api/sync | `{"id":"任务 ID"}`，主动检查该 PR 最新状态，按反馈可能触发返修。已取消的返修任务只跟踪经分支与提交核实的关闭或合并，不再触发返修。另可显式指定 `check_failed:true` [核对失败返修的原 PR](#核对失败返修的原-pr) |
 | GET /api/settings/versions/{id} | 管理员预览历史版本。ID 来自 settings.versions，返回当前 revision 与 changes，只有差异字段 |
-| POST /api/settings（回滚） | `{"revision":"预览时版本","rollback":"历史版本 ID"}`，不能同时提交 reset 或 values |
+| POST /api/settings（回滚） | `{"revision":"预览时版本","rollback":"历史版本 ID"}`，不能同时提交 reset 或 values。受影响的排队授权也需要先预览和确认。 |
 | GET /api/goals | [目标和进度](goals.md)，包含仓库、剩余任务数、等待依赖、费用、步骤状态 |
 | POST /api/goals/preview | `{"repo":"demo/checkout","outline":"- 核对接口\n- 补充文档","order":"serial"}` 返回 steps、skipped、remaining。只供操作员与管理员预览，支持 phase、serial、independent。不写入任务 |
 | POST /api/goals | `{"repo":"demo/checkout","title":"结算","steps":[{"title":"确认边界"},{"title":"补充测试","depends_on":[1]}]}`。返回 id 和 created，重复提交相同计划不扣额度 |

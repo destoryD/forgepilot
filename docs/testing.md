@@ -1,5 +1,9 @@
 # 测试与验收
 
+## 设置影响验证
+
+`TestSettingsImpactConfirmedChange`、`TestSettingsImpactQueueChanges` 和 `TestSettingsImpactFreshConsentAfterCooldown` 覆盖设置保存、恢复、历史回滚、授权数量相同但任务变化、限流后重新授权。另测无实际变动、写入失败与重启。双路径 `TestSettingsImpactHTTP` 验证只读预览、权限、冲突和保留原补丁。浏览器用例 `test-review-volume.cjs` 使用暂停的临时卷核对风险提示、取消、重新预览和成功反馈。
+
 ## 扫描范围验证
 
 `TestScanScopeBeforeReads` 和 `TestScanScopeUsesConfirmedSettings` 核对读取前验证、权限变化、扫描中增加仓库和扫描记录。`TestScanScopeHTTP` 与 `TestScanScopeDemoFileSources` 验证两个 API 前缀、冲突标记、部分成功后的 409、权限、无效输入及旧请求。`test-task-scope.cjs` 拦截写入，在暂停的本机服务中模拟停用仓库、已打开的确认、请求发送后范围变化、限仓操作员、草稿和演示。
