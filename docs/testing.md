@@ -1,5 +1,11 @@
 # 测试与验收
 
+## 试算可用额度
+
+`TestWorkflowDailyBudgetHolds` 对照真实任务领取与结算，验证同仓和跨仓的预留。`TestWorkflowDailyBudgetDraft` 调整草稿并同时触发角色和全局限制。`TestWorkflowDailyBudgetPrecision` 核对已接受的封顶报价。`TestWorkflowDailyBudgetClock` 分开检查服务端时间与回拨后的记账日。
+
+`test-workflow-role-budget.cjs` 使用暂停的临时卷核对真实的全局和角色额度，模拟仓库提示与前一日结果，检查刷新时轮次、金额和草稿未变。
+
 ## 跨日核对发布回执
 
 `TestPublicationQuotaCreateReceipt` 在本地模拟丢失创建响应，跨日重启后分别核对有名额、已用完、领取后用完、回执冲突及再次读取。每次检查原有计费、请求次数与名额。`TestPublicationQuotaCreateReceiptExclusions` 核对尚可写入、日志不全、内容或身份变化以及审批未清的情况。

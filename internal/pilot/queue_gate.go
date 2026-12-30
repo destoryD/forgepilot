@@ -41,8 +41,16 @@ func (e *Engine) taskGate(t *Task, busy busyFiles, checked goalVisibility, at ti
 }
 
 func (e *Engine) spendGate(loads map[string]repoLoad, t *Task, amount float64) string {
-	if gate := repoGate(loads, t, amount); gate != "" {
-		return gate
+	if load, ok := loads[t.Repo]; ok && load.Running >= load.Workers {
+		return "repo_workers"
+	}
+	return e.dailyBudgetGate(loads, t.Repo, amount)
+}
+
+// A workflow quote checks the same funds even when all workers are busy.
+func (e *Engine) dailyBudgetGate(loads map[string]repoLoad, repo string, amount float64) string {
+	if load, ok := loads[repo]; ok && !load.canReserve(amount) {
+		return "repo_budget"
 	}
 	if amount > 0 && !canReserveDaily(e.db.Spent+e.reserved, amount, e.cfg.Budget) {
 		return "budget"

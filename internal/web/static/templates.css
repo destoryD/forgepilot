@@ -15,6 +15,9 @@
 #pref-templates .wt-warn {color:#aa3a1c}
 [data-theme=dark] #pref-templates .wt-warn {color:#ffbc9f}
 #wt-result {display:grid;gap:12px;min-width:0;border-top:1px solid var(--line);padding-top:14px}
+#wt-snapshot {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 14px;
+  color:var(--muted);font-size:12px;line-height:1.65}
+#wt-snapshot time {color:var(--ink);font-variant-numeric:tabular-nums}
 #wt-changes {margin:0;padding:10px 12px 10px 28px;border-radius:8px;background:var(--subtle);line-height:1.7;font-size:12px}
 #pref-templates .wt-mode {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;min-width:0}
 #wt-review-help {color:var(--nav-text);font-size:12px;line-height:1.65}
@@ -22,7 +25,7 @@
 #pref-templates .wt-mode [aria-pressed=true] {color:var(--nav-active);border-color:currentColor;background:var(--nav-soft);font-weight:600}
 #pref-templates .wt-stage-price {font-variant-numeric:tabular-nums}
 #pref-templates .wt-mode button span::before {content:" · "}
-#wt-role-budget {font-size:12px;line-height:1.65;padding:9px 12px;border-inline-start:3px solid currentColor;background:var(--nav-soft);border-radius:6px}
+#wt-role-budget,#wt-daily-budget {font-size:12px;line-height:1.65;padding:9px 12px;border-inline-start:3px solid currentColor;background:var(--nav-soft);border-radius:6px}
 @container (max-width:470px) {
   #pref-templates .wt-mode button span {display:block;line-height:1.5;margin-top:2px}
   #pref-templates .wt-mode button span::before {content:none}

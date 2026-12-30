@@ -326,7 +326,7 @@
     byId("mobile").value = id;
     byId("title").textContent = pages[id][0];
     byId("editor").scrollTop = 0;
-    if (id==="workflow") templates?.open();
+    if (id==="workflow") templates?.open(changed);
     if (id==="models") void allowance?.read();
     else allowance?.stop();
     if (changed && modal.open) {
@@ -373,6 +373,7 @@
 
   function apply(data, status = "") {
     allowance?.stop();
+    templates?.dispose();
     editors.prompt_templates?.dispose();
     snapshot = data;
     fields = Object.keys(names).filter(key => !isDemo() || !(liveOnly.includes(key) || key === "issue_label"));
@@ -806,6 +807,7 @@
   function clear() {
     allowance?.stop();
     allowance=undefined;
+    templates?.dispose();
     editors.prompt_templates?.dispose();
     templates=undefined;
     generation++;

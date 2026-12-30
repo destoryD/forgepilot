@@ -71,6 +71,10 @@
       </div>
       <p id="wt-status" role="status"></p>
       <div id="wt-result" hidden>
+        <div id="wt-snapshot" hidden>
+          <div>额度试算于 <time id="wt-budget-at"></time><p id="wt-freshness" role="status"></p></div>
+          <button type="button" class="btn" id="wt-recalculate">重新试算</button>
+        </div>
         <p id="wt-policy" hidden></p>
         <ul id="wt-changes"></ul>
         <div class="wt-heading"><h4 id="wt-match" role="status"></h4><span id="wt-cap"></span></div>
@@ -78,6 +82,7 @@
           <button id="wt-first" type="button"></button><button id="wt-repair" type="button"></button>
           <button id="wt-review-first" type="button" hidden></button><button id="wt-review-repair" type="button" hidden></button>
         </div>
+        <p id="wt-daily-budget" class="wt-warn" role="status" hidden></p>
         <p id="wt-role-budget" class="wt-warn" role="status" hidden></p>
         <p id="wt-review-help" hidden></p>
         <div id="wt-graph"></div>
@@ -86,6 +91,7 @@
     const get=key=>root.querySelector("#wt-"+key);
     const phaseButton=key=>get(key.replace("_","-"));
     let catalog, loading=false, version=0, result, key, pending=false, requestedRepo="";
+    let selected="first", expired=false, expiryTimer;
     function note(msg, warn=false) {
       const el=get("status");
       el.textContent=msg;
@@ -96,6 +102,12 @@
       version++;
       pending=false;
       result=key=undefined;
+      selected="first";
+      expired=false;
+      clearTimeout(expiryTimer);
+      get("snapshot").hidden=true;
+      get("daily-budget").hidden=true;
+      get("daily-budget").textContent="";
       get("result").hidden=get("apply").hidden=true;
       get("preview").disabled=!catalog || !get("repo").value;
       get("graph").replaceChildren();
@@ -107,8 +119,8 @@
       note(msg);
     }
     function describe() {
-      const selected=catalog?.templates.find(t=>t.id===get("template").value);
-      get("info").textContent=selected?.description || "仅验证当前设置及尚未保存的编辑，不增加角色。";
+      const recipe=catalog?.templates.find(t=>t.id===get("template").value);
+      get("info").textContent=recipe?.description || "仅验证当前设置及尚未保存的编辑，不增加角色。";
     }
     function controls() {
       const {repos,disabled}=read();
@@ -131,7 +143,9 @@
       }
       if (!options.length) note("请先在部署配置中接入一个仓库。",true);
     }
-    async function open() {
+    async function open(entering=true) {
+      // A visit to the usage page may have shown a newer balance.
+      if (entering && catalog && result?.budget_at) expire("返回工作流后，请重新试算以核对最新额度。");
       if (catalog || loading) return;
       loading=true;
       get("reload").hidden=true;
@@ -165,8 +179,47 @@
       if (key && key!==JSON.stringify(request())) reset("草稿已更改，请重新试算。");
       controls();
     }
+    function expire(message) {
+      if (expired || !result || !root.isConnected) return;
+      clearTimeout(expiryTimer);
+      expired=true;
+      get("freshness").textContent=message;
+      get("freshness").classList.add("wt-warn");
+      phase(selected);
+    }
+    function shiftedDay() {
+      return /^\d{4}-\d{2}-\d{2}$/.test(result?.budget_day) &&
+        typeof result.budget_at==="string" && result.budget_day>result.budget_at.slice(0,10);
+    }
+    function budgetTime() {
+      const raw=result.budget_at;
+      if (result.mode!=="live" || typeof raw!=="string" || raw.length>30 ||
+        !/^\d{4}-\d{2}-\d{2}T\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(raw) || !Number.isFinite(Date.parse(raw))) return;
+      const time=get("budget-at"), note=get("freshness");
+      time.dateTime=raw;
+      time.textContent=raw.slice(0,19).replace("T"," ")+" UTC";
+      const shifted=shiftedDay();
+      note.textContent=shifted ? "当前沿用 "+result.budget_day+" 的额度，请核对服务器时间。" :
+        "用量和预留随任务变化，请按需重新试算。";
+      note.classList.toggle("wt-warn",shifted);
+      get("snapshot").hidden=false;
+      const end=Date.parse(raw.slice(0,10)+"T00:00:00Z")+86400000;
+      function check() {
+        const left=end-Date.now();
+        if (left<=0) expire("已跨过 UTC 零点，请重新试算今日额度。");
+        else expiryTimer=setTimeout(check,Math.min(left,86400000));
+      }
+      check();
+    }
+    function current(item) {
+      return !expired && result.mode==="live" && !item.blocked && !item.blocked_reason;
+    }
+    function dailyScope(item) {
+      if (!current(item)) return "";
+      return item.budget_gate==="repo_budget" ? "仓库" : item.budget_gate==="budget" ? "全局" : "";
+    }
     function limitedRole(item) {
-      if (result.mode!=="live" || item.blocked || item.blocked_reason || typeof item.role_budget_slot!=="string") return "";
+      if (!current(item) || typeof item.role_budget_slot!=="string") return "";
       const slot=item.role_budget_slot, label=window.ForgeAllowance.label(slot);
       if (!label || !slot.startsWith("specialist:")) return label;
       const name=result.agents?.specialists?.[Number(slot.slice(-1))-1]?.name;
@@ -174,16 +227,22 @@
     }
     function phase(key) {
       if (!result?.[key]) return;
+      selected=key;
       const choice=result[key];
       get("match").textContent=window.ForgeAgents.describeRoute({route:result.route,...choice},money);
       const blocked=!!(choice.blocked || choice.blocked_reason);
       get("match").classList.toggle("wt-warn",blocked);
       get("cap").classList.toggle("wt-warn",blocked);
       get("cap").textContent=choice.blocked_reason || (choice.blocked?"以下为默认角色试算，当前不能执行":"预留金额含备用模型");
+      const scope=dailyScope(choice), daily=get("daily-budget");
+      daily.hidden=!scope;
+      const period=shiftedDay() ? "本记账日" : "今日";
+      daily.textContent=scope ? scope+period+"额度暂不足，扣除已结算费用和在途预留后，无法预留本轮费用。"+
+        (scope==="仓库"?"仓库未单设每日上限时继承全局额度。":"") : "";
       const role=limitedRole(choice), budget=get("role-budget");
       budget.hidden=!role;
       budget.textContent=role ?
-        `「${role}」今日额度暂不足，无法预留本轮费用。试算已计入 UTC 当日支出和在途预留，额度恢复后仍须满足其他派发条件。`+
+        `「${role}」${period}额度暂不足，无法预留本轮费用。试算已计入 UTC 记账日支出和在途预留，额度恢复后仍须满足其他派发条件。`+
         (choice.role_budget_slot.startsWith("specialist:")?"自定义角色按列表位置记账，调序不会重置用量。":"") : "";
       for (const [k,title] of Object.entries(phases)) {
         const button=phaseButton(k), item=result[k];
@@ -192,7 +251,9 @@
         if (!button.hidden) {
           const over=item.blocked || item.blocked_reason;
           button.replaceChildren(title,element("span",money(item.reserved_usd),"wt-stage-price"));
-          const warning=over?"超出上限":limitedRole(item)?"角色额度不足":"";
+          const scope=dailyScope(item), role=limitedRole(item);
+          const warning=over?"超出上限":scope && role?scope+"及角色受限":
+            scope?scope+"额度不足":role?"角色额度不足":"";
           if (warning) button.append(element("span",warning,"wt-warn"));
         }
       }
@@ -214,6 +275,7 @@
     }
     async function preview() {
       if (!catalog || pending) return;
+      const requestedPhase=selected;
       reset();
       const {error}=read();
       if (error) return note("请先修正设置中的错误。"+error,true);
@@ -232,7 +294,8 @@
         list.hidden=!list.children.length;
         get("details").hidden=!input.template;
         if (input.template) get("json").textContent=JSON.stringify(res.agents,null,2);
-        phase("first");
+        phase(res[requestedPhase]?requestedPhase:"first");
+        budgetTime();
         get("result").hidden=false;
         get("apply").hidden=!input.template || !changes.length;
         note(input.template && !changes.length ? "当前草稿已包含此模板。" : "");
@@ -255,7 +318,7 @@
         note("模板已应用到草稿。可在 Agent 控制台调整，保存设置后生效。");
       });
     };
-    get("preview").onclick=preview;
+    get("preview").onclick=get("recalculate").onclick=preview;
     get("reload").onclick=open;
     for (const k of Object.keys(phases)) phaseButton(k).onclick=()=>phase(k);
     for(const name of ["template","repo","source","complexity"]) get(name).onchange=()=>{
@@ -269,7 +332,7 @@
       if (catalog) controls();
       else open();
     }
-    return {open,refresh,forRepo};
+    return {open,refresh,forRepo,dispose:()=>clearTimeout(expiryTimer)};
   }
   window.ForgeTemplates={mount};
 })();

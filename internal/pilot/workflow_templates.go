@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"forgepilot/internal/agent"
 )
@@ -140,17 +141,19 @@ type WorkflowPreviewRequest struct {
 }
 
 type WorkflowPreview struct {
-	Policy   RepoPolicy `json:"policy"`
-	Revision string     `json:"revision"`
-	Template string     `json:"template"`
-	Repo     string     `json:"repo"`
-	Source   string     `json:"source"`
-	Mode     string     `json:"mode"`
-	Route    int        `json:"route"`
-	Agents   AgentTeam  `json:"agents"`
-	Changes  []string   `json:"changes"`
-	Warnings []string   `json:"warnings"`
-	Test     struct {
+	BudgetAt  string     `json:"budget_at,omitempty"`
+	BudgetDay string     `json:"budget_day,omitempty"`
+	Policy    RepoPolicy `json:"policy"`
+	Revision  string     `json:"revision"`
+	Template  string     `json:"template"`
+	Repo      string     `json:"repo"`
+	Source    string     `json:"source"`
+	Mode      string     `json:"mode"`
+	Route     int        `json:"route"`
+	Agents    AgentTeam  `json:"agents"`
+	Changes   []string   `json:"changes"`
+	Warnings  []string   `json:"warnings"`
+	Test      struct {
 		Kind    string `json:"kind"`
 		Timeout int    `json:"timeout_seconds"`
 	} `json:"test"`
@@ -163,6 +166,7 @@ type WorkflowPreview struct {
 type workflowAttempt struct {
 	TaskEstimate
 	BlockedReason  string         `json:"blocked_reason,omitempty"`
+	BudgetGate     string         `json:"budget_gate,omitempty"`
 	RoleBudgetSlot string         `json:"role_budget_slot,omitempty"`
 	Reserved       float64        `json:"reserved_usd"`
 	Waves          []workflowWave `json:"waves"`
@@ -239,12 +243,16 @@ func previewStages(c Config, repair, reviewOnly bool, choice TaskEstimate) (work
 
 // Price each alternative against the same ledger without claiming funds.
 // Follow roleReservation's admission order, which differs from wave order.
-func (view *Engine) previewRoleBudgets(cfg Config, out *WorkflowPreview) {
+func (view *Engine) previewBudgets(out *WorkflowPreview) {
+	cfg, loads := view.cfg, view.currentRepoLoad()
 	used := map[string]float64{}
 	check := func(a *workflowAttempt, repair, reviewOnly bool) {
 		if a.Blocked || a.BlockedReason != "" || a.AttemptUSD <= 0 {
 			return
 		}
+		// Keep the route's accepted quote, including any cap rounding.
+		// A shared shortfall and a role shortfall can clear independently.
+		a.BudgetGate = view.dailyBudgetGate(loads, out.Repo, a.AttemptUSD)
 		for _, r := range cfg.withModelRoute(a.Route).attemptRoles(repair) {
 			if r.profile.DailyUSD <= 0 || reviewOnly && r.stage != "review" {
 				continue
@@ -389,7 +397,12 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 		if e.db.Settings.Version != version {
 			return WorkflowPreview{}, errors.New("设置已被其他操作更新，请重新加载后修改")
 		}
-		e.allowanceViewLocked(e.accountingDay(now())).previewRoleBudgets(cfg, &out)
+		at := now()
+		out.BudgetAt = at.Format(time.RFC3339Nano)
+		out.BudgetDay = e.accountingDay(at)
+		view := e.allowanceViewLocked(out.BudgetDay)
+		view.cfg, view.reserved = cfg, e.reserved
+		view.previewBudgets(&out)
 	}
 	return out, nil
 }

@@ -2,26 +2,30 @@
 const assert=require("node:assert/strict");
 
 // The paused review volume has already spent the reviewer's $2 daily cap.
-// Only the draft changes here. Both quotes come from the actual controller.
+// Only the draft changes here. Use actual quotes except the two explicit
+// response variations for the repository label and stale timestamp.
 module.exports=async function workflowRoleBudget({page,url,repo,snap}) {
   const endpoint=url+"/api/workflows/preview",posts=[],size=page.viewportSize();
   const record=req=>{if (req.method()==="POST") posts.push(req.url());};
   const phases=["first","repair","review_first","review_repair"];
   const warning=page.locator("#wt-role-budget");
-  const preview=async()=>{
+  const preview=async(button="#wt-preview")=>{
     const reply=page.waitForResponse(r=>r.url()===endpoint && r.request().method()==="POST");
-    await page.click("#wt-preview");
+    await page.click(button);
     const response=await reply;
     assert.equal(response.status(),200);
     const result=await response.json();
     assert.equal(result.repo,repo);
     assert.equal(result.mode,"live");
     await page.waitForSelector("#wt-result");
+    assert.match(result.budget_at,/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/);
+    assert.equal(await page.getAttribute("#wt-budget-at","datetime"),result.budget_at);
+    assert.equal(await page.innerText("#wt-budget-at"),result.budget_at.slice(0,19).replace("T"," ")+" UTC");
     return result;
   };
   const shot=async name=>{
     await warning.evaluate(el=>el.scrollIntoView({block:"center"}));
-    for (const css of ["html","#wt-result","#wt-role-budget",".wt-mode"]) {
+    for (const css of ["html","#wt-result","#wt-role-budget",".wt-mode","#wt-snapshot","#wt-daily-budget"]) {
       assert.ok(await page.locator(css).evaluate(el=>el.scrollWidth<=el.clientWidth+1),"overflow "+css);
     }
     await snap(name);
@@ -76,6 +80,66 @@ module.exports=async function workflowRoleBudget({page,url,repo,snap}) {
     assert.ok(await page.isDisabled("#pref-save") && await page.isDisabled("#pref-discard"));
     await page.click("#pref-tab-workflow");
     assert.deepEqual(posts,[endpoint,endpoint]);
+
+    // The disposable controller has spent over $2, most of it outside
+    // the repository ledger. Only the global draft cap is changed here.
+    const daily=page.locator("#wt-daily-budget"), original=await page.inputValue("#pref-daily_usd");
+    await page.click("#pref-tab-models");
+    await page.fill("#pref-daily_usd","2");
+    await page.click("#pref-tab-workflow");
+    const global=await preview();
+    for (const key of phases) {
+      assert.deepEqual(global[key],{...limited[key],budget_gate:"budget"});
+      await page.click("#wt-"+key.replace("_","-"));
+      assert.match(await daily.innerText(),/全局今日额度暂不足.*在途预留/);
+      assert.ok(await warning.isVisible());
+    }
+    const selected=async()=>assert.equal(await page.getAttribute("#wt-review-repair","aria-pressed"),"true");
+    await page.click("#pref-tab-agents");
+    await page.click("#pref-tab-workflow");
+    await selected();
+    assert.match(await page.innerText("#wt-freshness"),/返回工作流.*重新试算/);
+    assert.ok(await daily.isHidden() && await warning.isHidden());
+    assert.doesNotMatch(await page.innerText(".wt-mode"),/额度不足/);
+    assert.equal(posts.length,3);
+    await preview("#wt-recalculate");
+    await selected();
+    assert.ok(await daily.isVisible() && await warning.isVisible());
+
+    // Only the repository label and a stale UTC timestamp are simulated.
+    // Both budget gates and the rollover are exercised against Go in tests.
+    const stale={...global,budget_at:"2000-01-01T23:59:59Z"};
+    const sameRepo={...global,review_repair:{...global.review_repair,budget_gate:"repo_budget"}};
+    const replies=[sameRepo,stale];
+    const inject=route=>route.fulfill({json:replies.shift()});
+    await page.route(endpoint,inject);
+    try {
+      await preview("#wt-recalculate");
+      await selected();
+      assert.match(await daily.innerText(),/仓库今日额度暂不足.*继承全局额度/);
+      assert.match(await page.innerText("#wt-review-repair"),/仓库及角色受限/);
+      await page.setViewportSize({width:320,height:720});
+      await shot("mobile-workflow-daily-budget");
+      await preview("#wt-recalculate");
+      await selected();
+      assert.match(await page.innerText("#wt-freshness"),/跨过 UTC 零点/);
+      assert.ok(await daily.isHidden() && await warning.isHidden());
+      assert.doesNotMatch(await page.innerText(".wt-mode"),/额度不足/);
+      assert.equal(replies.length,0);
+    } finally {
+      await page.unroute(endpoint,inject);
+      await page.setViewportSize(size);
+    }
+    const refreshed=await preview("#wt-recalculate");
+    await selected();
+    assert.deepEqual(refreshed.review_repair,global.review_repair);
+    assert.ok(await daily.isVisible() && await warning.isVisible());
+    await page.click("#pref-tab-models");
+    await page.fill("#pref-daily_usd",original);
+    await page.click("#pref-tab-workflow");
+    assert.ok(await page.isHidden("#wt-result") && await page.isDisabled("#pref-save"));
+    assert.deepEqual(posts,Array(7).fill(endpoint));
+    console.log("Workflow shared budgets, UTC snapshot expiry and same-phase refresh verified");
   } finally {
     page.off("request",record);
     await page.setViewportSize(size);
