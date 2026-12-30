@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"forgepilot/internal/agent"
@@ -151,26 +152,64 @@ type allowanceState struct {
 	changed chan struct{}
 }
 
+// A map has no fixed iteration order. Sum the small, nonnegative sets of
+// costs in a stable order with compensation so repeated reads agree.
+func sumCosts(costs []float64) float64 {
+	slices.Sort(costs)
+	var sum, correction float64
+	for _, cost := range costs {
+		next := sum + cost
+		if cost >= sum {
+			correction += (cost - next) + sum
+		} else {
+			correction += (sum - next) + cost
+		}
+		sum = next
+	}
+	return sum + correction
+}
+
+// Permit at most two floating point increments at an exact daily ceiling.
+// Never admit another paid call when all available money is committed.
+func exceedsDaily(total, limit float64) bool {
+	return total > math.Nextafter(math.Nextafter(limit, math.Inf(1)), math.Inf(1))
+}
+
+func canReserveDaily(committed, additional, limit float64) bool {
+	return committed < limit && !exceedsDaily(committed+additional, limit)
+}
+
 // Older deployments have only a global counter. Attribute the unknown share
 // conservatively to each admission check until the next UTC rollover.
-func (e *Engine) dailyCommitted(slot string) float64 {
-	var accounted float64
+func (e *Engine) unattributedSpend() float64 {
+	var amounts [10]float64
+	costs := amounts[:0]
 	for _, amount := range e.db.RoleSpend {
-		accounted += amount
+		costs = append(costs, amount)
 	}
-	unknown := e.db.Spent - accounted
+	unknown := e.db.Spent - sumCosts(costs)
 	if unknown < 1e-12*max(1, e.db.Spent) {
-		unknown = 0
+		return 0
 	}
-	amount := e.db.RoleSpend[slot] + unknown
+	return unknown
+}
+
+func (e *Engine) roleReserved(slot string) (float64, bool) {
+	var amounts [64]float64
+	costs := amounts[:0]
 	for _, claim := range e.allowance.claims {
 		for _, hold := range claim {
 			if hold.slot == slot {
-				amount += hold.remaining
+				costs = append(costs, hold.remaining)
 			}
 		}
 	}
-	return amount
+	return sumCosts(costs), len(costs) > 0
+}
+
+func (e *Engine) dailyCommitted(slot string) float64 {
+	reserved, _ := e.roleReserved(slot)
+	return e.db.RoleSpend[slot] + e.unattributedSpend() + reserved
 }
 
 // Called under the claim lock after the global and repository gates. Check
@@ -182,19 +221,9 @@ func (e *Engine) reserveRoles(t *Task, cfg Config) bool {
 	if e.allowance.claims[t.ID] != nil {
 		return false
 	}
-	claim := map[string]*roleHold{}
-	for _, r := range cfg.chargeableRoles(t) {
-		hold := &roleHold{slot: cfg.roleSlot(r.name), remaining: r.estimate()}
-		if hold.slot == "" {
-			return false
-		}
-		if cap := r.profile.DailyUSD; cap > 0 && e.dailyCommitted(hold.slot)+hold.remaining > cap {
-			return false
-		}
-		if cap := r.profile.AttemptUSD; cap > 0 && hold.remaining > cap {
-			return false
-		}
-		claim[r.name] = hold
+	claim, _ := e.roleReservation(t, cfg)
+	if claim == nil {
+		return false
 	}
 	if e.allowance.claims == nil {
 		e.allowance.claims = make(map[string]map[string]*roleHold)
@@ -203,22 +232,45 @@ func (e *Engine) reserveRoles(t *Task, cfg Config) bool {
 	return true
 }
 
+// Build a complete candidate under the engine lock. Checking a route must
+// never claim any budget. Return the first daily limit only when that is
+// the reason for rejection. Invalid roles and per-attempt limits differ.
+func (e *Engine) roleReservation(t *Task, cfg Config) (map[string]*roleHold, string) {
+	claim := map[string]*roleHold{}
+	for _, r := range cfg.chargeableRoles(t) {
+		hold := &roleHold{slot: cfg.roleSlot(r.name), remaining: r.estimate()}
+		if hold.slot == "" {
+			return nil, ""
+		}
+		if cap := r.profile.DailyUSD; cap > 0 && !canReserveDaily(e.dailyCommitted(hold.slot), hold.remaining, cap) {
+			return nil, hold.slot
+		}
+		if cap := r.profile.AttemptUSD; cap > 0 && hold.remaining > cap {
+			return nil, ""
+		}
+		claim[r.name] = hold
+	}
+	return claim, ""
+}
+
 func (e *Engine) releaseRoles(id string) { delete(e.allowance.claims, id) }
 
 // recordCall already owns the lock and persists this ledger alongside the
-// ordinary task and global counters. Only actual reported charges are posted.
-func (e *Engine) settleRole(id string, rec CallRecord, estimate float64) {
+// ordinary task and global counters. Return the same amount to release from
+// the task and global reservations, including an unused fallback on success.
+func (e *Engine) settleRole(id string, rec CallRecord, estimate float64) float64 {
 	if rec.Status == "simulated" {
-		return
+		return 0
 	}
 	hold := e.allowance.claims[id][rec.Name]
 	if hold == nil {
-		return
+		return estimate
 	}
-	hold.remaining = max(0, hold.remaining-estimate)
+	release := min(estimate, hold.remaining)
 	if rec.Status == "ok" || rec.Fallback {
-		hold.remaining = 0
+		release = hold.remaining
 	}
+	hold.remaining -= release
 	hold.charged += rec.Cost
 	if rec.Cost > 0 {
 		if e.db.RoleSpend == nil {
@@ -226,6 +278,7 @@ func (e *Engine) settleRole(id string, rec CallRecord, estimate float64) {
 		}
 		e.db.RoleSpend[hold.slot] += rec.Cost
 	}
+	return release
 }
 
 func tighterCap(a, b int) int {
@@ -310,7 +363,7 @@ func (e *Engine) checkCallBudgetLocked(t Task, r role) error {
 	// The primary can report more than its estimate. In that case a
 	// backup request must still fit the role's daily and attempt caps.
 	if r.profile.AttemptUSD > 0 && hold.charged+estimate > r.profile.AttemptUSD ||
-		r.profile.DailyUSD > 0 && e.dailyCommitted(hold.slot) > r.profile.DailyUSD {
+		r.profile.DailyUSD > 0 && exceedsDaily(e.dailyCommitted(hold.slot), r.profile.DailyUSD) {
 		return fmt.Errorf("%s 的费用已超出单次或每日预算", r.name)
 	}
 	return nil

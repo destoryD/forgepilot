@@ -374,12 +374,11 @@ func (e *Engine) recordCallLocked(id string, rec CallRecord, estimate float64) e
 	t := e.find(id)
 	rec.Time = now()
 	e.appendCall(t, rec)
-	release := min(estimate, t.reservation)
+	release := min(e.settleRole(id, rec, estimate), t.reservation)
 	t.reservation -= release
 	e.reserved = max(0, e.reserved-release)
 	e.db.Spent += rec.Cost
 	e.trackRepoSpend(t.Repo, rec.Cost)
-	e.settleRole(id, rec, estimate)
 	if e.save() != nil {
 		return errors.New("模型用量未能写入，调度已暂停")
 	}

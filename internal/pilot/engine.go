@@ -190,7 +190,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			continue
 		}
 		amount := choice.AttemptUSD
-		if !e.canDispatchRepo(t, amount) || amount > 0 && e.db.Spent+e.reserved+amount > e.cfg.Budget {
+		if !e.canDispatchRepo(t, amount) || amount > 0 && !canReserveDaily(e.db.Spent+e.reserved, amount, e.cfg.Budget) {
 			continue
 		}
 		cfg, err := e.cfg.withModelRoute(choice.Route).withRepoPolicy(e.cfg.effectivePolicy(t.Repo))

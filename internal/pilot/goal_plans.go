@@ -105,8 +105,8 @@ func (e *Engine) offerLocked(input planSelection) (planOffer, error) {
 		return offer, errors.New("请检查规划模型名称及单价")
 	}
 	load := e.currentRepoLoad()[input.Repo]
-	if e.db.Spent+e.reserved+cost > e.cfg.Budget || load.Spent+load.Reserved+cost > load.Budget ||
-		p.AttemptUSD > 0 && cost > p.AttemptUSD || p.DailyUSD > 0 && e.dailyCommitted("planner")+cost > p.DailyUSD {
+	if !canReserveDaily(e.db.Spent+e.reserved, cost, e.cfg.Budget) || !canReserveDaily(load.Spent+load.Reserved, cost, load.Budget) ||
+		p.AttemptUSD > 0 && cost > p.AttemptUSD || p.DailyUSD > 0 && !canReserveDaily(e.dailyCommitted("planner"), cost, p.DailyUSD) {
 		return offer, errors.New("全局、仓库或规划角色的剩余预算不足以覆盖估价")
 	}
 	provider := p.Provider

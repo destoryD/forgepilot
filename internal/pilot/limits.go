@@ -97,7 +97,7 @@ func (e *Engine) canDispatchRepo(t *Task, amount float64) bool {
 		// error instead of stranding queued tasks after a deployment change.
 		return true
 	}
-	return load.Running < load.Workers && (amount == 0 || load.Spent+load.Reserved+amount <= load.Budget)
+	return load.Running < load.Workers && (amount == 0 || canReserveDaily(load.Spent+load.Reserved, amount, load.Budget))
 }
 
 func validCost(v float64) bool { return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0) }
