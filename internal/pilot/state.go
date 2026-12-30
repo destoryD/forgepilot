@@ -147,6 +147,7 @@ type Engine struct {
 	scanPreviewKey  [32]byte
 	db              State
 	dirlock         *os.File
+	githubCooldown  *githubCooldown
 	path            string
 	active          map[string]context.CancelFunc
 	reserved        float64
@@ -253,9 +254,15 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 		guard.Close()
 		return nil, err
 	}
+	e.attachGitHubCooldown()
 	return e, nil
 }
-func (e *Engine) Close() error { return e.dirlock.Close() }
+func (e *Engine) Close() error {
+	if e.githubCooldown != nil {
+		e.githubCooldown.close()
+	}
+	return e.dirlock.Close()
+}
 func (e *Engine) day() {
 	d := now().Format("2006-01-02")
 	if e.db.Day != d {
@@ -294,7 +301,7 @@ func (e *Engine) save() error {
 	}
 	return err
 }
-func replace(path string, db State) error {
+func replace(path string, db any) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".state-")
 	if err != nil {
 		return err
