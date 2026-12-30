@@ -96,7 +96,7 @@
 - [x] P1 知识库可检索有完整证据的测试或审查失败与后续审查通过记录。
 - [x] P1 报价与工作流试算按重审实际角色选路，阻止永远无法执行的预算确认。
 - [x] P0 保证离线回退后再次启动仍使用回退镜像，并覆盖执行器与配置重载。
-- [ ] P0 移除仓库后，维护预检对旧在线设置的判断和程序启动保持一致。
+- [x] P0 移除仓库后，维护预检对旧在线设置的判断和程序启动保持一致。
 - [ ] P0 规划建议在多角色之间不被提前截断，约束超限前停止后续模型调用。
 - [ ] P0 仓库或扫描来源停用后阻止静默扩大操作范围，覆盖确认前和提交中的变化。
 - [ ] P0 在设置变更前核对排队重审的影响，防止并发换入的新授权被无声撤销。
@@ -221,7 +221,7 @@
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 执行器启动 | Docker 响应缓慢时仍要检查完毕再监听，失败可排查 | 本地已验 | 沿用执行器状态页面 | Compose 直接查询引擎，启动检查超时最多复查一次 | 仅服务日志 | 日常就绪检查保持单次 | Linux 进程、Unix 套接字、日志 | 旧版没有错误分类 | P0 | 未就绪时不监听，不重叠执行，不记录底层输出 | TestServeStartupLinux、TestRunnerFailureLog、TestCheckEngineDocker |
-| 部署配置指纹 | 移除仓库后不被已失效的在线设置阻塞 | 验收中 | 现有设置与暂停提示 | 离线与启动共用配置比较 | 沿用 settings.base 与格式 10 | 本地命令行 | CLI、Python、真实启动、Compose | 旧镜像无法证明会清除覆盖 | P0 | 仍生效的错误配置继续拒绝，明确失效才按新配置启动 | TestSettingsBaseCLI、TestSettingsBaseMatchesStartupAfterRepositoryRemoval、test-maintenance.py |
+| 部署配置指纹 | 移除仓库后不被已失效的在线设置阻塞 | 本地已验 | 现有设置与暂停提示 | 离线与启动共用配置比较 | 沿用 settings.base 与格式 10 | 本地命令行 | CLI、Python、真实启动、Compose | 旧镜像无法证明会清除覆盖 | P0 | 仍生效的错误配置继续拒绝，明确失效才按新配置启动 | TestSettingsBaseCLI、TestSettingsBaseMatchesStartupAfterRepositoryRemoval、test-maintenance.py |
 | 离线回退 | 升级回退后维持旧版本，明确升级才切换项目标签 | 本地已验 | 接入向导和部署维护说明 | 选择固定镜像，核对容器、卷和配置 | 外部回退选择记录，沿用格式 10 | 宿主机维护命令 | Python、Shell、Edge、Compose | 旧工具不创建选择记录，原镜像缺失须先恢复 | P0 | 重启和重载仍使用所选镜像，切换失败不覆盖恢复证据 | test-maintenance.py、test-prebuilt.sh、test-setup-draft.cjs、TestControlVersion、TestRunnerVersion |
 | CI 作业精简 | 在保留日常检查的同时降低历史镜像构建次数 | 工作流已改，远端执行待验 | GitHub Actions | 浏览器、Linux、Windows 和 Compose smoke | 不改卷格式和旧卷读取 | 沿用推送和 PR 触发 | YAML 结构比对、11 段 Bash 语法、150 项维护测试 | 5、6、8、9 的真实旧卷演练转为手动 | P1 | 常规作业 8 减至 4，格式 7 仍有覆盖 | [Compose](.github/workflows/compose.yml)、[手动演练](docs/upgrade-test.md) |
 | 重审预算 | 管理员规划单次复审与人工授权 | 本地已验 | 工作流、模型路由、任务重审和预算提示 | 分别定价，启动与领取复核旧授权 | 沿用格式 10，超限清除授权、保留补丁 | review_retry 与工作流试算 | 单元、HTTP、Edge、启动与换日 | 预留含备用额度，实际费用以结算为准 | P1 | 日限不足时不发确认凭据，临时不足仍可排队 | TestWorkflowReviewBudget、TestReviewBudgetHTTP、TestReviewBudgetWaitsForNextDay、test-review-budget.cjs |
