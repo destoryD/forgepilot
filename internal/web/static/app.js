@@ -12,6 +12,7 @@ const paths = {
   pause: "M6 4h4v16H6zM14 4h4v16h-4z",
   play: "M6 4v16l14-8Z",
   close: "m6 6 12 12M6 18 18 6",
+  link: "M9 15l6-6M8 10l-3 3a4.25 4.25 0 0 0 6 6l3-3M16 14l3-3a4.25 4.25 0 0 0-6-6l-3 3",
   repo: "M5 19V5a2 2 0 0 1 2-2h12v18h-5M5 19a2 2 0 0 1 2-2h12M7 21a2 2 0 0 1-2-2m5-16v8l2-2 2 2V3",
   scan: "M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M3 12h18",
   plus: "M12 4v16M4 12h16",
@@ -209,7 +210,7 @@ window.refreshPilot = async () => {
   const current=$("queue-gate-refresh") && detailCache;
   requestID++;
   await refresh();
-  if (current && current===detailCache && $("detail").open && detailReady() && !mutating) await loadDetail();
+  if (current && current===detailCache && detailHost().open && detailReady() && !mutating) await loadDetail();
 };
 function scanOptions() {
   const demo = {fixme:"修复标记 · 零额退款条件",missing_doc:"缺失文档 · 补充 Paid 注释",todo:"代码待办 · 修正负库存",duplicate:"重复代码 · 合并计价分支",missing_test:"缺失测试 · 补齐支付状态用例"};
@@ -285,7 +286,7 @@ async function probe(force = false) {
   updateHealth();
   // Runner health can change independently of the task and summary tags.
   // Only revalidate the visible diagnosis on a confirmed transition.
-  if (changed && !mutating && $("detail").open && $("queue-gate-refresh") && detailReady()) await loadDetail();
+  if (changed && !mutating && detailHost().open && $("queue-gate-refresh") && detailReady()) await loadDetail();
 }
 
 function updateHealth() {
@@ -298,7 +299,7 @@ function updateHealth() {
     $("dispatch").textContent = !connected ? "等待同步" : state.restore_required ? "等待还原核对" : unavailable ? "环境未就绪" :
       state.paused ? "调度已暂停" : state.running ? "正在执行任务" : "空闲待命";
   }
-  if (state && $("detail").open) showDetail();
+  if (state && detailHost().open) showDetail();
   if ($("system").open) renderSystem();
 }
 
@@ -488,11 +489,15 @@ function pull(t, long = false) {
 }
 
 function row(t) {
+  const href=window.ForgeTaskPage.taskURL(t.id);
+  const ref=esc(t.id.slice(0,12));
+  const idLink=href ? `<a class="code task-id-link" href="${esc(href)}" title="打开完整页面 · ${esc(t.id)}" aria-label="打开任务详情页 · ${esc(t.title)}">${ref}</a>` :
+    `<span class="code" title="${esc(t.id)}">${ref}</span>`;
   return `<tr data-id="${esc(t.id)}">
     <td class="c-title"><div class="row-title">
       ${batching ? `<input type="checkbox" class="pick" aria-label="选择 ${esc(t.title)}" ${batchIDs.has(t.id)?"checked":""} ${state.actions[t.id]?.length?"":"disabled"}>` : ""}
       <button class="task-link" title="${esc(t.title)}">${esc(t.title)}</button></div>
-      <div class="ref">${t.prioritized ? '<b>优先</b>' : ""}<span class="code" title="${esc(t.id)}">${esc(t.id.slice(0,12))}</span>· ${esc(source(t))}</div>
+      <div class="ref">${t.prioritized ? '<b>优先</b>' : ""}${idLink}· ${esc(source(t))}</div>
       ${window.ForgeTasks.chips(t.labels,2)}</td>
     <td class="c-repo"><span class="clip" title="${esc(t.repo)}">${esc(t.repo)}</span></td>
     <td class="c-status">${statusBadge(t)}</td>
@@ -699,7 +704,7 @@ function actOn(ids,action,publication) {
   ask(actionNames[action],"确认"+actionNames[action],subject+"。"+note[action],()=>
     post("batch",{ids,action},"任务已更新",()=>{
       batchIDs.clear();
-      if(["archive","restore"].includes(action)) $("detail").close();
+      if(["archive","restore"].includes(action) && ids.includes(selected) && $("detail").open) $("detail").close();
     }));
 }
 $("toggle-batch").onclick=()=>{
@@ -791,41 +796,38 @@ function agentHistory(task) {
 
 let detailRequest, detailCache, detailFailure;
 function clearDetail() {
-  $("detail").dispatchEvent(new Event("forgepilot:clear-detail"));
+  window.ForgeTaskPage.links();
+  detailHost().dispatchEvent(new Event("forgepilot:clear-detail"));
   window.ForgePRIdentity.close();
   detailRequest?.abort();
   detailRequest=detailCache=detailFailure=lastDetail=undefined;
   $("detail-body").replaceChildren();
   $("detail-actions").replaceChildren();
-  $("detail").removeAttribute("aria-busy");
+  detailHost().removeAttribute("aria-busy");
 }
-$("detail").addEventListener("close",()=>{
-  if (!$("detail").open) {
-    clearDetail();
-    selected=undefined;
-  }
-});
 function detailReady() {
   return Boolean(!detailRequest && detailCache && detailCache.data.id===selected && detailCache.tag===stateTag);
 }
 async function refreshAfterPRIdentity(id) {
   // An identity is a detail-only field. Discard the old representation even
   // when neither the task's visible status nor the table rows changed.
-  if (selected===id && $("detail").open && detailCache?.data.pr_identity==="legacy") {
+  if (selected===id && detailHost().open && detailCache?.data.pr_identity==="legacy") {
     clearDetail();
     detailMessage();
   }
   await window.refreshPilot();
 }
 function detailMessage(error) {
+  window.ForgeTaskPage.links();
   // A failed revalidation must also discard any open execution history.
-  const historyVisible=$("detail").classList.contains("show-attempts");
-  if (historyVisible) $("detail").dispatchEvent(new Event("forgepilot:clear-detail"));
+  const historyVisible=detailHost().classList.contains("show-attempts");
+  if (historyVisible) detailHost().dispatchEvent(new Event("forgepilot:clear-detail"));
   const area=$("detail-body");
   $("detail-actions").replaceChildren();
   area.replaceChildren();
   const msg=document.createElement("p");
   msg.setAttribute("role",error?"alert":"status");
+  if (error && $("task-detail-page").open) msg.id="task-page-error";
   msg.className=error?"error":"muted";
   msg.textContent=error || "正在读取任务详情…";
   area.append(msg);
@@ -834,7 +836,14 @@ function detailMessage(error) {
     retry.className="btn";
     retry.id="detail-retry";
     retry.textContent="重新读取";
-    retry.onclick=()=>{ detailFailure=undefined;showDetail(); };
+    retry.onclick=async()=>{
+      const id=selected;
+      retry.disabled=true;
+      if ($("task-detail-page").open) await window.refreshPilot();
+      if (selected!==id || !retry.isConnected) return;
+      detailFailure=undefined;
+      showDetail();
+    };
     area.append(retry);
     if (historyVisible) retry.focus({preventScroll:true});
     return;
@@ -845,7 +854,15 @@ function detailMessage(error) {
   area.append(skeleton);
 }
 function showDetail() {
-  if (!state?.tasks.some(t=>t.id===selected)) return $("detail").close();
+  if (!state?.tasks.some(t=>t.id===selected)) {
+    if (!$("task-detail-page").open) return $("detail").close();
+    if (detailFailure!==stateTag) {
+      clearDetail();
+      detailFailure=stateTag;
+      detailMessage("任务不存在或当前账号没有访问权限。");
+    }
+    return;
+  }
   if (detailReady()) return paintDetail(detailCache.data);
   if (detailRequest || detailFailure===stateTag) return;
   loadDetail();
@@ -854,14 +871,14 @@ async function loadDetail() {
   const id=selected, at=stateTag, controller=new AbortController();
   detailRequest=controller;
   window.ForgeReviewRetry.update();
-  $("detail").setAttribute("aria-busy","true");
+  detailHost().setAttribute("aria-busy","true");
   if (!detailCache) detailMessage();
   const toolbar=$("detail-body").querySelector(".task-tools");
   if (toolbar) toolbar.inert=true;
   const reload=$("queue-gate-refresh");
   reload?.setAttribute("aria-disabled","true");
   for(const button of document.querySelectorAll("#detail-actions [data-mutate]")) button.disabled=true;
-  const stillOpen=()=>controller===detailRequest && $("detail").open && selected===id;
+  const stillOpen=()=>controller===detailRequest && detailHost().open && selected===id;
   try {
     const next=await resource("tasks/"+encodeURIComponent(id),undefined,controller.signal,detailCache);
     if (!stillOpen()) return;
@@ -878,13 +895,13 @@ async function loadDetail() {
     if (!stillOpen()) return;
     detailCache=lastDetail=undefined;
     detailFailure=at;
-    detailMessage(err.message);
+    detailMessage([403,404].includes(err.status) ? "任务不存在或当前账号没有访问权限。" : err.message);
   } finally {
     if (stillOpen()) {
       detailRequest=undefined;
       if (toolbar) toolbar.inert=false;
       reload?.removeAttribute("aria-disabled");
-      $("detail").removeAttribute("aria-busy");
+      detailHost().removeAttribute("aria-busy");
       if (detailReady()) paintDetail(detailCache.data);
       else if (at!==stateTag) showDetail();
       else if (!detailFailure) {
@@ -937,6 +954,7 @@ function queueReason(task,roleNote) {
   return label+(github ? "，预计等待至 " : "，下次尝试不早于 ")+stamp[1].replace("T"," ")+" UTC。";
 }
 function paintDetail(task) {
+  window.ForgeTaskPage.links(task.id);
   const repoLimits=state.repo_limits?.[task.repo];
   const identity=window.ForgePRIdentity.summary(task);
   const reviewRetry=window.ForgeReviewRetry.panel(task);
@@ -978,7 +996,7 @@ function paintDetail(task) {
   const canCheckFailed = t.status==="failed" && t.can_check_failed_pr===true && t.pr_identity==="verified" &&
     state.mode==="live" && !state.restore_required && window.pilotCanOperate() && state.repositories.includes(t.repo);
   const container = $("detail-body");
-  const focused = $("detail").contains(document.activeElement) ? document.activeElement : null;
+  const focused = detailHost().contains(document.activeElement) ? document.activeElement : null;
   const scroll = container.scrollTop;
   const expanded = $("task-diff")?.open ?? true;
   const plan = window.ForgeDispatchPlan.panel(t, $("dispatch-plan")?.open);
@@ -1041,13 +1059,14 @@ function paintDetail(task) {
     ${agentHistory(t)}
     <section><h4>执行记录</h4><ol class="steps">${logs.join("")}</ol></section>
   `;
+  window.ForgeTaskPage.arrange();
   if (window.pilotCanOperate()) window.ForgeAttempts?.bind(t.id);
   if ($("queue-gate-refresh")) $("queue-gate-refresh").onclick=()=>{
     if (detailReady() && !mutating) loadDetail();
   };
   if ($("task-open-logs")) $("task-open-logs").onclick=()=>{
     if (!detailReady()) return;
-    $("detail").close();
+    if ($("detail").open) $("detail").close();
     window.ForgeNavigation.open("logs",t.id);
   };
   window.ForgeTasks.bind(t);
@@ -1086,9 +1105,10 @@ function paintDetail(task) {
   }
   const close = document.createElement("button");
   close.className = "btn";
-  close.textContent = "关闭";
-  close.onclick = () => $("detail").close();
-  footer.append(close);
+  const fullPage=$("task-detail-page").open;
+  close.textContent = fullPage ? "返回看板" : "关闭";
+  close.onclick = fullPage ? window.ForgeTaskPage.board : () => $("detail").close();
+  if (!fullPage || footer.children.length) footer.append(close);
   if (focused?.closest(".task-tools,#review-retry,#queue-gate,#dispatch-plan,#task-diff") && focused.id) {
     ($(focused.id) || close).focus({preventScroll:true});
   } else if (focused?.dataset.action) {
@@ -1148,6 +1168,7 @@ $("rows").onclick = event => {
 };
 window.openPilotTask = id => {
   if (!state?.tasks.some(t=>t.id===id)) return;
+  if ($("task-detail-page").open) return window.ForgeNavigation.open("tasks/"+id);
   clearDetail();
   selected = id;
   $("detail").showModal();
@@ -1353,6 +1374,9 @@ window.addEventListener("pagehide",event=>{
   document.documentElement.hidden=true;
   restoring={};
   stopEvents();
+  // A cached page retains its DOM and pending requests. Detach a request
+  // from the old session before its rejection can mask the restored task.
+  if (detailRequest) clearDetail();
   requestID++;
   sessionID++;
   mutating=false;

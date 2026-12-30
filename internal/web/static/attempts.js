@@ -130,9 +130,12 @@
 
   function open(id) {
     if (document.getElementById("attempts-dialog")) return;
-    const detail=document.getElementById("detail");
+    const detail=detailHost();
     if (!detail.open) return;
-    const scroll=document.getElementById("detail-body").scrollTop;
+    const page=detail.id==="task-detail-page";
+    const label=detail.getAttribute("aria-labelledby");
+    const body=document.getElementById("detail-body");
+    const scroll=page ? window.scrollY : body.scrollTop;
     const dlg = node("section");
     dlg.id = "attempts-dialog";
     dlg.setAttribute("aria-labelledby","attempts-title");
@@ -173,25 +176,46 @@
       const toast=dlg.querySelector("#toast");
       if (toast) document.body.append(toast);
       detail.classList.remove("show-attempts");
-      detail.setAttribute("aria-labelledby","detail-title");
+      detail.setAttribute("aria-labelledby",label);
       dlg.remove();
       if (restore && detail.open) {
-        document.getElementById("detail-body").scrollTop=scroll;
+        if (page) window.scrollTo(0,scroll);
+        else body.scrollTop=scroll;
         const btn=document.getElementById("attempts-open");
-        (btn && !btn.closest("[inert]") ? btn : detail.querySelector("[data-close]")).focus({preventScroll:true});
+        const fallback=detail.querySelector(page ? "#task-page-back" : "[data-close]");
+        (btn && !btn.closest("[inert]") ? btn : fallback).focus({preventScroll:true});
       }
     }
     const back=dlg.querySelector("#attempts-close");
     back.onclick=()=>close(true);
-    detail.addEventListener("cancel",event=>{
-      event.preventDefault();
-      close(true);
-    },{signal});
+    // ForgePages uses cancel to request navigation. Only a native dialog's
+    // cancel means Escape should return from history to this same task.
+    if (page) {
+      const title=dlg.querySelector("#attempts-title");
+      title.setAttribute("role","heading");
+      title.setAttribute("aria-level","1");
+      dlg.addEventListener("keydown",event=>{
+        if (event.key!=="Escape" || event.defaultPrevented || event.isComposing || event.repeat) return;
+        event.preventDefault();
+        close(true);
+      },{signal});
+    } else {
+      detail.addEventListener("cancel",event=>{
+        event.preventDefault();
+        close(true);
+      },{signal});
+    }
     detail.addEventListener("forgepilot:clear-detail",()=>close(false),{signal});
+    // A request that was still loading belongs to the pre-cache session.
+    // Keep completed histories intact while the workspace revalidates.
+    window.addEventListener("pagehide",event=>{
+      if (event.persisted && refresh.disabled) close(false);
+    },{signal});
     window.addEventListener("forgepilot:logout",()=>close(false),{signal});
     detail.setAttribute("aria-labelledby","attempts-title");
     detail.classList.add("show-attempts");
     detail.append(dlg);
+    if (page) window.scrollTo(0,0);
     back.focus({preventScroll:true});
     load();
   }

@@ -32,6 +32,7 @@
   <script src="/dispatch-plan.js" defer></script>
   <link rel="stylesheet" href="/publication-overlap.css">
   <script src="/publication-overlap.js" defer></script>
+  <script src="/task-detail-page.js" defer></script>
   <script src="/app.js" defer></script>
   <link rel="stylesheet" href="/prompts.css">
   <script src="/prompts.js" defer></script>
@@ -85,6 +86,7 @@
   <link rel="stylesheet" href="/navigation.css">
   <link rel="stylesheet" href="/pages.css">
   <link rel="stylesheet" href="/task-pages.css">
+  <link rel="stylesheet" href="/task-detail-page.css">
   <script src="/navigation.js" defer></script>
 </head>
 <body>
@@ -293,10 +295,22 @@
   </dialog>
   <dialog id="bulk-dialog" aria-labelledby="bulk-title"></dialog>
   <dialog id="detail" aria-labelledby="detail-title">
-    <header class="dialog-title"><h2 id="detail-title">任务详情</h2><button class="plain square" data-close aria-label="关闭"><i data-icon="close"></i></button></header>
+    <header class="dialog-title">
+      <h2 id="detail-title">任务详情</h2>
+      <button class="plain" type="button" id="detail-page-open" hidden>完整页面</button>
+      <a class="plain square" id="detail-page-link" hidden target="_blank" rel="noopener noreferrer" aria-label="在新标签页打开任务" title="在新标签页打开任务，可能需要重新登录"><i data-icon="external"></i></a>
+      <button class="plain square" data-close aria-label="关闭" autofocus><i data-icon="close"></i></button>
+    </header>
     <div class="body" id="detail-body"></div>
     <footer id="detail-actions"></footer>
   </dialog>
+  <section id="task-detail-page" aria-labelledby="task-detail-page-title" hidden>
+    <header class="dialog-title">
+      <h2 id="task-detail-page-title">任务详情</h2>
+      <button class="btn" type="button" id="detail-copy-link" hidden><i data-icon="link"></i>复制链接</button>
+      <button class="plain page-back" type="button" id="task-page-back">返回看板</button>
+    </header>
+  </section>
   <dialog id="pr-identity-dialog" aria-labelledby="pr-identity-title">
     <form id="pr-identity-form" autocomplete="off">
       <header class="dialog-title">

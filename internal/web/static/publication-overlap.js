@@ -93,7 +93,7 @@
   }
   function matches(t) {
     const next=detailCache?.data;
-    return $("detail").open && selected===t.id && next?.id===t.id && next.status==="awaiting_approval" &&
+    return detailHost().open && selected===t.id && next?.id===t.id && next.status==="awaiting_approval" &&
       ["admin","approver"].includes(accessRole) && !state.restore_required &&
       t.approval_id===next.approval_id && t.diff===next.diff && t.pr_identity===next.pr_identity &&
       JSON.stringify(t.publication_overlap)===JSON.stringify(next.publication_overlap);
@@ -148,7 +148,7 @@
     // A peer's decision can invalidate this detail without changing the
     // approval ID or the visible dashboard fields. Force an uncached GET.
     const invalidate=()=>{
-      if (!$("detail").open || selected!==t.id || detailCache?.data.approval_id!==t.approval_id) return;
+      if (!detailHost().open || selected!==t.id || detailCache?.data.approval_id!==t.approval_id) return;
       clearDetail();
       detailMessage();
     };

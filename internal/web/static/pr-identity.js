@@ -34,7 +34,7 @@
       v.branch===t.branch && v.base===t.base && sha(v.head) && same(v.head,t.head);
   }
   function active() {
-    return $("detail").open && detailReady() && detailCache.data;
+    return detailHost().open && detailReady() && detailCache.data;
   }
   function ready(t) {
     return canCheck(t) && !state.storage_fault && !mutating && $("network").hidden;
@@ -43,7 +43,7 @@
     const t=active(), enabled=ready(t);
     if (el("open")) el("open").disabled=!enabled || !!saving;
     if (!dialog.open) return;
-    if (!canCheck(target) || !$("detail").open || selected!==target.id ||
+    if (!canCheck(target) || !detailHost().open || selected!==target.id ||
         t && (!canCheck(t) || t.status!==target.status || !matches(t,target))) {
       close();
       return;

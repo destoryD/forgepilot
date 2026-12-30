@@ -78,7 +78,7 @@
       if (uncertain) copy.title = "请先核对原 PR 的发布结果";
       copy.onclick = () => {
         if (blocked || uncertain || !window.pilotCanOperate()) return;
-        by("detail").close();
+        if (by("detail").open) by("detail").close();
         openCreateForm(t);
       };
     }

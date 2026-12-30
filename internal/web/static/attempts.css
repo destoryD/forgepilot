@@ -1,5 +1,6 @@
 #attempts-open {justify-self:start;font-size:13px;height:34px}
-#detail.show-attempts > :is(header,#detail-body,#detail-actions) {display:none}
+#detail.show-attempts > :is(header,#detail-body,#detail-actions),
+#page-workspace #task-detail-page.show-attempts > :is(header,#detail-body,#detail-actions) {display:none}
 #attempts-dialog {display:flex;flex-direction:column;min-height:0;flex:1}
 #attempts-dialog .body {flex:1;grid-auto-rows:max-content}
 #attempts-close {font-size:13px;padding:0 10px 0 0;border-right:1px solid var(--line)}
@@ -39,6 +40,22 @@
 .attempt-paths {display:grid;grid-template-columns:minmax(0,1fr);gap:3px;font:12px/1.7 var(--mono)}
 .attempt-diff {margin-top:3px}
 .attempt-diff pre {max-height:min(37dvh,350px);overscroll-behavior:contain}
+/* The workspace scrolls as one document. Only the diff retains its own scroll area. */
+#task-detail-page #attempts-dialog > .dialog-title {
+  justify-content:flex-start;flex-wrap:wrap;gap:8px 12px;
+  padding:0;margin-bottom:var(--page-gap);border:0
+}
+#task-detail-page #attempts-title {font-size:clamp(20px,3vw,27px);line-height:1.35;letter-spacing:-.025em}
+#task-detail-page :is(#attempts-close,#attempts-refresh) {
+  min-height:36px;padding:0 10px;border:var(--page-rule);border-radius:8px;
+  color:var(--nav-text);background:var(--nav-paper)
+}
+#task-detail-page :is(#attempts-close,#attempts-refresh):enabled:hover {background:var(--nav-hover);color:var(--ink)}
+#task-detail-page #attempts-dialog > .body {
+  min-width:0;overflow:visible;padding:var(--page-pad);border:var(--page-rule);
+  border-radius:var(--page-radius);background:var(--nav-paper)
+}
+#task-detail-page #attempts-dialog :is(summary,button,pre) {scroll-margin-top:calc(var(--page-top) + 12px)}
 @media(max-width:520px) {
   #attempts-dialog .body {padding:14px;gap:12px}
   .attempt-card {padding:12px}

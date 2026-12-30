@@ -1,0 +1,58 @@
+#rows .task-id-link {color:var(--nav-text);text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
+#rows .task-id-link:is(:hover,:focus-visible) {color:var(--nav-active);text-decoration-color:currentColor}
+#detail-title {margin-right:auto}
+#detail .dialog-title {gap:6px}
+#detail-page-open,#detail-page-link {color:var(--nav-text);border-radius:7px}
+#detail-page-open {padding:8px;white-space:nowrap}
+#detail-page-open:hover,#detail-page-link:hover {color:var(--nav-active);background:var(--nav-soft)}
+#task-detail-page[aria-busy=true] .task-tools {pointer-events:none;opacity:.65}
+#task-detail-page .status:is(.task-paused,[data-route-blocked]) {color:var(--nav-active);background:var(--nav-soft)}
+#task-detail-page #detail-copy-link {margin-left:auto;height:36px;font-size:13px;padding-inline:12px}
+#task-detail-page #detail-copy-link[hidden]+#task-page-back {margin-left:auto}
+#page-workspace #task-detail-page #detail-body {
+  padding:0;min-width:0;overflow:visible;gap:14px;grid-template-columns:minmax(0,1fr)
+}
+#task-detail-page #detail-body > :first-child {display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+#task-detail-page #detail-body .ref {margin:0;color:var(--muted);font-family:var(--mono)}
+#task-detail-page #detail-body > h3 {line-height:1.48;font-size:21px}
+#task-detail-page #detail-body > .task-chips {margin-top:-5px}
+#task-detail-page :is(.task-content,.task-facts) {
+  min-width:0;display:grid;gap:18px;grid-template-columns:minmax(0,1fr);
+  align-content:start;padding:var(--page-pad);background:var(--nav-paper);
+  border:var(--page-rule);border-radius:var(--page-radius)
+}
+#task-detail-page #detail-body .meta {grid-template-columns:max-content minmax(0,1fr);gap:10px 16px}
+#task-detail-page .task-tools {padding-top:16px;border-top:var(--page-rule);gap:8px}
+#task-detail-page .task-content {gap:22px}
+#task-detail-page .task-content > section+section {border-top:var(--page-rule);padding-top:18px}
+#task-detail-page #detail-body .task-content > section > h4 {font-size:14px}
+#task-detail-page .task-content #task-diff summary {font-size:14px}
+#task-detail-page #task-link-text {width:100%;grid-column:1/-1}
+#page-workspace #task-detail-page #detail-actions {
+  padding:18px 0;border-top:none;background:transparent
+}
+#page-workspace #task-detail-page #detail-actions:empty {display:none}
+@media(min-width:1060px) {
+  #page-workspace #task-detail-page #detail-body {
+    grid-template-columns:minmax(0,1fr) minmax(285px,30%);column-gap:18px
+  }
+  #task-detail-page #detail-body > :is(div,h3):not(.task-content) {grid-column:1 / -1}
+  #task-detail-page .task-facts {grid-column:2;grid-row:auto;align-self:start}
+  #task-detail-page .task-content {grid-column:1}
+  #task-detail-page #detail-body:has(.task-content) {grid-auto-flow:row dense}
+  #task-detail-page #detail-body .task-tools {display:grid;grid-template-columns:1fr 1fr}
+  #task-detail-page #detail-body .task-tools .btn {width:100%;padding-inline:6px}
+}
+@media(max-width:540px) {
+  #task-detail-page #detail-body > h3 {font-size:18px}
+  #page-workspace #task-detail-page :is(#task-page-back,#detail-copy-link) {font-size:12px;padding-inline:8px}
+  #task-detail-page #detail-copy-link .icon {display:none}
+  #task-detail-page #detail-body .meta {gap:8px 10px}
+  #task-detail-page .steps li {gap:7px}
+  #task-detail-page #detail-body .task-tools {display:grid;grid-template-columns:1fr 1fr}
+  #task-detail-page #detail-body .task-tools button {width:100%;padding-inline:4px}
+  #task-detail-page .file-link {display:block}
+  #task-detail-page .file-link .icon {vertical-align:middle;margin-right:6px}
+  #task-detail-page .task-content .steps span {min-width:0}
+  #detail .dialog-title {padding-inline:12px;gap:4px}
+}

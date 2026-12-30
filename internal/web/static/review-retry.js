@@ -33,7 +33,9 @@
     if (!(left>0) || !window.pilotIsAdmin() || scopedAccess) return note.remove();
     expiry=setTimeout(updateWait,Math.min(left,2147483647));
   }
-  document.getElementById("detail").addEventListener("forgepilot:clear-detail",()=>clearTimeout(expiry));
+  for (const id of ["detail","task-detail-page"]) {
+    document.getElementById(id).addEventListener("forgepilot:clear-detail",()=>clearTimeout(expiry));
+  }
   function panel(t) {
     if (!eligible(t)) return "";
     const r=t.review_retry;
@@ -58,7 +60,7 @@
     </section>`;
   }
   function active() {
-    if (!$("detail").open || !detailReady() || mutating || state.restore_required ||
+    if (!detailHost().open || !detailReady() || mutating || state.restore_required ||
         state.storage_fault || !$("network").hidden) return;
     const task=detailCache.data;
     if (eligible(task) && !task.review_retry.queued) return task;
@@ -83,7 +85,7 @@
     // Even a conflict with an unchanged dashboard requires a fresh detail.
     // Leave another task or a newer candidate open if the POST arrived late.
     const invalidate=()=>{
-      if (!$("detail").open || selected!==t.id || detailCache?.data.review_retry?.revision!==revision) return;
+      if (!detailHost().open || selected!==t.id || detailCache?.data.review_retry?.revision!==revision) return;
       clearDetail();
       detailMessage();
     };

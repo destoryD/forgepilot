@@ -74,6 +74,14 @@
     {id:"history",title:"变更历史",icon:"history",settings:true,near:"deploy"}
   ];
   const items = new Map(views.map(v => [v.id, v]));
+  // Keep the full path as the history key. Task links are not menu entries
+  // and the page must check visibility against the current signed-in state.
+  const taskPath = /^tasks\/([0-9a-f]{16})$/;
+  function resolveView(id) {
+    const match = typeof id === "string" && taskPath.exec(id);
+    if (!match) return items.get(id);
+    return {id,title:"任务详情",modal:"task-detail-page",taskID:match[1],open:window.ForgeTaskPage?.open};
+  }
   const keyHint = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
   const toggle = document.createElement("button"), panel = document.createElement("nav");
   const drawer = document.createElement("dialog"), launcher = document.createElement("dialog");
@@ -242,6 +250,7 @@
     return !trigger || !!by(trigger) && !by(trigger).disabled && !by(trigger).hidden;
   }
   function mark(id) {
+    if (taskPath.test(id)) id = "tasks";
     const anchor = items.get(id)?.near || id;
     destination = undefined;
     for (const b of panel.querySelectorAll("[data-nav]")) {
@@ -270,7 +279,7 @@
     }
   }
   function route(id, push = true) {
-    const view = items.get(id);
+    const view = resolveView(id);
     if (!view) return;
     const add = push && location.hash !== "#/"+id;
     position = add ? position+1 : entryPosition() ?? position;
@@ -337,7 +346,7 @@
           current = view.id;
         } else {
           opening=view;
-          if (view.open) view.open(param);
+          if (view.open) view.open(view.taskID ?? param);
           else by(view.settings ? "settings-open" : view.trigger).dispatchEvent(
             new MouseEvent("click",{bubbles:true,cancelable:true}));
           const node = by(view.settings ? "settings" : view.modal);
@@ -399,7 +408,8 @@
       if (drawer.open) drawer.close();
       return undoTraversal();
     }
-    const view = items.get(location.hash.slice(2));
+    const view = resolveView(location.hash.slice(2));
+    if (!view && location.hash.startsWith("#/tasks/")) return go(items.get("tasks"),undefined,false);
     if (!location.hash.startsWith("#/") || !ready(view)) {
       route(shown,false);
       return;
@@ -481,6 +491,7 @@
     const item = choices[i];
     if (!data || !item) return;
     if (!item.task) return go(item);
+    if (taskPath.test(shown)) return go(resolveView("tasks/"+item.task));
     launcher.close();
     window.openPilotTask(item.task);
   }
@@ -522,6 +533,7 @@
     }
   });
 
+  let connection=0;
   function refresh({state,role}) {
     const changed = data!==state || role!==identity;
     data = state;
@@ -573,7 +585,7 @@
       const index = choices.findIndex(item=>item===choice || item.task && item.task===choice?.task);
       if (index>=0) highlight(index);
     }
-    if (connected && !permitted(items.get(shown))) {
+    if (connected && !permitted(resolveView(shown))) {
       // A revoked session must not retain an editor or wait for a discard
       // confirmation before removing the privileged view.
       changing=true;
@@ -586,13 +598,17 @@
       if (!location.hash) route(current,false);
       // The first dashboard render may already have accepted Ctrl+K or
       // opened the drawer. Do not let deferred routing dismiss user input.
-      const initialHash = location.hash;
-      requestAnimationFrame(() => {
-        if (connected && initialHash === location.hash && !document.querySelector("dialog[open]")) followHash();
-      });
+      const initialHash = location.hash, epoch = ++connection;
+      function resume() {
+        if (!connected || epoch!==connection || initialHash!==location.hash) return;
+        const active=document.querySelector("dialog[open]");
+        if (active) active.addEventListener("close",()=>requestAnimationFrame(resume),{once:true});
+        else followHash();
+      }
+      requestAnimationFrame(resume);
     }
   }
-  window.ForgeNavigation = {refresh,setting,pendingSetting:()=>opening?.settings ? opening.id : "",open:(id,param)=>go(items.get(id),param)};
+  window.ForgeNavigation = {refresh,setting,pendingSetting:()=>opening?.settings ? opening.id : "",open:(id,param)=>go(resolveView(id),param)};
   window.addEventListener("forgepilot:logout",() => refresh({}));
   if (typeof state !== "undefined" && state) refresh({state,role: accessRole});
 })();
