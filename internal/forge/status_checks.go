@@ -17,6 +17,21 @@ type checkRun struct {
 	Output       struct{ Title, Summary string }
 }
 
+type failedCheck struct {
+	revision, text string
+	diagnostic     bool
+}
+
+// Record positions in the sorted failure sets independently of the bounded
+// feedback. A diagnostic can appear or disappear after the text cut-off even
+// when another check still has output and the overall failure flag is stable.
+func (o *observation) addFailure(source string, index int, f failedCheck) {
+	if f.diagnostic {
+		o.ciDiagnostics += fmt.Sprintf("|%s%d", source, index)
+	}
+	o.add(f.revision, f.text)
+}
+
 // Only completed observations of the requested SHA can trigger repairs.
 // A previous failure mixed with a rerun of the same name is ambiguous even
 // with filter=latest (multiple suites may use the same display name).
@@ -27,7 +42,7 @@ func (c *Client) checkFailures(ctx context.Context, root, sha string) (observati
 	// A display name is not globally unique. Distinguish known GitHub
 	// Apps, but an unidentified producer cannot disambiguate a rerun.
 	names := map[string]map[int64]bool{}
-	failures := map[int64]observation{}
+	failures := map[int64]failedCheck{}
 	for page := 1; ; page++ {
 		var checks struct {
 			Total *int       `json:"total_count"`
@@ -86,9 +101,11 @@ func (c *Client) checkFailures(ctx context.Context, root, sha string) (observati
 			}
 			names[name][appID] = failed
 			if failed {
-				failures[run.ID] = observation{
+				failures[run.ID] = failedCheck{
 					revision: fmt.Sprintf("run:%d:%d:%s", appID, run.ID, *run.Conclusion),
 					text:     excerpt(run.Name+": "+run.Output.Title+"\n"+run.Output.Summary, 2000),
+					diagnostic: *run.Conclusion == "timed_out" || *run.Conclusion == "failure" &&
+						(strings.TrimSpace(run.Output.Title) != "" || strings.TrimSpace(run.Output.Summary) != ""),
 				}
 			}
 		}
@@ -106,8 +123,8 @@ func (c *Client) checkFailures(ctx context.Context, root, sha string) (observati
 		}
 	}
 	// GitHub does not guarantee a stable order among equally recent runs.
-	for _, id := range slices.Sorted(maps.Keys(failures)) {
-		out.add(failures[id].revision, failures[id].text)
+	for i, id := range slices.Sorted(maps.Keys(failures)) {
+		out.addFailure("run", i, failures[id])
 	}
 	return out, nil
 }
@@ -128,7 +145,7 @@ func (c *Client) combinedFailures(ctx context.Context, root, repo, sha string, r
 	var pages statusPages
 	contexts := map[string]bool{}
 	ids := map[int64]bool{}
-	failures := map[string]observation{}
+	failures := map[string]failedCheck{}
 	state := ""
 	pending := false
 	for page := 1; ; page++ {
@@ -168,9 +185,10 @@ func (c *Client) combinedFailures(ctx context.Context, root, repo, sha string, r
 			contexts[key] = true
 			switch s.State {
 			case "failure", "error":
-				failures[key] = observation{
-					revision: fmt.Sprintf("status:%d:%s", s.ID, s.State),
-					text:     excerpt(s.Context+": "+s.Description, 1000),
+				failures[key] = failedCheck{
+					revision:   fmt.Sprintf("status:%d:%s", s.ID, s.State),
+					text:       excerpt(s.Context+": "+s.Description, 1000),
+					diagnostic: strings.TrimSpace(s.Description) != "",
 				}
 			case "pending":
 				pending = true
@@ -186,8 +204,8 @@ func (c *Client) combinedFailures(ctx context.Context, root, repo, sha string, r
 	out.repoID = repoID
 	if len(failures) > 0 {
 		out.add("combined", "Commit checks failed.")
-		for _, key := range slices.Sorted(maps.Keys(failures)) {
-			out.add(failures[key].revision, failures[key].text)
+		for i, key := range slices.Sorted(maps.Keys(failures)) {
+			out.addFailure("status", i, failures[key])
 		}
 	}
 	// Empty combined results are usually pending; neither pending nor a
@@ -222,6 +240,7 @@ func (c *Client) failures(ctx context.Context, repo, sha string, repoID int64) (
 	}
 	if combined.text != "" {
 		out.add(combined.revision, combined.text)
+		out.ciDiagnostics += combined.ciDiagnostics
 	}
 	// A check run can be the sole failure even if combined has no statuses.
 	// Bind both observations to its repository ID whenever supplied.
@@ -257,6 +276,9 @@ func (c *Client) BaseFailure(ctx context.Context, repo, ref string) (string, str
 	if err != nil {
 		return "", "", err
 	}
+	// The PR repair policy does not change which failures are discovered
+	// on a base branch. Compare the same identity and text fields as before.
+	latest.ciDiagnostics, failures.ciDiagnostics = "", ""
 	if current != sha || latest != failures {
 		return "", "", errChanged
 	}

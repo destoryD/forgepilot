@@ -59,6 +59,8 @@ type Status struct {
 	BaseRef, HeadRef, BaseSHA string
 	// Multiple feedback types can require manual handling at once.
 	Conflict, ChangesRequested, Failed bool
+	// CI failed, but no failing signal provided a diagnostic or timeout.
+	CIUnexplained bool
 	// A null mergeable value means GitHub is still computing conflicts.
 	MergeabilityUnknown bool
 	RepoID, PRID        int64 // Immutable identities of the observed repository and pull request.
@@ -82,6 +84,7 @@ type observation struct {
 	revision, text string
 	full           bool
 	repoID         int64
+	ciDiagnostics  string
 }
 
 func (o *observation) add(revision, text string) {
@@ -213,6 +216,7 @@ func (c *Client) StatusForPaths(ctx context.Context, repo string, number int, in
 	s.Conflict = conflict
 	s.ChangesRequested = first.review.text != ""
 	s.Failed = first.checks.text != ""
+	s.CIUnexplained = s.Failed && first.checks.ciDiagnostics == ""
 	var msg []string
 	if s.Conflict {
 		msg = append(msg, "Rebuild the change against the latest base branch to resolve the merge conflict.")
