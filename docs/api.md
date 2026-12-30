@@ -75,7 +75,7 @@
 | POST /api/agents/prompts/preview | 仅管理员。提交 revision 与 values 草稿，可传 repo 核对仓库策略，返回选中的 repo 和 roles 中各角色的 name、stage、enabled、prompt_template、prompt 和 bytes。无模型调用和写入。[模板与限制](prompt-templates.md) |
 | GET /api/settings | 有效设置、部署默认值、revision、覆盖字段、变更历史和运行状态 |
 | GET /api/workflows/templates | 管理员读取内置 templates 列表与可试算的来源 sources |
-| POST /api/workflows/preview | 管理员提交 `{"revision":"当前版本","template":"tests","repo":"demo/checkout","source":"manual","values":{}}`。返回 agents、changes、warnings、first、repair、route、test、require_approval 和 policy（所选仓库的生效限制与模板 ID）。template 留空检查当前草稿，不修改设置。见[模板和试算](workflow-templates.md) |
+| POST /api/workflows/preview | 管理员提交 `{"revision":"当前版本","template":"tests","repo":"demo/checkout","source":"manual","values":{}}`。返回 agents、changes、warnings、first、repair、实仓的 review_first 和 review_repair、route、test、require_approval 和 policy（所选仓库的生效限制与模板 ID）。template 留空检查当前草稿，不修改设置。见[模板和试算](workflow-templates.md) |
 | POST /api/settings | `{"revision":"当前版本","values":{"workers":3}}` 或 `{"revision":"当前版本","reset":true}` |
 | GET /api/providers | 仅管理员。本地汇总 mode、message、providers、unassigned，演示返回空数组。见[字段和检查规则](#服务商检查) |
 | POST /api/providers/check | 仅管理员。提交 `{"provider":"default"}` 或已部署的服务商 ID。只请求该服务商的目录，返回对应服务商的单项汇总 |
@@ -227,11 +227,13 @@ Content-Type: application/json
 
 ## 单次重审
 
+1.54 起，若该次重审超出固定预算，`review_retry` 返回 `blocked_reason` 和本次预留 `estimate_usd`，不签发 `revision`。此时提交确认返回 409。当天余额不足仍可排队。`POST /api/v1/workflows/preview` 在实仓增加 `review_first` 和 `review_repair`，包含分别选路的金额、组次和可选的 `blocked_reason`。
+
 1.45 起，实仓全局管理员读取 `GET /api/v1/tasks/{id}` 或旧路径时，处于已知 GitHub 等待期的报价可附带 `review_retry.wait_until`（RFC 3339 UTC）。未排队和已排队均可出现。只有第一项排队原因是 GitHub 限流时，详情顶层才有机会返回 `github_retry_at`。操作员无权查看全局等待时间。截止时间变化会更新详情 ETag，不会自行改变费用授权。
 
 若任务在复测前因快照限流停止且候选有效，任务回到 `failed`，原确认失效。再次读取详情核对新 `revision`，经人工确认后可在等待期内排队。到期仍需满足其他调度条件。没有新报价时不能套用旧授权。
 
-仅在当前身份有操作权限、任务及补丁仍在授权范围且满足条件时，`GET /api/tasks/{id}` 才附带 `review_retry`。包含来源轮次 `source_attempt`、40 位基准 `base_sha`、审查预留金额 `estimate_usd` 和排队标志 `queued`。待确认时有 `revision`，排队后省略。报价随服务重启、操作者、配置、任务或补丁变化失效。查看报价不产生模型调用，快照和详情不返回私有候选文件。
+仅在当前身份有操作权限、任务及补丁仍在授权范围且满足条件时，`GET /api/tasks/{id}` 才附带 `review_retry`。包含来源轮次 `source_attempt`、40 位基准 `base_sha`、审查预留金额 `estimate_usd` 和排队标志 `queued`。待确认且未被固定预算阻止时有 `revision`，排队后省略。报价随服务重启、操作者、配置、任务或补丁变化失效。查看报价不产生模型调用，快照和详情不返回私有候选文件。
 
 POST 成功返回 200 和 message，审计动作 `tasks.review-retry`。请求体格式错误返回 400，权限不足返回 403，未确认、条件变化、重复或旧报价返回 409。响应丢失先重读详情，不自动重发。队列、执行中任务与历史中的 `review_source_attempt` 标记重审来源，重审通过仍要使用新 approval_id 审批。常规 retry、archive 和取消此次排队会移除候选。
 

@@ -44,6 +44,8 @@ docker compose -f compose.yaml -f compose.live.yaml logs --no-color --no-log-pre
 
 ## 事件和级别
 
+1.54 起，独立执行器的服务启动失败沿用 `service_failed`，增加 `reason` 字段。取值限于 `daemon`、`cpu`、`image`、`timeout`、`canceled`、`listen` 和 `unknown`。日志不带底层错误、镜像名或路径。具体排查步骤见[执行器启动失败](deployment.md#执行器启动失败)。
+
 | 级别 | 常见事件 | 排查方向 |
 | --- | --- | --- |
 | `debug` | 健康、就绪、看板状态、指标及静态资源的成功请求 | 临时检查探针、轮询与缓存命中 |

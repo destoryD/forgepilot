@@ -1,5 +1,23 @@
 # 测试与验收
 
+## 执行器启动验证
+
+`TestServeStartupLinux` 使用离线临时命令和实际 Unix 套接字覆盖首次镜像检查超时后恢复、两次超时、取消、权限、CPU、镜像、监听和日常单次检查，确认命令不重叠、未就绪时不监听。`TestServeStartupFailureReason` 与 `TestRunnerFailureLog` 检查错误类型、结构化日志和诊断脱敏。
+
+`TestCheckEngineVersions`、`TestCheckEngineFailures`、`TestCheckEngineCancel` 和 `TestCheckEngineGuards` 使用临时 Unix 套接字覆盖多级仓库名、端口、镜像摘要、协议上下界、错误响应、取消和路径校验。`TestCheckEngineDocker` 在显式设置 `FORGEPILOT_TEST_IMAGE` 且使用默认本地 Docker 套接字的 Linux 测试环境中验证 CLI 和引擎两种检查方式，并确认第二个镜像缺失时阻止派发。
+
+在离线 QEMU 客体中，对同一个测试镜像各做一次顺序检查。AMD64 的命令行检查约 988 毫秒，直接查询约 301 毫秒。ARM64 分别约 925 毫秒和 262 毫秒。单次观测受模拟器负载、调用顺序与缓存影响，不能用作生产延迟承诺。在默认套接字环境下分别验证两种 `-doctor` 模式并拒绝未知值。由独立执行器通过 Unix 套接字运行临时隔离容器，正常执行得到 200，测试命令退出 23 得到 422，未列入仓库配置的命令得到 403。检查 CPU、内存、进程数限制和挂载隔离。
+
+## 重审预算验证
+
+`TestWorkflowReviewBudget` 使用单轮上限 0.72 美元、全局日限 0.50 美元的工作流。完整执行回退到 0.129728 美元，首轮补丁单独重审选中 0.69728 美元的审查路线。复杂返修补丁按另一条规则报价 3.4864 美元。核对工作流阶段、最高金额、仓库可见范围以及读取后配置未变。
+
+`TestReviewBudgetFixedCeiling`、`TestReviewBudgetExistingGrant`、`TestReviewBudgetWaitsForNextDay`、`TestReviewBudgetMatchesRoleAndDailyGates` 验证超全局或仓库日限、旧授权、角色上限、小数边界和 UTC 换日。确认后仍使用报价对应的模型。
+
+`TestReviewBudgetHTTP` 通过实际处理器和本地模拟接口验证鉴权、报价和拒绝提交。`test-review-budget.cjs` 使用真实的只读工作流试算和本地模拟的任务、设置及身份读取，验证超限时无确认入口，日内余额不足时仍可排队。
+
+1.54.0 通过 Go 全量与竞态检测、vet、三轮重点回归、两轮回环 TCP、Edge、138 项维护测试及 616 次离线 CLI 断言。两种 Linux 架构均验证非 root 进程与持久化，在 Docker Compose 中通过隔离沙箱、1.53.0 预构建演示升级与回退、服务和执行器重启、错卷保护、还原确认和新主机恢复。对暂停中的控制服务发送真实 HTTP 试算请求，核对首轮与返修均选默认组、两种重审各选规则 1，预留 0.69728 美元且不可确认，设置版本不变。未调用付费模型或向实仓发布 PR。早期 AMD64 恢复演练两次遇到执行器退出，旧日志未注明原因。加入故障分类后又复现一次，记录到连续两次检查超时。Compose 改用本机引擎读取容量与镜像，保持五秒上限、启动超时最多复查一次及日常单次检查。
+
 ## 知识库返修记录验证
 
 `TestKnowledgeLessonsLive` 和 `TestKnowledgeLessonsHTTP` 通过本地引擎和 HTTP 处理器，分别验证测试失败、明确退回、重试、独立审查通过、审批、权限与重启。用模拟模型和 GitHub 传输核对原始响应中没有失败输出、补丁或敏感提示。
