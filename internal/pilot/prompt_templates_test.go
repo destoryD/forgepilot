@@ -254,6 +254,9 @@ func TestPromptTemplateLiveDispatchIsolation(t *testing.T) {
 			content = `{"summary":"update","edits":[{"path":"src/y","before":"old","after":"new"}]}`
 		}
 		payload := fmt.Sprintf(`{"usage":{"prompt_tokens":100,"completion_tokens":10},"choices":[{"message":{"content":%q}}]}`, content)
+		if code != http.StatusOK {
+			payload = `{"error":{"message":"rejected before generation"}}`
+		}
 		return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(payload))}, nil
 	})
 	e.models = &agent.Client{HTTPClient: &http.Client{Transport: tr}, APIKey: "fake-secret-for-test"}

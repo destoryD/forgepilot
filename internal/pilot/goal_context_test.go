@@ -147,6 +147,9 @@ func TestGoalContextUsesNewSnapshotAfterDependencyMerge(t *testing.T) {
 			return nil, fmt.Errorf("unexpected model")
 		}
 		payload := fmt.Sprintf(`{"choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":80,"completion_tokens":20}}`, content)
+		if code != http.StatusOK {
+			payload = `{"error":{"message":"rejected before generation"}}`
+		}
 		return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(payload))}, nil
 	})}}
 	sub, job, ok := x.claim(ctx)

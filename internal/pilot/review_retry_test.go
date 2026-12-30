@@ -88,6 +88,9 @@ func (m *reviewModels) RoundTrip(r *http.Request) (*http.Response, error) {
 		return nil, errors.New("unexpected model")
 	}
 	body := fmt.Sprintf(`{"choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":80,"completion_tokens":20}}`, content)
+	if code != http.StatusOK {
+		body = `{"error":{"message":"rejected before generation"}}`
+	}
 	return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 }
 

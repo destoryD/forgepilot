@@ -147,6 +147,9 @@ func TestGoalContextWireAndUsage(t *testing.T) {
 					}
 				}
 				w.WriteHeader(status)
+				if status != http.StatusOK {
+					return
+				}
 				fmt.Fprintf(w, `{"choices":[{"message":{"content":%q}}],"usage":{"prompt_tokens":15,"completion_tokens":5,"goal_context_files":99}}`, reply)
 			}}
 			c := Client{BaseURL: "https://model.invalid/v1", Model: "fixture", Options: Profile{ContextKiB: size}, HTTPClient: &http.Client{Transport: mock}}

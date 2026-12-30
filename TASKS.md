@@ -252,6 +252,8 @@
 
 1.70.0 的[迁移备份验证](docs/testing.md#迁移备份验证)覆盖写入失败、原名冲突、重试和 Linux 临时卷升级。
 
+1.71.0 的[已计量的模型错误](docs/testing.md#已计量的模型错误)覆盖模型协议、错误状态、失败请求的实际用量、重启后停止自动发送及正常拒绝。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -259,6 +261,7 @@
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 执行器启动 | Docker 响应缓慢时仍要检查完毕再监听，失败可排查 | 本地已验 | 沿用执行器状态页面 | Compose 直接查询引擎，启动检查超时最多复查一次 | 仅服务日志 | 日常就绪检查保持单次 | Linux 进程、Unix 套接字、日志 | 旧版没有错误分类 | P0 | 未就绪时不监听，不重叠执行，不记录底层输出 | TestServeStartupLinux、TestRunnerFailureLog、TestCheckEngineDocker |
+| 已计量的模型错误 | 网关在生成计费后返回错误 | 验收中 | 调用记录与核对提示 | 停止换钥、限流重发和备用调用 | 复用中断结算与规划记录 | 任务、目标、费用 | Go、HTTP、重启 | 只能识别符合所选协议且可解析的用量 | P0 | 报告用量的请求不得重发或发布，普通拒绝不受影响 | TestChargedRejection、TestModelErrorEnvelopeChargedStatus |
 | 迁移备份 | 首次升级遇到写入中断或同名文件 | 验收中 | 启动日志与运维说明 | 先同步再独占创建备份 | 原始字节与已有备份保留 | 启动时执行，接口不变 | Go、Linux | 不支持硬链接时需预留两份副本空间 | P0 | 同名异内容或异常目标拒绝迁移，同内容重试保留备份 | TestLegacyBackupPublication、TestLegacyBackupRejectsSymlink、test-linux.sh |
 | 写入中断与恢复 | 保存失败后重启，或恢复中断的状态卷 | 验收中 | 设置草稿和故障诊断 | 目录同步失败后尝试恢复，遗留副本阻止启动 | 同目录暂存旧快照 | settings、readyz、维护脚本 | Go、浏览器、Python、Linux | 需管理员核对后恢复，旧版直启不识别标记 | P0 | 报错的批准不得在重启后生效，恢复保留证据 | TestStateCommit、test-settings-storage.cjs、test-maintenance.py |
 | 停用角色与重审审批 | 更换主模型后保存设置并试算工作流 | 验收中 | 向导、角色库、试算图 | 沿用实际启用路径与发布规则 | 设置历史与角色导入导出 | settings、workflows/preview | 浏览器、角色规则 | 仍需满足显式模型与服务商限制 | P1 | 继承仅约束启用角色，重审审批与流程图相符 | test-inactive-agents.cjs、test-review-budget.cjs |

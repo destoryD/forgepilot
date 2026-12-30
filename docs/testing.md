@@ -1,5 +1,11 @@
 # 测试与验收
 
+## 已计量的模型错误
+
+`TestChargedRejectionStopsAutomaticRequests` 检查三种协议、部分计量、缓存和冲突字段。`TestChargedRejectionScope` 验证普通拒绝仍可轮换，目录请求保留原语义。`TestModelErrorEnvelopeChargedStatus` 先返回未计量的限流，再模拟带完整计量但连接提前关闭的限流，验证第二次拒绝后停止发送。
+
+`TestChargedRejectionStopsGeneration` 在首次调用失败后让所有意外重发均能成功完成，断言只发一次、从未发布、费用与各层账本相符。`TestChargedRejectionPaidGoal` 验证目标规划按已返回用量结算，重启后重复提交不会重新请求。
+
 ## 迁移备份验证
 
 `TestLegacyBackupPublication` 在同步临时文件前后检查目标名，并注入写入失败和同名冲突。Linux 上还会模拟重试时原文件同步失败。`TestLegacyBackupRejectsDirectory` 和 `TestLegacyBackupRejectsSymlink` 分别验证目录和链接不能被作为正常备份。

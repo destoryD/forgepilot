@@ -117,6 +117,9 @@ func TestRepoPolicyRuntimePromptDispatch(t *testing.T) {
 			return nil, errors.New("unexpected model")
 		}
 		payload := fmt.Sprintf(`{"usage":{"prompt_tokens":100,"completion_tokens":10},"choices":[{"message":{"content":%q}}]}`, answer)
+		if status != http.StatusOK {
+			payload = `{"error":{"message":"rejected before generation"}}`
+		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(payload))}, nil
 	})
 	e.models = &agent.Client{HTTPClient: &http.Client{Transport: tr}}

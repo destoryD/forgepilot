@@ -147,10 +147,22 @@ func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, qu
 		return nil, cause
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return nil, rejection429(resp.Header.Get("Retry-After"))
-	}
 	if resp.StatusCode != http.StatusOK {
+		// An error response can still report generation costs. Capture the
+		// same bounded envelope as a failed 200 read, without exposing a
+		// retryable status to credential rotation or fallback selection.
+		if body != nil {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			if len(raw) > 0 && int64(len(raw)) <= limit {
+				_, usage, _ := wire.answer(raw)
+				if usage.Input > 0 || usage.Output > 0 {
+					return raw, &uncertainResultError{errors.New("model error response reported token usage")}
+				}
+			}
+		}
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return nil, rejection429(resp.Header.Get("Retry-After"))
+		}
 		return nil, statusError(resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
