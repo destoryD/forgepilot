@@ -215,6 +215,56 @@ func (e *Engine) markAttemptDecision(id, decision string) *AttemptRecord {
 // AttemptHistory returns independent copies. A deployment may have removed
 // the repository or narrowed its path allowlist since the worker ran.
 func (e *Engine) AttemptHistory(id string) ([]AttemptRecord, bool) {
+	rows, ok := e.AttemptViews(id)
+	if !ok {
+		return nil, false
+	}
+	out := make([]AttemptRecord, len(rows))
+	for i := range rows {
+		out[i] = rows[i].AttemptRecord
+	}
+	return out, true
+}
+
+// AttemptView belongs only to the history response. Never persist another
+// copy of model usage, or expose a pending call as a settled one.
+type AttemptView struct {
+	AttemptRecord
+	AgentCalls      []CallRecord `json:"agent_calls,omitempty"`
+	CallsIncomplete bool         `json:"calls_incomplete,omitempty"`
+}
+
+// appendCall records each charge and increments the open attempt together.
+// Both histories drop prefixes independently. Align from the tail by count,
+// not by attempt number (an unpaid, interrupted dispatch may reuse it).
+// Do not sort by time: startup settlement records the original start instant.
+// If a boundary cannot be verified, omit details for this and older rows.
+func (a AttemptRecord) takeCalls(remaining []CallRecord) (batch, older []CallRecord) {
+	if a.Calls < 0 || a.Calls > len(remaining) {
+		return nil, nil
+	}
+	start := len(remaining) - a.Calls
+	batch = remaining[start:]
+	var cost float64
+	for _, c := range batch {
+		if c.Attempt != a.Attempt || c.Time.IsZero() || c.Time.Before(a.Started) ||
+			!a.Finished.IsZero() && c.Time.After(a.Finished) || c.Duration < 0 || !validCost(c.Cost) ||
+			c.Stage != "plan" && c.Stage != "code" && c.Stage != "review" ||
+			c.Status != "ok" && c.Status != "failed" && c.Status != "simulated" ||
+			(c.Status == "simulated") != a.Simulated {
+			return nil, nil
+		}
+		cost += c.Cost
+	}
+	if !validCost(cost) || math.Abs(cost-a.Cost) > 1e-12*max(cost, a.Cost) {
+		return nil, nil
+	}
+	return batch, remaining[:start]
+}
+
+// AttemptViews applies the same scope and redaction to each card and its
+// settled calls under a single lock, even while parallel roles are returning.
+func (e *Engine) AttemptViews(id string) ([]AttemptView, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	t := e.find(id)
@@ -225,21 +275,41 @@ func (e *Engine) AttemptHistory(id string) ([]AttemptRecord, bool) {
 	if !ok || repo.Base != t.Base || e.disabled(t.Repo) {
 		return nil, false
 	}
-	out := []AttemptRecord{}
+	out := []AttemptView{}
 	if e.hideTaskContent(t, nil) {
 		return out, true
 	}
+	remaining := t.Calls
+	cache := publicTextCache{}
 	for _, a := range slices.Backward(e.db.History[id]) {
+		// Consume private rows too, before path filtering, so their calls
+		// cannot slide into an older visible attempt with the same number.
+		batch, older := a.takeCalls(remaining)
+		remaining = older
 		if slices.ContainsFunc(a.Files, func(path string) bool { return !allowed(repo, path) }) {
 			continue
 		}
 		a.Files = slices.Clone(a.Files)
-		if a.Hidden || attemptSensitive.MatchString(a.Diff) || slices.ContainsFunc(a.Files, attemptSensitive.MatchString) {
+		if a.Hidden || attemptSensitive.MatchString(a.Diff) || slices.ContainsFunc(a.Files, attemptSensitive.MatchString) ||
+			e.containsModelCredential(a.Diff) || slices.ContainsFunc(a.Files, e.containsModelCredential) {
 			a.Hidden = true
 			a.Diff, a.Summary, a.Review, a.Files = "", "", "", nil
 		}
-		a.Summary, a.Review, a.Failure = publicText(a.Summary), publicText(a.Review), publicText(a.Failure)
-		out = append(out, a)
+		a.Summary = cache.text(e.redactCredential(a.Summary))
+		a.Review = cache.text(e.redactCredential(a.Review))
+		a.Failure = cache.text(e.redactCredential(a.Failure))
+		row := AttemptView{AttemptRecord: a}
+		if a.Calls > 0 {
+			if a.Hidden || len(batch) != a.Calls {
+				row.CallsIncomplete = true
+			} else {
+				row.AgentCalls = make([]CallRecord, len(batch))
+				for i, call := range batch {
+					row.AgentCalls[i] = cache.call(e, call)
+				}
+			}
+		}
+		out = append(out, row)
 	}
 	return out, true
 }

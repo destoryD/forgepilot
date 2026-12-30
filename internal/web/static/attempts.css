@@ -1,7 +1,20 @@
 #attempts-open {justify-self:start;font-size:13px;height:34px}
-#attempts-dialog {width:min(690px,94vw);max-height:90dvh}
-#attempts-dialog[open] {display:flex;flex-direction:column}
-#attempts-close {font-size:23px;font-weight:400}
+#detail.show-attempts > :is(header,#detail-body,#detail-actions) {display:none}
+#attempts-dialog {display:flex;flex-direction:column;min-height:0;flex:1}
+#attempts-dialog .body {flex:1;grid-auto-rows:max-content}
+#attempts-close {font-size:13px;padding:0 10px 0 0;border-right:1px solid var(--line)}
+.attempt-calls {margin:3px 0}
+.attempt-calls ol {display:grid;gap:0;padding:0;list-style:none;margin:8px 0;border:1px solid var(--line);border-radius:10px}
+.attempt-call {display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:11px 13px;overflow-wrap:anywhere}
+.attempt-call+.attempt-call {border-top:1px solid var(--line)}
+.attempt-call-head,.attempt-call-foot {display:flex;flex-wrap:wrap;align-items:center;gap:5px 9px}
+.attempt-call-head strong {margin-left:auto;font-weight:600}
+.attempt-call-head b {font-weight:640}
+.attempt-call code {font:12px/1.55 var(--mono);white-space:normal}
+.attempt-call-foot {color:var(--muted);font-size:12px}
+.attempt-backup {color:var(--nav-text);font-size:12px}
+.attempt-status[data-outcome=ok] {background:#dcf7ea;color:#106149}
+.attempt-incomplete {padding:9px 12px;background:var(--subtle);border-radius:8px}
 #attempts-refresh {margin-left:auto;font-size:13px}
 #attempts-dialog .body {overflow:auto;overscroll-behavior:contain;font-size:13px;align-content:start}
 #attempts-result {text-align:center;padding:20px 0;color:var(--muted)}

@@ -584,6 +584,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await page.goto("about:blank");
       await stop(live);
       await require("./test-review-volume.cjs")({page,url,repo:config.repositories[0],data,headers,snap,startControl,stopControl:()=>stop(live)});
+      await require("./test-attempt-volume.cjs")({page,url,repo:config.repositories[0],data,headers,snap,startControl,stopControl:()=>stop(live)});
       await require("./test-overlap-volume.cjs")({page,url,repo:config.repositories[0],data,headers,snap,startControl,stopControl:()=>stop(live)});
       await require("./test-publication-volume.cjs")({page,url,repo:config.repositories[0],volume:path.join(data,"live.json"),headers,snap,startControl});
       await require("./test-issues.cjs")({page,url,headers,snap});
@@ -933,7 +934,9 @@ async function main() {
     await click("#confirm-action");
     await visible("#detail .pr_open");
     await click("#attempts-open");
-    await visible("#attempts-dialog[open] .attempt-card");
+    await visible("#detail:modal > #attempts-dialog .attempt-card");
+    assert.equal(await page.locator("dialog:modal").count(),1);
+    assert.ok(!await page.isVisible("#detail-actions"));
     assert.equal(await page.locator("#attempts-list .attempt-card").count(),3);
     const historyText=await page.innerText("#attempts-list");
     for(const mark of ["重放发布","人工已批准"]) assert.ok(historyText.includes(mark),mark);
@@ -948,6 +951,12 @@ async function main() {
     assert.equal((await attemptsRefresh).status(),200);
     await page.evaluate(()=>notify("执行记录已更新"));
     await visible("#attempts-dialog #toast");
+    await page.keyboard.press("Escape");
+    await visible("#detail:modal #detail-actions");
+    assert.equal(await page.locator("#attempts-dialog").count(),0);
+    assert.equal(await page.evaluate(()=>document.activeElement.id),"attempts-open");
+    await click("#attempts-open");
+    await visible("#attempts-dialog .attempt-card");
     await click("#attempts-close");
     await visible("body > #toast");
     await page.setViewportSize({width:1360,height:880});
@@ -1047,11 +1056,32 @@ async function main() {
     assert.equal(detail304.headers().etag,beforeDetail.etag);
     assert.notEqual(detail304.headers()["x-state-tag"],beforeDetail.tag);
     await page.waitForFunction(tag=>detailReady() && detailCache.tag===tag,detail304.headers()["x-state-tag"]);
+    // With history open, a new state pulse can invalidate the underlying
+    // task. Drop old calls and patch previews before the operator retries.
+    await click("#attempts-open");
+    await visible("#attempts-list .attempt-card");
+    const detailsURL=url+"/api/tasks/"+beforeDetail.id;
+    const denied=route=>route.fulfill({status:403,json:{error:"任务读取权限已变更"}});
+    await page.route(detailsURL,denied);
+    try {
+      await pauseOutsidePage(false);
+      await visible("#detail-retry");
+      assert.equal(await page.locator("#attempts-dialog,.attempt-card").count(),0);
+      assert.equal(await page.evaluate(()=>document.activeElement.id),"detail-retry");
+      assert.equal(await page.locator("#detail").getAttribute("aria-labelledby"),"detail-title");
+    } finally {
+      await page.unroute(detailsURL,denied);
+    }
+    await click("#detail-retry");
+    await page.waitForFunction(()=>detailReady());
+    await pauseOutsidePage(true);
+    await page.waitForFunction(()=>detailReady());
     await button("#detail-actions","关闭");
     await page.waitForFunction(()=>!detailCache && !detailRequest && !document.querySelector("#detail-body").children.length);
     await pauseOutsidePage(false);
     const [cached]=await Promise.all([page.waitForResponse(r=>r.url()===url+"/api/state?view=summary" && r.status()===304),click("#refresh")]);
     assert.ok(cached.headers().etag);
+    await require("./test-inbox-navigation.cjs")({page,url,snap});
     await click("#inbox-open");
     await visible("#inbox-list [data-inbox-task]");
     await page.waitForSelector('#nav-panel [data-nav="inbox"][aria-current="page"]');
@@ -1078,6 +1108,8 @@ async function main() {
     await page.locator("#inbox-list [data-inbox-task]").first().click();
     await visible("#detail[open]");
     await click("#detail [data-close]");
+    await visible("#page-workspace > #inbox-dialog[open]");
+    await click("#inbox-close");
     await page.setViewportSize({width:1360,height:880});
     await visible("#rows .pr_open");
     console.log("SSE, conditional GET, notification preferences and detail navigation verified");

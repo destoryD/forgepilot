@@ -18,12 +18,17 @@ func TestAttemptRouteIsScopedAndReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Data = t.TempDir()
+	cfg.Repos = append(cfg.Repos, pilot.Repo{Name: "demo/other", Base: "main", Paths: []string{"checkout/"}})
 	const root = "attempt-test-admin"
 	const id = "ab1234567890fedc"
 	now := time.Now().UTC()
-	task := &pilot.Task{ID: id, Repo: cfg.Repos[0].Name, Base: cfg.Repos[0].Base, Branch: "generated/preview", Status: "pr_open", Attempt: 1, Max: 2}
+	task := &pilot.Task{ID: id, Repo: cfg.Repos[0].Name, Base: cfg.Repos[0].Base, Branch: "generated/preview", Status: "pr_open", Attempt: 2, Max: 2}
 	a := pilot.AttemptRecord{Attempt: 1, Started: now, Finished: now, Status: "pr_open", Calls: 2, Files: []string{"checkout/x"}, Diff: "+only-in-older-patch"}
-	seed := pilot.State{Schema: 1, Mode: "demo", Tasks: []*pilot.Task{task}, History: map[string][]pilot.AttemptRecord{id: {a}}}
+	// The older summary predates the retained calls. A newer, complete
+	// batch must be returned without filling the gap in the older one.
+	current := pilot.AttemptRecord{Attempt: 2, Started: now, Finished: now, Status: "pr_open", Calls: 1, Simulated: true}
+	task.Calls = []pilot.CallRecord{{Attempt: 2, Time: now, Stage: "code", Model: "demo-writer", Name: "主 Agent", Status: "simulated"}}
+	seed := pilot.State{Schema: 1, Mode: "demo", Tasks: []*pilot.Task{task}, History: map[string][]pilot.AttemptRecord{id: {a, current}}}
 	b, err := json.Marshal(seed)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +53,7 @@ func TestAttemptRouteIsScopedAndReadOnly(t *testing.T) {
 		if w.Code != code || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s %s status=%d expected=%d", method, path, w.Code, code)
 		}
-		if code != 200 && strings.Contains(w.Body.String(), "only-in-older-patch") {
+		if code != 200 && (strings.Contains(w.Body.String(), "only-in-older-patch") || strings.Contains(w.Body.String(), "demo-writer")) {
 			t.Fatal("history in error")
 		}
 		return w.Body.String()
@@ -61,18 +66,27 @@ func TestAttemptRouteIsScopedAndReadOnly(t *testing.T) {
 	}
 	request("GET", root, "attempts?id=missing", 404)
 	request("POST", root, path, 404)
-	for _, role := range []string{"viewer", "approver", "operator", "admin"} {
+	outside, _, err := e.MintForRepos("other", "operator", 1, []string{"demo/other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"viewer", "approver", "operator", "admin", "scoped"} {
 		token := root
-		if role != "admin" {
+		if role == "scoped" {
+			token, _, err = e.MintForRepos(role, "operator", 1, []string{task.Repo})
+		} else if role != "admin" {
 			token, _, err = e.MintToken(role, role, 1)
-			if err != nil {
-				t.Fatal(err)
-			}
+		}
+		if err != nil {
+			t.Fatal(err)
 		}
 		if strings.Contains(request("GET", token, "state", 200), "only-in-older-patch") {
 			t.Fatal("polling leaked prior patch")
 		}
 		for _, prefix := range []string{"", "v1/"} {
+			if role == "scoped" {
+				request("GET", outside, prefix+path, 403)
+			}
 			if role == "viewer" || role == "approver" {
 				request("GET", token, prefix+path, 403)
 				request("HEAD", token, prefix+path, 403)
@@ -81,6 +95,17 @@ func TestAttemptRouteIsScopedAndReadOnly(t *testing.T) {
 			s := request("GET", token, prefix+path, 200)
 			if !strings.Contains(s, "only-in-older-patch") || strings.Contains(s, "generated/preview") || strings.Contains(s, token) {
 				t.Fatal("incorrect attempt response")
+			}
+			var body struct {
+				Attempts []pilot.AttemptView `json:"attempts"`
+			}
+			if err := json.Unmarshal([]byte(s), &body); err != nil || len(body.Attempts) != 2 {
+				t.Fatal("missing attempt views", err)
+			}
+			latest, old := body.Attempts[0], body.Attempts[1]
+			if latest.Calls != 1 || latest.CallsIncomplete || len(latest.AgentCalls) != 1 || latest.AgentCalls[0] != task.Calls[0] ||
+				old.Calls != 2 || !old.CallsIncomplete || old.AgentCalls != nil {
+				t.Fatal("incorrect association between retained calls and summaries")
 			}
 		}
 	}

@@ -91,7 +91,7 @@ function notify(message, isError = false) {
   clearTimeout(toastTimer);
   // A modal lives in the browser's top layer; keep its notifications visible.
   const open = Array.from(document.querySelectorAll("dialog[open]")).pop();
-  (open || document.body).append(toast);
+  (open?.querySelector(":scope > #attempts-dialog") || open || document.body).append(toast);
   if (open) open.addEventListener("close",releaseToast,{once:true});
   toast.textContent = message;
   toast.classList.toggle("bad", isError);
@@ -759,6 +759,7 @@ function agentHistory(task) {
 
 let detailRequest, detailCache, detailFailure;
 function clearDetail() {
+  $("detail").dispatchEvent(new Event("forgepilot:clear-detail"));
   window.ForgePRIdentity.close();
   detailRequest?.abort();
   detailRequest=detailCache=detailFailure=lastDetail=undefined;
@@ -785,6 +786,9 @@ async function refreshAfterPRIdentity(id) {
   await window.refreshPilot();
 }
 function detailMessage(error) {
+  // A failed revalidation must also discard any open execution history.
+  const historyVisible=$("detail").classList.contains("show-attempts");
+  if (historyVisible) $("detail").dispatchEvent(new Event("forgepilot:clear-detail"));
   const area=$("detail-body");
   $("detail-actions").replaceChildren();
   area.replaceChildren();
@@ -800,6 +804,7 @@ function detailMessage(error) {
     retry.textContent="重新读取";
     retry.onclick=()=>{ detailFailure=undefined;showDetail(); };
     area.append(retry);
+    if (historyVisible) retry.focus({preventScroll:true});
     return;
   }
   const skeleton=document.createElement("div");
@@ -936,8 +941,8 @@ function paintDetail(task) {
       window.ForgeAgents.describeRoute(estimate,preciseMoney)+(estimate.blocked?" · 默认角色需 ":" · 预计预留 ")+preciseMoney(attemptUSD)+
       (roleNote && waiting!==roleNote ? "\n"+roleNote : "")) : ""}
     ${window.pilotCanOperate() ? `<div class="task-tools">
-      <button class="btn" id="attempts-open" type="button" aria-haspopup="dialog">执行历史</button>
-      <button class="btn" id="task-open-logs" type="button" aria-haspopup="dialog">运行日志</button>
+      <button class="btn" id="attempts-open" type="button">执行历史</button>
+      <button class="btn" id="task-open-logs" type="button">运行日志</button>
       <button class="btn" id="task-copy" type="button" aria-haspopup="dialog">复制为新任务</button>
       ${t.archived ? '<small class="muted">恢复归档后可编辑标签</small>' : '<button class="btn" id="task-labels-edit" type="button" aria-haspopup="dialog">编辑标签</button>'}
     </div>` : ""}

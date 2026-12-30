@@ -66,6 +66,7 @@
     link.hidden = !task;
     if (task) {
       link.dataset.inboxTask = task.id;
+      link.setAttribute("aria-haspopup","dialog");
       link.textContent = task.title;
       detail.textContent = task.repo + (task.pr_number ? " · PR #"+task.pr_number : "") + " · "+task.id;
     } else if (event.kind==="budget") {
@@ -182,8 +183,19 @@
     const action = e.target.closest("button")?.dataset;
     if (!action || !dashboard) return;
     if (action.inboxTask) {
-      dialog.close();
-      window.openPilotTask(action.inboxTask);
+      // Details are transient. Keep the inbox page, selected tab and history
+      // entry intact, even when a feed update replaces the original button.
+      const id=action.inboxTask, session=generation, detail=document.getElementById("detail");
+      window.openPilotTask(id);
+      if (detail.open) detail.addEventListener("close",()=>{
+        const focused=document.activeElement;
+        if (!dialog.open || session!==generation || document.querySelector("dialog[open]") ||
+            (focused && focused!==document.body && !detail.contains(focused))) return;
+        const link=[...by("list").querySelectorAll("[data-inbox-task]")].find(b=>b.dataset.inboxTask===id);
+        const target=link && !by("list").hidden ? link : by(view);
+        target.focus({preventScroll:true});
+        target.scrollIntoView({block:"nearest",inline:"nearest"});
+      },{once:true});
     } else if (action.inboxRead) {
       sync({action:prefs.read.includes(action.inboxRead)?"unread":"read",ids:[action.inboxRead]});
     }

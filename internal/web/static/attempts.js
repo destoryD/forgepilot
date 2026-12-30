@@ -36,8 +36,51 @@
     return details;
   }
 
+  function callList(a) {
+    const details = node("details", "", "attempt-calls");
+    details.append(node("summary", (a.simulated ? "模拟调用" : "调用明细") + " · " + a.agent_calls.length + " 次"));
+    const list=node("ol");
+    const stages={plan:"分析",code:"编码",review:"审查"};
+    for (const call of a.agent_calls) {
+      const row=node("li","","attempt-call");
+      const head=node("div","","attempt-call-head");
+      head.append(node("b",call.name || stages[call.stage] || "Agent"));
+      if (call.fallback) head.append(node("span","备用","attempt-backup"));
+      const status=node("span",({ok:"成功",failed:"失败",simulated:"模拟"})[call.status] || "未知","attempt-status");
+      status.dataset.outcome=call.status;
+      head.append(status);
+      if (!a.simulated) head.append(node("strong",(call.estimated?"估算 ":"")+money.format(call.cost_usd)));
+      row.append(head);
+      if (!a.simulated) {
+        row.append(node("code",[call.provider,call.model].filter(Boolean).join(" / ") || "模型未记录"));
+        const usage=call.usage||{};
+        const unknown=call.estimated && !usage.prompt_tokens && !usage.completion_tokens;
+        const duration=call.duration_ms<1000 ? call.duration_ms+" 毫秒" :
+          (call.duration_ms/1000).toLocaleString("zh-CN",{maximumFractionDigits:3})+" 秒";
+        const facts=unknown ? ["用量未知","耗时未知","请核对账单"] :
+          [(usage.prompt_tokens||0).toLocaleString("zh-CN")+" 输入",(usage.completion_tokens||0).toLocaleString("zh-CN")+" 输出",duration];
+        if (call.rate_limit_retries) facts.push("限流重试 "+call.rate_limit_retries+" 次");
+        row.append(node("p",facts.join(" · "),"muted"));
+        if (usage.cache_read_tokens || usage.cache_write_tokens) {
+          row.append(node("p","其中缓存读取 "+(usage.cache_read_tokens||0)+"、写入 "+(usage.cache_write_tokens||0)+
+            " · "+money.format((call.cache_read_usd||0)+(call.cache_write_usd||0)),"muted"));
+        }
+      }
+      const stamp=node("time",date(call.time),"muted");
+      stamp.dateTime=call.time;
+      const foot=node("div","","attempt-call-foot");
+      foot.append(node("span",stages[call.stage] || "执行"),stamp);
+      row.append(foot);
+      list.append(row);
+    }
+    details.append(list,node("p",a.simulated ? "模拟执行未调用外部模型。" :
+      "按记录顺序显示。中断估算采用登记时间，并行调用的耗时可能重叠。","muted"));
+    return details;
+  }
+
   function card(a) {
     const box = node("article", "", "attempt-card");
+    box.dataset.attemptNumber=a.attempt;
     const top = node("div", "", "attempt-top");
     const outcome = a.pr_rechecked && a.status==="pr_open" ? "继续跟踪" :
       a.decision === "approve" ? "人工已批准" : a.decision === "reject" ? "人工已退回" : status[a.status];
@@ -76,24 +119,34 @@
     if (a.hidden) box.append(node("p","部分内容可能含敏感信息或超出保存上限，未保存变更预览。","muted"));
     if (a.pr_rechecked) box.append(node("p",(resolved ? "原 PR "+status[a.status] : "当前提交已无返修信号")+"，本轮未调用模型，也未写入仓库。","muted"));
     if (a.replay) box.append(node("p",(resolved ? "本轮核对时发现 PR "+status[a.status]+"。" : "本轮仅恢复发布。")+"变更记录保留在生成补丁的轮次。","muted"));
+    if (a.calls_incomplete) {
+      box.append(node("p","本轮调用记录不完整或不适合展示，仅保留汇总。","muted attempt-incomplete"));
+    } else if (a.agent_calls?.length) {
+      box.append(callList(a));
+    }
     if (a.diff) box.append(changes(a));
     return box;
   }
 
   function open(id) {
     if (document.getElementById("attempts-dialog")) return;
-    const dlg = node("dialog");
+    const detail=document.getElementById("detail");
+    if (!detail.open) return;
+    const scroll=document.getElementById("detail-body").scrollTop;
+    const dlg = node("section");
     dlg.id = "attempts-dialog";
     dlg.setAttribute("aria-labelledby","attempts-title");
     dlg.innerHTML =
-      '<div class="dialog-title"><h2 id="attempts-title">执行历史</h2>' +
-      '<button class="plain" id="attempts-refresh" type="button">刷新</button>' +
-      '<button class="plain square" id="attempts-close" type="button" aria-label="关闭执行历史">×</button></div>' +
+      '<div class="dialog-title"><button class="plain" id="attempts-close" type="button" aria-label="返回任务详情">‹ 任务详情</button>' +
+      '<h2 id="attempts-title">执行历史</h2>' +
+      '<button class="plain" id="attempts-refresh" type="button">刷新</button></div>' +
       '<div class="body"><p class="muted">每个任务最多保留最近 8 次执行，时间按本地时区显示。历史补丁仅供回顾，请在任务详情审阅当前变更。</p>' +
       '<div id="attempts-result" role="status"></div><div id="attempts-list"></div></div>';
     const refresh = dlg.querySelector("#attempts-refresh");
     const notice = dlg.querySelector("#attempts-result");
     const list = dlg.querySelector("#attempts-list");
+    const lifecycle=new AbortController();
+    const {signal}=lifecycle;
     async function load() {
       if (refresh.disabled) return;
       refresh.disabled = true;
@@ -101,13 +154,13 @@
       notice.hidden = false;
       notice.textContent = "正在读取历史…";
       try {
-        const {attempts} = await window.pilotAPI("/api/attempts?id=" + encodeURIComponent(id));
-        if (!dlg.open) return;
+        const {attempts} = await window.pilotAPI("/api/attempts?id=" + encodeURIComponent(id),undefined,signal);
+        if (signal.aborted) return;
         notice.hidden = attempts.length > 0;
         notice.textContent = notice.hidden ? "" : "暂无可查看的执行历史。";
         list.replaceChildren(...attempts.map(card));
       } catch (e) {
-        if (!dlg.open) return;
+        if (signal.aborted) return;
         notice.hidden = false;
         notice.textContent = e.status === 403 || e.status === 404 ? "当前任务或仓库没有可用的历史访问权限。" : "历史读取失败，请刷新后重试。";
       } finally {
@@ -115,15 +168,31 @@
       }
     }
     refresh.onclick = load;
-    const close = () => dlg.close();
-    dlg.querySelector("#attempts-close").onclick = close;
-    window.addEventListener("forgepilot:logout", close);
-    dlg.onclose = () => {
-      window.removeEventListener("forgepilot:logout", close);
+    function close(restore) {
+      lifecycle.abort();
+      const toast=dlg.querySelector("#toast");
+      if (toast) document.body.append(toast);
+      detail.classList.remove("show-attempts");
+      detail.setAttribute("aria-labelledby","detail-title");
       dlg.remove();
-    };
-    document.body.append(dlg);
-    dlg.showModal();
+      if (restore && detail.open) {
+        document.getElementById("detail-body").scrollTop=scroll;
+        const btn=document.getElementById("attempts-open");
+        (btn && !btn.closest("[inert]") ? btn : detail.querySelector("[data-close]")).focus({preventScroll:true});
+      }
+    }
+    const back=dlg.querySelector("#attempts-close");
+    back.onclick=()=>close(true);
+    detail.addEventListener("cancel",event=>{
+      event.preventDefault();
+      close(true);
+    },{signal});
+    detail.addEventListener("forgepilot:clear-detail",()=>close(false),{signal});
+    window.addEventListener("forgepilot:logout",()=>close(false),{signal});
+    detail.setAttribute("aria-labelledby","attempts-title");
+    detail.classList.add("show-attempts");
+    detail.append(dlg);
+    back.focus({preventScroll:true});
     load();
   }
 
