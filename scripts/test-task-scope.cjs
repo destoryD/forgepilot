@@ -7,20 +7,24 @@ module.exports=async function taskScope({page,url,id,snap=async()=>{}}) {
   assert.match(url,/^http:\/\/127\.0\.0\.1:\d+$/);
   assert.equal(new URL(page.url()).origin,url);
   assert.ok(await page.evaluate(()=>state.mode==="live" && state.paused && window.pilotIsAdmin()));
-  const {summary,actor,tag}=await page.evaluate(async()=>({
-    summary:state,actor:await window.pilotAPI("access/me"),tag:stateTag
-  }));
+  const {summary,task,actor,tag}=await page.evaluate(async id=>({
+    summary:state,task:await window.pilotAPI("tasks/"+id),actor:await window.pilotAPI("access/me"),tag:stateTag
+  }),id);
   const old=summary.tasks.find(t=>t.id===id).repo, b="team/checkout", c="team/catalog";
   const desktop=page.viewportSize(), api=url+"/api/**";
   const scans=[],tasks=[],previews=[],discovery=[],unexpected=[];
   let repositories=[b,c],scanners=["todo","missing_test"],restricted=false,demo=false,reads=0;
-  let changeDuringScan;
+  let changeDuringScan, listFixture;
   const inject=async route=>{
     const req=route.request(), path=req.url().slice(url.length);
     if (req.method()==="GET") {
+      if (path==="/api/tasks/"+id) {
+        return route.fulfill({headers:{"X-State-Tag":tag,ETag:'"scope-detail-'+(listFixture?.at(-1)?.status || "real")+'"'},
+          json:listFixture?.length?{...task,...listFixture.at(-1)}:task});
+      }
       if (path==="/api/state?view=summary") {
         return route.fulfill({headers:{"X-State-Tag":tag,ETag:'"scope-'+(++reads)+'"'},
-          json:{...summary,repositories,scanners,mode:demo?"demo":"live"}});
+          json:{...summary,tasks:listFixture || summary.tasks,repositories,scanners,mode:demo?"demo":"live"}});
       }
       if (path==="/api/access/me" && restricted) {
         return route.fulfill({json:{...actor,role:"operator",scope:"selected",repositories:[old,b,c]}});
@@ -59,6 +63,27 @@ module.exports=async function taskScope({page,url,id,snap=async()=>{}}) {
     if (await page.isHidden("#repo-filter")) await page.click("#toggle-filters");
     await page.selectOption("#repo-filter",repo);
   };
+  const board=()=>page.waitForFunction(()=>location.hash==="#/tasks" &&
+    document.documentElement.dataset.route==="tasks" && !document.getElementById("task-workspace").hidden &&
+    !document.querySelector("#task-detail-page[open],#detail[open]"));
+  const roundTrip=async back=>{
+    const row='#rows tr[data-id="'+id+'"]';
+    if (back==="browser") {
+      await page.click(row+" .task-id-link");
+    } else {
+      await page.click(row+" .task-link");
+      await page.click("#detail:modal #detail-page-open");
+    }
+    await page.waitForFunction(id=>location.hash==="#/tasks/"+id &&
+      document.documentElement.dataset.route==="tasks/"+id &&
+      document.querySelector("#task-detail-page[open] #detail-body .ref")?.textContent===id,id);
+    if (back==="browser") await page.goBack();
+    else await page.click("#task-page-back");
+    // A history traversal changes the address before the list is restored.
+    await board();
+    await page.waitForSelector(row+" .task-link");
+    assert.equal(await page.inputValue("#repo-filter"),old,back+" lost the task's repository filter");
+  };
   const refresh=async()=>{
     await page.evaluate(()=>window.refreshPilot());
     assert.deepEqual(await page.evaluate(()=>[state.repositories,state.scanners]),[repositories,scanners]);
@@ -81,6 +106,87 @@ module.exports=async function taskScope({page,url,id,snap=async()=>{}}) {
     await page.waitForSelector("#scan:enabled");
     assert.deepEqual(scans.slice(before),[expected]);
   };
+  const listReturn=async()=>{
+    const sample=summary.tasks.find(t=>t.id===id);
+    const query="核对列表位置", row='#rows tr[data-id="'+id+'"] .task-id-link';
+    // Put a real, readable task on page two. The other rows never receive
+    // a detail request. No search or repository text goes into history.
+    for (const [route,status,label] of [["approvals","awaiting_approval","待审批"],["failed","failed","失败任务"]]) {
+      listFixture=Array.from({length:11},(_,i)=>({...sample,title:query+" "+i,status,
+        id:i===10?id:"f".repeat(15)+i.toString(16)}));
+      await refresh();
+      await page.evaluate(route=>window.ForgeNavigation.open(route),route);
+      await page.waitForURL(url+"/#/"+route);
+      await filter(old);
+      await page.fill("#query",query);
+      await page.click("#next");
+      assert.equal(await page.innerText("#page"),"2 / 2");
+      if (route==="failed") await page.setViewportSize({width:320,height:740});
+      await page.click(row);
+      await page.waitForSelector("#task-detail-page[open] .meta");
+      assert.equal(await page.innerText("#task-page-back"),"返回"+label);
+      await snap(route==="failed"?"mobile-task-return-failed":"task-return-approval");
+      assert.ok(await page.evaluate(()=>{
+        const back=document.getElementById("task-page-back").getBoundingClientRect();
+        const copy=document.getElementById("detail-copy-link").getBoundingClientRect();
+        return document.documentElement.scrollWidth<=innerWidth &&
+          [back,copy].every(r=>r.left>=0 && r.width>0 && r.right<=innerWidth && r.height>0) &&
+          (copy.right<=back.left || back.right<=copy.left || back.bottom<=copy.top || copy.bottom<=back.top);
+      }),"Task navigation must fit without overlap at "+route);
+      if (route==="approvals") {
+        await page.click("#task-open-logs");
+        await page.waitForSelector("#logs-dialog[open]");
+        assert.equal(await page.inputValue("#logs-task"),id);
+        await page.goBack();
+        await page.waitForSelector("#task-detail-page[open] .meta");
+        assert.equal(await page.innerText("#task-page-back"),"返回"+label,"Lost list after visiting task logs");
+        await page.click("#task-page-back");
+      } else await page.goBack();
+      await page.waitForFunction(route=>document.documentElement.dataset.route===route &&
+        location.hash==="#/"+route && !document.getElementById("task-workspace").hidden,route);
+      assert.equal(await page.inputValue("#query"),query);
+      assert.equal(await page.inputValue("#repo-filter"),old);
+      assert.equal(await page.innerText("#page"),"2 / 2");
+      assert.ok(await page.locator(row).evaluate(el=>document.activeElement===el));
+      const history=await page.evaluate(()=>JSON.stringify(window.history.state));
+      assert.ok(!history.includes(query) && !history.includes(old));
+      if (route==="failed") {
+        await page.goForward();
+        await page.waitForSelector("#task-detail-page[open] .meta");
+        assert.equal(await page.innerText("#task-page-back"),"返回"+label);
+        await page.click("#task-page-back");
+        await page.waitForFunction(()=>document.documentElement.dataset.route==="failed");
+        assert.equal(await page.inputValue("#repo-filter"),old);
+        assert.equal(await page.innerText("#page"),"2 / 2");
+        await page.setViewportSize(desktop);
+      }
+    }
+    // Choosing another menu intentionally opens its own list.
+    await page.evaluate(()=>window.ForgeNavigation.open("tasks"));
+    await board();
+    assert.equal(await page.inputValue("#query"),"");
+    assert.equal(await page.inputValue("#repo-filter"),"");
+    listFixture=undefined;
+    await refresh();
+    await filter(old);
+    await page.click(row);
+    await page.waitForSelector("#task-detail-page[open] .meta");
+    listFixture=[];
+    await refresh();
+    await page.click("#task-page-back");
+    await board();
+    assert.equal(await page.locator("#repo-filter option:checked:disabled").count(),1);
+    assert.ok(!(await page.innerText("#repo-filter")).includes(old));
+    await page.click("#scan");
+    await held();
+    await page.click("#confirm footer [data-close]");
+    await page.click("#reset");
+    assert.equal(await page.inputValue("#repo-filter"),"");
+    assert.equal(await page.locator("#repo-filter option:disabled").count(),0);
+    listFixture=undefined;
+    await refresh();
+    console.log("Task return preserved pagination, status, focus and filters, including removal while reading");
+  };
   const rejected=async()=>{
     await page.waitForFunction(()=>!mutating && !document.getElementById("scan").disabled);
     assert.match(await page.innerText("#toast"),/范围已变化.*未启动扫描.*刷新.*重新选择/);
@@ -89,9 +195,31 @@ module.exports=async function taskScope({page,url,id,snap=async()=>{}}) {
   await page.route(api,inject);
   try {
     await reload();
+    await board();
+    await listReturn();
     await filter(old);
+    await roundTrip("browser");
     await page.click("#scan");
     await held();
+    await page.click("#confirm footer [data-close]");
+
+    // The same retained task can be viewed before and after re-enabling
+    // its repository. Neither return path should silently select all.
+    repositories=[b,old,c];
+    await refresh();
+    for (const back of ["browser","button"]) {
+      await roundTrip(back);
+      await page.click("#scan");
+      assert.equal(await page.inputValue("#scan-repo"),old);
+      assert.ok(await page.isEnabled("#confirm-action"));
+      await page.click("#confirm footer [data-close]");
+    }
+    repositories=[b,c];
+    await refresh();
+    await roundTrip("button");
+    await page.click("#scan");
+    await held();
+    assert.deepEqual([scans,discovery,tasks],[[],[],[]]);
     await snap("scan-reselect");
     await page.selectOption("#scan-repo",b);
     await page.selectOption("#scan-source","todo");
@@ -216,6 +344,37 @@ module.exports=async function taskScope({page,url,id,snap=async()=>{}}) {
     await page.waitForSelector("#create",{state:"hidden"});
     await page.waitForSelector("#new:enabled");
     assert.deepEqual(tasks,[{repo:c,title,description:""}]);
+
+    // A copy submitted from the routed page must clear the form only.
+    repositories=[b,old,c];
+    await refresh();
+    // The full recovery scenario supplies a cancelled task, and the
+    // isolated intake check uses one still waiting in the queue.
+    assert.ok(["queued","cancelled"].includes(task.status));
+    const sourceTab=task.status==="queued" ? "queue" : "ended";
+    await page.evaluate(tab=>window.ForgeNavigation.open(tab),sourceTab);
+    await page.waitForURL(url+"/#/"+sourceTab);
+    await filter(old);
+    await page.fill("#query",id);
+    await page.click('#rows tr[data-id="'+id+'"] .task-id-link');
+    await page.click("#task-copy");
+    await page.fill("#title","分开处理任务");
+    await page.fill("#description","仅验证列表");
+    await page.click("#submit");
+    await page.waitForSelector("#create",{state:"hidden"});
+    await page.waitForFunction(()=>!mutating);
+    assert.deepEqual(tasks,[{repo:c,title,description:""},{repo:old,title:"分开处理任务",description:"仅验证列表"}]);
+    await page.click("#detail-actions button:last-child");
+    await page.waitForFunction(tab=>document.documentElement.dataset.route===tab,sourceTab);
+    assert.equal(await page.inputValue("#repo-filter"),old,"Copying a task cleared the repository filter");
+    assert.equal(await page.inputValue("#query"),id);
+    assert.equal(await page.locator('#tabs [aria-pressed="true"]').evaluate(tab=>tab.firstChild.textContent),
+      sourceTab==="queue"?"排队中":"已结束");
+    await page.click("#scan");
+    assert.equal(await page.inputValue("#scan-repo"),old);
+    await page.click("#confirm footer [data-close]");
+    await page.evaluate(()=>window.ForgeNavigation.open("tasks"));
+    await board();
 
     repositories=[b,c];
     restricted=true;

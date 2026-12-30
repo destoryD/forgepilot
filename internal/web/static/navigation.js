@@ -264,6 +264,12 @@
   }
   const pages = window.ForgePages;
   let shown = "tasks", opening = null, changing = false, returnTo = "tasks";
+  // The board remains mounted while details are open. Keep just its origin
+  // and focus target in this document, never a copy of filters or task data.
+  let taskOrigin = null;
+  function backToTasks() {
+    go(items.get(taskOrigin?.id || "tasks"));
+  }
   // Keep the position of the last accepted page. On Back/Forward the browser
   // has already moved by the time a dirty editor gets to veto navigation.
   const entryPosition = () => Number.isSafeInteger(history.state?.fpPos) ? history.state.fpPos : null;
@@ -295,8 +301,9 @@
   function tabSelected() {
     if (!data || changing || pages.current) return;
     const selected = by("tabs").querySelector('[aria-pressed="true"]')?.firstChild?.textContent;
-    const tab = selected==="已提 PR" ? items.get("tasks") : views.find(v => v.tab === selected);
-    if (!tab || current === tab.id) return;
+    if (!selected) return;
+    const tab = views.find(v => v.tab === selected) || items.get("tasks");
+    if (current === tab.id) return;
     current = tab.id;
     route(current);
   }
@@ -330,7 +337,22 @@
     if (!ready(view)) return;
     changing=true;
     const last=shown;
+    const resume=view.tab && pages.current===by("task-detail-page") &&
+      taskOrigin?.id===view.id ? taskOrigin : null;
     try {
+      if (view.taskID) {
+        if (!pages.current && items.get(last)?.tab && root.dataset.route===last) {
+          const focus=document.activeElement?.closest(".task-id-link") ? ".task-id-link" : ".task-link";
+          taskOrigin={id:last,task:view.taskID,focus,top:window.scrollY};
+        } else if (!taskPath.test(last)) {
+          // Back from a task tool (e.g. logs) must restore the same detail
+          // entry. A new deep link from another page has no list origin.
+          if (push || taskOrigin?.position!==entryPosition() || taskOrigin?.detail!==view.id ||
+              history.state?.forgepilot!==view.id) taskOrigin=null;
+        }
+        const origin=items.get(taskOrigin?.id);
+        by("task-page-back").textContent=origin && origin.id!=="tasks" ? "返回"+origin.title : "返回看板";
+      }
       if (view.settings && pages.current===by("settings")) {
         pages.current.selectPage(view.id);
       } else {
@@ -339,10 +361,15 @@
         if (view.tab) {
           const tab = [...by("tabs").children].find(b => b.firstChild.textContent === view.tab);
           if (!tab) return;
-          by("reset").click();
-          tab.click();
-          tab.focus({preventScroll:true});
-          tab.scrollIntoView({block:"nearest",inline:"nearest"});
+          taskOrigin=null;
+          // Resetting here would widen the next scan to all repositories
+          // and reset pagination on the way back from a task.
+          if (!resume) {
+            by("reset").click();
+            tab.click();
+            tab.focus({preventScroll:true});
+            tab.scrollIntoView({block:"nearest",inline:"nearest"});
+          }
           current = view.id;
         } else {
           opening=view;
@@ -355,7 +382,17 @@
         }
       }
       route(view.id,push);
-      window.scrollTo(0,0);
+      if (view.taskID && taskOrigin) {
+        taskOrigin.position=position;
+        taskOrigin.detail=view.id;
+      }
+      window.scrollTo(0,resume?.top ?? 0);
+      if (resume) {
+        const row=by("rows").querySelector('tr[data-id="'+resume.task+'"]');
+        const focus=row?.querySelector(resume.focus) || by("tabs").querySelector('[aria-pressed="true"]');
+        focus?.focus({preventScroll:true});
+        focus?.scrollIntoView({block:"nearest",inline:"nearest"});
+      }
     } finally {
       opening=null;
       changing=false;
@@ -542,6 +579,7 @@
     panel.hidden = toggle.hidden = !data;
     if (!data) {
       connected = false;
+      taskOrigin = null;
       current = "tasks";
       changing=true;
       try {pages.reset();} finally {changing=false;}
@@ -608,7 +646,7 @@
       requestAnimationFrame(resume);
     }
   }
-  window.ForgeNavigation = {refresh,setting,pendingSetting:()=>opening?.settings ? opening.id : "",open:(id,param)=>go(resolveView(id),param)};
+  window.ForgeNavigation = {refresh,setting,backToTasks,pendingSetting:()=>opening?.settings ? opening.id : "",open:(id,param)=>go(resolveView(id),param)};
   window.addEventListener("forgepilot:logout",() => refresh({}));
   if (typeof state !== "undefined" && state) refresh({state,role: accessRole});
 })();

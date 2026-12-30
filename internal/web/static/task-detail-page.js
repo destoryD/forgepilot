@@ -40,7 +40,7 @@ function detailHost() {
     updateButtons();
   }
   function board() {
-    window.ForgeNavigation.open("tasks");
+    window.ForgeNavigation.backToTasks();
   }
   by("task-page-back").onclick = board;
   expand.onclick = () => {

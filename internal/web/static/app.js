@@ -458,7 +458,16 @@ function render() {
     clearTaskRepo();
   }
   if ($("create").open) updateApprovalHelp();
+  const filter=$("repo-filter"), previous=filter.value;
   options("repo-filter", [...new Set([...repositories, ...tasks.map(t => t.repo)])].sort().map(r => [r,r]), "全部仓库");
+  // A repository can disappear while the list is hidden. Don't keep its
+  // name or silently fall back to an all-repository scan on return.
+  if (previous && !filter.value) {
+    const unavailable=new Option("原仓库不可用，请重新选择","?");
+    unavailable.disabled=true;
+    filter.prepend(unavailable);
+    unavailable.selected=true;
+  }
   options("source-filter", [...new Set(tasks.map(source))].sort().map(s => [s,s]), "全部来源");
   const tags = new Map();
   for (const t of tasks) for (const tag of t.labels || []) tags.set(tag.toLowerCase(),tag);
@@ -721,6 +730,8 @@ $("review-filter").onclick=()=>{
 };
 
 function restartList() {
+  const filter=$("repo-filter");
+  if (filter.value!=="?") filter.querySelector('option[disabled][value="?"]')?.remove();
   batchIDs.clear();
   page = 1;
   list();
@@ -1123,7 +1134,7 @@ function paintDetail(task) {
   const close = document.createElement("button");
   close.className = "btn";
   const fullPage=$("task-detail-page").open;
-  close.textContent = fullPage ? "返回看板" : "关闭";
+  close.textContent = fullPage ? $("task-page-back").textContent : "关闭";
   close.onclick = fullPage ? window.ForgeTaskPage.board : () => $("detail").close();
   if (!fullPage || footer.children.length) footer.append(close);
   if (focused?.closest(".task-tools,#review-retry,#queue-gate,#pending-calls,#dispatch-plan,#task-diff") && focused.id) {
@@ -1379,7 +1390,8 @@ $("create-form").onsubmit = event => {
   post("tasks",data,"任务已加入队列",() => {
     $("create").close();
     $("create-form").reset();
-    reset();
+    // A copy made from a task page doesn't navigate away from that task.
+    if (!$("task-detail-page").open) reset();
   },window.ForgeTasks.createError);
 };
 
