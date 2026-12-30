@@ -1,5 +1,11 @@
 # 测试与验收
 
+## 规划建议验证
+
+`TestGoalAdviceHandoff` 运行五个规划角色，覆盖并行、条件角色、中文和四字节末尾、合计恰好 16 KiB、超一个字节和剩余空间不足的情况。检查编码与审查收到的内容、已结算调用数、失败后的停止及重启。`TestAdviceEscapedMinimumBeforePaidPlan` 验证角色名的 JSON 转义开销及首个付费调用之前的检查。
+
+`TestShutdownBeforeAdviceSettlement` 让第四个规划角色在最后一次结算时触发停机。全部有效结果合计超限时，重启后不再重复派发。恰好容纳、未完成和人工取消的情况按原规则处理。
+
 ## 配置指纹验证
 
 `TestSettingsBaseMatchesStartupAfterRepositoryRemoval` 复现在线停用 B 后从部署列表删掉 B 的场景，核对真实启动、在线覆盖、暂停与历史。`TestSettingsBaseRejectsUncertainInputs` 和 `TestSettingsBaseCLI` 检查畸形参数、不读密钥、不写状态、旧指纹以及标准输出。维护脚本覆盖新旧镜像、移除仓库、校验超时、原地覆盖、原子替换以及回退记录。

@@ -1,5 +1,7 @@
 # HTTP 接口参考
 
+1.57 的任务执行计划使用原有字段标记确定超限的最早阶段。计算时会考虑尚未执行的规划角色至少需要提供的非空建议及标记开销。执行计划和任务历史不会返回规划建议原文。
+
 1.56 没有新增 HTTP 写接口。部署工具在离线容器中使用 `forgepilot -check -config <文件> -settings-base <原指纹>`。只有确认配置指纹变化时才输出单行 `FORGEPILOT_SETTINGS_BASE_CHANGED_V1`。空输出、运行失败或其他输出均不能作为丢弃旧覆盖的依据。
 
 1.55 的 HTTP 接口与权限不变，页面不会调用 Docker。管理员可在 `GET /api/v1/settings` 的 `runtime.version` 中核对控制服务版本。执行器需另查实际容器镜像与就绪状态。
