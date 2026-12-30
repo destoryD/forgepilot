@@ -95,13 +95,29 @@ func (e *Engine) publicTitleLabels(t *Task, checked goalVisibility) (string, []s
 	return publicText(t.Title), publicLabels(t.Labels), false
 }
 
-func (e *Engine) summarizeTask(t *Task, checked goalVisibility) taskSummary {
-	title, labels, hidden := e.publicTitleLabels(t, checked)
-	pr := t.PR
-	if hidden || publicText(pr) == privateText {
-		pr = ""
+// Resolve path policy and live review history while holding the engine lock.
+// The detached row still needs redactText before it can be returned.
+func (e *Engine) summaryRowLocked(t *Task, checked goalVisibility) taskSummary {
+	hidden := e.hideTaskContent(t, checked)
+	title, labels, pr := t.Title, t.Labels, t.PR
+	if hidden {
+		title, labels, pr = hiddenTaskTitle, nil, ""
 	}
 	return taskSummary{t.stats(), title, t.Paused, labels, t.Prioritized, t.Max, t.Next, pr, t.GoalID, t.DependsOn, t.IssueNumber, e.visibleReviewSource(t, hidden)}
+}
+
+func (row *taskSummary) redactText() {
+	row.Title = publicText(row.Title)
+	row.Labels = publicLabels(row.Labels)
+	if publicText(row.PR) == privateText {
+		row.PR = ""
+	}
+}
+
+func (e *Engine) summarizeTask(t *Task, checked goalVisibility) taskSummary {
+	row := e.summaryRowLocked(t, checked)
+	row.redactText()
+	return row
 }
 
 type summaryView struct {
@@ -115,11 +131,19 @@ func (e *Engine) summaryLocked(actor AccessEntry) summaryView {
 	rows := make([]taskSummary, len(view.Tasks))
 	checked := goalVisibility{}
 	for i, t := range view.Tasks {
-		rows[i] = e.summarizeTask(t, checked)
+		rows[i] = e.summaryRowLocked(t, checked)
 	}
 	view.Tasks = nil
 	view.RoleSpend = maps.Clone(view.RoleSpend)
 	return summaryView{view, "summary", rows}
+}
+
+// The row slice belongs to this response. publicLabels copies before
+// removing anything from a shared, immutable label array.
+func (v summaryView) redactText() {
+	for i := range v.Tasks {
+		v.Tasks[i].redactText()
+	}
 }
 
 type reportTask struct {
@@ -217,6 +241,9 @@ func (e *Engine) StateView(actor AccessEntry, view, prior string) (TaskView, err
 	e.mu.Unlock()
 	if value == nil {
 		return out, nil
+	}
+	if summary, ok := value.(summaryView); ok {
+		summary.redactText()
 	}
 	if report, ok := value.(reportView); ok {
 		cache := publicTextCache{}
