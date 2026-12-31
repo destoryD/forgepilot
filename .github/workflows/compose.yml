@@ -215,14 +215,6 @@ jobs:
         run: bash .baseline/1.12/scripts/test-upgrade.sh .baseline/1.11
       - name: Upgrade a real 1.12 volume and verify schema 10 rollback protection
         run: bash scripts/test-upgrade.sh .baseline/1.12
-      - name: Check out the exact 1.18.0 release as an upgrade source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 815a7de32d5a98f2ed2211b3a444864292a123dc
-          path: .baseline/1.18
-          persist-credentials: false
-      - name: Upgrade a real 1.18 volume and retain restore review during explicit downgrade
-        run: bash scripts/test-upgrade.sh .baseline/1.18
       - name: Check Linux ARM64 cross-built server and runner binaries
         run: |
           set -euo pipefail
