@@ -33,6 +33,13 @@ func (adviceOverflow) Error() string {
 }
 func (adviceOverflow) Unwrap() error { return agent.ErrTaskContext }
 
+type feedbackOverflow struct{}
+
+func (feedbackOverflow) Error() string {
+	return "审查与返修反馈合计超过 16 KiB（含角色名与换行），已停止自动返修，请缩短审查意见后重试"
+}
+func (feedbackOverflow) Unwrap() error { return agent.ErrTaskContext }
+
 // A small context on a later reviewer must stop earlier paid calls. Do not
 // include task text, role names or prompts in diagnostic messages.
 func checkTaskContext(t Task, req agent.Task, patch *agent.Proposal, waves [][]role) (string, error) {

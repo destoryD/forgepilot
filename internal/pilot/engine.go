@@ -421,6 +421,24 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 			err, res.permanent = stop, true
 		}
 	}
+	// Transfer the entire ordered wave, including mixed failures, only
+	// for a real rejection. Diagnostics and attempt logs keep their caps.
+	var refusal *reviewRefusal
+	var feedback string
+	if !stopping && current.Status != "cancelled" && errors.As(err, &refusal) {
+		// An untransferable new verdict supersedes the previous wave.
+		// Never present stale feedback as the reason for the new stop.
+		current.Feedback = ""
+		msg := err.Error()
+		switch {
+		case len(msg) > agent.MaxFeedbackBytes:
+			err, res.permanent = feedbackOverflow{}, true
+		case publicText(msg) == privateText || e.containsModelCredential(msg):
+			err, res.permanent = errors.New("审查反馈包含受限内容，已停止自动返修，请核对审查意见"), true
+		default:
+			feedback = msg
+		}
+	}
 	switch {
 	case current.Status == "cancelled":
 	case issueStop != nil:
@@ -497,6 +515,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 			current.Next = retryAt
 		}
 	}
+	if feedback != "" && (current.Status == "queued" || current.Status == "failed") {
+		current.Feedback = feedback
+	}
 	e.finishAttempt(current, err, interrupted)
 	if waitForPR {
 		attempt.Failure = "等待新 PR 额度"
@@ -506,7 +527,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	e.save()
 }
 func (e *Engine) retry(t *Task, msg string) {
-	t.Feedback = clip(msg, 3000)
+	if !t.retryingReview() {
+		t.Feedback = clip(msg, 3000)
+	}
 	t.Next = now().Add(e.cfg.Workflow.delay(t.Attempt))
 	t.move("queued", "安排重试 · "+t.Repetition.progress()+msg)
 }
@@ -638,18 +661,19 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 			return err
 		}
 	}
-	feedback := t.Feedback
-	if feedback != "" && (changedPathScope(r, &t) || namesExcludedPath(r, feedback) || namesExcludedPath(r, t.Diff)) {
-		feedback = "Repository policy changed. Use only the current file excerpts."
-	} else if feedback != "" && t.Diff != "" {
-		feedback += "\nPrevious attempt (regenerate full solution against current base):\n" + clip(t.Diff, 4500)
-	}
 	visible, scopes := modelContext(r, snap.Files)
 	if len(visible) == 0 {
 		res.permanent = true
 		return errors.New("授权范围内没有可用的源文件，请核对仓库路径设置")
 	}
-	req := agent.Task{Title: t.Title, Description: t.Description, Feedback: feedback, Files: visible, Paths: t.Files, Allowed: scopes}
+	req := agent.Task{Title: t.Title, Description: t.Description, Feedback: t.Feedback, Files: visible, Paths: t.Files, Allowed: scopes}
+	if t.Feedback != "" && (changedPathScope(r, &t) || namesExcludedPath(r, t.Feedback) || namesExcludedPath(r, t.Diff)) {
+		req.Feedback = "Repository policy changed. Use only the current file excerpts."
+	} else if t.Feedback != "" && e.containsModelCredential(t.Feedback) {
+		req.Feedback = privateText
+	} else {
+		req.IncludePreviousAttempt(t.Diff)
+	}
 	path := cfg.route(t.Feedback != "")
 	var p agent.Proposal
 	if draft := t.reviewDraft; draft != nil {

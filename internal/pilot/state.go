@@ -218,6 +218,9 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 	e.day()
 	e.recoverCalls()
 	for _, t := range e.db.Tasks {
+		if t.Status == "reviewing" && e.stopInterruptedReview(t) {
+			continue
+		}
 		if t.Status == "running" && waitingForPR[t.ID] {
 			t.Attempt--
 			t.Next = time.Time{}
@@ -266,6 +269,20 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 	e.attachGitHubCooldown()
 	return e, nil
 }
+
+// A refusal is durable before the worker saves the wave's feedback. The
+// receipt cannot reconstruct those instructions. An unpaid interruption
+// can reuse an attempt number, so inspect only this open attempt's calls.
+func (e *Engine) stopInterruptedReview(t *Task) bool {
+	a := e.openAttempt(t.ID)
+	if !interruptedReviewRejected(t, a) {
+		return false
+	}
+	a.Failure = "审查要求修改，反馈保存前中断"
+	t.fail("本轮审查要求修改，服务在保存反馈前中断。已停止自动执行，请核对补丁和模型费用后手动重试。")
+	return true
+}
+
 func (e *Engine) Close() error {
 	if e.githubCooldown != nil {
 		e.githubCooldown.close()

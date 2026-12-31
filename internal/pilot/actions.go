@@ -142,11 +142,43 @@ func (e *Engine) Batch(ids []string, action string) error {
 	return nil
 }
 
+// The newest model call may be several attempts back. Repository failures
+// and local context checks can finish without a new model request.
+func (t *Task) latestRejection() int {
+	if len(t.Calls) == 0 {
+		return 0
+	}
+	last := t.Calls[len(t.Calls)-1].Attempt
+	for _, c := range slices.Backward(t.Calls) {
+		if c.Attempt != last {
+			break
+		}
+		if c.ReviewRejected {
+			return last
+		}
+	}
+	return 0
+}
+
+func (t *Task) retryingReview() bool {
+	last := t.latestRejection()
+	return t.Feedback != "" && last > 0 && last < t.Attempt
+}
+
 // Decide retains the operator's full note, whereas fail stores only a short
 // summary. Match the persisted summary exactly, never a visible/redacted
 // projection or just a prefix. History can be evicted independently.
 func (e *Engine) retryFeedback(t *Task) string {
-	if t.Status != "failed" || t.Attempt == 0 || t.JournalDigest != "" || t.Feedback == "" || !goalField(t.Feedback, 1000, true) {
+	if t.Status != "failed" || t.Attempt == 0 || t.JournalDigest != "" || t.Feedback == "" {
+		return t.Error
+	}
+	// A local preflight error describes this attempt only. It cannot
+	// replace instructions from the last wave of reviewers.
+	last := t.latestRejection()
+	if last > 0 && (last < t.Attempt || last == t.Attempt && t.Error == clip(t.Feedback, 1500)) {
+		return publicText(e.redactCredential(t.Feedback))
+	}
+	if !goalField(t.Feedback, 1000, true) {
 		return t.Error
 	}
 	note := "人工退回 · " + t.Feedback

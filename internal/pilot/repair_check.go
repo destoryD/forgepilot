@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"forgepilot/internal/agent"
 	"forgepilot/internal/forge"
 )
 
@@ -143,10 +144,21 @@ func (e *Engine) recheckRepair(ctx context.Context, t *Task, r Repo, baseSHA str
 	if s.State != "open" && t.Feedback != "" {
 		latest := s.State + ": " + s.Feedback
 		kind, _, _ := strings.Cut(t.Feedback, ": ")
-		if kind != "failed" && kind != "changes_requested" && kind != "conflict" && !strings.Contains(t.Feedback, s.Feedback) {
+		if t.retryingReview() {
+			// A reviewer can quote the remote diagnostic, or have a
+			// name like "failed". Neither supersedes the local verdict.
 			latest += "\n" + t.Feedback
+			if len(latest) > agent.MaxFeedbackBytes {
+				res.permanent = true
+				return feedbackOverflow{}
+			}
+			t.Feedback = latest
+		} else {
+			if kind != "failed" && kind != "changes_requested" && kind != "conflict" && !strings.Contains(t.Feedback, s.Feedback) {
+				latest += "\n" + t.Feedback
+			}
+			t.Feedback = clip(latest, 3000)
 		}
-		t.Feedback = clip(latest, 3000)
 	}
 	return nil
 }

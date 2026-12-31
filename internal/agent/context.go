@@ -75,11 +75,27 @@ type request struct {
 // MaxAdviceBytes includes the role labels and separators in the handoff.
 const MaxAdviceBytes = 16 << 10
 
+// MaxFeedbackBytes includes all reviewer names, messages and separators.
+// The complete handoff must also fit the context of each applicable role.
+const MaxFeedbackBytes = 16 << 10
+
+// Keep the old 4 KiB feedback-plus-excerpt window for ordinary retries.
+// Only the previous diff is optional. Never displace a reviewer's feedback.
+func (t *Task) IncludePreviousAttempt(diff string) {
+	const header = "\nPrevious attempt (regenerate full solution against current base):\n"
+	room := 4096 - len(t.Feedback) - len(header)
+	if t.Feedback != "" && diff != "" && room > 0 {
+		if excerpt := clip(diff, room); excerpt != "" {
+			t.Feedback += header + excerpt
+		}
+	}
+}
+
 func taskRequest(t Task) (request, error) {
 	// A manual description may contain 4000 four-byte code points.
 	// Preserve the full instruction, including acceptance criteria at
 	// the end. The serialized request must still fit the chosen profile.
-	if len(t.Description) > 16<<10 || !text(t.Description) {
+	if len(t.Description) > 16<<10 || !text(t.Description) || len(t.Feedback) > MaxFeedbackBytes || !text(t.Feedback) {
 		return request{}, ErrTaskContext
 	}
 	// Keep advice as a distinct untrusted data field. Never promote it to
@@ -90,7 +106,7 @@ func taskRequest(t Task) (request, error) {
 	return request{
 		Title:       clip(t.Title, 1024),
 		Description: t.Description,
-		Feedback:    clip(t.Feedback, 4096),
+		Feedback:    t.Feedback,
 		Advice:      t.Advice,
 		Allowed:     t.Allowed,
 	}, nil

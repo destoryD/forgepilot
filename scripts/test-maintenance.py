@@ -159,6 +159,25 @@ def review_decision_snapshot():
     return state
 
 
+def review_feedback_snapshot(status="queued"):
+    """Two reviewers returned 8081 UTF-8 bytes including labels."""
+    state = review_decision_snapshot()
+    task, = state["tasks"]
+    task.update(status=status, pr_number=7, head="2"*40, pr_url="https://github.com/sample/offline/pull/7")
+    state["pr_bindings"] = {"abc": {"repo_id": 8, "pr_id": 10}}
+    task["agent_calls"].append(dict(task["agent_calls"][0], name="接口复核"))
+    row, = state["history"]["abc"]
+    row.update(calls=2, status="retry" if status == "queued" else status)
+    if status == "reviewing":
+        # Both calls settled before the worker could save their joined text.
+        del row["finished_at"]
+    else:
+        task["feedback"] = "审查: 审查要求修改: " + "甲"*1333 + "1\n接口复核: 审查要求修改: " + "乙"*1337 + "LAST_OK"
+        if status == "failed":
+            task["error"] = task["feedback"].encode()[:1500].decode(errors="ignore") + "…"
+    return state
+
+
 def invalid_review_decision_snapshots():
     state = review_decision_snapshot()
     yield dict(state, mode="demo")
@@ -2141,6 +2160,95 @@ class Compatibility(unittest.TestCase):
         self.d.rollback()
         self.d.start.assert_called_once()
         self.assertFalse(any("-check-attempt-settings" in c.args[1] for c in self.probe.call_args_list))
+
+    def reject_review_feedback(self, image, command, data=None):
+        if "-check-review-feedback" in command:
+            raise ValueError("unsupported command")
+        return self.inspect(image, command, data)
+
+    def test_review_feedback_upgrade_rechecks_stopped_snapshot(self):
+        self.prebuilt_fixture()
+        self.probe.side_effect = self.reject_review_feedback
+        raw = json.dumps(review_feedback_snapshot()).encode()
+        self.d.read_offline.return_value = raw
+        with self.assertRaisesRegex(ValueError, "review feedback support"):
+            self.d.prebuilt("upgrade")
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-review-feedback live", raw)
+        self.run.assert_any_call(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.assertEqual(self.d.upgrade_backup(self.d.read_release())[0], raw)
+
+    def test_review_feedback_rollback_checks_both_sides_of_stop(self):
+        path, _ = self.live_checkpoint(review_decision_snapshot())
+        self.running = self.new
+        self.probe.side_effect = self.reject_review_feedback
+        for status in ("queued", "failed"):
+            state = review_feedback_snapshot(status)
+            self.assertEqual(len(state["tasks"][0]["feedback"].encode()), 8081)
+            current = json.dumps(state).encode()
+            self.d.current.return_value = self.d.read_offline.return_value = current
+            with self.assertRaisesRegex(ValueError, "review feedback support"):
+                self.d.rollback()
+            self.probe.assert_called_with(ops.rollback_tag(self.old), "exec forgepilot -check-review-feedback live", current)
+            self.run.assert_not_called()
+        self.d.current.return_value = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "review feedback support"):
+            self.d.rollback()
+        self.run.assert_called_once_with(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.probe.reset_mock()
+        self.d.read_offline.return_value = path.read_bytes()
+        self.d.rollback()
+        self.d.start.assert_called_once()
+        self.assertFalse(any("-check-review-feedback" in c.args[1] for c in self.probe.call_args_list))
+
+    def test_review_feedback_restore_protects_interrupted_review(self):
+        state = review_feedback_snapshot("reviewing")
+        path, _ = self.live_checkpoint(state)
+        self.probe.side_effect = self.reject_review_feedback
+        with self.assertRaisesRegex(ValueError, "review feedback support"):
+            self.d.restore(path)
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-review-feedback live", path.read_bytes())
+        self.d.offline.assert_not_called()
+        self.run.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.d.restore(path)
+        self.assertEqual(ops.snapshot(self.d.read_offline.return_value, "live")["tasks"], state["tasks"])
+
+    def test_review_feedback_uses_utf8_bytes_and_only_recoverable_tasks(self):
+        state = review_feedback_snapshot("failed")
+        task, = state["tasks"]
+        for status in ("queued", "running", "testing", "reviewing", "failed", "cancelled"):
+            task.update(status=status, archived=status == "failed")
+            self.assertTrue(ops.has_review_feedback(state))
+        for status in ("closed", "merged", "pr_open"):
+            task.update(status=status)
+            self.assertFalse(ops.has_review_feedback(state))
+        task.update(status="failed", feedback="审"*500)
+        self.assertFalse(ops.has_review_feedback(state))
+        task["feedback"] += "!"
+        self.assertTrue(ops.has_review_feedback(state))
+        task.update(status="reviewing", attempt=2, feedback="")
+        self.assertFalse(ops.has_review_feedback(state))
+        task.update(status="queued", agent_calls=[], feedback="a"*4096)
+        self.assertFalse(ops.has_review_feedback(state))
+        task["feedback"] += "!"
+        self.assertTrue(ops.has_review_feedback(state))
+        replay = bound_snapshot()
+        replay["tasks"][0]["feedback"] = task["feedback"]
+        self.assertFalse(ops.has_review_feedback(replay))
+
+    def test_review_feedback_only_considers_the_open_dispatch_after_interruption(self):
+        state = review_feedback_snapshot("reviewing")
+        row, = state["history"]["abc"]
+        calls = state["tasks"][0]["agent_calls"]
+        del calls[-1]["review_rejected"]
+        # The old rejection has the same attempt number as the current
+        # review. It matters only if included in this dispatch's call count.
+        for count, expected in ((2, True), (1, False), (0, False), (3, False)):
+            row["calls"] = count
+            raw = json.dumps(state).encode()
+            self.assertEqual(ops.has_review_feedback(ops.snapshot(raw, "live")), expected)
 
     def reject_review_decisions(self, image, command, data=None):
         if "-check-review-decisions" in command:

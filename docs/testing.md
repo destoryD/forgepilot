@@ -1,5 +1,13 @@
 # 测试与验收
 
+## 审查意见与返修
+
+`TestParallelReviewFeedbackRuntime` 经模型客户端与内存 HTTP 替身核对重启后规划、返修与两位审查角色收到的末尾要求。`TestParallelReviewFeedbackLimits` 检查 UTF-8 字节、JSON 转义、PR 诊断合并、重复预检和调大上下文后的恢复。`TestParallelReviewFeedbackBeforeSnapshot` 覆盖一次未付费的仓库读取失败。
+
+`TestInterruptedRejectedReview` 从结算后尚未完成任务转换的真实快照连续恢复两次，核验任务、调用、费用和人工重试。`TestInterruptedReviewOnlyUsesCurrentCalls` 与 `TestInterruptedReviewPendingCallsSettleFirst` 核对旧轮次、零调用、批准记录和在途调用。
+
+`TestReviewFeedbackCLI` 核验标准输入和互斥参数。`test-maintenance.py` 在升级、回退和恢复时模拟旧控制器，检查停机前后都能识别不兼容的状态。
+
 ## 批量任务回执核对
 
 `TestBulkTasksReadOnlyRecovery` 对照已提交和未提交的请求，比较仓库停用、服务重启与重新启用后的结果。原操作员、另一身份和撤销后的令牌分别核对，检查读取前后状态摘要相同。

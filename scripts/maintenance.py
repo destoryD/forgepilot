@@ -145,6 +145,41 @@ def review_decisions(state):
             yield task, call
 
 
+def interrupted_review_rejected(state, task, calls):
+    # The state probe validates that a final "reviewing" row is open.
+    # An unpaid attempt number can be reused. Its call count bounds the
+    # current dispatch, even when no feedback text has been saved yet.
+    rows = (state.get("history") or {}).get(task["id"])
+    if task["status"] != "reviewing" or not rows:
+        return False
+    row = rows[-1]
+    count = row.get("calls", 0)
+    return (row.get("status") == "reviewing" and row.get("attempt") == task.get("attempt")
+            and type(count) is int and 0 < count <= len(calls)
+            and any(c and c.get("attempt") == task.get("attempt") and c.get("review_rejected")
+                    for c in calls[-count:]))
+
+
+def has_review_feedback(state):
+    # Keep in sync with pilot.CheckReviewFeedback. A journal only replays
+    # publication. Existing PRs without a journal can still require a repair.
+    if state["mode"] != "live":
+        return False
+    for task in state["tasks"] or []:
+        if task["id"] in state.get("pending", {}) or task["status"] not in (
+                "queued", "running", "testing", "reviewing", "failed", "cancelled"):
+            continue
+        feedback = task.get("feedback")
+        size = len(feedback.encode("utf-8")) if isinstance(feedback, str) else 0
+        # Older controllers clipped model inputs at 4096 bytes and could
+        # substitute the 1500-byte failure summary on a manual retry.
+        calls = task.get("agent_calls") or []
+        if (size > 4096 or interrupted_review_rejected(state, task, calls)
+                or size > 1500 and any(c and c.get("review_rejected") for c in calls)):
+            return True
+    return False
+
+
 def has_attempt_settings(state):
     return any("settings_at_claim" in row for rows in (state.get("history") or {}).values() for row in rows or [])
 
@@ -835,6 +870,13 @@ def validate_image(image, mode, raw, state, config):
             probe(image, "exec forgepilot -check-review-decisions live", raw)
         except ValueError as exc:
             raise ValueError("Cannot verify review decision support in the target image") from exc
+    if has_review_feedback(state):
+        # A previous image can recognize the verdict but lose its body, or
+        # resume an interrupted review after only its verdict was saved.
+        try:
+            probe(image, "exec forgepilot -check-review-feedback live", raw)
+        except ValueError as exc:
+            raise ValueError("Cannot verify review feedback support in the target image") from exc
     if has_attempt_settings(state):
         # A schema-10 binary can pass -check-state yet erase the dispatch's
         # settings reference on its first save. Require positive recognition.
