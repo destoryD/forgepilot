@@ -825,7 +825,22 @@ async function main() {
     await fill('.setup-provider [name="provider_endpoint"]',"https://secondary.invalid/v1");
     await page.selectOption('.setup-provider [name="provider_protocol"]',"anthropic");
     await click("#setup-agents-panel > summary");
-    await click('#setup-agents [data-role="reviewer"] .ag-fold');
+    const wizardRoutes=page.locator("#setup-agents");
+    await wizardRoutes.locator('[data-route-view="review"]').click();
+    for (const phase of ["first","repair"]) {
+      const row=wizardRoutes.locator('[data-route-phase="'+phase+'"]');
+      assert.deepEqual(await row.locator("[data-route-role]").allTextContents(),["审查","接口兼容性"]);
+      assert.equal(await row.locator(".orch-test").textContent(),"复测");
+    }
+    await wizardRoutes.locator(".ag-route").evaluate(el=>el.scrollIntoView({block:"center"}));
+    await snap("wizard-review-preview");
+    const wizardNode=wizardRoutes.locator('[data-route-phase="repair"] [data-route-role="reviewer"]');
+    await wizardNode.press("Enter");
+    await wizardRoutes.locator('[data-role="reviewer"] .ag-fold:focus').waitFor();
+    await wizardRoutes.locator('[data-role="reviewer"] [data-route-back]').click();
+    assert.ok(await wizardNode.evaluate(el=>el===document.activeElement));
+    await wizardRoutes.locator('[data-route-view="full"]').click();
+    assert.equal(await wizardRoutes.locator('[data-role="reviewer"] .ag-fold').getAttribute("aria-expanded"),"true");
     await page.selectOption('#setup-agents [data-role="reviewer"] [data-key="provider"]',"secondary");
     const reviewCard = page.locator('#setup-agents [data-role="reviewer"]');
     await reviewCard.locator('summary').click();
@@ -1259,6 +1274,7 @@ async function main() {
     assert.equal(await page.locator(field("main","model")).inputValue(),"");
     await require("./test-inactive-agents.cjs").demo({page,url,saved});
     await require("./test-role-drafts.cjs")({page});
+    await require("./test-route-editor.cjs")({page,snap});
     const roleAction=key=>'#pref-agents [data-rl="'+key+'"]';
     await click("#pref-agents .role-library > summary");
     assert.equal(await page.locator(roleAction("preset")+" option").count(),15);

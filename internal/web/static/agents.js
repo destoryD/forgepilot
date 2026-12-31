@@ -308,6 +308,7 @@
           aria-label="启用${title}"></label>` : '<span class="ag-required">必选</span>'}
       </header>
       <div class="ag-body" hidden>
+        <button type="button" class="ag-action orch-back" data-route-back hidden>↑ 返回执行路线</button>
         ${specialist(role) ? `<div class="ag-order"><span>${help}</span>${action("up","↑","上移子 Agent")}${action("down","↓","下移子 Agent")}${action("remove","移除")}</div>
         <div class="ag-pair"><label>名称<input data-key="name" type="text" placeholder="如：接口兼容性" autocomplete="off"></label>${selector("stage")}</div>`
         : `<p>${help}</p>`}
@@ -588,7 +589,6 @@
     function refresh() {
       const cfg = {...config(),agents:getValue()};
       const custom = extras();
-      const route = {plan:[],review:[]};
       let priced = true;
       for (const card of cards()) {
         const role = card.dataset.role;
@@ -608,7 +608,6 @@
           title.textContent = `${index+1}. ${name}`;
           card.querySelector('[data-action="up"]').disabled = index===0;
           card.querySelector('[data-action="down"]').disabled = index===custom.length-1;
-          if (p.enabled) route[p.stage].push(name);
         }
         const stage = specialist(role) ? (p.stage==="plan" ? "分析" : "复审") + " · " : "";
         subtitle.textContent = stage + (optional(role) && !p.enabled ? "未启用 · " : "") + resolved.model;
@@ -635,10 +634,7 @@
         const retry=p.rate_limit_retries ? ` · 限流重试上限 ${p.rate_limit_retries} 次` : "";
         card.querySelector(".ag-summary").textContent = `${p.context_kib || resolved.context} KiB 上下文 · ${p.max_tokens || resolved.output} Token 输出 · ${p.timeout_seconds || 180} 秒${retry} · ${price}`;
       }
-      const a = cfg.agents;
-      const steps = [...(a.planner.enabled ? ["规划"] : []),...route.plan,a.repair.enabled ? "编码或返修" : "编码","审查",...route.review];
-      root.querySelector(".ag-route").textContent = steps.join(" → ");
-      window.ForgeOrchestration.refresh(root,a);
+      window.ForgeOrchestration.refresh(root,cfg.agents);
       const scope = cfg.repositories ? "最高预留 " : "默认角色预留 ";
       root.querySelector(".ag-total").textContent = cfg.mode==="demo" ? "$0.00 · 演示" :
         priced ? scope+money(reservation(cfg))+" / 次" : "单价未配置";
@@ -670,11 +666,44 @@
       return card;
     }
 
+    function reveal(element) {
+      element.focus({preventScroll:true});
+      element.scrollIntoView({block:"center",inline:"nearest"});
+    }
+
+    function editNode(node) {
+      const role=node.dataset.routeRole;
+      const card=specialist(role) ? extras()[Number(node.dataset.roleIndex)] :
+        cards().find(item=>item.dataset.role===role);
+      if (!card) return;
+      expand(card,true);
+      const back=card.querySelector("[data-route-back]");
+      back.dataset.routeBack=node.closest("[data-route-phase]").dataset.routePhase;
+      back.hidden=false;
+      reveal(card.querySelector(".ag-fold"));
+    }
+
+    function returnToRoute(card,phase) {
+      // Look up the card afresh. The user can reorder, rename, disable, or
+      // move it to a different phase while working on its settings.
+      const role=card.dataset.role, index=extras().indexOf(card);
+      const route=root.querySelector(".ag-route");
+      const nodes=find(route,"[data-route-role]").filter(node=>
+        node.dataset.routeRole===role && (!specialist(role) || Number(node.dataset.roleIndex)===index));
+      const match=nodes.find(node=>node.closest("[data-route-phase]").dataset.routePhase===phase);
+      reveal(match || nodes[0] || route);
+    }
+
     function setValue(value = {}) {
       root.innerHTML = `<div class="ag-agents">
         <div class="ag-preview"><div><b>执行路线</b><span class="ag-total"></span></div>
-          <div class="ag-route"></div>
-          <p>${config().mode==="demo" ? "本地演示使用内置样例模拟此路线，实际费用为零。模型配置在实仓部署后生效。" :
+          <div class="orch-toolbar" role="group" aria-label="预览执行方式">
+            <button type="button" data-route-view="full" aria-pressed="true">完整执行</button>
+            <button type="button" data-route-view="review" aria-pressed="false">单次重审</button>
+          </div>
+          <div class="ag-route" role="group" aria-label="执行路线" tabindex="-1"></div>
+          <p class="orch-guide"></p>
+          <p>${config().mode==="demo" ? "本地演示用内置样例模拟完整执行，不产生费用。单次重审仅供预览，模型配置在实仓部署后生效。" :
             !config().repositories ? "这里显示默认角色的预留额。导入模型路由后，请以实仓向导的预算预估为准。" :
             "完整执行与单次重审分别试算，取较高预留额。下方为默认角色，匹配结果请见模型路由。"}</p>
         </div>
@@ -711,6 +740,12 @@
       changed();
     };
     root.onclick = event => {
+      const view=event.target.closest("[data-route-view]");
+      if (view) return window.ForgeOrchestration.chooseView(root,view,getValue());
+      const node=event.target.closest("[data-route-role]");
+      if (node) return editNode(node);
+      const back=event.target.closest("[data-route-back]");
+      if (back) return returnToRoute(back.closest(".ag-card"),back.dataset.routeBack);
       const button = event.target.closest("[data-action]");
       if (!button || button.disabled) return;
       const actionName = button.dataset.action, card = button.closest(".ag-card");

@@ -29,7 +29,7 @@
     for (const wave of flow.waves || []) {
       const label=stageNames[wave.stage] || wave.stage;
       const batch=wave.stage==="code"?"":" · 第 "+wave.wave+" 组";
-      const body=step(label+batch+(wave.roles.length>1?" · 并行":""));
+      const body=step(label+batch+(wave.roles.length>1?" · 可并行，受可用名额限制":""));
       for (const role of wave.roles) {
         const node=element("div","","wt-role");
         node.append(element("span",role.name),element("code",role.provider+" / "+role.model),

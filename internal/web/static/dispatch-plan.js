@@ -88,12 +88,12 @@
       roles += w.roles.length;
       const name = w.stage === "code" && p.repair ? "返修代码" : labels[w.stage];
       const sequence = w.stage !== "code" && p.waves.some(other=>other.stage===w.stage && other.wave>1);
-      step(w.stage,name+(sequence ? " · 第 "+w.wave+" 组" : ""),w.roles.length>1 ? w.roles.length+" 个角色并行" : "",w.roles.map(role).join(""));
+      step(w.stage,name+(sequence ? " · 第 "+w.wave+" 组" : ""),w.roles.length>1 ? w.roles.length+" 个角色可并行，受可用名额限制" : "",w.roles.map(role).join(""));
       if (w.stage === "code") test();
     }
     const required = p.approval === "required";
     step("approval",required ? "人工审批" : "按条件审批",required ? "批准后才能发布" : "策略、额度或文件重叠可能要求人工审批");
-    const kind = p.review_only ? "单次重审" : p.repair ? "返修" : "完整流程";
+    const kind = p.review_only ? "单次重审 · "+(p.repair ? "返修补丁" : "首次补丁") : p.repair ? "返修" : "完整流程";
     return `<details id="dispatch-plan" ${open ? "open" : ""}>
       <summary id="dispatch-plan-summary">
         <span class="dp-line"><strong>${icon("right")}本轮执行计划</strong><span class="dp-cost">预计预留 ${esc(preciseMoney(p.reserved_usd))}</span></span>

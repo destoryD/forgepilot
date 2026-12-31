@@ -65,7 +65,7 @@
     box.querySelector("fieldset").hidden = !item.parallel || candidates.size === 0;
     const held = item.parallel ? 0 : checks(card).filter(el => el.checked).length;
     box.querySelector(".orch-note").textContent = item.parallel ?
-      (selected.length ? "依赖完成后进入下一批次。改名或调整顺序时，请核对前置角色。" : "无需等待其他角色，与本阶段的第一批角色同时执行。") :
+      (selected.length ? "依赖完成后进入下一批次。改名或调整顺序时，请核对前置角色。" : "无需等待前置角色，进入本阶段首批。实际并发受服务商、模型和角色名额限制。") :
       "等待同阶段前面的所有适用角色完成，再按列表顺序执行。" +
       (held ? `草稿暂留 ${held} 项并行依赖，切回并行可恢复。以串行模式保存后不再保留。` : "");
     if (area.dataset.signature === signature) return;
@@ -96,57 +96,126 @@
     }
   }
 
-  function groups(agents, phase, when) {
-    const roles = (agents.specialists || []).filter(s => s.enabled && s.stage === phase && (!s.when || s.when === when));
-    if (phase === "review" || agents.planner?.enabled) roles.unshift({name:phases[phase]});
+  // Use the card index as the editing target. Names are still editable,
+  // including transient duplicates and empty values in an unfinished draft.
+  function groups(agents, stage, when) {
+    const roles = [];
+    if (stage === "review" || agents.planner?.enabled) {
+      roles.push({name:phases[stage],role:stage==="plan" ? "planner" : "reviewer"});
+    }
+    for (const [index,s] of (agents.specialists || []).entries()) {
+      if (s.enabled && s.stage===stage && (!s.when || s.when===when)) {
+        roles.push({name:s.name,role:"specialist",index,parallel:s.parallel,depends_on:s.depends_on});
+      }
+    }
     const levels = new Map(), waves = [];
     for (const item of roles) {
       let rank = waves.length;
       if (item.parallel) {
         rank = 0;
         for (const name of item.depends_on || []) {
-          if (!levels.has(name)) return null;
+          if (!levels.has(name)) return {invalid:item};
           rank = Math.max(rank, levels.get(name) + 1);
         }
       }
-      (waves[rank] ??= []).push(item.name || "未命名");
-      levels.set(item.name, rank);
+      (waves[rank] ??= []).push(item);
+      levels.set(item.name,rank);
     }
-    return waves;
+    return {waves};
+  }
+
+  function node(item,label) {
+    const button = document.createElement("button");
+    const name = item.name || "未命名";
+    button.type = "button";
+    button.className = "orch-node";
+    button.dataset.routeRole = item.role;
+    const order = item.index===undefined ? "" : "第 "+(item.index+1)+" 个子 Agent ";
+    if (item.index!==undefined) button.dataset.roleIndex = item.index;
+    button.setAttribute("aria-label",label+" · 编辑"+order+name);
+    button.textContent = name;
+    return button;
+  }
+
+  function waveGroup(wave,label) {
+    if (wave.length===1) return node(wave[0],label);
+    const group = document.createElement("div");
+    group.className = "orch-parallel";
+    group.setAttribute("role","group");
+    group.setAttribute("aria-label","同批执行");
+    for (const [i,item] of wave.entries()) {
+      if (i) group.append(" + ");
+      group.append(node(item,label));
+    }
+    return group;
+  }
+
+  function drawRoute(root,team) {
+    const route = root.querySelector(".ag-route");
+    const recheck = root.querySelector('[data-route-view="review"]').getAttribute("aria-pressed")==="true";
+    const items = team.specialists || [];
+    // Avoid replacing focused controls when unrelated fields are refreshed.
+    const signature = JSON.stringify([recheck,team.planner?.enabled,team.repair?.enabled,
+      items.map(s=>[s.enabled,s.name,s.stage,s.when,s.parallel,s.depends_on])]);
+    if (route.dataset.signature===signature) return;
+    route.dataset.signature=signature;
+    route.replaceChildren();
+    let parallel=false;
+    for (const when of ["first","repair"]) {
+      const row = document.createElement("div"), title = document.createElement("span");
+      const label = (when==="first" ? "首次" : "返修")+(recheck ? "补丁" : "");
+      row.className = "orch-route";
+      row.dataset.routePhase = when;
+      title.textContent = label;
+      row.append(title);
+      const plans = recheck ? {waves:[]} : groups(team,"plan",when);
+      const reviews = groups(team,"review",when);
+      const problem = plans.invalid || reviews.invalid;
+      if (problem) {
+        const warning = document.createElement("div");
+        warning.className = "orch-fix";
+        warning.append("请检查执行条件与依赖 ",node(problem,label));
+        row.append(warning);
+      } else {
+        const writer = when==="repair" && team.repair?.enabled ?
+          {role:"repair",name:"返修编码"} : {role:"main",name:"主编码"};
+        const test = document.createElement("span");
+        test.className="orch-test";
+        test.textContent=recheck ? "复测" : "测试";
+        const parts = [...plans.waves,...(recheck ? [] : [[writer]]),test,...reviews.waves];
+        for (const [i,part] of parts.entries()) {
+          const step=document.createElement("div");
+          step.className="orch-step";
+          if (i) step.append(" → ");
+          if (part!==test && part.length>1) parallel=true;
+          step.append(part===test ? test : waveGroup(part,label));
+          row.append(step);
+        }
+      }
+      route.append(row);
+    }
+    root.querySelector(".orch-guide").textContent = "选择角色可编辑。"+
+      (parallel ? "同组角色可并行，实际并发受服务商、模型和角色名额限制。" : "")+
+      (recheck ? "先核对原补丁的基准，再复测并按原轮次审查。发布前须人工批准。" : "");
   }
 
   function refresh(root, team) {
     const cards = root.querySelectorAll('[data-role="specialist"]');
     const previous = [{name:phases.plan,stage:"plan",enabled:team.planner?.enabled},{name:phases.review,stage:"review",enabled:true}];
     const items = team.specialists || [];
-    for (const [i, item] of items.entries()) {
-      dependencyInputs(cards[i], item, previous);
+    for (const [i,item] of items.entries()) {
+      dependencyInputs(cards[i],item,previous);
       previous.push(item);
     }
-    if (!items.some(item => item.enabled && (item.parallel || item.when))) return;
-    const route = root.querySelector(".ag-route");
-    route.replaceChildren();
-    for (const when of ["first","repair"]) {
-      const row = document.createElement("div"), title = document.createElement("span");
-      row.className = "orch-route";
-      title.textContent = when === "first" ? "首次" : "返修";
-      row.append(title);
-      const plans = groups(team,"plan",when), reviews = groups(team,"review",when);
-      if (!plans || !reviews) {
-        row.append("请检查执行条件与依赖");
-      } else {
-        const writer = when === "repair" && team.repair?.enabled ? "返修编码" : "主编码";
-        const waves = [...plans,[writer],["测试"],...reviews];
-        for (const [i,wave] of waves.entries()) {
-          if (i) row.append(" → ");
-          const group = document.createElement("bdi");
-          group.textContent = wave.join(" + ");
-          if (wave.length>1) group.className = "orch-parallel";
-          row.append(group);
-        }
-      }
-      route.append(row);
-    }
+    drawRoute(root,team);
   }
-  window.ForgeOrchestration = {mount, read, selectedDependencies, validate, refresh};
+
+  function chooseView(root,button,team) {
+    for (const choice of root.querySelectorAll("[data-route-view]")) {
+      choice.setAttribute("aria-pressed",String(choice===button));
+    }
+    drawRoute(root,team);
+  }
+
+  window.ForgeOrchestration = {mount, read, selectedDependencies, validate, refresh, chooseView};
 })();

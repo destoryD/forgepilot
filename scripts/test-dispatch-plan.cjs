@@ -113,7 +113,7 @@ module.exports=async function dispatchPlanUI({page,url,id,snap=async()=>{}}) {
     assert.deepEqual(await panel.locator("li[data-stage]").evaluateAll(rows=>rows.map(r=>r.dataset.stage)),
       ["plan","code","test","review","review","approval"]);
     assert.equal(await stage("plan").locator(".dp-role").count(),2);
-    assert.match(await stage("plan").innerText(),/2 个角色并行/);
+    assert.match(await stage("plan").innerText(),/2 个角色可并行，受可用名额限制/);
     assert.match(await stage("review").nth(1).innerText(),/第 2 组[\s\S]*回归检查/);
     assert.match(await stage("test").innerText(),/300 秒/);
     assert.match(await stage("approval").innerText(),/人工审批/);
@@ -186,6 +186,14 @@ module.exports=async function dispatchPlanUI({page,url,id,snap=async()=>{}}) {
     await toggle.click();
     assert.equal(await stage("code").locator(".dp-cost").innerText(),"$0.018");
     await toggle.click();
+    // The reviewed patch can come from either phase, regardless of the number of earlier attempts.
+    extra={review_source_attempt:1,review_retry:{queued:true}};
+    for (const repair of [true,false]) {
+      await refresh({...base,review_only:true,repair,waves:[review,last],attempt_usd:.012,reserved_usd:.012});
+      assert.ok((await toggle.innerText()).includes("单次重审 · "+(repair?"返修补丁":"首次补丁")));
+      assert.deepEqual(await panel.locator("li[data-stage]").evaluateAll(rows=>rows.map(row=>row.dataset.stage)),
+        ["test","review","review","approval"]);
+    }
     extra={};
     await refresh({...base,context_limit_stage:"plan",waves:[code,review,last],attempt_usd:.03,reserved_usd:.03});
     assert.equal(await warning.count(),0);

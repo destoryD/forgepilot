@@ -1,5 +1,9 @@
 # 测试与验收
 
+## 执行路线编辑
+
+`scripts/test-ui.cjs` 调用 `test-route-editor.cjs`。使用隔离服务打开 Agent 设置，检查首次和返修的编码角色、测试、重审时的复测与审批说明。通过键盘和鼠标定位角色，并在新增、停用、排序、改名、变更执行条件后检查焦点。核对 320 像素视口的长名称和并行批次，切换预览不得提交设置。 配置向导同样检查键盘定位与返回。`test-dispatch-plan.cjs` 保持重审来源编号不变，切换服务端的 `repair` 标签，核对计划显示正确的补丁来源。
+
 ## 发布登记前中断
 
 `TestStopAfterSuccessfulReview` 模拟在发布前最后一次 Issue 核对时停服、中断工作任务或手动取消。`TestReviewSuccessSnapshot` 从实际保存的字节重启，覆盖首轮、返修、备用模型、未完成复核和调用失败。`TestReviewSuccessSnapshotSettings` 在领取任务后修改角色，检查历史配置可用和过期时的区别。核对额外调用次数、费用和模拟发布次数。`TestShutdownAfterPublicationJournal` 检查有登记的发布重放原补丁，暂停期间不运行。命令行和维护脚本另行验证镜像回退能力。 `TestReviewSuccessSnapshotBeforeFailureSettlement` 在运行中收紧文件数限制，再由另一笔设置写入保存尚未结束的审查摘要，核对重启不会重复生成或发布。

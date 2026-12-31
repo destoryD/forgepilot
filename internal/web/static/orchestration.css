@@ -8,11 +8,42 @@
 .ag-card .orch-box legend {font-size:12px;font-weight:600;padding:0}
 .ag-card .orch-options {display:flex;gap:3px 15px;flex-wrap:wrap}
 .ag-card .orch-options .orch-warning {color:#ad412a}
-.ag-route .orch-route {font-size:13px;line-height:2;font-weight:500;overflow-wrap:anywhere}
-.ag-route .orch-route + .orch-route {margin-top:4px}
-.ag-route .orch-route span {display:inline-block;padding-right:10px;color:#c3d0e4;font-size:12px}
-.ag-route .orch-parallel {color:#fff;background:#415b7c;padding:3px 6px;border-radius:5px;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.ag-preview .orch-toolbar {
+  display:inline-flex;gap:2px;margin-top:12px;padding:3px;background:#15223a;border-radius:9px;max-width:100%
+}
+.ag-preview .orch-toolbar button,.ag-preview .orch-node {
+  font-size:13px;line-height:1.45;font-weight:550;min-height:32px;max-width:100%;min-width:0;
+  padding:5px 10px;border-radius:6px;overflow-wrap:anywhere;white-space:normal;
+  background:transparent;color:#d9e3f2;border:1px solid transparent
+}
+.ag-preview .orch-toolbar button[aria-pressed=true] {background:#eaf2ff;color:#162743}
+.ag-preview .orch-toolbar button[aria-pressed=false]:hover {background:#2f4564;color:white}
+.ag-preview .ag-route {display:grid;gap:8px;padding-block:12px;min-width:0}
+.ag-route .orch-route {display:flex;gap:6px;align-items:center;flex-wrap:wrap;min-width:0;font-size:13px;color:#bbcadd}
+.ag-route .orch-route>span {flex:none;font-size:12px;letter-spacing:.03em;color:#d6e2f0;min-width:34px}
+.ag-route .orch-step {
+  display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;
+  color:#b9cbe3;font-weight:500;flex-shrink:0
+}
+.ag-route .orch-node {border-color:#6981a1;color:white;background:#344c6b;flex-shrink:1;unicode-bidi:isolate}
+.ag-route .orch-node:is([data-route-role="main"],[data-route-role="repair"]) {background:#ffe1c3;color:#442b1a;border-color:transparent}
+.ag-route .orch-node:hover {background:white;color:#1c304c;border-color:white}
+.ag-route .orch-test {font-size:12px;color:#dde8f5}
+.ag-route .orch-parallel {display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;min-width:0;padding:3px;border:1px dashed #8ca8ca;border-radius:9px}
+.ag-route .orch-fix {min-width:0;color:#ffe1c3;font-weight:500}
+.ag-route .orch-fix button {margin-left:3px}
+.ag-agents .ag-preview :is(button,.ag-route):focus-visible {outline:2px solid #ffdc9e;outline-offset:2px}
+.ag-agents .ag-card .orch-back {justify-self:start;min-height:32px}
+.ag-agents .ag-fold:focus {outline:2px solid var(--brand);outline-offset:-2px;border-radius:6px}
+.ag-agents .ag-preview p.orch-guide,#pref-editor .ag-preview p.orch-guide {color:#e3ecf9;margin:0 0 3px}
+@media (forced-colors:active) {
+  .ag-preview .orch-toolbar button[aria-pressed=true] {border-color:Highlight}
+}
 @container (max-width:470px) {
+  .ag-agents .ag-preview {padding:13px}
+  .ag-route .orch-route>span {flex-basis:100%}
+  .ag-preview .orch-toolbar button,.ag-preview .orch-node,.ag-agents .ag-card .orch-back {min-height:38px}
+  .ag-route .orch-parallel {gap:4px}
   .ag-card .orch-box {padding:10px}
   .ag-card .orch-box .ag-pair {gap:5px}
 }
