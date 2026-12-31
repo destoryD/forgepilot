@@ -254,7 +254,7 @@ if isolated docker image inspect "$tag" >/dev/null 2>&1; then exit 1; fi
 rollback=$tag
 cp .env "$tmp/new/.env"
 cd "$tmp/new"
-if [[ $release == 1.18.0 || $release == 1.23.0 ]]; then
+if [[ $release == 1.12.0 || $release == 1.23.0 ]]; then
   # Exercise a real failed candidate before the normal successful migration.
   # The running service retains its original environment and locked volume.
   container=$(compose ps -q forgepilot)
