@@ -646,6 +646,30 @@
       root.querySelector(".ag-count").textContent = custom.length + " / 6";
     }
 
+    // A local edit must keep the other cards mounted. The serialized team
+    // intentionally omits draft-only fields such as serial dependencies.
+    function appendSpecialist(profile,source) {
+      if (source) {
+        profile={...profile,depends_on:window.ForgeOrchestration.selectedDependencies(source)};
+        // Keep the form's exact numbers, including a paused retry delay.
+        for (const key of Object.keys(numeric)) profile[key]=control(source,key).value;
+      }
+      const card=cardFor("specialist",profile,allowModels);
+      root.querySelector(".ag-custom").append(card);
+      expand(card,true);
+      return card;
+    }
+
+    function applyPrompt(role,prompt) {
+      const card=root.querySelector('[data-role="'+role+'"]');
+      const input=control(card,"prompt");
+      originalPrompts.delete(input);
+      input.value=prompt;
+      if (optional(role)) control(card,"enabled").checked=true;
+      expand(card,true);
+      return card;
+    }
+
     function setValue(value = {}) {
       root.innerHTML = `<div class="ag-agents">
         <div class="ag-preview"><div><b>执行路线</b><span class="ag-total"></span></div>
@@ -666,7 +690,7 @@
       expand(cards()[0],true);
       refresh();
       validate();
-      window.ForgeRoleLibrary?.mount({root,getValue,setValue,changed,config,validate});
+      window.ForgeRoleLibrary?.mount({root,getValue,setValue,appendSpecialist,applyPrompt,changed,config,validate});
     }
     const changed = () => { refresh(); validate(); onChange(); };
     function setPromptTemplate(index,id) {
@@ -694,9 +718,7 @@
       if (actionName==="models") return catalog(card);
       if (actionName==="prompts") return options.openPrompts?.(control(card,"prompt_template").value);
       if (actionName==="add" && extras().length<6) {
-        const item = cardFor("specialist",{enabled:true,stage:"plan"},allowModels);
-        root.querySelector(".ag-custom").append(item);
-        expand(item,true);
+        const item = appendSpecialist({enabled:true,stage:"plan"});
         control(item,"name").focus();
       } else if (actionName==="remove") card.remove();
       else if (actionName==="up" && card.previousElementSibling) card.previousElementSibling.before(card);

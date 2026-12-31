@@ -3,6 +3,7 @@
   // These controls are shared by the configuration wizard and settings editor.
   const field = (card, key) => card.querySelector(`[data-orch="${key}"]`);
   const checks = card => Array.from(card.querySelectorAll('[data-orch="depends"]'));
+  const selectedDependencies = card => checks(card).filter(el => el.checked).map(el => el.value);
   const phases = {plan:"规划", review:"审查"};
   const conditions = ["", "first", "repair"];
 
@@ -39,7 +40,7 @@
     if (when) value.when = when;
     if (field(card,"parallel").checked) {
       value.parallel = true;
-      const deps = checks(card).filter(el => el.checked).map(el => el.value);
+      const deps = selectedDependencies(card);
       if (deps.length) value.depends_on = deps;
     }
   }
@@ -147,5 +148,5 @@
       route.append(row);
     }
   }
-  window.ForgeOrchestration = {mount, read, validate, refresh};
+  window.ForgeOrchestration = {mount, read, selectedDependencies, validate, refresh};
 })();

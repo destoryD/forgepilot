@@ -1258,6 +1258,7 @@ async function main() {
     await page.selectOption("#pref-mobile","agents");
     assert.equal(await page.locator(field("main","model")).inputValue(),"");
     await require("./test-inactive-agents.cjs").demo({page,url,saved});
+    await require("./test-role-drafts.cjs")({page});
     const roleAction=key=>'#pref-agents [data-rl="'+key+'"]';
     await click("#pref-agents .role-library > summary");
     assert.equal(await page.locator(roleAction("preset")+" option").count(),15);

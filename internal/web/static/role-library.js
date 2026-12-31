@@ -147,7 +147,7 @@
     }
   }
 
-  function mount({root,getValue,setValue,changed,config,validate}) {
+  function mount({root,getValue,setValue,appendSpecialist,applyPrompt,changed,config,validate}) {
     const box = document.createElement("details");
     box.className = "role-library";
     box.innerHTML = `
@@ -203,24 +203,19 @@
       check(!error,error);
       return getValue();
     }
-    function update(team,text,focus) {
-      setValue(team);
+    function update(text,card) {
       changed();
       show(text+" 请保存设置或完成部署向导。");
-      if(focus) {
-        const card = focus==="new" ? [...root.querySelectorAll(".ag-custom .ag-card")].at(-1) : root.querySelector('[data-role="'+focus+'"]');
-        if(card?.querySelector(".ag-body").hidden) card.querySelector(".ag-fold").click();
-        if(card) {
-          card.querySelector(".ag-advanced").open = true;
-          card.querySelector(focus==="new" ? '[data-key="name"]' : '[data-key="prompt"]').focus();
-        }
+      if(card) {
+        card.querySelector(".ag-advanced").open = true;
+        card.querySelector(card.dataset.role==="specialist" ? '[data-key="name"]' : '[data-key="prompt"]').focus();
       }
     }
-    function add(team,source) {
-      const extras = team.specialists ??= [];
-      check(extras.length<6,"已达到 6 个自定义角色上限。请先移除不需要的角色。");
-      extras.push({...source,name:uniqueName(source.name,team)});
-      update(team,"已添加 "+extras.at(-1).name+"。","new");
+    function add(team,profile,source) {
+      check((team.specialists?.length || 0)<6,"已达到 6 个自定义角色上限。请先移除不需要的角色。");
+      const name=uniqueName(profile.name,team);
+      const card=appendSpecialist({...profile,name},source);
+      update("已添加 "+name+"。",card);
     }
     control("apply").onclick = () => {
       try {
@@ -233,9 +228,7 @@
         }
         const current = team[slot];
         if(current.prompt && current.prompt!==prompt && !window.confirm("替换"+targets[slot]+"现有的附加指令？模型及价格会保留。")) return;
-        current.prompt = prompt;
-        if(Object.hasOwn(current,"enabled")) current.enabled = true;
-        update(team,"已将「"+label+"」应用到"+targets[slot]+"。",slot);
+        update("已将「"+label+"」应用到"+targets[slot]+"。",applyPrompt(slot,prompt));
       } catch(err) {show(err.message,true)}
     };
 
@@ -259,7 +252,7 @@
             const source = team.specialists[index];
             const chars = Array.from(source.name);
             while(size(chars.join("")+" 副本")>64) chars.pop();
-            add(team,{...source,name:chars.join("").trimEnd()+" 副本",enabled:false});
+            add(team,{...source,name:chars.join("").trimEnd()+" 副本",enabled:false},card);
           } catch(err) {show(err.message,true)}
         };
         remove.before(clone);
@@ -307,7 +300,8 @@
         check(!error,error);
         check(same(team,preview.getValue()),"编辑器不能无损保留文件中的参数，请检查枚举值、空字段和默认值。");
         if(!window.confirm("用文件中的 4 个固定角色及 "+(team.specialists?.length||0)+" 个子 Agent 替换全部角色草稿？请先核对来源、附加指令及服务商。")) return;
-        update(team,"已导入全部角色，尚未保存。");
+        setValue(team);
+        update("已导入全部角色，尚未保存。");
       } catch(err) {
         show(err instanceof SyntaxError || err instanceof TypeError ? "无法读取角色文件，请检查 UTF-8 编码与 JSON 格式。" : err.message,true);
       }
