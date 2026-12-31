@@ -3,6 +3,7 @@ import asyncio
 import hmac
 import json
 import re
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -11,19 +12,10 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from providers import BASES, Target, UnsupportedSettings, invoke
+from providers import BASES, Target, UnsupportedSettings, invoke, unique
 
 ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 MAX_BODY = 2 << 20
-
-
-def unique(pairs):
-    data = {}
-    for key, value in pairs:
-        if key in data:
-            raise ValueError("duplicate field")
-        data[key] = value
-    return data
 
 
 def secret(root, name):
@@ -48,6 +40,8 @@ def load(config, secrets):
         sdk, model = spec["sdk"], spec["model"]
         if sdk not in BASES or not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}", model):
             raise ValueError("invalid SDK or model")
+        if model.startswith("REPLACE_") and model.endswith("_MODEL_ID"):
+            raise ValueError("replace example model ID")
         base = spec.get("base_url", BASES[sdk]).rstrip("/")
         parsed = urlsplit(base)
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
@@ -138,10 +132,23 @@ def app_for(token, targets, run=invoke, concurrency=4):
     return app
 
 
-if __name__ == "__main__":
+def main(args, config=Path("/etc/gateway/agents.json"), secrets=Path("/run/secrets")):
+    if args and args[0] != "--check":
+        raise SystemExit("Usage: server.py [--check [ALIAS ...]]")
     try:
-        service = app_for(*load(Path("/etc/gateway/agents.json"), Path("/run/secrets")))
+        token, targets = load(config, secrets)
     except Exception:
-        raise SystemExit("Check SDK gateway aliases, URLs and credential files.") from None
+        raise SystemExit("Check SDK gateway aliases, model IDs, URLs and credential files.") from None
+    if args:
+        missing = [str(i) for i, alias in enumerate(args[1:], 1) if alias not in targets]
+        if missing:
+            raise SystemExit("Missing SDK gateway alias at position " + ", ".join(missing))
+        print(f"SDK gateway configuration OK ({len(targets)} aliases, {len(args)-1} checked). No model called.")
+        return
+    service = app_for(token, targets)
     uvicorn.run(service, host="0.0.0.0", port=9090, access_log=False, proxy_headers=False, ws="none",
                 limit_concurrency=64, timeout_keep_alive=5, timeout_graceful_shutdown=185)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -26,10 +26,47 @@ test -f keys/gateway || openssl rand -hex 32 > keys/gateway
 
 1. 编辑 `agents.json`，将[示例](../gateway/agents.example.json)中的模型 ID 换成账户可以使用的型号。只保留需要的别名。每项的 `credential` 对应 `keys/` 下的文件名。在服务器上用凭据管理系统分别提供 `keys/openai`、`keys/anthropic` 或 `keys/gemini`。每个文件一把密钥，16–4096 个可见 ASCII 字符。网关令牌须和所有模型密钥不同。不要放入 Git 或镜像。
 2. 容器以 UID、GID 10001 运行。让这个用户能读取 `agents.json` 及专用密钥并能进入 `keys/`。例如在普通 Linux Docker 上用 `sudo chgrp 10001 agents.json keys keys/*`、`sudo chmod 750 keys` 和 `sudo chmod 640 agents.json keys/*`。启用用户映射的 Docker 需匹配映射后的组。
-3. 在 `gateway/` 中运行 `docker compose -p forgepilot-sdk config -q` 和 `docker compose -p forgepilot-sdk up -d --build --wait`。默认端口仅绑定到主机回环。用 `curl -fsS http://127.0.0.1:9090/healthz` 检查进程。健康检查不验证上游模型。网关最多同时运行 4 个请求，单次执行最多 180 秒。调整映射或轮换密钥后运行 `docker compose -p forgepilot-sdk up -d --force-recreate --wait`。
+3. 按下面的命令从 `gateway/` 构建镜像，检查映射和密钥文件，然后再启动。预检命令不调用模型。将最后三个别名替换成所有启用角色及其备用、路由实际使用的名称。只配置一个别名时只写这一个。没有参数的 `--check` 仅检查映射与凭据。示例模型名必须替换。缺少别名时按给出的参数序号核对。单核主机先把 [Compose 文件](../gateway/compose.yaml) 中的 `cpus` 调整为 1。
+
+   ```sh
+   docker compose -p forgepilot-sdk config -q
+   docker compose -p forgepilot-sdk build gateway
+   docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/venv/bin/python server.py --check writer reviewer planner
+   docker compose -p forgepilot-sdk up -d --wait
+   curl -fsS http://127.0.0.1:9090/healthz
+   ```
+
+   上一步成功后再执行下一步。默认端口仅绑定到主机回环。健康检查只验证进程。预检无法验证云端账户授权、模型存在性、额度和真实单价。网关同时运行最多 4 个请求，单次最多 180 秒。独立目标拆解另有 90 秒上限，请为其选用能及时响应的模型。
 4. 控制面与网关不在同一网络命名空间时，使用受信任的 HTTPS 反向代理，例如让网关主机上的 Caddy 从 `https://agents.example.org` 反向代理到 `127.0.0.1:9090`。请使用实际域名。保留 Authorization 请求头，关闭生成请求的自动重放和正文日志，代理超时应长于网关运行上限。不要把 HTTP 端口直接暴露到公网。主服务容器中的 localhost 指向容器自身。
-5. 从[控制面配置样例](../gateway/forgepilot.example.json)开始，替换仓库、允许路径、测试镜像与命令、网关 URL、角色别名和真实单价。各角色支持不同输入、输出、缓存读写价格。若只使用一个上游，可配置多个指向该模型的别名或调整控制面中的映射。默认网关令牌通过 `FORGEPILOT_MODEL_KEY_FILE` 或主服务的密钥文件加载。额外网关使用[独立凭据](agents.md#多服务商和独立密钥)。控制面只需要网关令牌。按 [Linux 部署说明](docker.md) 完成配置检查和启动。先检查目录，再授权试运行。
-6. 停用前先把控制面角色切换到其他可用服务，待运行结束后执行 `docker compose -p forgepilot-sdk down`。别名不会跟随任务冻结，更新其绑定时先暂停派发并核对单价，避免在途任务使用不同模型。
+5. 从 `gateway/` 回到项目根目录。首次在同一台普通 Linux 主机上部署时，可按下方命令准备[控制面配置](../gateway/forgepilot.example.json)和专用令牌副本。已有文件应逐项核对。不要把整个 `gateway/keys` 挂给主服务。
+
+   ```sh
+   cd ..
+   test -e config.json || cp gateway/forgepilot.example.json config.json
+   sudo chgrp 10001 config.json
+   sudo chmod 640 config.json
+   sudo install -d -m 0750 -g 10001 secrets
+   sudo test -e secrets/model-key || sudo install -m 0640 -g 10001 gateway/keys/gateway secrets/model-key
+   ```
+
+   替换仓库、允许路径、测试镜像与命令、网关 HTTPS 地址和别名。示例中的普通输入、输出与缓存单价仅用于演示。主角色沿用全局输入和输出价，审查和规划分别覆盖。请按实际模型填入每百万 Token 的美元单价。缓存单价为零或省略时沿用普通输入价。只部署 `writer` 时，把 `model`、`review_model` 和 `agents.planner.model` 都改为 `writer`，或关闭不用的规划角色，并同步修改各自价格。多个别名即使指向同一模型，也分别计算模型并发。
+
+   按 [Linux 部署说明](docker.md#选择一种凭证方式)准备控制台令牌、GitHub 凭据及 `.env`。在文件挂载模式下设置 `FORGEPILOT_MODEL_KEY_FILE=/run/secrets/forgepilot/model-key` 并执行 `sh scripts/deploy.sh live doctor --secrets`。核对通过后使用 `sh scripts/deploy.sh live up --secrets`。异机部署用密钥管理系统向两端分别分发同一网关令牌。额外网关使用[独立凭据](agents.md#多服务商和独立密钥)。先在控制面检查目录，再授权试运行。
+6. 修改映射或密钥前先暂停派发、等待空闲并备份配置。在 `gateway/` 重新预检后运行 `docker compose -p forgepilot-sdk up -d --force-recreate --wait`。只换上游密钥时主服务无需改动。更换网关令牌须同步替换控制面的 `secrets/model-key` 且在项目根目录按[同路径更新](deployment.md#同路径更新密钥和配置)执行 `sh scripts/deploy.sh live reload --secrets`。停用网关前先将所有角色切往其他服务并确认空闲，再在 `gateway/` 中执行 `docker compose -p forgepilot-sdk down`。
+
+### 切换别名和计价
+
+控制面快照固定的是别名和单价，不感知同名别名背后的模型变化。换模型时建议新增 `writer-v2` 并暂留旧别名。预检两者，在控制面核对目录，更新默认、角色、路由和备用配置的别名及单价，重新核对预算和待审报价。确认旧任务结束、没有配置引用旧别名后再移除旧映射。
+
+### 网关用量核对
+
+内置适配器按原始回执核对 SDK 计数。接入兼容服务时须提供完整用量，不能用字符串、布尔值或缺省值代替计数。重复字段和有矛盾的用量进入核账。明确拒绝、截断或要求续写时，保留已核实的用量并停止。回执和本地计价仍需与厂商账单核对。
+
+| 接口 | 自带网关核对方式 |
+|---|---|
+| [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) | 提示与输出合计等于总数，缓存读写分别来自提示明细。兼容服务必须支持所用字段及参数 |
+| [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | 普通输入加上缓存读取和创建构成总输入。若提供缓存创建时长明细，还要与创建总量核对 |
+| [Gemini](https://aistudio.google.com/api-reference/generate-content) | 在单轮无工具模式下，提示、候选输出和思考用量之和等于总数。缓存读取已包含在提示中 |
 
 ### 自建 SDK 网关协议
 

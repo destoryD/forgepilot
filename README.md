@@ -14,7 +14,9 @@
 - **运行报告**按仓库和时间查看任务趋势、PR 状态、失败分布与费用。可按筛选导出不含源码和日志的 JSON 摘要。
 - 默认 `demo` 完全离线。启动 `live` 需要明确选择目标仓库、允许修改的路径、模型和测试环境。
 
-### 1.85 使用指南
+### 1.86 使用指南
+
+**上线前检查云端 Agent。** [部署网关](docs/providers.md#linux-部署-sdk-网关)时可离线核对模型映射、凭据和所需别名。对照每个角色的实际价格修改样例，并在控制面读目录。用量缺失或互相矛盾时，先核账再决定是否重试。
 
 **接入云端 Agent。** 在实仓向导的「模型与预算」选择「云端 Agent SDK」，填写网关地址和 Agent 别名。可使用[自带的 Linux Docker 网关](docs/providers.md#云端-agent-sdk)或对接[自建服务](docs/providers.md#自建-sdk-网关协议)。提供[控制面配置](gateway/forgepilot.example.json)和[别名映射](gateway/agents.example.json)样例。没有启用此协议时，无需部署网关。
 

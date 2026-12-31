@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 import httpx2 as http
 
 from providers import BASES, Target, UnsupportedSettings
-from server import MAX_BODY, app_for, load
+from server import MAX_BODY, app_for, load, main
 
 
 TOKEN = "synthetic-gateway-token"
@@ -50,6 +50,27 @@ class GatewayConfigTests(unittest.TestCase):
             expected = base if alias == "writer.v1" else BASES[sdk]
             self.assertEqual(target, Target(sdk, SPEC["model"], expected, KEY))
             self.assertNotIn(KEY, repr(target))
+
+    def test_check_config_offline(self):
+        self.read({"writer": SPEC, "audit": dict(SPEC, model="test2")})
+        with patch("server.uvicorn.run") as run, patch("builtins.print") as out:
+            main(["--check", "writer", "audit"], self.config, self.secrets)
+            out.assert_called_once_with("SDK gateway configuration OK (2 aliases, 2 checked). No model called.")
+            main(["--check"], self.config, self.secrets)
+            with self.assertRaisesRegex(SystemExit, "position 2, 3$"):
+                main(["--check", "writer", KEY, "missing"], self.config, self.secrets)
+            with self.assertRaisesRegex(SystemExit, "Usage"):
+                main(["--chek"], self.config, self.secrets)
+            (self.secrets / "gateway").unlink()
+            for args in (["--check"], []):
+                with self.assertRaisesRegex(SystemExit, "^Check SDK gateway aliases, model IDs, URLs and credential files.$"):
+                    main(args, self.config, self.secrets)
+            run.assert_not_called()
+
+    def test_example_requires_real_model_ids(self):
+        for value in ("REPLACE_OPENAI_MODEL_ID", "REPLACE_CLAUDE_MODEL_ID", "REPLACE_GEMINI_MODEL_ID"):
+            with self.subTest(model=value), self.assertRaisesRegex(ValueError, "replace example model ID"):
+                self.read({"writer": dict(SPEC, model=value)})
 
     def test_invalid_and_duplicate_mappings(self):
         raw = json.dumps(SPEC)

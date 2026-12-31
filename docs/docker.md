@@ -59,6 +59,8 @@ docker compose logs --tail 100
 
 ### 配置仓库和镜像
 
+接入云端 Agent SDK 时先完成[网关预检和令牌配置](providers.md#linux-部署-sdk-网关)，使用 `gateway/forgepilot.example.json` 作为初始配置。下方 `cp -n` 会保留已生成的 `config.json`。
+
 如果演示正在运行，可先打开 **系统设置 → 部署信息 → 打开向导**，逐步添加仓库并下载 `config.json`。将它放到服务器的部署目录、与 `compose.yaml` 同级。再用 `sh scripts/deploy.sh demo down` 停止演示。保留同一项目目录与项目名称，数据卷会继续使用。下方的 `cp -n` 会保留已有文件。
 
 ```sh
@@ -114,7 +116,7 @@ sh scripts/deploy.sh live status --secrets
 
 `doctor` 先校验 Compose 并构建镜像，然后用 [`compose run --rm --no-deps -T`](https://docs.docker.com/reference/cli/docker/compose/run/) 启动一次性检查。它可能拉取构建依赖、更新本地标签、创建卷和网络。程序不打开状态文件，不生成 `.env`，不发布端口或执行仓库代码。演示用 `demo doctor`，已有管理员令牌才会通过。首次演示可直接 `demo up` 自动生成令牌。
 
-- `Control preflight` 提示配置、文件读取权限、令牌冲突、GitHub App 签名或服务商密钥问题。管理员令牌至少 24 个可打印 ASCII 字符。使用 GitHub 令牌时，任何一项非空 App 配置都会令检查失败。`-check` 只校验配置文件，不检查运行时凭据。默认模型可使用无密钥网关。不会联网验证 GitHub 权限、模型额度或连通性。
+- `Control preflight` 提示配置、文件读取权限、令牌冲突、GitHub App 签名或服务商密钥问题。管理员令牌至少 24 个可打印 ASCII 字符。使用 GitHub 令牌时，任何一项非空 App 配置都会令检查失败。`-check` 只校验配置文件，不检查运行时凭据。`agent_sdk` 必须提供网关 Bearer 令牌，其他协议按服务商是否允许匿名访问配置。不会联网验证 GitHub 权限、模型额度或连通性。
 - `Runner preflight` 提示 Docker 权限、`sandbox.cpu` 或 `test_image` 问题。用 `docker info --format '{{.NCPU}}'` 检查核数，显式设置不超过该值的 CPU 配额。使用 `docker pull` 准备每个测试镜像。在 `.env` 使用自定义 `FORGEPILOT_DOCKER_SOCKET` 时同时填写数字 `FORGEPILOT_DOCKER_GID`。执行器不应收到应用凭据。
 - `up` 只有在两端适用检查通过后才会启动服务并等待就绪。预检不证明服务端口可用、卷可写或沙箱内测试命令正确。仍应检查 `/readyz` 并运行首个任务。
 
@@ -153,20 +155,20 @@ sh scripts/deploy.sh live logs --secrets
 
 ```sh
 set -e
-docker build --target server -t forgepilot-server:1.85.0 .
-docker build --target runner -t forgepilot-runner:1.85.0 .
-docker image save -o ../forgepilot-1.85.0.tar forgepilot-server:1.85.0 forgepilot-runner:1.85.0
-(cd .. && sha256sum forgepilot-1.85.0.tar > forgepilot-1.85.0.tar.sha256)
+docker build --target server -t forgepilot-server:1.86.0 .
+docker build --target runner -t forgepilot-runner:1.86.0 .
+docker image save -o ../forgepilot-1.86.0.tar forgepilot-server:1.86.0 forgepilot-runner:1.86.0
+(cd .. && sha256sum forgepilot-1.86.0.tar > forgepilot-1.86.0.tar.sha256)
 ```
 
 将镜像归档和对应版本的项目文件传到目标机，独立核实来源及校验值。项目的 Linux 源码压缩包与 `docker image load` 所需的镜像归档格式不同。以下假设镜像与校验文件位于项目上一级目录。**已有部署沿用原项目名**，否则 Compose 会使用不同的数据卷。新环境为演示和实仓各用独立目录及项目名，之后的每次操作保持一致。
 
 ```sh
 set -e
-(cd .. && sha256sum -c forgepilot-1.85.0.tar.sha256)
-docker image load -i ../forgepilot-1.85.0.tar
+(cd .. && sha256sum -c forgepilot-1.86.0.tar.sha256)
+docker image load -i ../forgepilot-1.86.0.tar
 export COMPOSE_PROJECT_NAME=fp-demo
-docker image tag forgepilot-server:1.85.0 fp-demo-forgepilot:latest
+docker image tag forgepilot-server:1.86.0 fp-demo-forgepilot:latest
 sh scripts/deploy.sh demo up --prebuilt
 sh scripts/deploy.sh demo status
 ```
@@ -184,8 +186,8 @@ sh scripts/deploy.sh demo status
 ```sh
 set -e
 export COMPOSE_PROJECT_NAME=fp-prod
-docker image tag forgepilot-server:1.85.0 fp-prod-forgepilot:latest
-docker image tag forgepilot-runner:1.85.0 fp-prod-runner:latest
+docker image tag forgepilot-server:1.86.0 fp-prod-forgepilot:latest
+docker image tag forgepilot-runner:1.86.0 fp-prod-runner:latest
 sh scripts/deploy.sh live doctor --prebuilt --secrets
 sh scripts/deploy.sh live up --prebuilt --secrets
 sh scripts/deploy.sh live status --secrets

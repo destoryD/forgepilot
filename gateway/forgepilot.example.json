@@ -30,10 +30,7 @@
   "scan_minutes": 0,
   "poll_minutes": 5,
   "scanners": [
-    "issue",
-    "todo",
-    "duplicate",
-    "missing_test"
+    "issue"
   ],
   "max_files": 5,
   "max_lines": 300,
@@ -46,18 +43,26 @@
     "main": {
       "max_tokens": 8192,
       "context_kib": 48,
-      "timeout_seconds": 210
+      "timeout_seconds": 210,
+      "cache_read_per_million_usd": 0.5
     },
     "reviewer": {
       "max_tokens": 1536,
       "context_kib": 64,
-      "timeout_seconds": 210
+      "timeout_seconds": 210,
+      "input_per_million_usd": 3,
+      "output_per_million_usd": 12,
+      "cache_read_per_million_usd": 0.3,
+      "cache_write_per_million_usd": 3.75
     },
     "planner": {
       "enabled": true,
       "max_tokens": 2048,
       "model": "planner",
-      "timeout_seconds": 210
+      "timeout_seconds": 210,
+      "input_per_million_usd": 1,
+      "output_per_million_usd": 5,
+      "cache_read_per_million_usd": 0.25
     },
     "repair": {
       "enabled": false

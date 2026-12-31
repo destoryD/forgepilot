@@ -42,6 +42,83 @@ class Target:
     key: str = field(repr=False)
 
 
+def unique(pairs):
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError("duplicate field")
+        data[key] = value
+    return data
+
+
+def count(obj, key, default=None):
+    if not isinstance(obj, dict):
+        raise ValueError("invalid usage object")
+    value = obj.get(key, default)
+    if type(value) is not int or not 0 <= value <= 2**63 - 1:
+        raise ValueError("invalid token count")
+    return value
+
+
+def wire_usage(sdk, body):
+    """Reject coercions and missing totals before the SDK can replace them with zero."""
+    if not isinstance(body, dict) or "error" in body:
+        raise ValueError("invalid provider response")
+    if sdk == "openai-agents":
+        u = body["usage"]
+        prompt = count(u, "prompt_tokens")
+        output = count(u, "completion_tokens")
+        details = u.get("prompt_tokens_details", {})
+        read = count(details, "cached_tokens", 0)
+        write = count(details, "cache_write_tokens", 0)
+        if count(u, "total_tokens") != prompt + output:
+            raise ValueError("inconsistent token total")
+    elif sdk == "pydantic-anthropic":
+        u = body["usage"]
+        read = count(u, "cache_read_input_tokens", 0)
+        write = count(u, "cache_creation_input_tokens", 0)
+        prompt = count(u, "input_tokens") + read + write
+        output = count(u, "output_tokens")
+        split = u.get("cache_creation")
+        if split is not None and write != (count(split, "ephemeral_5m_input_tokens", 0)
+                                            + count(split, "ephemeral_1h_input_tokens", 0)):
+            raise ValueError("inconsistent cache writes")
+    elif sdk == "pydantic-google":
+        u = body["usageMetadata"]
+        # The Python client can also accept snake_case aliases. Only the
+        # canonical API fields may contribute to this receipt.
+        if ("usage_metadata" in body or any(k in u for k in (
+                "prompt_token_count", "candidates_token_count", "cached_content_token_count",
+                "total_token_count", "thoughts_token_count", "tool_use_prompt_token_count"))):
+            raise ValueError("ambiguous token counters")
+        prompt = count(u, "promptTokenCount")
+        output = count(u, "candidatesTokenCount") + count(u, "thoughtsTokenCount", 0)
+        read, write = count(u, "cachedContentTokenCount", 0), 0
+        if count(u, "toolUsePromptTokenCount", 0) or count(u, "totalTokenCount") != prompt + output:
+            raise ValueError("inconsistent token total")
+    else:
+        raise ValueError("unsupported SDK")
+    if prompt < 1 or read + write > prompt or max(prompt, output) > 2**63 - 1:
+        raise ValueError("inconsistent token counters")
+    return {"input_tokens": prompt, "output_tokens": output,
+            "cache_read_tokens": read, "cache_write_tokens": write}
+
+
+def terminal_failure(sdk, body):
+    """Recognize explicit provider stops even if the SDK rejects an empty result."""
+    if sdk == "openai-agents":
+        choices = body.get("choices", [])
+        return len(choices) == 1 and choices[0].get("finish_reason") in ("length", "content_filter")
+    if sdk == "pydantic-anthropic":
+        return body.get("stop_reason") in ("max_tokens", "refusal", "model_context_window_exceeded")
+    choices = body.get("candidates", [])
+    if not choices:
+        return body.get("promptFeedback", {}).get("blockReason") in (
+            "SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "IMAGE_SAFETY")
+    return len(choices) == 1 and choices[0].get("finishReason") in (
+        "MAX_TOKENS", "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "CONTINUATION")
+
+
 class UnsupportedSettings(ValueError):
     """The SDK omitted a requested control before any request was sent."""
 
@@ -56,6 +133,8 @@ class OneCall(http.AsyncBaseTransport):
         self.inner = inner
         self.sent = False
         self.complete = False
+        self.receipt = None
+        self.failed = False
 
     async def aclose(self):
         await self.inner.aclose()
@@ -88,7 +167,14 @@ class OneCall(http.AsyncBaseTransport):
             if response.status_code != 200:
                 raise ValueError("provider returned no confirmed result")
             answer = http.Response(200, content=bytes(buf), headers={"content-type": "application/json"})
-            self.complete = self.finished(answer.json())
+            result = json.loads(buf.decode("utf-8"), object_pairs_hook=unique)
+            self.receipt = wire_usage(self.target.sdk, result)
+            self.failed = terminal_failure(self.target.sdk, result)
+            if self.failed:
+                # Do not let the SDK request a continuation or discard the
+                # receipt when the provider intentionally returned no text.
+                raise ValueError("provider stopped generation")
+            self.complete = self.finished(result)
             return answer
         finally:
             await response.aclose()
@@ -116,6 +202,8 @@ async def invoke(target, job, transport=None):
     try:
         return await _run(target, job, guard)
     except Exception:
+        if guard.failed:
+            return {"status": "failed", "usage": guard.receipt}
         if guard.unsupported and not guard.sent:
             raise UnsupportedSettings() from None
         raise
@@ -133,7 +221,8 @@ async def _run(target, job, guard):
             result = await Runner.run(role, job["input"], max_turns=1, run_config=RunConfig(tracing_disabled=True))
             u = result.context_wrapper.usage
             output = result.final_output
-            read, write = u.input_tokens_details.cached_tokens or 0, 0
+            read = u.input_tokens_details.cached_tokens or 0
+            write = u.input_tokens_details.cache_write_tokens or 0
         else:
             if target.sdk == "pydantic-anthropic":
                 api = AsyncAnthropic(api_key=target.key, base_url=target.base_url, max_retries=0, http_client=client,
@@ -156,7 +245,7 @@ async def _run(target, job, guard):
         usage = {"input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
                  "cache_read_tokens": read, "cache_write_tokens": write}
         if (any(type(n) is not int or n < 0 for n in usage.values()) or
-                read + write > u.input_tokens or u.input_tokens < 1):
+                usage != guard.receipt):
             raise ValueError("unconfirmed usage")
         if (not guard.complete or u.output_tokens < 1 or not isinstance(output, str)
                 or not output.strip() or len(output.encode()) > 1024 * 1024):

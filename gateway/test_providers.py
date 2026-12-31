@@ -72,6 +72,103 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                         await invoke(target(sdk), JOB, http.MockTransport(handler))
                     self.assertEqual(len(calls), 1)
 
+    async def run_wire(self, sdk, raw, expect_unknown=False):
+        calls = []
+
+        async def handler(request):
+            calls.append(request.method)
+            return http.Response(200, content=raw.encode())
+
+        if expect_unknown:
+            with self.assertRaises(Exception) as caught:
+                await invoke(target(sdk), JOB, http.MockTransport(handler))
+            self.assertNotIsInstance(caught.exception, UnsupportedSettings)
+            result = None
+        else:
+            result = await invoke(target(sdk), JOB, http.MockTransport(handler))
+        self.assertEqual(calls, ["POST"])
+        return result
+
+    async def test_unconfirmed_wire_usage(self):
+        cases = {
+            "openai-agents": [("completion_tokens", None), ("completion_tokens", True),
+                              ("prompt_tokens", 43.0), ("total_tokens", 54), ("total_tokens", None),
+                              ("prompt_tokens_details", {"cached_tokens": True})],
+            "pydantic-anthropic": [("output_tokens", None), ("input_tokens", "38"),
+                                   ("cache_read_input_tokens", True), ("cache_creation_input_tokens", -1),
+                                   ("cache_creation", {"ephemeral_5m_input_tokens": 5})],
+            "pydantic-google": [("candidatesTokenCount", None), ("thoughtsTokenCount", None),
+                                ("totalTokenCount", None), ("totalTokenCount", 52), ("toolUsePromptTokenCount", 2),
+                                ("cachedContentTokenCount", True), ("candidates_token_count", 1)],
+        }
+        for sdk, mutations in cases.items():
+            for key, value in mutations:
+                with self.subTest(sdk=sdk, key=key, value=value):
+                    data = answer(sdk, MODELS[sdk])
+                    usage = data.get("usage", data.get("usageMetadata"))
+                    if value is None:
+                        del usage[key]
+                    else:
+                        usage[key] = value
+                    await self.run_wire(sdk, json.dumps(data), expect_unknown=True)
+
+    async def test_duplicate_provider_fields(self):
+        fields = {"openai-agents": ["finish_reason", "completion_tokens"],
+                  "pydantic-anthropic": ["stop_reason", "output_tokens"],
+                  "pydantic-google": ["finishReason", "candidatesTokenCount"]}
+        for sdk, names in fields.items():
+            for name in names:
+                with self.subTest(sdk=sdk, field=name):
+                    raw = json.dumps(answer(sdk, MODELS[sdk]))
+                    key = json.dumps(name) + ":"
+                    await self.run_wire(sdk, raw.replace(key, key + " null, " + key), expect_unknown=True)
+
+    async def test_empty_terminal_failures_preserve_usage(self):
+        for sdk in MODELS:
+            for refused in (True, False):
+                with self.subTest(sdk=sdk, refused=refused):
+                    data = answer(sdk, MODELS[sdk])
+                    if sdk == "openai-agents":
+                        data["choices"][0].update(message={"role": "assistant", "content": ""},
+                                                  finish_reason="content_filter" if refused else "length")
+                    elif sdk == "pydantic-anthropic":
+                        data.update(content=[], stop_reason="refusal" if refused else "max_tokens")
+                    elif refused:
+                        data.update(candidates=[], promptFeedback={"blockReason": "SAFETY"})
+                    else:
+                        data["candidates"][0].update(content={"role": "model", "parts": []},
+                                                     finishReason="MAX_TOKENS")
+                    result = await self.run_wire(sdk, json.dumps(data))
+                    self.assertEqual(result, {"status": "failed", "usage": {
+                        "input_tokens": 43, "output_tokens": 10, "cache_read_tokens": 2,
+                        "cache_write_tokens": 3 if sdk == "pydantic-anthropic" else 0}})
+
+    async def test_openai_cache_write(self):
+        sdk = "openai-agents"
+        data = answer(sdk, MODELS[sdk])
+        data["usage"]["prompt_tokens_details"]["cache_write_tokens"] = 3
+        result = await self.run_wire(sdk, json.dumps(data))
+        self.assertEqual(result["usage"], {"input_tokens": 43, "output_tokens": 10,
+                                           "cache_read_tokens": 2, "cache_write_tokens": 3})
+
+    async def test_continuation_is_terminal(self):
+        sdk = "pydantic-google"
+        data = answer(sdk, MODELS[sdk])
+        data["candidates"][0]["finishReason"] = "CONTINUATION"
+        data["continuationToken"] = "do-not-resume"
+        result = await self.run_wire(sdk, json.dumps(data))
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["usage"]["output_tokens"], 10)
+
+    async def test_explicit_zero_is_confirmed(self):
+        sdk = "openai-agents"
+        data = answer(sdk, MODELS[sdk])
+        data["choices"][0]["finish_reason"] = "length"
+        data["usage"].update(completion_tokens=0, total_tokens=43)
+        result = await self.run_wire(sdk, json.dumps(data))
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["usage"]["output_tokens"], 0)
+
     async def test_partial_is_not_success(self):
         for sdk in MODELS:
             data = answer(sdk, MODELS[sdk])
