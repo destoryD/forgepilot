@@ -1,5 +1,50 @@
 # 模型服务商与协议
 
+## 云端 Agent SDK
+
+在实仓接入向导的「模型与预算」选择「云端 Agent SDK」。默认服务商与额外服务商可分别选择。填写网关根地址，编码、审查及其他角色分别填已部署的 Agent 别名，例如 `writer`、`reviewer`、`planner`。部署后可在「模型服务商」检查目录，在「Agent 控制台」为主备角色读目录、选别名。目录检查不运行任务。
+
+| 网关适配器 | 实际调用 | 模型配置 |
+|---|---|---|
+| `openai-agents` | [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/usage/) | OpenAI Chat Completions 模型。兼容服务可填写 `base_url`，必须支持 SDK 实际发送的参数和完整用量 |
+| `pydantic-anthropic` | [Pydantic AI 与 Anthropic](https://ai.pydantic.dev/models/anthropic/) | Anthropic Messages 模型 |
+| `pydantic-google` | [Pydantic AI 与 Google](https://ai.pydantic.dev/models/google/) | 使用 API Key 的 Gemini 模型 |
+
+每个别名绑定一个部署端的模型、凭据和可选 HTTPS 基础地址。不同别名可在同一服务中混用。每次调用只运行一个角色、一个模型轮次。不加载仓库插件，不提供 Shell、GitHub、工具、持久记忆或自动转交。代理生成建议、补丁或审查意见，由控制面按原有格式、路径、预算、测试和审批策略处理。若需要异步会话或多步外部执行，请先在自有网关侧实现受限的同步接口并验证费用上限。
+
+### Linux 部署 SDK 网关
+
+使用独立的 [Compose 项目](../gateway/compose.yaml)，不需要改动主服务和执行器镜像。已有兼容网关可跳到控制面配置。首次安装时进入源码根目录，准备只供该网关使用的凭据目录。
+
+```sh
+cd gateway
+umask 077
+mkdir -p keys
+test -f agents.json || cp agents.example.json agents.json
+test -f keys/gateway || openssl rand -hex 32 > keys/gateway
+```
+
+1. 编辑 `agents.json`，将[示例](../gateway/agents.example.json)中的模型 ID 换成账户可以使用的型号。只保留需要的别名。每项的 `credential` 对应 `keys/` 下的文件名。在服务器上用凭据管理系统分别提供 `keys/openai`、`keys/anthropic` 或 `keys/gemini`。每个文件一把密钥，16–4096 个可见 ASCII 字符。网关令牌须和所有模型密钥不同。不要放入 Git 或镜像。
+2. 容器以 UID、GID 10001 运行。让这个用户能读取 `agents.json` 及专用密钥并能进入 `keys/`。例如在普通 Linux Docker 上用 `sudo chgrp 10001 agents.json keys keys/*`、`sudo chmod 750 keys` 和 `sudo chmod 640 agents.json keys/*`。启用用户映射的 Docker 需匹配映射后的组。
+3. 在 `gateway/` 中运行 `docker compose -p forgepilot-sdk config -q` 和 `docker compose -p forgepilot-sdk up -d --build --wait`。默认端口仅绑定到主机回环。用 `curl -fsS http://127.0.0.1:9090/healthz` 检查进程。健康检查不验证上游模型。网关最多同时运行 4 个请求，单次执行最多 180 秒。调整映射或轮换密钥后运行 `docker compose -p forgepilot-sdk up -d --force-recreate --wait`。
+4. 控制面与网关不在同一网络命名空间时，使用受信任的 HTTPS 反向代理，例如让网关主机上的 Caddy 从 `https://agents.example.org` 反向代理到 `127.0.0.1:9090`。请使用实际域名。保留 Authorization 请求头，关闭生成请求的自动重放和正文日志，代理超时应长于网关运行上限。不要把 HTTP 端口直接暴露到公网。主服务容器中的 localhost 指向容器自身。
+5. 从[控制面配置样例](../gateway/forgepilot.example.json)开始，替换仓库、允许路径、测试镜像与命令、网关 URL、角色别名和真实单价。各角色支持不同输入、输出、缓存读写价格。若只使用一个上游，可配置多个指向该模型的别名或调整控制面中的映射。默认网关令牌通过 `FORGEPILOT_MODEL_KEY_FILE` 或主服务的密钥文件加载。额外网关使用[独立凭据](agents.md#多服务商和独立密钥)。控制面只需要网关令牌。按 [Linux 部署说明](docker.md) 完成配置检查和启动。先检查目录，再授权试运行。
+6. 停用前先把控制面角色切换到其他可用服务，待运行结束后执行 `docker compose -p forgepilot-sdk down`。别名不会跟随任务冻结，更新其绑定时先暂停派发并核对单价，避免在途任务使用不同模型。
+
+### 自建 SDK 网关协议
+
+所有请求均使用 `Authorization: Bearer <网关令牌>`。部署端必须只允许预置的别名。控制面不向网关提供 GitHub 访问令牌、执行器套接字或任意工具权限。请求会包含授权范围内的代码和任务上下文，先确认上游有权处理这些内容。
+
+- `GET /models` 返回 `{"data":[{"id":"writer"},{"id":"reviewer"}]}`。别名长度为 1–64，以英文字母或数字开头，其余字符可用字母、数字、点、短横线和下划线。
+- `POST /runs` 使用 JSON 对象，必填 `model`、`instructions`、`input` 和 `max_output_tokens`。前两项为别名和系统指令，`input` 是已序列化的任务 JSON 字符串。可选 `temperature` 或 `top_p`，范围 0–1，不能同时提供。不要设置 `reasoning_effort`、`token_field` 或 `response_format=json_object`。网关拒绝被 SDK 静默省略的采样或输出上限设置。
+- 成功时 HTTP 200 返回唯一终态。下例是审查结果。实际输出内容必须遵循本次角色的 JSON 指令，不允许额外工具调用。输入总数包含缓存读写，输出包含计费的推理 Token。不要按缓存重复加总。
+
+```json
+{"status":"completed","output":"{\"approved\":true,\"feedback\":\"ok\"}","usage":{"input_tokens":43,"output_tokens":10,"cache_read_tokens":2,"cache_write_tokens":3}}
+```
+
+已执行但没有合格输出时，返回 `{"status":"failed","usage":{"input_tokens":43,"output_tokens":0}}`，控制面按用量结算并停止自动重发。只有确定未执行的请求才可用 4xx 或 5xx 返回单字段 `{"status":"rejected"}`，接下来按原有状态码策略判断是否换钥、重试或切备用。结果未知时返回 502 和 `{"status":"unknown"}`，控制面停止自动重发并要求核账。不要返回 202、轮询地址、流式片段或未经确认的成功。
+
 ## 选择服务地址
 
 把完整 API 基础地址填入 `model_endpoint`，把对应协议填入 `model_protocol`。额外服务商分别使用 `model_providers[].endpoint` 与 `model_providers[].protocol`。省略协议时沿用 OpenAI Chat Completions。地址中应保留 API 版本号或网关前缀，由 ForgePilot 自动追加生成路径或 `/models`。

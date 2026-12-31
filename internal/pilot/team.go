@@ -64,6 +64,18 @@ func (c Config) validateAgents() error {
 	if err := agent.ValidateProtocol(c.Protocol); err != nil {
 		return err
 	}
+	// The deployed aliases remain selectable even while every active role
+	// overrides them. Validate them independently of role inheritance.
+	if c.Protocol == agent.ProtocolAgentSDK {
+		if c.Model == "" {
+			return errors.New("agent_sdk 需要默认 Agent 别名")
+		}
+		for _, model := range []string{c.Model, c.Reviewer} {
+			if err := (agent.Profile{Model: model}).ValidateFor(c.Protocol); err != nil {
+				return err
+			}
+		}
+	}
 	if err := c.ValidateModelKeyEnvs(); err != nil {
 		return err
 	}
@@ -81,6 +93,9 @@ func (c Config) validateAgents() error {
 		}
 		if err := agent.ValidateProtocol(p.Protocol); err != nil {
 			return err
+		}
+		if p.Protocol == agent.ProtocolAgentSDK && p.Anonymous {
+			return errors.New("agent_sdk 服务商必须使用独立密钥")
 		}
 		providers[p.ID] = true
 	}

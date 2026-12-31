@@ -75,11 +75,31 @@ func (e *Engine) ValidateConfig(c Config) error {
 	return c.Validate()
 }
 
+// Offline configuration and the setup wizard may run without mounted keys.
+// Startup and deployment checks must reject missing SDK gateway credentials.
+func (e *Engine) validateDeployment(c Config) error {
+	if err := e.ValidateConfig(c); err != nil || c.Mode != "live" {
+		return err
+	}
+	if c.Protocol == agent.ProtocolAgentSDK {
+		base, _ := e.models.(*agent.Client)
+		if base == nil || agent.ValidateSDKKey(base.APIKey) != nil {
+			return errors.New("agent_sdk 需要默认模型密钥")
+		}
+	}
+	for _, p := range c.Providers {
+		if p.Protocol == agent.ProtocolAgentSDK && agent.ValidateSDKKey(e.providerKeys[p.ID]) != nil {
+			return errors.New("agent_sdk 服务商需要独立密钥")
+		}
+	}
+	return nil
+}
+
 // CheckDeployment uses the startup credential guards without opening,
 // locking or recovering a data volume.
 func CheckDeployment(c Config, m Models, keys map[string]string, pools map[string]*agent.KeyPool) error {
 	e := &Engine{models: m}
 	e.SetProviderKeys(keys)
 	e.SetProviderPools(pools)
-	return e.ValidateConfig(c)
+	return e.validateDeployment(c)
 }

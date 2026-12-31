@@ -226,6 +226,9 @@ func (c *Client) chat(ctx context.Context, model string, spec promptSpec, input 
 		return u.Normalized(), &uncertainResultError{errIncomplete}
 	}
 	// Preserve reported usage even on truncated or malformed completions.
+	if err == ErrSDKRunFailed {
+		return u, err // explicit zero output is a valid charge on a failed run
+	}
 	u.Estimated = u.Input <= 0 || u.Output <= 0
 	if u.Input <= 0 {
 		u.Input = (len(spec.system) + len(user) + 2) / 3
@@ -237,11 +240,17 @@ func (c *Client) chat(ctx context.Context, model string, spec promptSpec, input 
 		return u, err
 	}
 	if !c.validAnswer(json.NewDecoder(strings.NewReader(content)), 0) {
+		if c.Protocol == ProtocolAgentSDK {
+			return u, &uncertainResultError{errIncomplete}
+		}
 		return u, fmt.Errorf("unsafe or ambiguous JSON answer from model")
 	}
 	dec := json.NewDecoder(strings.NewReader(content))
 	dec.DisallowUnknownFields()
 	if dec.Decode(result) != nil || dec.Decode(new(any)) != io.EOF {
+		if c.Protocol == ProtocolAgentSDK {
+			return u, &uncertainResultError{errIncomplete}
+		}
 		return u, fmt.Errorf("invalid JSON answer from model")
 	}
 	return u, nil

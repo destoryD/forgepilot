@@ -1,0 +1,108 @@
+//go:build sdkloopback
+
+package pilot
+
+import (
+	"encoding/json"
+	"errors"
+	"math"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"forgepilot/internal/agent"
+)
+
+// Run only via gateway/loopback.py against the local Starlette
+// fixture. No ambient credentials, HTTP proxy, external origin or redirects.
+func TestSDKGatewayLoopback(t *testing.T) {
+	base := strings.TrimSuffix(os.Getenv("FORGEPILOT_SDK_TEST_URL"), "/")
+	m := regexp.MustCompile(`^http://127\.0\.0\.1:([1-9][0-9]{0,4})$`).FindStringSubmatch(base)
+	if m == nil {
+		t.Fatal("FORGEPILOT_SDK_TEST_URL must be http://127.0.0.1:PORT")
+	}
+	if port, _ := strconv.Atoi(m[1]); port > 65535 {
+		t.Fatal("invalid loopback port")
+	}
+	const key = "offline-gateway-test-key"
+	const path = "src/count.go"
+	const before = "package count\n\nfunc Next(n int) int { return n }\n"
+	const after = "package count\n\nfunc Next(n int) int { return n + 1 }\n"
+	task := agent.Task{Title: "Correct the next counter", Description: "Next should return its argument plus one.",
+		Allowed: []string{"src/"}, Files: map[string]string{path: before, ".env": "private-fixture-value"}}
+	proposal := agent.Proposal{Summary: "Increment the counter.", Changes: map[string]string{path: after}}
+	tr := &http.Transport{Proxy: nil}
+	defer tr.CloseIdleConnections()
+	var sent []string
+	var alias string
+	wire := settingsTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme != "http" || r.URL.Host != "127.0.0.1:"+m[1] || r.URL.User != nil || r.URL.RawQuery != "" ||
+			r.Header.Get("Authorization") != "Bearer "+key {
+			return nil, errors.New("unexpected request destination or authentication")
+		}
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/models" && len(sent) == 0:
+			sent = append(sent, "models")
+		case r.Method == "POST" && r.URL.Path == "/runs" && r.GetBody != nil:
+			copyBody, err := r.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			defer copyBody.Close()
+			var run struct{ Model, Instructions, Input string }
+			var input struct {
+				Title, Description string
+				Changes            []struct{ Path, Before, After string }
+			}
+			if json.NewDecoder(copyBody).Decode(&run) != nil || run.Model != alias ||
+				!strings.HasPrefix(run.Instructions, "You are an independent code reviewer.") ||
+				strings.Contains(run.Input, "private-fixture-value") || json.Unmarshal([]byte(run.Input), &input) != nil ||
+				input.Title != task.Title || input.Description != task.Description || len(input.Changes) != 1 ||
+				input.Changes[0].Path != path || input.Changes[0].Before != before || input.Changes[0].After != after {
+				return nil, errors.New("bad ForgePilot reviewer request")
+			}
+			sent = append(sent, alias)
+		default:
+			return nil, errors.New("unexpected SDK method or endpoint")
+		}
+		return tr.RoundTrip(r)
+	})
+	c := &agent.Client{BaseURL: base, Protocol: agent.ProtocolAgentSDK, APIKey: key, Model: "unused-writer",
+		HTTPClient: &http.Client{Transport: wire, Timeout: 10 * time.Second}}
+	catalog, err := c.InspectCatalog(t.Context())
+	if err != nil || !catalog.Supported || catalog.Limited || catalog.KeyNumber != 1 ||
+		!slices.Equal(catalog.IDs, []string{"claude", "gemini", "oa"}) {
+		t.Fatalf("GET /models: catalog=%+v err=%v", catalog, err)
+	}
+	t.Logf("GET /models aliases=%v", catalog.IDs)
+	for _, name := range []string{"oa", "claude", "gemini"} {
+		alias = name
+		r := role{name: "审查", stage: "review", profile: agent.Profile{Model: alias,
+			InputPrice: 2, OutputPrice: 5, CacheReadPrice: .5, CacheWritePrice: 4}}
+		c.ReviewModel, c.Options = alias, r.profile
+		got, err := c.Review(t.Context(), task, proposal)
+		want := agent.Usage{Input: 43, Output: 10, CacheRead: 2}
+		total, write := .000133, 0.0 // 41 ordinary inputs, 2 reads, 10 outputs
+		if alias == "claude" {
+			want.CacheWrite = 3
+			total, write = .000139, .000012 // 38 ordinary inputs, 2 reads, 3 writes, 10 outputs
+		}
+		if err != nil || !got.Approved || got.Feedback != "ok" || got.Usage != want {
+			t.Fatalf("%s review approved=%v usage=%+v err=%v", alias, got.Approved, got.Usage, err)
+		}
+		cost, cacheRead, cacheWrite := r.charges(got.Usage)
+		if math.Abs(cost-total) > 1e-12 || math.Abs(cacheRead-.000001) > 1e-12 || math.Abs(cacheWrite-write) > 1e-12 {
+			t.Fatalf("%s cost=%.9f read=%.9f write=%.9f", alias, cost, cacheRead, cacheWrite)
+		}
+		t.Logf("POST /runs alias=%s approved=true input=%d output=%d cache_read=%d cache_write=%d cost_usd=%.6f read_usd=%.6f write_usd=%.6f",
+			alias, got.Usage.Input, got.Usage.Output, got.Usage.CacheRead, got.Usage.CacheWrite, cost, cacheRead, cacheWrite)
+	}
+	if !slices.Equal(sent, []string{"models", "oa", "claude", "gemini"}) {
+		t.Fatal("unexpected request sequence", sent)
+	}
+}

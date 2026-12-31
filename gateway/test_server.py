@@ -1,0 +1,244 @@
+"""Offline contract tests for the SDK gateway using an in-process ASGI client."""
+import asyncio
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import httpx2 as http
+
+from providers import BASES, Target, UnsupportedSettings
+from server import MAX_BODY, app_for, load
+
+
+TOKEN = "synthetic-gateway-token"
+KEY = "synthetic-provider-key"
+AUTH = {"Authorization": "Bearer " + TOKEN}
+SPEC = {"sdk": "openai-agents", "model": "test/model:1", "credential": "upstream"}
+JOB = {"model": "writer", "instructions": "生成测试", "input": "example", "max_output_tokens": 32}
+USAGE = {"input_tokens": 8, "output_tokens": 2, "cache_read_tokens": 0, "cache_write_tokens": 0}
+ANSWER = {"status": "completed", "output": "done", "usage": USAGE}
+
+
+class GatewayConfigTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.config = self.root / "agents.json"
+        self.secrets = self.root / "secrets"
+        self.secrets.mkdir()
+        (self.secrets / "gateway").write_text(TOKEN + "\n", encoding="ascii")
+        (self.secrets / "upstream").write_text(KEY + "\n", encoding="ascii")
+
+    def read(self, mappings):
+        raw = mappings if isinstance(mappings, str) else json.dumps(mappings)
+        self.config.write_text(raw, encoding="utf8")
+        return load(self.config, self.secrets)
+
+    def test_aliases_resolve_at_startup(self):
+        base = "https://example.invalid:8443/api"
+        specs = {name: dict(SPEC, sdk=name) for name in BASES}
+        specs["writer.v1"] = dict(SPEC, base_url=base + "///")
+        token, targets = self.read(specs)
+        self.assertEqual(token, TOKEN)
+        self.assertEqual(set(targets), set(specs))
+        for alias, target in targets.items():
+            sdk = specs[alias]["sdk"]
+            expected = base if alias == "writer.v1" else BASES[sdk]
+            self.assertEqual(target, Target(sdk, SPEC["model"], expected, KEY))
+            self.assertNotIn(KEY, repr(target))
+
+    def test_invalid_and_duplicate_mappings(self):
+        raw = json.dumps(SPEC)
+        invalid = (
+            None, [], {}, {str(i): SPEC for i in range(65)}, {"bad name": SPEC},
+            {"a" * 65: SPEC}, {"writer": []}, {"writer": dict(SPEC, extra=True)},
+            {"writer": dict(SPEC, sdk="other")}, {"writer": dict(SPEC, model="bad name")},
+            {"writer": dict(SPEC, credential="../key")}, {"writer": dict(SPEC, credential="gateway")},
+            '{"writer":' + raw + ',"writer":' + raw + '}',
+            '{"writer":' + raw[:-1] + ',"model":"other"}}',
+        )
+        for i, mapping in enumerate(invalid):
+            with self.subTest(case=i), self.assertRaises(ValueError):
+                self.read(mapping)
+
+    def test_upstream_base_requires_clean_https_url(self):
+        for base in ("http://example.invalid", "https:///path", "https://user@example.invalid",
+                     "https://example.invalid:0", "https://example.invalid:65536",
+                     "https://example.invalid/?q=1", "https://example.invalid/#tag",
+                     "https://example.invalid/a b", "https://example.invalid/a\\b"):
+            with self.subTest(base=base), self.assertRaises(ValueError):
+                self.read({"writer": dict(SPEC, base_url=base)})
+
+    def test_credentials_must_exist_be_valid_and_differ(self):
+        for name, original in (("gateway", TOKEN), ("upstream", KEY)):
+            path = self.secrets / name
+            path.unlink()
+            with self.assertRaises(FileNotFoundError):
+                self.read({"writer": SPEC})
+            for i, value in enumerate(("", "x" * 15, "x" * 4097, "a b" * 12, "é" * 20)):
+                path.write_text(value, encoding="utf8")
+                with self.subTest(name=name, case=i), self.assertRaises(ValueError):
+                    self.read({"writer": SPEC})
+            path.write_text(original, encoding="ascii")
+        (self.secrets / "upstream").write_text(TOKEN, encoding="ascii")
+        with self.assertRaises(ValueError):
+            self.read({"writer": SPEC})
+
+
+class GatewayEndpointTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.run_job = AsyncMock(return_value=ANSWER)
+        self.targets = {
+            "writer": Target(SPEC["sdk"], SPEC["model"], "https://example.invalid", KEY),
+            "audit": Target("pydantic-anthropic", "review", "https://review.invalid", KEY),
+        }
+        app = app_for(TOKEN, self.targets, run=self.run_job, concurrency=1)
+        self.client = await self.enterAsyncContext(http.AsyncClient(
+            transport=http.ASGITransport(app=app), base_url="http://test.local", trust_env=False))
+
+    def check(self, response, code, body=None):
+        self.assertEqual(response.status_code, code)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json(), body if body is not None else {"status": "rejected"})
+
+    async def submit(self, **kwargs):
+        return await self.client.post("/runs", headers=AUTH, **(kwargs or {"json": JOB}))
+
+    async def test_health_aliases_and_methods(self):
+        self.check(await self.client.get("/healthz"), 200, {"ready": True})
+        self.check(await self.client.get("/models", headers=AUTH), 200,
+                   {"data": [{"id": "audit"}, {"id": "writer"}]})
+        self.assertEqual((await self.client.get("/runs", headers=AUTH)).status_code, 405)
+        self.assertEqual((await self.client.post("/runs/", headers=AUTH, json=JOB)).status_code, 404)
+        self.run_job.assert_not_awaited()
+
+    async def test_only_one_authorization_header_and_no_query(self):
+        duplicate = list(AUTH.items()) * 2
+        for method, path in (("GET", "/models"), ("POST", "/runs")):
+            for i, (headers, query) in enumerate((
+                    ({}, ""), ({"Authorization": "Bearer " + KEY}, ""),
+                    ({"Authorization": TOKEN}, ""), (duplicate, ""), (AUTH, "?extra=1"))):
+                with self.subTest(path=path, case=i):
+                    response = await self.client.request(method, path + query, headers=headers, json=JOB)
+                    self.check(response, 401)
+        self.run_job.assert_not_awaited()
+
+    async def test_valid_job_is_forwarded_once_and_usage_is_preserved(self):
+        for settings in ({"temperature": 0, "max_output_tokens": 1},
+                         {"model": "audit", "top_p": 1.0, "max_output_tokens": 65536}):
+            data = JOB | settings
+            self.check(await self.submit(json=data), 200, ANSWER)
+            self.run_job.assert_awaited_once_with(self.targets[data["model"]], data)
+            self.run_job.reset_mock()
+        failed = {"status": "failed", "usage": USAGE}
+        self.run_job.return_value = failed
+        self.check(await self.submit(), 200, failed)
+        self.run_job.assert_awaited_once()
+
+    async def test_job_shape_types_and_bounds(self):
+        invalid = [[], "text", {"model": "writer"}]
+        invalid.extend({k: v for k, v in JOB.items() if k != missing} for missing in JOB)
+        invalid.extend([dict(JOB, model="unmapped"), dict(JOB, model="bad name"),
+                        dict(JOB, tools=[]), dict(JOB, temperature=0, top_p=0)])
+        for field in ("model", "instructions", "input"):
+            invalid.extend(JOB | {field: value} for value in (None, 2, "", "  \n"))
+        for field in ("temperature", "top_p"):
+            invalid.extend(JOB | {field: value} for value in (None, True, "1", -0.1, 1.01))
+        invalid.extend(dict(JOB, max_output_tokens=v) for v in (True, 1.0, "1", 0, -1, 65537))
+        for i, data in enumerate(invalid):
+            with self.subTest(case=i):
+                self.check(await self.submit(json=data), 400)
+        self.run_job.assert_not_awaited()
+
+    async def test_bad_encoding_and_duplicate_job_fields(self):
+        raw = json.dumps(JOB).encode()[:-1]
+        for body in (b"{", b"\xff", raw + b',"model":"audit"}',
+                     raw + b',"in\\u0070ut":"second"}', raw + b',"top_p":NaN}',
+                     json.dumps(dict(JOB, input="\ud800")).encode()):
+            with self.subTest(body=body):
+                self.check(await self.submit(content=body), 400)
+        self.run_job.assert_not_awaited()
+
+    async def test_body_limit_across_chunks_releases_capacity(self):
+        body = json.dumps(JOB).encode().ljust(MAX_BODY)
+
+        async def oversized():
+            yield body
+            yield b" "
+
+        self.check(await self.submit(content=oversized()), 413)
+        self.run_job.assert_not_awaited()
+        self.check(await self.submit(content=body), 200, ANSWER)
+        self.run_job.assert_awaited_once_with(self.targets["writer"], JOB)
+
+    async def test_concurrent_call_rejected_and_slot_released_on_cancel(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold(*args):
+            started.set()
+            await release.wait()
+            return ANSWER
+
+        self.run_job.side_effect = hold
+        async with asyncio.timeout(5):
+            first = asyncio.create_task(self.submit())
+            try:
+                await started.wait()
+                self.check(await self.submit(), 429)
+                self.check(await self.client.post("/runs", json=JOB), 401)
+                self.check(await self.client.get("/healthz"), 200, {"ready": True})
+                self.run_job.assert_awaited_once()
+            finally:
+                first.cancel()
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await first
+            self.check(await self.submit(), 200, ANSWER)
+            self.assertEqual(self.run_job.await_count, 2)
+
+    async def test_preflight_rejection_and_uncertain_outcomes(self):
+        for error, status in ((UnsupportedSettings(KEY), 400), (ValueError(KEY), 502),
+                              (TimeoutError(KEY), 502), (RuntimeError(KEY), 502)):
+            with self.subTest(error=type(error).__name__):
+                self.run_job.side_effect = error
+                self.check(await self.submit(), status, {"status": "unknown"} if status == 502 else None)
+                self.run_job.assert_awaited_once()
+                self.run_job.reset_mock()
+        self.run_job.side_effect = None
+        # Even a serialization failure occurs after the injected SDK ran.
+        self.run_job.return_value = {"status": "completed", "output": object()}
+        self.check(await self.submit(), 502, {"status": "unknown"})
+        self.run_job.assert_awaited_once()
+        self.run_job.return_value = ANSWER
+        self.check(await self.submit(), 200, ANSWER)
+
+    async def test_timeout_before_and_after_dispatch(self):
+        # Expire one real asyncio deadline on the next turn, without sleeping
+        # for 15 or 180 seconds or affecting the transport's own event loop.
+        async def stream():
+            await asyncio.sleep(0)
+            yield json.dumps(JOB).encode()
+
+        async def run(*args):
+            await asyncio.sleep(0)
+            return ANSWER
+
+        self.run_job.side_effect = run
+        for limit, code, result, calls in ((15, 400, "rejected", 0), (180, 502, "unknown", 1)):
+            def deadline(seconds):
+                return asyncio.timeout(0 if seconds == limit else None)
+
+            with self.subTest(limit=limit), patch("server.asyncio", SimpleNamespace(timeout=deadline)):
+                self.check(await self.submit(content=stream()), code, {"status": result})
+                self.assertEqual(self.run_job.await_count, calls)
+        self.check(await self.submit(), 200, ANSWER)
+        self.assertEqual(self.run_job.await_count, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

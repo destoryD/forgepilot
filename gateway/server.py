@@ -1,0 +1,147 @@
+"""Optional ForgePilot cloud Agent SDK gateway. Read credentials only at startup."""
+import asyncio
+import hmac
+import json
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from providers import BASES, Target, UnsupportedSettings, invoke
+
+ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+MAX_BODY = 2 << 20
+
+
+def unique(pairs):
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError("duplicate field")
+        data[key] = value
+    return data
+
+
+def secret(root, name):
+    if not isinstance(name, str) or not ALIAS.fullmatch(name):
+        raise ValueError("invalid credential reference")
+    value = (root / name).read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[!-~]{16,4096}", value):
+        raise ValueError("invalid credential file")
+    return value
+
+
+def load(config, secrets):
+    token = secret(secrets, "gateway")
+    mappings = json.loads(config.read_text(encoding="utf8"), object_pairs_hook=unique)
+    if not isinstance(mappings, dict) or not 1 <= len(mappings) <= 64:
+        raise ValueError("configure between 1 and 64 aliases")
+    targets = {}
+    for name, spec in mappings.items():
+        if (not ALIAS.fullmatch(name) or not isinstance(spec, dict)
+                or set(spec) - {"sdk", "model", "credential", "base_url"}):
+            raise ValueError("invalid deployment mapping")
+        sdk, model = spec["sdk"], spec["model"]
+        if sdk not in BASES or not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}", model):
+            raise ValueError("invalid SDK or model")
+        base = spec.get("base_url", BASES[sdk]).rstrip("/")
+        parsed = urlsplit(base)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or "?" in base or "#" in base or "\\" in base or not base.isascii()
+                or any(ord(c) <= 32 for c in base) or parsed.port == 0):
+            raise ValueError("invalid upstream base URL")
+        key = secret(secrets, spec["credential"])
+        if hmac.compare_digest(key, token):
+            raise ValueError("use separate gateway and upstream keys")
+        targets[name] = Target(sdk, model, base, key)
+    return token, targets
+
+
+def valid_job(data):
+    if not isinstance(data, dict):
+        return False
+    fields = {"instructions", "model", "input", "max_output_tokens"}
+    if not fields <= data.keys() or data.keys() - fields - {"temperature", "top_p"}:
+        return False
+    if not all(isinstance(data[k], str) and data[k].strip() for k in ("instructions", "model", "input")):
+        return False
+    if type(data["max_output_tokens"]) is not int or not 1 <= data["max_output_tokens"] <= 65536:
+        return False
+    if "temperature" in data and "top_p" in data:
+        return False
+    for key in ("temperature", "top_p"):
+        if key in data and (type(data[key]) not in (int, float) or not 0 <= data[key] <= 1):
+            return False
+    return bool(ALIAS.fullmatch(data["model"]))
+
+
+def app_for(token, targets, run=invoke, concurrency=4):
+    active = 0
+
+    def reply(body, code=200):
+        return JSONResponse(body, status_code=code, headers={"Cache-Control": "no-store"})
+
+    def authorized(request):
+        values = request.headers.getlist("authorization")
+        return (len(values) == 1 and not request.url.query and
+                hmac.compare_digest(values[0].encode("latin1"), b"Bearer " + token.encode("ascii")))
+
+    async def models(request):
+        if not authorized(request):
+            return reply({"status": "rejected"}, 401)
+        return reply({"data": [{"id": name} for name in sorted(targets)]})
+
+    async def runs(request):
+        nonlocal active
+        if not authorized(request):
+            return reply({"status": "rejected"}, 401)
+        if active >= concurrency:
+            return reply({"status": "rejected"}, 429)
+        active += 1
+        try:
+            try:
+                buf = bytearray()
+                async with asyncio.timeout(15):
+                    async for chunk in request.stream():
+                        if len(buf) + len(chunk) > MAX_BODY:
+                            return reply({"status": "rejected"}, 413)
+                        buf.extend(chunk)
+                data = json.loads(buf.decode(), object_pairs_hook=unique)
+                if not valid_job(data) or data["model"] not in targets:
+                    return reply({"status": "rejected"}, 400)
+                data["input"].encode()
+                data["instructions"].encode()
+            except (ValueError, RecursionError, TimeoutError):
+                return reply({"status": "rejected"}, 400)
+            # From here on a billable request may have been sent. A timeout or
+            # broken upstream reply must never authorize another generation.
+            try:
+                async with asyncio.timeout(180):
+                    return reply(await run(targets[data["model"]], data))
+            except UnsupportedSettings:
+                return reply({"status": "rejected"}, 400)
+            except Exception:
+                return reply({"status": "unknown"}, 502)
+        finally:
+            active -= 1
+
+    async def health(request):
+        return reply({"ready": True})
+
+    app = Starlette(routes=[Route("/healthz", health), Route("/models", models),
+                            Route("/runs", runs, methods=["POST"])])
+    app.router.redirect_slashes = False
+    return app
+
+
+if __name__ == "__main__":
+    try:
+        service = app_for(*load(Path("/etc/gateway/agents.json"), Path("/run/secrets")))
+    except Exception:
+        raise SystemExit("Check SDK gateway aliases, URLs and credential files.") from None
+    uvicorn.run(service, host="0.0.0.0", port=9090, access_log=False, proxy_headers=False, ws="none",
+                limit_concurrency=64, timeout_keep_alive=5, timeout_graceful_shutdown=185)

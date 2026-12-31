@@ -316,7 +316,7 @@
           <label>模型服务商<select data-key="provider"></select></label>
           <label>模型 ID<input type="text" data-key="model" autocomplete="off" spellcheck="false" placeholder="继承默认模型"></label>
         </div>
-        ${allowModels ? `<div class="ag-catalog">${action("models","读取模型目录")}
+        ${allowModels ? `<div class="ag-catalog" data-ag-catalog="primary">${action("models","读取模型目录")}
           <select aria-label="从目录选择模型" hidden></select><output></output></div>` : ""}
         <div class="ag-prompt-link">
           <label>提示词模板<select data-key="prompt_template"></select></label>
@@ -346,6 +346,8 @@
               <label>备用模型 ID<input type="text" data-fb="model" autocomplete="off" placeholder="留空关闭故障切换"></label>
               <label>备用服务商<select data-fb="provider"></select></label>
             </div>
+            ${allowModels ? `<div data-ag-catalog="backup" hidden>${action("backup-models","读取备用 Agent 目录")}
+              <select aria-label="从目录选择备用 Agent 别名" hidden></select><output></output></div>` : ""}
             <div class="ag-pair">
               <label>备用输入单价<input data-fb="input_per_million_usd" type="number" min="0" max="1000000000" step="any" placeholder="继承角色单价"></label>
               <label>备用输出单价<input data-fb="output_per_million_usd" type="number" min="0" max="1000000000" step="any" placeholder="继承角色单价"></label>
@@ -418,6 +420,11 @@
   function protocol(cfg,id) {
     return (id ? cfg.model_providers?.find(v=>v.id===id)?.protocol : cfg.model_protocol) || "openai";
   }
+  const agentSDK = {
+    name:"云端 Agent SDK",
+    aliasHint:"模型 ID 请填写已部署的 Agent 别名。限 1–64 位，以英文字母或数字开头，可含点、下划线和连字符。",
+    validAlias:id=>typeof id==="string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(id)
+  };
   function protocolSet(cfg,p) {
     return new Set([protocol(cfg,p.provider),...(p.fallback?[protocol(cfg,p.fallback.provider)]:[])]);
   }
@@ -426,26 +433,41 @@
   // them. Changing a provider must not silently discard a saved setting.
   function capabilities(card,cfg,p) {
     const set = protocolSet(cfg,p), anth = set.has("anthropic"), gem = set.has("gemini");
+    const sdk = set.has("agent_sdk"), singleSample = anth || sdk;
+    const mainSDK = protocol(cfg,p.provider)==="agent_sdk";
+    const backupSDK = protocol(cfg,p.fallback?.provider)==="agent_sdk";
+    control(card,"model").closest("label").firstChild.nodeValue = mainSDK ? "Agent 别名（模型 ID）" : "模型 ID";
+    card.querySelector('[data-fb="model"]').closest("label").firstChild.nodeValue = backupSDK ? "备用 Agent 别名" : "备用模型 ID";
+    const catalog = card.querySelector(".ag-catalog");
+    if (catalog) {
+      const button = catalog.querySelector("button");
+      button.title = button.textContent = mainSDK ? "读取 Agent 目录" : "读取模型目录";
+      button.setAttribute("aria-label",button.title);
+      catalog.querySelector("select").setAttribute("aria-label", mainSDK ? "从目录选择 Agent 别名" : "从目录选择模型");
+      card.querySelector('[data-ag-catalog="backup"]').hidden = !backupSDK;
+    }
     for (const key of ["reasoning_effort","token_field"]) {
       const el = control(card,key);
-      el.closest("label").hidden = (anth || gem) && !el.value;
+      el.closest("label").hidden = (singleSample || gem) && !el.value;
     }
     const temp = control(card,"temperature"), top = control(card,"top_p");
-    temp.max = anth ? "1" : "2";
-    temp.closest("label").firstChild.nodeValue = anth ? "温度（0–1）" : "温度（0–2）";
-    temp.disabled = anth && !temp.value && !!top.value;
-    top.disabled = anth && !top.value && !!temp.value;
+    temp.max = singleSample ? "1" : "2";
+    temp.closest("label").firstChild.nodeValue = singleSample ? "温度（0–1）" : "温度（0–2）";
+    temp.disabled = singleSample && !temp.value && !!top.value;
+    top.disabled = singleSample && !top.value && !!temp.value;
     const format = control(card,"response_format");
-    format.options[0].text = anth ? set.size>1 ? "各协议默认" : "默认 · 文本" : "默认 · JSON";
-    format.querySelector('option[value="json_object"]').disabled = anth;
+    format.options[0].text = singleSample ? set.size>1 ? "各协议默认" : "默认 · 文本" : "默认 · JSON";
+    format.querySelector('option[value="json_object"]').disabled = singleSample;
     const hints = [];
     if (set.size>1) hints.push("生成参数需同时兼容主备协议。");
-    if (anth) hints.push("温度与 Top P 只能选择一项，清空后可切换。Anthropic 由提示词约束 JSON。");
+    if (singleSample) hints.push("温度与 Top P 只能选择一项，清空后可切换。");
+    if (anth) hints.push("Anthropic 由提示词约束 JSON。");
+    if (sdk) hints.push("云端 Agent SDK 使用已部署的 Agent 别名，返回格式请选择默认或 text。");
     if (gem) hints.push("Gemini 使用 maxOutputTokens，模型 ID 可带 models/ 前缀。");
-    if (anth || gem) hints.push("请留空推理强度和输出上限字段。");
+    if (singleSample || gem) hints.push("请留空推理强度和输出上限字段。");
     else hints.push("推理强度与输出上限字段依模型而定。不确定时保留默认值。");
     hints.push("采样支持因型号而异，所有结果均需符合角色 JSON 格式。");
-    card.querySelector(".ag-protocol").textContent = [...set].join(" / ") + " · " + hints.join("");
+    card.querySelector(".ag-protocol").textContent = [...set].map(v=>v==="agent_sdk"?agentSDK.name:v).join(" / ") + " · " + hints.join("");
 
     const write = control(card,"cache_write_per_million_usd");
     const readOnly = protocol(cfg,p.provider)==="gemini";
@@ -463,21 +485,24 @@
       "备用缓存单价独立设置，留空或填 0 使用备用模型的普通输入单价。";
   }
 
-  async function catalog(card) {
-    const box = card.querySelector(".ag-catalog");
+  async function catalog(card,cfg,box) {
+    const backup = box.dataset.agCatalog==="backup";
+    const source = backup ? card.querySelector('[data-fb="provider"]') : control(card,"provider");
     const select = box.querySelector("select"), out = box.querySelector("output");
-    const button = box.querySelector("button"), provider = control(card,"provider").value;
+    const button = box.querySelector("button"), provider = source.value;
+    const sdk = protocol(cfg,provider)==="agent_sdk";
     out.textContent = "正在读取…";
     button.disabled = select.hidden = true;
     try {
       const {models} = await window.pilotAPI("/api/models",{provider});
-      if (!card.isConnected || control(card,"provider").value !== provider) return;
-      const ids = (models || []).filter(x => typeof x === "string" && x.trim());
-      select.replaceChildren(new Option("选择模型 ID",""),...ids.map(id=>new Option(id,id)));
+      if (!card.isConnected || source.value !== provider) return;
+      const ids = (models || []).filter(x => sdk ? agentSDK.validAlias(x) : typeof x === "string" && x.trim());
+      select.replaceChildren(new Option(sdk ? "选择 Agent 别名" : "选择模型 ID",""),...ids.map(id=>new Option(id,id)));
       select.hidden = !ids.length;
-      out.textContent = ids.length ? `${ids.length} 个模型` : "目录为空，请手动填写模型 ID。";
+      out.textContent = sdk ? ids.length ? `${ids.length} 个 Agent` : "目录中没有可用的别名，请手动填写。"
+        : ids.length ? `${ids.length} 个模型` : "目录为空，请手动填写模型 ID。";
     } catch (error) {
-      if (control(card,"provider").value === provider) out.textContent = error.message;
+      if (source.value === provider) out.textContent = error.message;
     } finally {
       button.disabled = false;
     }
@@ -555,20 +580,25 @@
           if ((p.provider||"")===f.provider && normalize(primary)===normalize(f.model)) problem(input,"备用模型与主模型重复。");
         }
         for (const [route,attr] of [[p,"data-key"],[f,"data-fb"]]) {
-          if (!route || protocol(cfg,route.provider)!=="gemini") continue;
+          if (!route) continue;
+          const kind = protocol(cfg,route.provider);
           const id = route===p ? primary : route.model;
+          if (kind==="agent_sdk" && id && !agentSDK.validAlias(id))
+            problem(card.querySelector("["+attr+"=model]"),agentSDK.aliasHint);
+          if (kind!=="gemini") continue;
           if (id && !/^(?:models\/)?[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id))
             problem(card.querySelector("["+attr+"=model]"),"请核对 Gemini 模型 ID，可使用 models/ 前缀。");
           if (route.cache_write_per_million_usd)
             problem(card.querySelector("["+attr+"=cache_write_per_million_usd]"),"Gemini 不提供缓存写入数量，请清空写入单价。");
         }
         const set = protocolSet(cfg,p);
-        if (set.has("anthropic")) {
-          if (p.temperature>1 || p.temperature!=null && p.top_p!=null) problem(control(card,"temperature"),"Anthropic 温度最大为 1，与 Top P 只能选择一项。");
-          if (p.response_format==="json_object") problem(control(card,"response_format"),"Anthropic 请使用默认或 text。");
+        if (set.has("anthropic") || set.has("agent_sdk")) {
+          const name=set.has("agent_sdk") ? agentSDK.name : "Anthropic";
+          if (p.temperature>1 || p.temperature!=null && p.top_p!=null) problem(control(card,"temperature"),name+" 温度最大为 1，与 Top P 只能选择一项。");
+          if (p.response_format==="json_object") problem(control(card,"response_format"),name+" 请使用默认或 text。");
         }
-        if (set.has("anthropic") || set.has("gemini")) for (const key of ["reasoning_effort","token_field"]) {
-          if (p[key]) problem(control(card,key),"原生协议需要留空此参数。");
+        if (set.has("anthropic") || set.has("gemini") || set.has("agent_sdk")) for (const key of ["reasoning_effort","token_field"]) {
+          if (p[key]) problem(control(card,key),set.has("agent_sdk") ? "云端 Agent SDK 请留空推理强度与输出上限字段。" : "原生协议需要留空此参数。");
         }
         const box = card.querySelector(".ag-error");
         box.hidden = !issues.length;
@@ -732,11 +762,16 @@
       if (!card) return;
       if (e.target.dataset.key==="prompt") originalPrompts.delete(e.target);
       if (e.target.dataset.key==="enabled" && e.target.checked) expand(card,true);
-      if (e.target.dataset.key==="provider" && allowModels) {
-        card.querySelector(".ag-catalog select").hidden = true;
-        card.querySelector(".ag-catalog output").textContent = "";
+      if (allowModels && (e.target.dataset.key==="provider" || e.target.dataset.fb==="provider")) {
+        const box=card.querySelector(e.target.dataset.fb ? '[data-ag-catalog="backup"]' : ".ag-catalog");
+        box.querySelector("select").hidden = true;
+        box.querySelector("output").textContent = "";
       }
-      if (e.target.closest(".ag-catalog") && e.target.value) control(card,"model").value=e.target.value;
+      const box=e.target.closest("[data-ag-catalog]");
+      if (box && e.target.value) {
+        const model=box.dataset.agCatalog==="backup" ? card.querySelector('[data-fb="model"]') : control(card,"model");
+        model.value=e.target.value;
+      }
       changed();
     };
     root.onclick = event => {
@@ -750,7 +785,7 @@
       if (!button || button.disabled) return;
       const actionName = button.dataset.action, card = button.closest(".ag-card");
       if (actionName==="fold") return expand(card,button.getAttribute("aria-expanded")!=="true");
-      if (actionName==="models") return catalog(card);
+      if (actionName==="models" || actionName==="backup-models") return catalog(card,config(),button.closest("[data-ag-catalog]"));
       if (actionName==="prompts") return options.openPrompts?.(control(card,"prompt_template").value);
       if (actionName==="add" && extras().length<6) {
         const item = appendSpecialist({enabled:true,stage:"plan"});
@@ -764,5 +799,5 @@
     setValue(initial || {});
     return {getValue, setValue, validate, refresh, focusError,setPromptTemplate};
   }
-  window.ForgeAgents = {mount,validationModel,reservation,budget,reviewLimit,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
+  window.ForgeAgents = {mount,validationModel,protocol,agentSDK,reservation,budget,reviewLimit,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
 })();

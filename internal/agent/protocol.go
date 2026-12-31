@@ -31,8 +31,10 @@ func adapter(protocol string) (protocolAdapter, error) {
 		return anthropic{}, nil
 	case "gemini":
 		return gemini{}, nil
+	case ProtocolAgentSDK:
+		return agentSDK{}, nil
 	}
-	return nil, errors.New("model protocol must be openai, anthropic or gemini")
+	return nil, errors.New("model protocol must be openai, anthropic, gemini or agent_sdk")
 }
 
 func ValidateProtocol(protocol string) error {
@@ -58,6 +60,9 @@ func (p Profile) ValidateFor(protocol string) error {
 	}
 	if err := p.Validate(); err != nil {
 		return err
+	}
+	if protocol == ProtocolAgentSDK {
+		return p.validateAgentSDK()
 	}
 	if protocol == "anthropic" || protocol == "gemini" {
 		if p.TokenField != "" || p.Reasoning != "" {

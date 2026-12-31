@@ -1,5 +1,20 @@
 # 测试与验收
 
+## 云端 SDK 接入验证
+
+`go test -count=1 -run TestAgentSDK ./internal/agent ./internal/pilot` 检查从目录和别名到规划、编码、审查、目标拆分、用量结算、拒绝重试、未知结果和重启的行为。`scripts/test-ui.cjs` 中的 `test-agent-sdk.cjs` 使用临时控制面和模拟部署信息，验证主备目录、参数、协议切换、路由、手机和桌面布局，以及真实的配置校验。
+
+在项目根目录可独立运行如下命令。使用 Python 3.12、Go 和本地回环端口，无需云端令牌。
+
+```sh
+python3.12 -m venv gateway/.venv
+gateway/.venv/bin/python -m pip install --only-binary=:all: -r gateway/requirements.txt
+gateway/.venv/bin/python -B -m unittest discover -s gateway
+gateway/.venv/bin/python -B gateway/loopback.py
+```
+
+`loopback.py` 临时开启本机网关和模拟厂商 HTTP 服务，通过 Go 审查客户端调用三个实际 SDK 路径。检查别名、请求目的地、过滤后的代码、批准回复、缓存读写与费用。服务端测试另外验证重定向、错误状态、截断、并发占满、超时、重复字段及凭据隔离。接口测试使用临时凭据，未验证实际云端账户、账单、线上模型能力或外部写入。
+
 ## 审查并发与反馈恢复
 
 `TestReviewSeatTimeout` 占用实际并发名额并缩短测试等待，覆盖首次与返修、备用模型、重审、并行拒绝、不可保留补丁和已有 PR。`TestReviewRetryPhase` 清除执行历史再重启，检查归档恢复等条件下模型收到的反馈及实际运行的角色。另以 `test-review-retry.cjs` 和 `test-ui.cjs` 检查工作流和费用确认说明。命令行与维护回归验证旧镜像无法忽略停止原因。

@@ -59,16 +59,19 @@
       if (!cfg) continue;
       const result=projected({...cfg,model_routes:[rule]},1)[role];
       const p=result.profile;
-      const protocol=(p.provider ? cfg.model_providers?.find(v=>v.id===p.provider)?.protocol : cfg.model_protocol) || "openai";
-      if (protocol==="gemini" || protocol==="anthropic")
+      const {agentSDK}=window.ForgeAgents;
+      const protocol=window.ForgeAgents.protocol(cfg,p.provider);
+      if (protocol==="agent_sdk") check(agentSDK.validAlias(p.model),agentSDK.aliasHint);
+      if (protocol==="gemini" || protocol==="anthropic" || protocol==="agent_sdk")
         check(!p.token_field && !p.reasoning_effort,"请先在角色中清空推理强度与输出上限字段。","provider");
       if (protocol==="gemini") {
         check(/^(?:models\/)?[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(p.model),"请检查 Gemini 模型 ID。");
         check(!p.cache_write_per_million_usd,"Gemini 不提供缓存写入量，请检查路由及角色缓存写入单价。","cache_write_per_million_usd");
       }
-      if (protocol==="anthropic") {
+      if (protocol==="anthropic" || protocol==="agent_sdk") {
+        const name=protocol==="agent_sdk" ? agentSDK.name : "Anthropic";
         check(!(p.temperature>1 || p.temperature!=null && p.top_p!=null) && p.response_format!=="json_object",
-          "请核对 Anthropic 的采样和返回格式参数。","provider");
+          "请核对 "+name+" 的采样和返回格式参数。","provider");
       }
       const normalize=id=>protocol==="gemini" ? id?.replace(/^models\//,"") : id;
       check(!p.fallback || (p.fallback.provider||"")!==(p.provider||"") ||
@@ -253,6 +256,8 @@
           const form=side(node,role);
           form.querySelector(".mr-fields").hidden=!rule[role];
           if (!rule[role]) continue;
+          const provider=rule[role].provider ?? cfg.agents?.[role]?.provider;
+          by(form,"model").placeholder=window.ForgeAgents.protocol(cfg,provider)==="agent_sdk" ? "填写已部署的 Agent 别名" : "填写模型 ID";
           const rates=floors(cfg,role);
           for (const key in prices) {
             const price=key.startsWith("cache_") && !cfg.agents?.[role]?.[key] ?

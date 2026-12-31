@@ -91,6 +91,11 @@
       const provider = route.provider ? cfg.model_providers?.find(x=>x.id===route.provider) : null;
       check(!route.provider || provider,"角色引用了未配置的服务商。请先在部署中配置同名服务商。");
       const protocol = provider ? provider.protocol : cfg.model_protocol;
+      if(protocol==="agent_sdk") {
+        const model = route===p ? primary : route.model;
+        const {validAlias,aliasHint}=window.ForgeAgents.agentSDK;
+        check(!model || validAlias(model),aliasHint);
+      }
       if(protocol==="gemini") {
         check(!route.cache_write_per_million_usd,"Gemini 不提供缓存写入数量，请清空写入单价。");
         const model = route===p ? primary : route.model;

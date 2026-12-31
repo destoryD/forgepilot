@@ -1,7 +1,7 @@
 /* Shared controls for both settings and the real repository setup wizard. */
 .ag-agents {display:grid;gap:13px;grid-template-columns:minmax(0,1fr);color:var(--ink);container-type:inline-size}
 .ag-preview {padding:15px 17px;color:#fff;background:linear-gradient(120deg,#19253e,#304461);border-radius:12px;font-size:13px}
-.ag-preview>div:first-child,.ag-card header,.ag-fold,.ag-extra-head,.ag-order,.ag-catalog {display:flex;align-items:center;gap:9px;min-width:0}
+.ag-preview>div:first-child,.ag-card header,.ag-fold,.ag-extra-head,.ag-order,[data-ag-catalog] {display:flex;align-items:center;gap:9px;min-width:0}
 .ag-preview>div:first-child {flex-wrap:wrap}
 .ag-total {color:#ffcfab;font:12px var(--mono);margin-left:auto}
 .ag-route {padding:7px 0;color:#fff3df;font-size:14px;font-weight:600;overflow-wrap:anywhere}
@@ -60,9 +60,9 @@
 .ag-extra-head+.ag-extra-copy {font-size:12px}
 .ag-count {color:var(--muted);font-size:12px}
 .ag-extra-head .btn {margin-left:auto;height:34px;padding:0 10px;font-size:13px}
-.ag-order,.ag-catalog {flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.ag-order,[data-ag-catalog] {flex-wrap:wrap;font-size:12px;color:var(--muted)}
 .ag-order>span {margin-right:auto}
-.ag-catalog select {width:auto;flex:1;min-width:120px;max-width:100%}
+[data-ag-catalog] select {width:auto;flex:1;min-width:120px;max-width:100%}
 .ag-action {background:#f5f7fa;border:1px solid var(--line);border-radius:6px;padding:5px 9px;font-weight:550;font-size:12px}
 .ag-action:not(:disabled):hover {background:#e9eef5;color:var(--ink)}
 .ag-action[data-action=remove] {color:#ad3620}

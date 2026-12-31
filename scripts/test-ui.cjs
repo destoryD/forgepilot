@@ -532,6 +532,7 @@ async function liveCatalog(page,config,data,token,snap) {
     }
     await require("./test-providers.cjs").providerLive({page,url,headers,plans,requests,catalogPath,native,receipt,providerKey,standbyKey,snap});
     if (native) {
+      await require("./test-agent-sdk.cjs")({page,url,snap});
       // Keep the original planner charge for provider and dependency tests.
       // The path-selection test has its own volume and generates a second call.
       await page.goto("about:blank");

@@ -125,7 +125,7 @@
 | scan_minutes、poll_minutes | 自动扫描 0–525600 默认 0 关闭，PR 轮询 1–525600 默认 5 | 在线 |
 | issue_label、scanners | 默认 forgepilot 与 issue、todo、duplicate、missing_test。实仓使用单个不含英文逗号的标签。关闭 issue 也会阻止已入队 Issue 任务的后续模型调用，见[核对规则](discovery.md#调用模型前核对-issue)。ci、fixme、missing_doc 须主动选择，空数组只接受主动任务 | 在线 |
 | max_files、max_lines、require_approval | 1–50、1–5000、布尔值。内置默认 5、300、false。实仓示例启用人工审批。始终草稿 PR 和人工合并 | 在线 |
-| model_endpoint、model_protocol | 默认地址实仓必填，协议 openai、anthropic、gemini。HTTPS 或本机回环 HTTP | 部署 |
+| model_endpoint、model_protocol | 默认地址实仓必填，协议 openai、anthropic、gemini、[agent_sdk](providers.md#云端-agent-sdk)。SDK 的 model 和 review_model 使用已部署别名。HTTPS 或本机回环 HTTP | 部署 |
 | model_providers | 最多 8 个额外服务商，每项 id、endpoint 及可选 protocol、anonymous。凭据单独注入 | 部署 |
 | model_key_envs | 按 default 或服务商 ID 声明最多 3 把备用密钥的变量名，详见 [服务商配置](providers.md)。不含密钥值 | 部署 |
 | model、review_model | 实仓编码模型必填，未设置审查模型时继承主角色的有效模型，均为单行 ≤256 字节 | 实仓在线 |

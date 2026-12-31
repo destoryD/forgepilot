@@ -102,6 +102,11 @@ func (c *Client) containsKey(s string) bool {
 }
 
 func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, query url.Values, body []byte, limit int64, key string) ([]byte, error) {
+	if c.Protocol == ProtocolAgentSDK {
+		if err := ValidateSDKKey(key); err != nil {
+			return nil, err
+		}
+	}
 	base, err := endpoint(c.BaseURL)
 	if err != nil {
 		return nil, err
@@ -152,8 +157,22 @@ func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, qu
 		// same bounded envelope as a failed 200 read, without exposing a
 		// retryable status to credential rotation or fallback selection.
 		if body != nil {
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-			if len(raw) > 0 && int64(len(raw)) <= limit {
+			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			if c.Protocol == ProtocolAgentSDK {
+				if int64(len(raw)) > limit {
+					return nil, &uncertainResultError{errTooLarge}
+				}
+				if readErr == nil && resp.StatusCode >= 400 && resp.StatusCode < 600 {
+					if _, _, resultErr := wire.answer(raw); resultErr == ErrSDKRunFailed {
+						// A billed, terminal failure supersedes the HTTP
+						// status. Let the normal decoder settle its usage.
+						return raw, nil
+					}
+				}
+				if readErr != nil || resp.StatusCode < 400 || resp.StatusCode >= 600 || !sdkRejected(raw) {
+					return raw, &uncertainResultError{errIncomplete}
+				}
+			} else if len(raw) > 0 && int64(len(raw)) <= limit {
 				_, usage, _ := wire.answer(raw)
 				if usage.Input > 0 || usage.Output > 0 {
 					return raw, &uncertainResultError{errors.New("model error response reported token usage")}

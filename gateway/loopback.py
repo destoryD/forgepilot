@@ -1,0 +1,60 @@
+"""Exercise Go -> gateway -> real SDK -> synthetic provider via loopback HTTP."""
+import asyncio
+from dataclasses import replace
+import os
+from pathlib import Path
+import socket
+
+from test_providers import ALIASES, MODELS, answer, target
+import uvicorn
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+from server import app_for
+
+
+async def main():
+    calls = []
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        local = f"http://127.0.0.1:{port}"
+        # Only this offline fixture constructs HTTP upstream targets. The
+        # production loader always requires HTTPS for model credentials.
+        aliases = {name: replace(target(sdk), base_url=local + "/" + name)
+                   for name, sdk in ALIASES.items()}
+        service = app_for("offline-gateway-test-key", aliases)
+
+        async def provider(request):
+            sdk = ALIASES[request.path_params["alias"]]
+            body = await request.body()
+            assert b"private-fixture-value" not in body and b"src/count.go" in body
+            assert b"offline-gateway-test-key" not in body
+            assert any("test-upstream-credential" in value for value in request.headers.values())
+            calls.append(sdk)
+            return JSONResponse(answer(sdk, MODELS[sdk]))
+
+        service.routes.append(Route("/{alias}/{rest:path}", provider, methods=["POST"]))
+        config = uvicorn.Config(service, access_log=False, log_level="error", ws="none")
+        server = uvicorn.Server(config)
+        worker = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(15):
+                while not server.started:
+                    if worker.done():
+                        await worker
+                        raise RuntimeError("gateway failed to start")
+                    await asyncio.sleep(.03)
+            env = dict(os.environ, FORGEPILOT_SDK_TEST_URL=local, GOPROXY="off")
+            proc = await asyncio.create_subprocess_exec(
+                "go", "test", "-tags=sdkloopback", "-count=1", "-v", "-run",
+                "^TestSDKGatewayLoopback$", "./internal/pilot", env=env,
+                cwd=Path(__file__).resolve().parents[1])
+            if await proc.wait() != 0 or calls != list(MODELS):
+                raise SystemExit("gateway integration failed")
+        finally:
+            server.should_exit = True
+            await worker
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

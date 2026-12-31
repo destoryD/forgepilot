@@ -4,7 +4,8 @@
 
   const steps = ['仓库与测试', '模型与预算', '调度与审批', '导出与部署'];
   const maxProviders = 8;
-  const protocols = '<option value="">OpenAI 兼容 · Chat Completions</option><option value="anthropic">Anthropic · Messages</option><option value="gemini">Google Gemini · GenerateContent</option>';
+  const protocols = '<option value="">OpenAI 兼容 · Chat Completions</option><option value="anthropic">Anthropic · Messages</option><option value="gemini">Google Gemini · GenerateContent</option><option value="agent_sdk">云端 Agent SDK</option>';
+  const sdkHint = '可使用 OpenAI Agents、Pydantic AI 或自建服务的兼容网关。填写 HTTPS 根地址，本机回环地址可用 HTTP。系统自动追加 POST /runs 和 GET /models。必须在服务器配置 Bearer 密钥。';
   const providerID = /^[a-z][a-z0-9_]{0,31}$/;
   const defaultListen = '127.0.0.1:8080';
   const defaultData = 'data';
@@ -64,15 +65,17 @@
       <p class="muted">服务需要能按角色约定返回 JSON。密钥仅在服务器上配置。</p>
       <label>接口协议<select id="setup-model_protocol">${protocols}</select></label>
       <label>接口根地址<input id="setup-model_endpoint" type="url" placeholder="https://models.example.com/v1" required>
-        <small>按服务商填写带版本的根地址，如 /v1 或 Gemini 的 /v1beta。容器内 127.0.0.1 指向容器自身。</small>
+        <small id="setup-endpoint-hint">按服务商填写带版本的根地址，如 /v1 或 Gemini 的 /v1beta。容器内 127.0.0.1 指向容器自身。</small>
+        <small id="setup-sdk-hint" hidden>${sdkHint}容器内 127.0.0.1 指向容器自身。</small>
       </label>
       <label>备用密钥变量名（选填）<input id="setup-model_keys" spellcheck="false" placeholder="FORGEPILOT_MODEL_KEY_2, FORGEPILOT_MODEL_KEY_3">
-        <small>只填变量名，禁止粘贴密钥。主密钥保留，最多增加 3 把，使用英文逗号分隔。仅遇到 401、403 或 429 时切换。</small>
+        <small>只填变量名，禁止粘贴密钥。主密钥保留，最多增加 3 把，使用英文逗号分隔。仅遇到 401、403 或 429 时切换。SDK 生成请求还须由网关明确拒绝且未计费。</small>
       </label>
       <div class="setup-grid">
         <label>编码模型<input id="setup-model" placeholder="服务商提供的模型 ID" required></label>
         <label>审查模型（选填）<input id="setup-review_model" placeholder="留空时复用编码模型"></label>
       </div>
+      <p class="muted" id="setup-alias-hint" hidden></p>
       <div class="setup-box">
         <h4>默认费率与每日预算</h4>
         <p class="muted">各 Agent 默认使用此费率，可在下方单独调整。每日额度在 UTC 00:00 重置。</p>
@@ -273,6 +276,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
         <label>接口根地址<input name="provider_endpoint" type="url" required placeholder="https://models.example.com/v1"></label>
       </div>
       <label>接口协议<select name="provider_protocol">${protocols}</select></label>
+      <p class="muted setup-sdk-hint" hidden>${sdkHint}在角色中填入已部署的 Agent 别名。</p>
       <label>备用密钥变量名（选填）<input name="provider_keys" spellcheck="false">
         <small>只填本服务商的变量名，禁止粘贴密钥。最多 3 个，使用英文逗号分隔。匿名服务商请留空。</small>
       </label>
@@ -299,7 +303,10 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     const provider = {id, endpoint: endpoint.value.trim()};
     const protocol = row.querySelector('[name="provider_protocol"]').value;
     if (protocol) provider.protocol = protocol;
-    if (row.querySelector('[name="provider_anonymous"]').checked) provider.anonymous = true;
+    if (row.querySelector('[name="provider_anonymous"]').checked) {
+      if (seen && protocol==='agent_sdk') problem(row.querySelector('[name="provider_protocol"]'), '云端 Agent SDK 需要 Bearer 密钥，无法使用匿名访问。');
+      provider.anonymous = true;
+    }
     return provider;
   }
 
@@ -553,12 +560,28 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       row.querySelector('[name="name"]').focus();
     };
 
+    function refreshProtocol() {
+      const sdk = value('model_protocol')==='agent_sdk';
+      get('endpoint-hint').hidden = sdk;
+      get('sdk-hint').hidden = get('alias-hint').hidden = !sdk;
+      get('alias-hint').textContent = sdk ? window.ForgeAgents.agentSDK.aliasHint : '';
+      get('model_endpoint').placeholder = sdk ? 'https://agents.example.com' : 'https://models.example.com/v1';
+      get('model').placeholder = sdk ? '例如 writer-v1' : '服务商提供的模型 ID';
+      get('review_model').placeholder = sdk ? '例如 reviewer-v1，可留空' : '留空时复用编码模型';
+      for (const key of ['model', 'review_model']) get(key).removeAttribute('aria-invalid');
+    }
     function refreshProviders() {
       const rows = all('.setup-provider');
       get('add-provider').disabled = rows.length >= maxProviders;
       get('provider-count').textContent = rows.length + ' / ' + maxProviders;
       rows.forEach((row, i) => {
         row.querySelector('legend').textContent = '服务商 ' + String(i + 1).padStart(2, '0');
+        const sdk = row.querySelector('[name="provider_protocol"]').value==='agent_sdk';
+        const checkbox = row.querySelector('[name="provider_anonymous"]');
+        if (sdk) checkbox.checked = false;
+        checkbox.disabled = sdk;
+        row.querySelector('.setup-sdk-hint').hidden = !sdk;
+        row.querySelector('[name="provider_endpoint"]').placeholder = sdk ? 'https://agents.example.com' : 'https://models.example.com/v1';
         const {id, anonymous} = readProvider(row);
         row.querySelector('[name="provider_keys"]').placeholder = anonymous ? '' :
           providerID.test(id) && id !== 'default' ? 'FORGEPILOT_PROVIDER_' + id.toUpperCase() + '_KEY_2' : '请先填写服务商 ID';
@@ -758,6 +781,13 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       }
       if (index === 1) {
         validateModel(get('model_endpoint'));
+        if (value('model_protocol')==='agent_sdk') {
+          const {validAlias,aliasHint} = window.ForgeAgents.agentSDK;
+          for (const key of ['model','review_model']) {
+            const input = get(key);
+            if (input.value && !validAlias(input.value)) problem(input, aliasHint);
+          }
+        }
         for (const [key] of fields.slice(0, 3)) {
           if (!(Number(value(key)) > 0)) problem(get(key), '预算和模型单价必须大于 0。');
         }
@@ -851,6 +881,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
         refreshRepos();
         for (const key of [...textFields, ...fields.map(([name]) => name)]) get(key).value = draft[key] ?? '';
         get('model_protocol').value = draft.model_protocol || '';
+        refreshProtocol();
         get('model_keys').value = (draft.model_key_envs?.default || []).join(', ');
         get('prompts').value = draft.prompt_templates?.length
           ? JSON.stringify({schema:window.ForgePrompts.schema,prompt_templates:draft.prompt_templates},null,2) : '';
@@ -908,6 +939,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       if (step === 1) {
         if (event.target.closest('.setup-provider')) refreshProviders();
         else {
+          if (event.target===get('model_protocol')) refreshProtocol();
           agentEditor?.refresh();
           if (['prompts', 'model', 'review_model', 'model_protocol'].some(key => event.target === get(key))) {
             agentEditor?.validate();

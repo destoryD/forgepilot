@@ -152,6 +152,7 @@
 
   function workspace() {
     const cfg = snapshot.config, rt = snapshot.runtime;
+    const protocolName = value => value==="agent_sdk" ? window.ForgeAgents.agentSDK.name : value || "openai";
     const origins = Object.entries(scans).map(([key,[name,desc]]) => {
       const disabled = isDemo() && ["issue","ci"].includes(key);
       return toggle("scanners",key,name,desc,!disabled && setting("scanners").includes(key),disabled);
@@ -191,7 +192,9 @@
       models: '<div id="allowance-panel" role="region" aria-label="生效中的额度"></div>' +
         block("成本控制",field("daily_usd")) + (isDemo()
         ? note("本地演示只运行固定样例，不调用模型，也不产生费用。可在 Agent 控制台预设各角色的模型与单价。")
-        : note("","reservation") + block("模型选择",field("model")+field("review_model")) +
+        : note("","reservation") + block("模型选择",
+          (cfg.model_protocol==="agent_sdk" ? note("云端 Agent SDK · "+window.ForgeAgents.agentSDK.aliasHint) : "")+
+          field("model")+field("review_model")) +
           block("计费单价",field("input_per_million_usd")+field("output_per_million_usd"))),
       repos: '<button type="button" class="btn" id="pref-policies-link">编辑仓库策略 '+svg("arrow")+'</button>'+
         block("任务接入",repos || note("尚未部署仓库。")) + note("","repo-note"),
@@ -210,8 +213,8 @@
         block("服务信息",facts([["当前版本",rt.version], ["启动时间",when(rt.started_at)],
           ["监听地址",cfg.listen], ["数据目录",cfg.data_dir],["执行环境",rt.runner]])) +
         block("连接与凭据",facts([["看板认证",rt.auth ? "已启用" : "未启用"],["GitHub",rt.github],
-          ["模型协议",cfg.model_protocol||"openai"],["模型地址",cfg.model_endpoint],["模型密钥",rt.model_key ? "已配置" : "未配置"],
-          ...(cfg.model_providers||[]).map(p=>[p.id,(p.protocol||"openai")+" · "+p.endpoint+" · "+(p.anonymous?"匿名访问":"独立密钥")])])) +
+          ["模型协议",protocolName(cfg.model_protocol)],["模型地址",cfg.model_endpoint],["模型密钥",rt.model_key ? "已配置" : "未配置"],
+          ...(cfg.model_providers||[]).map(p=>[p.id,protocolName(p.protocol)+" · "+p.endpoint+" · "+(p.anonymous?"匿名访问":"独立密钥")])])) +
         block("测试沙箱",facts([["并发槽位",cfg.sandbox?.slots || snapshot.defaults.workers],
           ["CPU 上限",(cfg.sandbox?.cpu||2)+" 核"],["内存上限",(cfg.sandbox?.memory_mib||1024)+" MiB"],
           ["进程数",cfg.sandbox?.pids||256],["工作区",(cfg.sandbox?.workspace_mib||128)+" MiB"],
@@ -470,6 +473,10 @@
     if (unit === "text") {
       if (!val && key !== "review_model") return `请输入${title}。`;
       if (val !== val.trim()) return "请去除首尾空格。";
+      if ((key==="model" || key==="review_model") && val && snapshot.config.model_protocol==="agent_sdk") {
+        const {validAlias,aliasHint}=window.ForgeAgents.agentSDK;
+        if (!validAlias(val)) return aliasHint;
+      }
       if (key==="issue_label" && val.includes(",")) return "请填写单个 Issue 标签，不支持英文逗号。";
       if (new TextEncoder().encode(val).length > 256) return "最多 256 字节。";
     } else if (val === "" || !Number.isFinite(val)) return "请输入有效数字。";

@@ -352,6 +352,10 @@ func (e *Engine) step(ctx context.Context) bool {
 func (e *Engine) work(ctx, sub context.Context, t Task) {
 	var res result
 	err := e.execute(sub, t, &res)
+	if errors.Is(err, agent.ErrSDKRunFailed) {
+		// The gateway has already executed and billed this run.
+		res.permanent = true
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.day()

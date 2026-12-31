@@ -1,7 +1,7 @@
 "use strict";
 (() => {
   const allowed=()=>!!state && window.pilotIsAdmin();
-  const protocols=new Map([["openai","OpenAI"],["anthropic","Anthropic"],["gemini","Gemini"]]);
+  const protocols=new Map([["openai","OpenAI"],["anthropic","Anthropic"],["gemini","Gemini"],["agent_sdk","云端 Agent SDK"]]);
   const stages=new Map([["code","编码"],["plan","规划"],["review","审查"],["goal","目标拆解"]]);
   const clock=new Intl.DateTimeFormat("zh-CN",{year:"numeric",month:"2-digit",day:"2-digit",
     hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
@@ -32,7 +32,7 @@
   function validProvider(p) {
     const c=p?.last_check;
     return typeof p?.id==="string" && (p.check_blocked===true || /^[a-z][a-z0-9_]{0,31}$/.test(p.id)) &&
-      protocols.has(p.protocol) &&
+      protocols.has(p.protocol) && !(p.protocol==="agent_sdk" && p.anonymous) &&
       label(p.host) && !/[\\/@?#\s]/.test(p.host) && typeof p.anonymous==="boolean" &&
       counts(p.keys,["total","preferred","rejected","limited","switches"]) && validUsage(p.usage) &&
       Array.isArray(p.bindings) && p.bindings.every(b=>label(b?.name) && label(b.model) && stages.has(b.stage) &&
@@ -176,7 +176,7 @@
               <button id="provider-check" type="button" class="btn primary" aria-describedby="provider-check-hint">读取目录</button>
             </div>
             <p id="provider-check-info"></p>
-            <p id="provider-check-hint" class="pv-note">点击后仅读取该服务商的模型目录，不发送代码或提示词，不调用生成接口。</p>
+            <p id="provider-check-hint" class="pv-note"></p>
             <p id="provider-check-result" role="status" hidden></p>
           </section>
           <section id="provider-usage"></section>
@@ -259,6 +259,9 @@
       }
       const p=data.providers[i],k=p.keys;
       by("provider-protocol").textContent=protocols.get(p.protocol);
+      by("provider-check-hint").textContent=p.protocol==="agent_sdk"
+        ? "使用 Bearer 密钥通过 GET /models 核对 Agent 别名。不会调用 POST /runs，也不会发送代码或提示词。"
+        : "点击后仅读取该服务商的模型目录，不发送代码或提示词，不调用生成接口。";
       by("provider-host").textContent=p.host;
       const keys=by("provider-keys");
       keys.replaceChildren();

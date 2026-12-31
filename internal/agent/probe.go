@@ -127,7 +127,8 @@ func (c *Client) catalogWithKey(ctx context.Context, wire protocolAdapter, key s
 		}
 		result.Limited = result.Limited || page.limited
 		for _, id := range page.ids {
-			if id == "" || !validName(id) || c.containsKey(id) || SensitivePrompt(id) {
+			if id == "" || !validName(id) || c.containsKey(id) || SensitivePrompt(id) ||
+				c.Protocol == ProtocolAgentSDK && !sdkAlias.MatchString(id) {
 				result.Limited = true
 				continue
 			}

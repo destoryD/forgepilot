@@ -1,0 +1,17 @@
+{
+  "writer": {
+    "sdk": "openai-agents",
+    "model": "REPLACE_OPENAI_MODEL_ID",
+    "credential": "openai"
+  },
+  "reviewer": {
+    "sdk": "pydantic-anthropic",
+    "model": "REPLACE_CLAUDE_MODEL_ID",
+    "credential": "anthropic"
+  },
+  "planner": {
+    "sdk": "pydantic-google",
+    "model": "REPLACE_GEMINI_MODEL_ID",
+    "credential": "gemini"
+  }
+}

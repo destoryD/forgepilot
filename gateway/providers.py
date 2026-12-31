@@ -1,0 +1,164 @@
+"""SDK adapters for isolated, single-turn jobs. No tools, memory or handoffs."""
+import json
+import logging
+import os
+from dataclasses import dataclass, field
+
+# Do not export prompts, results or provider URLs to a tracing backend.
+os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
+os.environ["PYDANTIC_AI_NO_VERSION_CHECK"] = "1"
+os.environ["OPENAI_AGENTS_DISABLE_TRACING"] = "1"
+os.environ["OPENAI_AGENTS_DONT_LOG_MODEL_DATA"] = "1"
+os.environ["OPENAI_AGENTS_DONT_LOG_TOOL_DATA"] = "1"
+for name in ("openai", "anthropic", "httpx2", "httpcore", "openai.agents", "google_genai", "pydantic_ai"):
+    logging.getLogger(name).setLevel(logging.CRITICAL + 1)
+
+import httpx2 as http
+from agents import Agent as OpenAIAgent, ModelSettings, OpenAIChatCompletionsModel, Runner, RunConfig, set_tracing_disabled
+from anthropic import AsyncAnthropic
+from google.genai.types import HttpRetryOptions
+from openai import AsyncOpenAI
+from pydantic_ai import Agent
+from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.models.google import GoogleModel
+from pydantic_ai.providers.anthropic import AnthropicProvider
+from pydantic_ai.providers.google import GoogleProvider
+from pydantic_ai.usage import UsageLimits
+
+set_tracing_disabled(True)
+
+BASES = {
+    "openai-agents": "https://api.openai.com/v1",
+    "pydantic-anthropic": "https://api.anthropic.com",
+    "pydantic-google": "https://generativelanguage.googleapis.com",
+}
+
+
+@dataclass(frozen=True)
+class Target:
+    sdk: str
+    model: str
+    base_url: str
+    key: str = field(repr=False)
+
+
+class UnsupportedSettings(ValueError):
+    """The SDK omitted a requested control before any request was sent."""
+
+
+class OneCall(http.AsyncBaseTransport):
+    """Enforce the one-call budget below the SDK, including any internal retries."""
+
+    def __init__(self, target, job, inner):
+        self.target = target
+        self.job = job
+        self.unsupported = False
+        self.inner = inner
+        self.sent = False
+        self.complete = False
+
+    async def aclose(self):
+        await self.inner.aclose()
+
+    async def handle_async_request(self, request):
+        base = http.URL(self.target.base_url)
+        url = request.url
+        if (self.sent or request.method != "POST" or
+                (url.scheme, url.host, url.port) != (base.scheme, base.host, base.port)):
+            raise ValueError("unexpected SDK request")
+        # Some SDK/model combinations silently discard sampling options.
+        # Verify the serialized request before any billable work.
+        body = json.loads(request.content)
+        settings = body.get("generationConfig", body)
+        cap = settings.get("maxOutputTokens", settings.get("max_completion_tokens", settings.get("max_tokens")))
+        if (cap != self.job["max_output_tokens"] or body.get("tools") or body.get("stream") or
+                "temperature" in self.job and settings.get("temperature") != self.job["temperature"] or
+                "top_p" in self.job and settings.get("topP", settings.get("top_p")) != self.job["top_p"]):
+            self.unsupported = True
+            raise UnsupportedSettings()
+        self.sent = True
+        response = await self.inner.handle_async_request(request)
+        try:
+            buf = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(buf) + len(chunk) > 4 * 1024 * 1024:
+                    raise ValueError("response too large")
+                buf.extend(chunk)
+            # Never honor an upstream redirect, including SDK-level redirects.
+            if response.status_code != 200:
+                raise ValueError("provider returned no confirmed result")
+            answer = http.Response(200, content=bytes(buf), headers={"content-type": "application/json"})
+            self.complete = self.finished(answer.json())
+            return answer
+        finally:
+            await response.aclose()
+
+    def finished(self, body):
+        if not isinstance(body, dict) or "error" in body:
+            return False
+        if self.target.sdk == "openai-agents":
+            choices = body.get("choices", [])
+            if len(choices) != 1 or choices[0].get("finish_reason") != "stop":
+                return False
+            msg = choices[0].get("message", {})
+            return not any(msg.get(key) for key in ("tool_calls", "function_call", "refusal"))
+        if self.target.sdk == "pydantic-anthropic":
+            return (body.get("stop_reason") == "end_turn"
+                    and all(part.get("type") in ("text", "thinking", "redacted_thinking")
+                            for part in body.get("content", [])))
+        choices = body.get("candidates", [])
+        return (len(choices) == 1 and choices[0].get("finishReason") == "STOP"
+                and all("text" in part for part in choices[0].get("content", {}).get("parts", [])))
+
+
+async def invoke(target, job, transport=None):
+    guard = OneCall(target, job, transport or http.AsyncHTTPTransport(retries=0, trust_env=False))
+    try:
+        return await _run(target, job, guard)
+    except Exception:
+        if guard.unsupported and not guard.sent:
+            raise UnsupportedSettings() from None
+        raise
+
+
+async def _run(target, job, guard):
+    async with http.AsyncClient(transport=guard, trust_env=False, follow_redirects=False, timeout=175) as client:
+        params = {k: job[k] for k in ("temperature", "top_p") if k in job}
+        params["max_tokens"] = job["max_output_tokens"]
+        if target.sdk == "openai-agents":
+            api = AsyncOpenAI(api_key=target.key, base_url=target.base_url, max_retries=0, http_client=client)
+            model = OpenAIChatCompletionsModel(target.model, api)
+            role = OpenAIAgent(name="ForgePilot", instructions=job["instructions"], model=model,
+                               model_settings=ModelSettings(**params, store=False))
+            result = await Runner.run(role, job["input"], max_turns=1, run_config=RunConfig(tracing_disabled=True))
+            u = result.context_wrapper.usage
+            output = result.final_output
+            read, write = u.input_tokens_details.cached_tokens or 0, 0
+        else:
+            if target.sdk == "pydantic-anthropic":
+                api = AsyncAnthropic(api_key=target.key, base_url=target.base_url, max_retries=0, http_client=client,
+                                     default_headers={"anthropic-version": "2023-06-01"})
+                model = AnthropicModel(target.model, provider=AnthropicProvider(anthropic_client=api))
+            elif target.sdk == "pydantic-google":
+                api = GoogleProvider(api_key=target.key, base_url=target.base_url, http_client=client,
+                                     retry_options=HttpRetryOptions(attempts=1))
+                model = GoogleModel(target.model, provider=api)
+            else:
+                raise ValueError("unsupported SDK")
+            role = Agent(model, instructions=job["instructions"], retries=0)
+            result = await role.run(job["input"], model_settings=params,
+                                    usage_limits=UsageLimits(request_limit=1, tool_calls_limit=0))
+            u = result.usage
+            output = result.output
+            read, write = u.cache_read_tokens, u.cache_write_tokens
+        if u.requests != 1 or not guard.sent:
+            raise ValueError("unconfirmed request count")
+        usage = {"input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
+                 "cache_read_tokens": read, "cache_write_tokens": write}
+        if (any(type(n) is not int or n < 0 for n in usage.values()) or
+                read + write > u.input_tokens or u.input_tokens < 1):
+            raise ValueError("unconfirmed usage")
+        if (not guard.complete or u.output_tokens < 1 or not isinstance(output, str)
+                or not output.strip() or len(output.encode()) > 1024 * 1024):
+            return {"status": "failed", "usage": usage}
+        return {"status": "completed", "output": output, "usage": usage}

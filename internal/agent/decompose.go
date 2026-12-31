@@ -206,6 +206,11 @@ func (c *Client) Decompose(ctx context.Context, req GoalBrief) (GoalDraft, error
 	// A nonzero aggregate can still be a partial count. In particular,
 	// cache reads or thinking tokens alone do not establish the total.
 	switch c.Protocol {
+	case ProtocolAgentSDK:
+		if sendErr == nil && err == ErrSDKRunFailed {
+			// Explicit zero output is a valid charge on a failed run.
+			missingOutput = false
+		}
 	case "anthropic":
 		var meta struct {
 			Usage struct {

@@ -176,7 +176,7 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 	rand.Read(e.scanPreviewKey[:])
 	e.SetProviderKeys(keys)
 	e.SetProviderPools(pools)
-	if err := e.ValidateConfig(c); err != nil {
+	if err := e.validateDeployment(c); err != nil {
 		return nil, err
 	}
 	if c.Mode == "live" && (f == nil || m == nil || test == nil) {
