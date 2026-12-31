@@ -750,7 +750,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	}
 	verdict, err := e.inspect(ctx, t, path, req, p)
 	if err != nil {
-		if errors.Is(err, agent.ErrTaskContext) {
+		if errors.Is(err, agent.ErrTaskContext) || err == errUnpublishedReview {
 			res.permanent = true
 		}
 		// Cancellation during accounting cannot invalidate an explicit
@@ -766,10 +766,19 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		}
 		return err
 	}
+	// Until a journal exists, automatic recovery would repeat all the
+	// completed model calls. Operator cancellation still wins in work.
+	beforeJournal := func(err error) error {
+		if !demo && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			res.permanent = true
+			return errUnpublishedReview
+		}
+		return err
+	}
 	// Review may outlast the original authorization. Check before creating
 	// a new approval or journal. Later writes use their own checks.
 	if err = e.checkIssue(ctx, t); err != nil {
-		return err
+		return beforeJournal(err)
 	}
 	body := fmt.Sprintf("## Summary\n%s\n\n## Verification\n- Isolated test command passed\n- Independent model review passed\n\nTask %s · %s · attempt %d\n\nPlease review before merging.", p.Summary, t.ID, t.Source, t.Attempt)
 	if t.Source == "issue" && t.IssueNumber > 0 {
@@ -784,7 +793,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		}
 	}
 	if err = e.preparePublication(ctx, t, verdict, pub, changed, res); err != nil || res.approvalFinal {
-		return err
+		return beforeJournal(err)
 	}
 	if err = wait(); err != nil {
 		return err

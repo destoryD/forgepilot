@@ -145,19 +145,24 @@ def review_decisions(state):
             yield task, call
 
 
-def interrupted_review_rejected(state, task, calls):
+def open_review_dispatch(state, task, calls):
     # The state probe validates that a final "reviewing" row is open.
     # An unpaid attempt number can be reused. Its call count bounds the
     # current dispatch, even when no feedback text has been saved yet.
     rows = (state.get("history") or {}).get(task["id"])
     if task["status"] != "reviewing" or not rows:
-        return False
+        return {}, ()
     row = rows[-1]
     count = row.get("calls", 0)
-    return (row.get("status") == "reviewing" and row.get("attempt") == task.get("attempt")
-            and type(count) is int and 0 < count <= len(calls)
-            and any(c and c.get("attempt") == task.get("attempt") and c.get("review_rejected")
-                    for c in calls[-count:]))
+    if (row.get("status") != "reviewing" or row.get("attempt") != task.get("attempt")
+            or type(count) is not int or not 0 < count <= len(calls)):
+        return {}, ()
+    return row, [c for c in calls[-count:] if c and c.get("attempt") == task.get("attempt")]
+
+
+def interrupted_review_rejected(state, task, calls):
+    _, current = open_review_dispatch(state, task, calls)
+    return any(c.get("review_rejected") for c in current)
 
 
 def has_review_feedback(state):
@@ -176,6 +181,24 @@ def has_review_feedback(state):
         calls = task.get("agent_calls") or []
         if (size > 4096 or interrupted_review_rejected(state, task, calls)
                 or size > 1500 and any(c and c.get("review_rejected") for c in calls)):
+            return True
+    return False
+
+
+def has_review_completion(state):
+    # Only the controller has the historical routing configuration. Require
+    # support for checking completion whenever this dispatch could qualify.
+    if state["mode"] != "live":
+        return False
+    inflight = {c["task_id"] for c in state.get("inflight_calls") or []}
+    for task in state["tasks"] or []:
+        if task["id"] in state.get("pending", {}) or task["id"] in inflight:
+            continue
+        row, calls = open_review_dispatch(state, task, task.get("agent_calls") or [])
+        if not calls or any(row.get(key) for key in ("replay", "simulated", "failure", "decision")):
+            continue
+        if (not any(c.get("review_rejected") for c in calls)
+                and any(c.get("stage") == "review" and c.get("status") == "ok" for c in calls)):
             return True
     return False
 
@@ -877,6 +900,13 @@ def validate_image(image, mode, raw, state, config):
             probe(image, "exec forgepilot -check-review-feedback live", raw)
         except ValueError as exc:
             raise ValueError("Cannot verify review feedback support in the target image") from exc
+    if has_review_completion(state):
+        # Earlier readers can requeue an interrupted review despite its
+        # successful receipts, repeating work that may already be charged.
+        try:
+            probe(image, "exec forgepilot -check-review-completion live", raw)
+        except ValueError as exc:
+            raise ValueError("Cannot verify review completion support in the target image") from exc
     if has_attempt_settings(state):
         # A schema-10 binary can pass -check-state yet erase the dispatch's
         # settings reference on its first save. Require positive recognition.

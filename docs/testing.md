@@ -1,5 +1,9 @@
 # 测试与验收
 
+## 发布登记前中断
+
+`TestStopAfterSuccessfulReview` 模拟在发布前最后一次 Issue 核对时停服、中断工作任务或手动取消。`TestReviewSuccessSnapshot` 从实际保存的字节重启，覆盖首轮、返修、备用模型、未完成复核和调用失败。`TestReviewSuccessSnapshotSettings` 在领取任务后修改角色，检查历史配置可用和过期时的区别。核对额外调用次数、费用和模拟发布次数。`TestShutdownAfterPublicationJournal` 检查有登记的发布重放原补丁，暂停期间不运行。命令行和维护脚本另行验证镜像回退能力。 `TestReviewSuccessSnapshotBeforeFailureSettlement` 在运行中收紧文件数限制，再由另一笔设置写入保存尚未结束的审查摘要，核对重启不会重复生成或发布。
+
 ## 首次升级中断验证
 
 `test-maintenance.py` 模拟源码与预构建升级。在候选容器启动后分别模拟等待失败或进程中断，确认切换状态保留，重试不会更改原回退清单。同格式应能回退到原镜像，跨格式需核对并还原精确备份。写入切换状态失败时，不能启动候选。补充测试在回退自身也中断后再次执行回退。

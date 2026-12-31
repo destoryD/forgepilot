@@ -85,6 +85,14 @@ func run() (result error) {
 		reviewFeedback = true
 		return nil
 	})
+	var reviewCompletion bool
+	flags.Func("check-review-completion", "validate live state from stdin and require a potentially completed interrupted review", func(mode string) error {
+		if reviewCompletion || mode != "live" {
+			return errors.New("expected one mode: live")
+		}
+		reviewCompletion = true
+		return nil
+	})
 	var attemptSettings bool
 	flags.Func("check-attempt-settings", "validate live state from stdin and require a dispatch settings reference", func(mode string) error {
 		if attemptSettings || mode != "live" {
@@ -118,7 +126,7 @@ func run() (result error) {
 				fmt.Fprintln(os.Stderr, result)
 			}
 		}()
-		if *validate || *checkReview != "" || *checkState != "" || scanMode != "" || decisions || reviewFeedback || attemptSettings || *health || flags.NArg() != 0 {
+		if *validate || *checkReview != "" || *checkState != "" || scanMode != "" || decisions || reviewFeedback || reviewCompletion || attemptSettings || *health || flags.NArg() != 0 {
 			return errors.New("conflicting doctor flags")
 		}
 	}
@@ -142,6 +150,13 @@ func run() (result error) {
 		}
 		failure = observability.StateInvalid
 		return pilot.CheckReviewFeedback("live", os.Stdin)
+	}
+	if reviewCompletion {
+		if flags.NFlag() != 1 || flags.NArg() != 0 {
+			return errors.New("conflicting review completion check flags")
+		}
+		failure = observability.StateInvalid
+		return pilot.CheckReviewCompletion("live", os.Stdin)
 	}
 	if attemptSettings {
 		if flags.NFlag() != 1 || flags.NArg() != 0 {

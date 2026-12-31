@@ -154,6 +154,8 @@ func (e *Engine) runAdvisors(ctx context.Context, t Task, path route, req *agent
 	return nil
 }
 
+var errUnpublishedReview = errors.New("所有复核角色均已通过，执行在发布登记前中断。补丁尚未发布，请核对变更和费用后手动重试。")
+
 func (e *Engine) runReviewers(ctx context.Context, t Task, roles []role, req agent.Task, p agent.Proposal) (string, error) {
 	if len(roles) == 0 || roles[0].name != "审查" || roles[0].stage != "review" {
 		return "", errors.New("缺少独立审查角色")
@@ -166,7 +168,7 @@ func (e *Engine) runReviewers(ctx context.Context, t Task, roles []role, req age
 		return "", err
 	}
 	var verdicts []string
-	for _, wave := range waves {
+	for i, wave := range waves {
 		results, err := runWave(ctx, wave, func(r role) (string, error) {
 			var verdict string
 			err := e.invoke(ctx, t, r, func(client Models) (agent.Usage, error) {
@@ -186,6 +188,11 @@ func (e *Engine) runReviewers(ctx context.Context, t Task, roles []role, req age
 			return verdict, err
 		})
 		if err != nil {
+			// runWave returns results alongside cancellation only when
+			// every role succeeded. Earlier waves still have work left.
+			if results != nil && i == len(waves)-1 && t.dispatch.Mode == "live" {
+				return "", errUnpublishedReview
+			}
 			return "", err
 		}
 		verdicts = append(verdicts, results...)

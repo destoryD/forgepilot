@@ -178,6 +178,13 @@ def review_feedback_snapshot(status="queued"):
     return state
 
 
+def review_completion_snapshot():
+    state = review_feedback_snapshot("reviewing")
+    for call in state["tasks"][0]["agent_calls"]:
+        del call["review_rejected"]
+    return state
+
+
 def invalid_review_decision_snapshots():
     state = review_decision_snapshot()
     yield dict(state, mode="demo")
@@ -2249,6 +2256,55 @@ class Compatibility(unittest.TestCase):
             row["calls"] = count
             raw = json.dumps(state).encode()
             self.assertEqual(ops.has_review_feedback(ops.snapshot(raw, "live")), expected)
+
+    def test_review_completion_restore_requires_support_before_writable_mount(self):
+        state = review_completion_snapshot()
+        path, _ = self.live_checkpoint(state)
+
+        def unsupported(image, command, data=None):
+            if "-check-review-completion" in command:
+                raise ValueError("unsupported command")
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = unsupported
+        with self.assertRaisesRegex(ValueError, "review completion support"):
+            self.d.restore(path)
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-review-completion live", path.read_bytes())
+        self.d.offline.assert_not_called()
+        self.run.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.d.restore(path)
+        self.assertEqual(ops.snapshot(self.d.read_offline.return_value, "live")["history"], state["history"])
+
+    def test_review_completion_only_requires_a_possible_current_success(self):
+        state = review_completion_snapshot()
+        task, = state["tasks"]
+        row, = state["history"]["abc"]
+        first, last = task["agent_calls"]
+        self.assertTrue(ops.has_review_completion(state))
+        self.assertFalse(ops.has_review_feedback(state))
+        # A verdict may be visible to another save before finalization.
+        # Only a journal can prove this is a replayable publication.
+        row.update(review="ok", files=["abc"])
+        self.assertTrue(ops.has_review_completion(state))
+        self.assertFalse(ops.has_review_completion(dict(state, pending={"abc": {}})))
+        del row["review"]
+        for key in ("replay", "simulated", "failure", "decision"):
+            row[key] = True if key in ("replay", "simulated") else "set"
+            self.assertFalse(ops.has_review_completion(state))
+            del row[key]
+        for change in ({"mode": "demo"}, {"history": {}}, {"pending": {"abc": {}}},
+                       {"inflight_calls": [{"task_id": "abc"}]}):
+            self.assertFalse(ops.has_review_completion(dict(state, **change)))
+        self.assertTrue(ops.has_review_completion(dict(state, inflight_calls=[{"task_id": "other"}])))
+        first["review_rejected"] = True
+        self.assertFalse(ops.has_review_completion(state))
+        self.assertTrue(ops.has_review_feedback(state))
+        row["calls"] = 1
+        self.assertTrue(ops.has_review_completion(state))
+        for change in ({"stage": "code"}, {"status": "failed"}, {"attempt": 2}):
+            task["agent_calls"] = [first, dict(last, **change)]
+            self.assertFalse(ops.has_review_completion(state))
 
     def reject_review_decisions(self, image, command, data=None):
         if "-check-review-decisions" in command:

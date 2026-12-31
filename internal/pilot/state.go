@@ -270,13 +270,13 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 	return e, nil
 }
 
-// A refusal is durable before the worker saves the wave's feedback. The
+// A refusal takes priority over successful calls in the same wave. The
 // receipt cannot reconstruct those instructions. An unpaid interruption
 // can reuse an attempt number, so inspect only this open attempt's calls.
 func (e *Engine) stopInterruptedReview(t *Task) bool {
 	a := e.openAttempt(t.ID)
 	if !interruptedReviewRejected(t, a) {
-		return false
+		return e.stopAfterReviewCalls(t, a)
 	}
 	a.Failure = "审查要求修改，反馈保存前中断"
 	t.fail("本轮审查要求修改，服务在保存反馈前中断。已停止自动执行，请核对补丁和模型费用后手动重试。")
