@@ -29,10 +29,11 @@
           <small>默认 2 次，可填 2–9，填 0 关闭。相同基准与补丁连续测试失败或被同一组角色退回时停止自动重试。首次失败计入次数，不增加任务重试额度。</small></label>
         <div class="wf-delay" aria-live="polite"></div>
         <div class="wf-checks">
-          <label><input type="checkbox" data-work="pause_review_failure">独立审查暂不可用时，暂停整单重试</label>
+          <label><input type="checkbox" data-work="pause_review_failure" aria-describedby="${root.id}-review-help ${root.id}-review-wait ${root.id}-review-patch">独立审查暂不可用时，暂停整单重试</label>
         </div>
-        <p>仅适用于实仓中尚未发布 PR 且已通过沙箱测试的补丁。遇到 HTTP 429、408、5xx 或可确认请求未送达的连接失败时，若没有审查拒绝或未知结果，系统会保留符合条件的补丁，等待操作员选择重审或重新执行。</p>
-        <p>默认关闭，按原计划重试整单。次数耗尽后，仍可能保留可重审的补丁。重审会重新测试并运行全部独立审查，通过后须重新人工审批。</p>
+        <p id="${root.id}-review-help">此开关仅适用于实仓中尚未发布 PR 且已通过沙箱测试的补丁。审查服务临时故障（HTTP 429、408、5xx 或可确认请求未送达的连接失败）时，默认重试整单，次数耗尽后才尝试保留补丁。开启后立即暂停整单重试。</p>
+        <p id="${root.id}-review-wait">无论开关是否开启，独立审查等待角色或模型并发名额超时（约 30 秒）都会停止自动重试，保留符合条件的未发布补丁。若同组有明确拒绝，则按审查意见和返修策略处理。</p>
+        <p id="${root.id}-review-patch">审查拒绝、结果未知或格式错误时不保留补丁。单次重审需确认费用，系统会重新测试并运行全部适用的审查角色，通过后仍须人工审批。</p>
       </section>
       <section class="wf-goal-context">
         <h4>长期目标的前置任务文件</h4>

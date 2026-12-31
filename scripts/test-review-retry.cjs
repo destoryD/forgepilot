@@ -109,6 +109,13 @@ module.exports=async function reviewRetryUI({page,url,id,snap=async()=>{}}) {
     assert.match(await page.innerText(wait),/提交后先排队.*到期后.*检查派发条件/);
     assert.match(await page.innerText(panel),/仅授权一轮完整复测和全部独立审查/);
     assert.match(await page.innerText("#review-retry-terms"),/复测前读取仓库快照.*限流.*仍符合重审条件.*保留补丁.*重新确认/);
+    assert.match(await page.innerText("#review-retry-scope"),/跳过规划和编码.*首次或返修条件.*当前配置.*所有适用的审查角色/);
+    const waitCost="#review-retry-wait-cost";
+    assert.match(await page.innerText(waitCost),/等待并发名额超时.*30 秒.*停止本轮.*未取得名额的请求不计费.*已完成的调用照常结算/);
+    for (const control of [check,button]) {
+      const ids=(await page.getAttribute(control,"aria-describedby")).split(" ");
+      assert.ok(ids.includes("review-retry-cost") && ids.includes(waitCost.slice(1)));
+    }
     await page.check(check);
     assert.ok(await page.isEnabled(button));
     await snap("review-retry-wait");
@@ -123,6 +130,7 @@ module.exports=async function reviewRetryUI({page,url,id,snap=async()=>{}}) {
     assert.match(await page.innerText("#queue-gate .text"),/调度已暂停/);
     assert.equal(await page.innerText(wait+" time"),display);
     assert.match(await page.innerText(wait),/已排队.*重新检查/);
+    assert.match(await page.innerText(waitCost),/仍符合重审条件.*重新确认费用/);
     assert.equal(await page.locator(button).count(),0);
     for (const sel of [wait,panel,"#detail-body"]) await layout(sel);
     await page.locator(wait).scrollIntoViewIfNeeded();
@@ -164,10 +172,14 @@ module.exports=async function reviewRetryUI({page,url,id,snap=async()=>{}}) {
     await snap("review-retry");
     await close();
     offer={...base,wait_until:until};
+    extra={error:"独立审查等待模型并发名额超时，已保留通过测试的补丁。可确认费用后重新测试并审查"};
     await reload("operator");
     await open();
     assert.equal(await page.locator(wait).count(),0);
     assert.ok(!(await page.innerText(panel)).includes(display));
+    assert.match(await page.innerText("#detail-body"),/独立审查等待模型并发名额超时，已保留/);
+    assert.match(await page.innerText(waitCost),/有该仓库权限的管理员或操作员须重新确认费用/);
+    extra={};
     await page.setViewportSize({width:375,height:812});
     await page.focus(check);
     await page.keyboard.press("Space");

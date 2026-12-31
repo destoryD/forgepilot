@@ -121,6 +121,7 @@ type roleHold struct {
 }
 
 var errRouteCap = errors.New("本轮已结算费用与剩余预留超出模型路由上限，已停止新的模型调用，请核对后手动重试")
+var errModelSeatTimeout = errors.New("等待模型并发名额超时")
 
 // Match both checks at dispatch. Existing callers can copy the original
 // sequential quote as their cap, even if the compensated sum is higher.
@@ -384,7 +385,7 @@ func (e *Engine) releaseModelLocked(seat *modelSeat) {
 }
 
 func (e *Engine) acquireModel(ctx context.Context, t Task, r role) (func(), error) {
-	return e.waitModel(ctx, t, r, 30*time.Second)
+	return e.waitModel(ctx, t, r, e.modelSeatWait)
 }
 
 // A seat may be granted before another worker reports an overage. Recheck
@@ -445,7 +446,7 @@ func (e *Engine) waitModel(ctx context.Context, t Task, r role, limit time.Durat
 		}
 		if !time.Now().Before(deadline) {
 			e.mu.Unlock()
-			return nil, fmt.Errorf("%s 等待模型并发名额超时", r.name)
+			return nil, fmt.Errorf("%s %w", r.name, errModelSeatTimeout)
 		}
 		if err := e.checkCallBudgetLocked(t, r); err != nil {
 			e.mu.Unlock()
@@ -476,7 +477,7 @@ func (e *Engine) waitModel(ctx context.Context, t Task, r role, limit time.Durat
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-timer.C:
-			return nil, fmt.Errorf("%s 等待模型并发名额超时", r.name)
+			return nil, fmt.Errorf("%s %w", r.name, errModelSeatTimeout)
 		case <-wake:
 		}
 	}

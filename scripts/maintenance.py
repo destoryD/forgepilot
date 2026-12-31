@@ -483,6 +483,15 @@ def check_review_candidates(state, version, pending, by_id, calls):
     inflight = {call["task_id"] for call in calls}
     for key, task in by_id.items():
         source = review_attempt(task)
+        if "review_stop" in task:
+            require(state["mode"] == "live" and version >= 10 and task["status"] == "failed"
+                    and task["review_stop"] in ("capacity", "service")
+                    and type(task.get("attempt")) is int and 0 < task["attempt"] < 2**63
+                    and isinstance(task.get("error"), str) and task["error"]
+                    and not source and key not in pending
+                    and task.get("approval_id", "") == "" and task.get("journal_digest", "") == ""
+                    and task.get("manual_repair", False) is False,
+                    "Invalid review stop")
         if key not in candidates:
             require(not source, "Missing authorized review candidate")
             continue
@@ -907,6 +916,13 @@ def validate_image(image, mode, raw, state, config):
             probe(image, "exec forgepilot -check-review-completion live", raw)
         except ValueError as exc:
             raise ValueError("Cannot verify review completion support in the target image") from exc
+    if mode == "live" and any("review_stop" in task for task in state["tasks"] or []):
+        # Older readers can silently discard the stop and treat a temporary
+        # failure as repair instructions when the operator retries.
+        try:
+            probe(image, "exec forgepilot -check-review-stop live", raw)
+        except ValueError as exc:
+            raise ValueError("Cannot verify review stop support in the target image") from exc
     if has_attempt_settings(state):
         # A schema-10 binary can pass -check-state yet erase the dispatch's
         # settings reference on its first save. Require positive recognition.

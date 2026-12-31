@@ -769,7 +769,15 @@ async function main() {
     assert.equal(await page.getAttribute(repeatField,"aria-invalid"),"true");
     await fill(repeatField,"0");
     const pauseReview='[data-work="pause_review_failure"]';
+    const checkReviewPolicy=async id=>{
+      const help=id+"-review-help",wait=id+"-review-wait",patch=id+"-review-patch";
+      assert.equal(await page.getAttribute("#"+id+" "+pauseReview,"aria-describedby"),[help,wait,patch].join(" "));
+      assert.match(await page.innerText("#"+help),/尚未发布 PR.*通过沙箱测试.*HTTP 429、408、5xx.*默认重试整单.*次数耗尽.*开启后立即暂停整单重试/);
+      assert.match(await page.innerText("#"+wait),/无论开关是否开启.*独立审查.*角色或模型并发名额超时.*30 秒.*停止自动重试.*保留符合条件.*明确拒绝.*返修策略/);
+      assert.match(await page.innerText("#"+patch),/审查拒绝、结果未知或格式错误时不保留补丁.*确认费用.*全部适用的审查角色.*人工审批/);
+    };
     assert.equal(await page.isChecked("#pref-workflow "+pauseReview),false);
+    await checkReviewPolicy("pref-workflow");
     await page.check("#pref-workflow "+pauseReview);
     const unexplained='[data-work="manual_unexplained_ci"]';
     const allCI='#pref-workflow [data-work="manual_ci"]';
@@ -870,6 +878,7 @@ async function main() {
     await visible("#setup-require_approval");
     await click("#setup-workflow-panel > summary");
     assert.ok(await page.isChecked("#setup-workflow "+pauseReview));
+    await checkReviewPolicy("setup-workflow");
     assert.ok(await page.isChecked("#setup-workflow "+unexplained));
     await page.uncheck("#setup-workflow "+pauseReview);
     await page.check("#setup-workflow "+pauseReview);

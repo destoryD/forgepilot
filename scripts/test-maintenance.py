@@ -185,6 +185,12 @@ def review_completion_snapshot():
     return state
 
 
+def review_stop_snapshot(reason="capacity"):
+    task = {"id": "abc", "repo": "sample/offline", "base": "main", "branch": "fp/abc",
+            "status": "failed", "attempt": 1, "max_attempts": 2, "error": "stopped", "review_stop": reason}
+    return dict(STATE, mode="live", schema_version=10, tasks=[task])
+
+
 def invalid_review_decision_snapshots():
     state = review_decision_snapshot()
     yield dict(state, mode="demo")
@@ -1000,6 +1006,27 @@ class Snapshots(unittest.TestCase):
         for index, state in enumerate(invalid_attempt_settings_snapshots()):
             d.mode = state["mode"]
             raw = json.dumps(state).encode()
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                ops.backup(raw, d.mode)
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                d.restore(self.external_snapshot(raw))
+        self.assertFalse(self.path.exists())
+        d.offline.assert_not_called()
+
+    def test_invalid_review_stops_rejected_before_backup_or_restore(self):
+        state = review_stop_snapshot()
+        task, = state["tasks"]
+        invalid = [dict(state, mode="demo"), dict(state, schema_version=9)]
+        invalid.extend(dict(state, tasks=[dict(task, review_stop=code)]) for code in ("", "unknown", False, None))
+        for change in ({"status": "queued"}, {"attempt": 0}, {"attempt": True}, {"error": ""},
+                       {"approval_id": "abc"}, {"journal_digest": "a"*64}, {"review_source_attempt": 1},
+                       {"manual_repair": True}):
+            invalid.append(dict(state, tasks=[dict(task, **change)]))
+        d = object.__new__(ops.Deployment)
+        d.offline = Mock()
+        for index, item in enumerate(invalid):
+            d.mode = item["mode"]
+            raw = json.dumps(item).encode()
             with self.subTest(index=index), self.assertRaises(ValueError):
                 ops.backup(raw, d.mode)
             with self.subTest(index=index), self.assertRaises(ValueError):
@@ -2305,6 +2332,63 @@ class Compatibility(unittest.TestCase):
         for change in ({"stage": "code"}, {"status": "failed"}, {"attempt": 2}):
             task["agent_calls"] = [first, dict(last, **change)]
             self.assertFalse(ops.has_review_completion(state))
+
+    def reject_review_stop(self, image, command, data=None):
+        if "-check-review-stop" in command:
+            raise ValueError("unsupported command")
+        return self.inspect(image, command, data)
+
+    def test_review_stop_restore_checks_before_writable_mount(self):
+        state = review_stop_snapshot("service")
+        # A failed correction can still hold today's new-PR reservation.
+        state["tasks"][0].update(reserved_pr=True, pr_number=7, head="2"*40,
+                                 pr_url="https://github.com/sample/offline/pull/7")
+        state["pr_bindings"] = {"abc": {"repo_id": 8, "pr_id": 10}}
+        path, _ = self.live_checkpoint(state)
+        self.probe.side_effect = self.reject_review_stop
+        with self.assertRaisesRegex(ValueError, "review stop support"):
+            self.d.restore(path)
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-review-stop live", path.read_bytes())
+        self.d.offline.assert_not_called()
+        self.run.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.d.restore(path)
+        self.assertEqual(ops.snapshot(self.d.read_offline.return_value, "live")["tasks"], state["tasks"])
+
+    def test_review_stop_upgrade_rechecks_stopped_snapshot(self):
+        self.prebuilt_fixture()
+        self.probe.side_effect = self.reject_review_stop
+        raw = json.dumps(review_stop_snapshot()).encode()
+        self.d.read_offline.return_value = raw
+        with self.assertRaisesRegex(ValueError, "review stop support"):
+            self.d.prebuilt("upgrade")
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-review-stop live", raw)
+        self.run.assert_any_call(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.assertEqual(self.d.upgrade_backup(self.d.read_release())[0], raw)
+
+    def test_review_stop_rollback_only_probes_marked_snapshots(self):
+        previous = review_stop_snapshot()
+        del previous["tasks"][0]["review_stop"]
+        path, _ = self.live_checkpoint(previous)
+        self.running = self.new
+        self.probe.side_effect = self.reject_review_stop
+        current = json.dumps(review_stop_snapshot()).encode()
+        self.d.current.return_value = self.d.read_offline.return_value = current
+        with self.assertRaisesRegex(ValueError, "review stop support"):
+            self.d.rollback()
+        self.probe.assert_called_with(ops.rollback_tag(self.old), "exec forgepilot -check-review-stop live", current)
+        self.run.assert_not_called()
+        self.d.current.return_value = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "review stop support"):
+            self.d.rollback()
+        self.run.assert_called_once_with(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.probe.reset_mock()
+        self.d.read_offline.return_value = path.read_bytes()
+        self.d.rollback()
+        self.d.start.assert_called_once()
+        self.assertFalse(any("-check-review-stop" in c.args[1] for c in self.probe.call_args_list))
 
     def reject_review_decisions(self, image, command, data=None):
         if "-check-review-decisions" in command:

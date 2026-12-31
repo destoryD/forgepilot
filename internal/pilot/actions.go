@@ -94,12 +94,20 @@ func (e *Engine) Batch(ids []string, action string) error {
 			t.Max = t.Attempt + 1 + e.cfg.Retries
 			// Keep prior review feedback. A billing alert is for the
 			// operator and should not become new model instructions.
-			if _, saved := originalDrafts[id]; !saved && t.Error != "" && !t.interruptedCall() {
+			if _, saved := originalDrafts[id]; !saved && t.ReviewStop == "" && t.Error != "" && !t.interruptedCall() {
 				t.Feedback = e.retryFeedback(t)
 			}
 			t.Error = ""
 			t.move("queued", "操作员重新提交")
 		case "archive":
+			if _, saved := originalDrafts[id]; saved {
+				// Dropping the patch also removes the one-shot review option.
+				// A full retry must still use the original phase.
+				t.Error = "归档已清除重审补丁。重新执行将从头开始，并按实际模型调用计费"
+				if t.ReviewStop == "" {
+					t.ReviewStop = reviewService
+				}
+			}
 			t.Archived = true
 			t.move(t.Status, "操作员归档任务")
 		case "restore":

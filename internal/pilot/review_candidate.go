@@ -113,6 +113,9 @@ func (s *State) validateReviewCandidates() error {
 	}
 	n := 0
 	for _, t := range s.Tasks {
+		if !s.validReviewStop(t) {
+			return errReviewStop
+		}
 		c, ok := s.ReviewCandidates[t.ID]
 		if !ok {
 			if t.ReviewSource != 0 {
@@ -205,11 +208,15 @@ func (e *Engine) reviewDataAllowed(t *Task, changes map[string]string, r Repo) b
 	return true
 }
 
-// Only recognized, temporary model failures qualify. Every branch must be
-// temporary; a parallel refusal, malformed answer or uncertain write vetoes.
+// A local seat timeout precedes the request. Each failing branch must be
+// this timeout or a temporary model failure. A refusal, malformed answer or
+// uncertain write vetoes retention, even alongside a timeout.
 func temporaryReviewFailure(err error) bool {
 	if err == nil || agent.UncertainResult(err) {
 		return false
+	}
+	if err == errModelSeatTimeout {
+		return true
 	}
 	switch v := err.(type) {
 	case *temporaryReviewerError:
@@ -250,6 +257,5 @@ func (e *Engine) retainReview(t *Task, c *reviewCandidate) bool {
 	}
 	c.Changes = maps.Clone(c.Changes)
 	e.db.ReviewCandidates[t.ID] = *c
-	t.fail("独立审查服务暂不可用，已保留通过测试的补丁。可确认费用后重新测试并审查")
 	return true
 }

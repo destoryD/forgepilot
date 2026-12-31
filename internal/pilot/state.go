@@ -27,6 +27,7 @@ type Event struct {
 	Message string    `json:"message"`
 }
 type Task struct {
+	ReviewStop    reviewStop         `json:"review_stop,omitempty"`
 	ReviewSource  sourceAttempt      `json:"review_source_attempt,omitempty"`
 	goalPaths     []string           // worker-local list of authorized direct dependency paths
 	reviewDraft   *reviewCandidate   // consumed on dispatch, never a publication journal
@@ -158,6 +159,7 @@ type Engine struct {
 	localProbe      bool
 	runnerDown      bool
 	delay           time.Duration
+	modelSeatWait   time.Duration
 }
 
 func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
@@ -167,7 +169,10 @@ func Open(c Config, f Forge, m Models, test Tester) (*Engine, error) {
 // OpenWithProviderKeys verifies the deployment and active overrides with
 // all loaded credentials before startup recovery can mutate the volume.
 func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[string]string, pools map[string]*agent.KeyPool) (*Engine, error) {
-	e := &Engine{cfg: c, forge: f, models: m, test: test, active: map[string]context.CancelFunc{}, delay: 700 * time.Millisecond}
+	e := &Engine{
+		cfg: c, forge: f, models: m, test: test, active: map[string]context.CancelFunc{},
+		delay: 700 * time.Millisecond, modelSeatWait: 30 * time.Second,
+	}
 	rand.Read(e.scanPreviewKey[:])
 	e.SetProviderKeys(keys)
 	e.SetProviderPools(pools)
@@ -466,6 +471,9 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 func (t *Task) move(s, msg string) {
 	t.Updated = now()
 	t.Status = s
+	if s != "failed" {
+		t.ReviewStop = ""
+	}
 	switch s {
 	case "queued", "running", "testing", "reviewing":
 	default:

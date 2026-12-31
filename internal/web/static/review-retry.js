@@ -46,18 +46,19 @@
         <h4 id="review-retry-title">${icon("refresh")}${blocked?"单次重审超出预算":r.queued?"单次重审已排队":"复用补丁，重新审查"}</h4>
         <span>第 ${r.source_attempt} 次执行</span>
       </div>
-      <p>每次确认仅授权一轮完整复测和全部独立审查，跳过规划和编码。基准提交变化时停止。通过后仍须重新人工审批。</p>
+      <p id="review-retry-scope">每次确认仅授权一轮完整复测和全部独立审查，跳过规划和编码。按原补丁的首次或返修条件，重新运行当前配置下所有适用的审查角色。基准提交变化时停止。通过后仍须重新人工审批。</p>
       <dl>
         <dt>基准提交</dt><dd><code id="review-retry-base">${esc(r.base_sha)}</code></dd>
         <dt>预估费用</dt><dd><strong id="review-retry-cost">${esc(preciseMoney(r.estimate_usd))}</strong> · 含主备模型，受预算和并发限制</dd>
       </dl>
       ${blocked ? `<p id="review-retry-limit" role="status">${esc(blocked)}。当前设置下，即使当日尚未消费也无法派发。</p>` :
-        waitNotice(r)+'<p class="muted" id="review-retry-terms">若复测前读取仓库快照时遇到 GitHub 限流，且补丁仍符合重审条件，系统会保留补丁，但需重新确认。</p>'}
+        waitNotice(r)+`<p class="muted" id="review-retry-terms">若复测前读取仓库快照时遇到 GitHub 限流，且补丁仍符合重审条件，系统会保留补丁，但需重新确认。</p>
+        <p class="muted" id="review-retry-wait-cost">独立审查等待并发名额超时（约 30 秒）会停止本轮。未取得名额的请求不计费，已完成的调用照常结算。若补丁仍符合重审条件，有该仓库权限的管理员或操作员须重新确认费用才能再次重审。</p>`}
       ${r.queued ? (blocked ? "" : '<p class="muted">调度暂停或额度不足时会继续等待。</p>') :
         `<p class="muted">选择“重新执行”将重做整单。重新执行或归档都会清除这次重审机会。</p>
          ${blocked || state.restore_required ? "" : `<div class="rr-actions">
-           <label><input type="checkbox" id="review-retry-checked" autocomplete="off" disabled>已核对补丁，同意承担本次审查费用</label>
-           <button class="btn primary" type="button" id="review-retry-submit" aria-describedby="review-retry-cost review-retry-terms" disabled>提交单次重审</button>
+           <label><input type="checkbox" id="review-retry-checked" aria-describedby="review-retry-scope review-retry-cost review-retry-wait-cost" autocomplete="off" disabled>已核对补丁，同意承担本次审查费用</label>
+           <button class="btn primary" type="button" id="review-retry-submit" aria-describedby="review-retry-cost review-retry-terms review-retry-wait-cost" disabled>提交单次重审</button>
          </div>`}`}
     </section>`;
   }

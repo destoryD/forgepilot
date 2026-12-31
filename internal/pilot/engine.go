@@ -329,6 +329,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 
 type result struct {
 	review          *reviewCandidate
+	reviewWait      bool
 	completedCheck  bool
 	unsent          *unsentCorrection
 	observed        string
@@ -447,12 +448,24 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		// The worker was still live at settlement. Shutdown after release
 		// cannot invalidate the observed preflight limit or renew consent.
 		current.fail("GitHub 限流，本轮尚未复测或调用模型。已保留原补丁，请重新确认复测与审查费用")
-	case res.review != nil && (current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
+	case res.review != nil && (res.reviewWait || current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
 		// A storage or policy limit must never turn a manual stop into a
 		// new paid coding attempt, even when the patch cannot be retained.
-		if !e.retainReview(current, res.review) {
-			current.fail("独立审查服务暂不可用，未能保留补丁。请人工核对后决定是否从头重试")
+		reason := "独立审查服务暂不可用"
+		current.ReviewStop = reviewService
+		if res.reviewWait {
+			current.ReviewStop = reviewCapacity
+			reason = "独立审查等待模型并发名额超时"
 		}
+		if e.retainReview(current, res.review) {
+			current.fail(reason + "，已保留通过测试的补丁。可确认费用后重新测试并审查")
+		} else {
+			current.fail(reason + "，未能保留补丁。请人工核对后决定是否从头重试")
+		}
+	case res.reviewWait:
+		// An existing PR or a mixed failure cannot retain this patch.
+		current.ReviewStop = reviewCapacity
+		current.fail(err.Error())
 	case t.reviewDraft != nil && err != nil:
 		interrupted = stopping
 		current.fail(err.Error())
@@ -750,7 +763,12 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	}
 	verdict, err := e.inspect(ctx, t, path, req, p)
 	if err != nil {
-		if errors.Is(err, agent.ErrTaskContext) || err == errUnpublishedReview {
+		// Waiting for a local slot says nothing about the patch. Retrying
+		// the writer would bill it again and skip first-only reviewers.
+		// An explicit refusal still supplies genuine repair feedback.
+		var refusal *reviewRefusal
+		res.reviewWait = !demo && errors.Is(err, errModelSeatTimeout) && !errors.As(err, &refusal)
+		if errors.Is(err, agent.ErrTaskContext) || err == errUnpublishedReview || res.reviewWait {
 			res.permanent = true
 		}
 		// Cancellation during accounting cannot invalidate an explicit
