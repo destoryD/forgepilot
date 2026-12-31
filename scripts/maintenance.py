@@ -1563,7 +1563,7 @@ class Deployment:
         return {name: output("docker", "inspect", "-f", "{{.Image}}", cid).decode().strip()
                 for name, cid in containers.items()}
 
-    def start_checked(self, images, config, raw, *, upgrade=False):
+    def start_checked(self, images, config, raw, *, upgrade=False, guard_upgrade=False):
         # A successful local build does not freeze project tags or bind mounts.
         # Create without starting, check the selected images and stopped data,
         # then start only the prepared containers and confirm the running pair.
@@ -1581,6 +1581,11 @@ class Deployment:
         self.check_volume()
         require(self.local_images() == images, "Local service images changed before startup")
         require(self.config_bytes() == config, "Deployment configuration changed before startup")
+        if guard_upgrade:
+            # Even a failed or interrupted 'up --wait' can leave a running
+            # candidate. A second upgrade must not save it as the old pair.
+            require(self.switch_record() is None, "Rollback selection changed after shutdown")
+            self.mark_switch("switching", images)
         self.start(command, recreate=False, **overlay)
         self.verify_switch(images, config, prepared=prepared)
 
@@ -1811,9 +1816,10 @@ class Deployment:
             require(self.switch_record() == active, "Rollback selection changed after shutdown")
             self.mark_switch("switching", local)
             write_private(self.release, json.dumps(release).encode())
-        self.start_checked(local, config, raw, upgrade=True)
-        if active is not None:
-            self.switch_path.unlink()
+        # With no active rollback, keep the ordinary recovery path until
+        # the prepared containers pass all checks and can actually start.
+        self.start_checked(local, config, raw, upgrade=True, guard_upgrade=active is None)
+        self.switch_path.unlink()
         print("Upgrade healthy. Scheduling remains paused until operator review.")
 
     def read_release(self):

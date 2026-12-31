@@ -2960,6 +2960,7 @@ class Compatibility(unittest.TestCase):
         d.initial_state.return_value = d.read_offline.return_value
         d.start = ops.Deployment.start
         d.prebuilt("upgrade")
+        self.assertIsNone(d.switch_record())
         release = d.read_release()
         self.assertEqual(release["images"], {"forgepilot": self.old, "runner": "sha256:"+"3"*64})
         self.assertEqual(d.upgrade_backup(release)[0], d.read_offline.return_value)
@@ -3231,6 +3232,104 @@ class Compatibility(unittest.TestCase):
         self.assertFalse(d.switch_path.exists())
         self.assertEqual(d.read_release()["images"], previous)
         self.assertEqual(d.attached_images(d.containers()), self.images)
+
+    def interrupted_first_upgrade(self, prebuilt, failure, *, migration=False):
+        self.prebuilt_fixture()
+        d = self.d
+        d.initial_state = d.read_offline
+        if migration:
+            self.change(mode="live", schema_version=ops.CURRENT_SCHEMA-1, tasks=[])
+        previous = d.attached_images(d.containers())
+        before = d.current.return_value
+        self.assertIsNone(d.switch_record())
+
+        def start(*args, **kwargs):
+            self.assertEqual(d.switch_record()["phase"], "switching")
+            self.assertEqual(d.switch_record()["images"], self.images)
+            self.assertEqual(d.read_release()["images"], previous)
+            if migration:
+                self.change(mode="live", schema_version=ops.CURRENT_SCHEMA, tasks=[])
+            raise failure
+
+        d.start.side_effect = start
+        with self.assertRaises(type(failure)):
+            d.upgrade(prebuilt=prebuilt)
+        d.start.assert_called_once()
+        self.assertEqual(d.attached_images(d.containers()), self.images)
+        release = d.read_release()
+        self.assertEqual(d.upgrade_backup(release)[0], before)
+        files = {p: p.read_bytes() for p in self.path.iterdir()}
+        self.run.reset_mock()
+        d.current.reset_mock()
+        d.containers.reset_mock()
+        for retry in (d.upgrade, lambda: d.prebuilt("upgrade"), d.reload, lambda: d.prebuilt("up")):
+            with self.assertRaisesRegex(ValueError, "Unconfirmed.*rollback"):
+                retry()
+        self.run.assert_not_called()
+        d.current.assert_not_called()
+        d.containers.assert_not_called()
+        self.assertEqual({p: p.read_bytes() for p in self.path.iterdir()}, files)
+        d.start = ops.Deployment.start
+        return previous
+
+    def test_first_prebuilt_upgrade_timeout_keeps_original_rollback_even_on_retry(self):
+        previous = self.interrupted_first_upgrade(True, ops.subprocess.CalledProcessError(1, "up --wait"))
+        d = self.d
+        checkpoint = d.release.read_bytes()
+        # A failed recovery can itself be retried with the existing marker.
+        with patch.object(d, "start", side_effect=OSError("interrupted rollback")), self.assertRaises(OSError):
+            d.rollback()
+        self.assertEqual(d.switch_record()["phase"], "switching")
+        self.assertEqual(d.switch_record()["images"], previous)
+        d.rollback()
+        self.assertEqual(d.release.read_bytes(), checkpoint)
+        self.assertEqual(d.switch_record()["phase"], "active")
+        self.assertEqual(d.attached_images(d.containers()), previous)
+
+    def test_first_source_upgrade_interruption_keeps_same_schema_rollback(self):
+        previous = self.interrupted_first_upgrade(False, KeyboardInterrupt())
+        self.d.rollback()
+        self.assertEqual(self.d.switch_record()["images"], previous)
+        self.assertEqual(self.d.attached_images(self.d.containers()), previous)
+
+    def test_first_upgrade_interrupted_after_migration_keeps_exact_legacy_restore(self):
+        previous = self.interrupted_first_upgrade(False, KeyboardInterrupt(), migration=True)
+        d = self.d
+        release = d.read_release()
+        self.running = None
+        with self.assertRaisesRegex(ValueError, "Schema mismatch.*legacy-restore"):
+            d.rollback()
+        d.offline = Mock(return_value=["mock"])
+
+        def restore_or_create(*args, data=None):
+            if args[0] == "mock":
+                d.read_offline.return_value = data
+            else:
+                self.recreate(*args, data=data)
+
+        self.run.side_effect = restore_or_create
+        d.restore(Path(release["backup"]), legacy=True)
+        restored = ops.snapshot(d.read_offline.return_value, "live")
+        self.assertEqual(restored["restore_review"]["source_sha256"], release["backup_sha256"])
+        self.assertEqual(d.switch_record()["phase"], "switching")
+        d.rollback()
+        self.assertEqual(d.read_release(), release)
+        self.assertEqual(d.switch_record()["phase"], "active")
+        self.assertEqual(d.attached_images(d.containers()), previous)
+
+    def test_first_upgrade_guard_write_failure_is_before_launch(self):
+        self.prebuilt_fixture()
+        d = self.d
+        d.initial_state = d.read_offline
+        previous = d.attached_images(d.containers())
+        with patch.object(d, "mark_switch", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            d.prebuilt("upgrade")
+        d.start.assert_not_called()
+        self.assertIsNone(d.switch_record())
+        self.assertEqual(d.read_release()["images"], previous)
+        self.running = None
+        d.rollback()
+        self.assertEqual(d.attached_images(d.containers()), previous)
 
     def interrupted_upgrade(self, mixed):
         previous = self.active_pair()
@@ -3571,6 +3670,7 @@ class Compatibility(unittest.TestCase):
         d = self.d
         d.start = ops.Deployment.start
         d.upgrade()
+        self.assertIsNone(d.switch_record())
         commands = [c.args for c in self.run.call_args_list if c.args[:2] == ("docker", "compose")]
         self.assertEqual(commands, [
             (*d.compose, "build"),
@@ -3630,6 +3730,7 @@ class Compatibility(unittest.TestCase):
             self.run.assert_any_call(*d.compose, "stop")
             self.assertEqual(any("create" in c.args for c in self.run.call_args_list), failure != "before-create")
             d.start.assert_not_called()
+            self.assertIsNone(d.switch_record())
             release = d.read_release()
             self.assertEqual(release["images"], {"forgepilot": self.old, "runner": "sha256:" + "3"*64})
             self.assertEqual(release["config_sha256"], ops.digest(config))
@@ -3662,6 +3763,9 @@ class Compatibility(unittest.TestCase):
             d.start.assert_called_once_with(d.compose, recreate=False)
             self.assertFalse(any("Upgrade healthy" in str(c) for c in messages.call_args_list))
             self.assertEqual(d.upgrade_backup(d.read_release())[0], d.read_offline.return_value)
+            self.assertEqual(d.switch_record()["phase"], "switching")
+            # Preserve the evidence and give the next independent fault a fresh deployment.
+            d.switch_path.rename(self.path / (failure + "-switch.json"))
 
     def test_source_upgrade_rechecks_edits_during_stopped_data_probe(self):
         self.live_candidates()
