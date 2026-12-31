@@ -1,5 +1,11 @@
 # 测试与验收
 
+## 跨日部署和预算验证
+
+`scripts/test-prebuilt.sh` 在升级前计算两个完整的演示任务摘要。若账本日期没有改变，要求原摘要和两个计数保持不变。若日期进入下一天，要求 `reserved_pr` 清零、`today_tasks` 和 `today_prs` 归零，任务中的其他字段与先前一致。检查日期不可倒退或超过测试机的 UTC 日期。
+
+浏览器的暂停卷来自之前的测试步骤。`test-review-volume.cjs` 在副本跨日时先用控制器完成日切，再比对任务、执行历史、分账、规划回执和 PR 名额。当天的模拟支出只写入这个一次性副本。`test-workflow-role-budget.cjs` 核对服务端试算日。测试中途若控制器和测试主机都确认进入新的一天，最多重建一次场景。其他错误与断言失败直接报错。
+
 ## 审查意见与返修
 
 `TestParallelReviewFeedbackRuntime` 经模型客户端与内存 HTTP 替身核对重启后规划、返修与两位审查角色收到的末尾要求。`TestParallelReviewFeedbackLimits` 检查 UTF-8 字节、JSON 转义、PR 诊断合并、重复预检和调大上下文后的恢复。`TestParallelReviewFeedbackBeforeSnapshot` 覆盖一次未付费的仓库读取失败。

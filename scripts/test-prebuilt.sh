@@ -174,6 +174,7 @@ exercise() {
   addr=$(compose port forgepilot 8080)
   [[ $addr =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ ]]
   isolated python3 -I -B - "$1" "${addr##*:}" <<'PY'
+from datetime import date, datetime, timezone
 import hashlib
 import http.client
 import json
@@ -221,12 +222,28 @@ if phase != "seed":
 task, = state["tasks"]
 assert task["source"] == "duplicate" and task["status"] == "pr_open" and task["diff"] and not task["pr_url"]
 assert task["agent_calls"] and all(c["status"] == "simulated" and c["cost_usd"] == 0 for c in task["agent_calls"])
-fingerprint = hashlib.sha256(json.dumps(task, sort_keys=True).encode()).hexdigest()
-proof = Path("task.sha256")
+def fingerprint(row):
+    return hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+
+# On a UTC rollover the completed PR no longer holds today's quota.
+# Commit to both exact representations before touching the deployment.
+day = date.fromisoformat(state["day"])
+assert day <= datetime.now(timezone.utc).date(), (phase, "unexpected future day")
+proof = Path("task-proof.json")
 if phase == "seed":
-    proof.write_text(fingerprint)
+    proof.write_text(json.dumps({
+        "day": day.isoformat(), "same": fingerprint(task),
+        "next": fingerprint(dict(task, reserved_pr=False)),
+        "tasks": state["today_tasks"], "prs": state["today_prs"],
+    }))
 else:
-    assert proof.read_text() == fingerprint
+    expected = json.loads(proof.read_text())
+    initial = date.fromisoformat(expected["day"])
+    assert day >= initial, (phase, "accounting day moved backwards")
+    same = day == initial
+    assert state["today_tasks"] == (expected["tasks"] if same else 0), (phase, "task count changed")
+    assert state["today_prs"] == (expected["prs"] if same else 0), (phase, "PR count changed")
+    assert fingerprint(task) == expected["same" if same else "next"], (phase, "task changed")
 PY
 }
 

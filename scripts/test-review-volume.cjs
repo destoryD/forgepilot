@@ -5,16 +5,31 @@ const path=require("node:path");
 const {createHash}=require("node:crypto");
 const digest=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 
+// Restart only a disposable scenario whose accounting day changed while it
+// was running. An assertion failure or an unconfirmed clock shift must fail.
+const midnight=Symbol("UTC midnight");
+module.exports=async function reviewVolume(options) {
+  try {return await checkReviewVolume(options);}
+  catch (err) {if (err!==midnight) throw err;}
+  console.log("Controller and test host crossed UTC midnight, rebuilding the paused review fixture");
+  await checkReviewVolume(options);
+};
+
 // A separate temporary copy of a stopped controller. It stays paused and
 // has no runner. Malformed and stale previews and the dedicated settings
 // failure scenarios are simulated. Queue and restart use the real controller.
-module.exports=async function reviewVolume({page,url,repo,data,headers,snap,startControl,stopControl}) {
+async function checkReviewVolume({page,url,repo,data,headers,snap,startControl,stopControl}) {
   assert.equal(new URL(url).hostname,"127.0.0.1");
   const original=fs.readFileSync(path.join(data,"live.json"));
-  const state=JSON.parse(original);
+  let state=JSON.parse(original);
   assert.ok(state.mode==="live" && state.schema_version===10 && state.paused &&
     !state.restore_review && !state.pending && !state.review_candidates && !state.inflight_calls);
   const id="ba5e000000001121",filename="internal/payment_test.go",when=new Date().toISOString();
+  const day=when.slice(0,10);
+  const checkDay=observed=>{
+    if (observed>day && observed===new Date().toISOString().slice(0,10)) throw midnight;
+    assert.equal(observed,day);
+  };
   const file="package internal\n\n// Check paid orders in the local sandbox.\n";
   const task={id,repo:repo.name,base:repo.base,branch:"forgepilot/"+id,source:"manual",key:digest([id]),
     title:"补充支付状态回归测试",description:"核对已付款订单的处理逻辑。",summary:"增加已付款状态的回归用例",
@@ -26,11 +41,6 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
   // Match reviewCandidate.checksum's exact tuple, including nil dependencies.
   c.digest=digest([1,c.base_sha,c.changes,id,task.key,repo.name,repo.base,task.branch,task.source,0,
     task.title,task.description,"",task.files,task.diff,task.summary,"",null,task.path_info]);
-  state.tasks.unshift(task);
-  state.review_candidates={[id]:c};
-  // Only this disposable volume has a fully spent review slot.
-  state.spent_usd+=2;
-  state.role_spend_usd={...state.role_spend_usd,reviewer:(state.role_spend_usd?.reviewer||0)+2};
   const dir=fs.mkdtempSync(path.join(data,"review-"));
   const volume=path.join(dir,"live.json");
   // Only this fresh, paused copy has a cooldown. Use Go's canonical
@@ -43,6 +53,7 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     const res=await fetch(url+route,{headers,redirect:"error"});
     assert.equal(res.status,200);
     const body=await res.json();
+    if (route.startsWith("/api/state")) checkDay(body.day);
     assert.ok(!JSON.stringify(body).includes(c.digest));
     return body;
   };
@@ -55,10 +66,34 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     await page.waitForSelector("#review-retry");
   };
   try {
-    fs.writeFileSync(volume,JSON.stringify(state),{flag:"wx"});
+    const older=state.day<day;
+    if (older) {
+      // Let the controller roll its own ledger before we seed today's charge.
+      // A new date alone would incorrectly carry old spend and reservations.
+      fs.writeFileSync(volume,original,{flag:"wx"});
+      await startControl(dir);
+      await stopControl();
+      const next=JSON.parse(fs.readFileSync(volume,"utf8"));
+      checkDay(next.day);
+      assert.deepEqual([next.today_tasks,next.today_prs,next.spent_usd],[0,0,0]);
+      assert.ok(!next.role_spend_usd && !next.repo_spend);
+      assert.deepEqual(next.tasks,state.tasks.map(t=>({...t,reserved_pr:false})));
+      assert.deepEqual(next.history,state.history);
+      assert.deepEqual(next.goal_plans,state.goal_plans);
+      state=next;
+    }
+    checkDay(state.day);
+    state.tasks.unshift(task);
+    state.review_candidates={[id]:c};
+    // Only this disposable volume has a fully spent review slot.
+    state.spent_usd+=2;
+    state.role_spend_usd={...state.role_spend_usd,reviewer:(state.role_spend_usd?.reviewer||0)+2};
+    fs.writeFileSync(volume,JSON.stringify(state),{flag:older?"w":"wx"});
     fs.writeFileSync(cooldown,JSON.stringify(until)+"\n",{flag:"wx",mode:0o600});
     await startControl(dir);
     const before=await get("/api/state");
+    assert.equal(before.spent_usd,state.spent_usd);
+    assert.deepEqual(before.role_spend_usd,state.role_spend_usd);
     assert.ok(before.paused && !before.review_candidates && !before.tasks.find(t=>t.id===id).review_retry);
     const candidate=await get(detail),prior=candidate.review_retry;
     assert.equal(prior.wait_until,until);
@@ -91,7 +126,7 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     assert.match(empty.review_guard,/^[a-f0-9]{64}$/);
     assert.deepEqual((await saving).request().postDataJSON(),{...preview.request().postDataJSON(),review_guard:empty.review_guard});
     await page.waitForFunction(()=>!document.getElementById("pref-editor").disabled);
-    await require("./test-workflow-role-budget.cjs")({page,url,repo:repo.name,snap});
+    await require("./test-workflow-role-budget.cjs")({page,url,repo:repo.name,snap,checkDay});
     await page.click("#pref-close");
     const current=(await get(detail)).review_retry;
     assert.equal(current.wait_until,until);
@@ -231,7 +266,7 @@ module.exports=async function reviewVolume({page,url,repo,data,headers,snap,star
     fs.rmSync(dir,{recursive:true,force:true});
     assert.ok(fs.readFileSync(path.join(data,"live.json")).equals(original));
   }
-};
+}
 
 // Let the real zero-impact write finish on the paused controller, but keep
 // its response in transit while exercising both alternate submit paths.

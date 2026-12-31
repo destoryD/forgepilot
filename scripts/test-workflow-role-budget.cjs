@@ -4,7 +4,7 @@ const assert=require("node:assert/strict");
 // The paused review volume has already spent the reviewer's $2 daily cap.
 // Only the draft changes here. Use actual quotes except the two explicit
 // response variations for the repository label and stale timestamp.
-module.exports=async function workflowRoleBudget({page,url,repo,snap}) {
+module.exports=async function workflowRoleBudget({page,url,repo,snap,checkDay}) {
   const endpoint=url+"/api/workflows/preview",posts=[],size=page.viewportSize();
   const record=req=>{if (req.method()==="POST") posts.push(req.url());};
   const phases=["first","repair","review_first","review_repair"];
@@ -17,6 +17,7 @@ module.exports=async function workflowRoleBudget({page,url,repo,snap}) {
     const result=await response.json();
     assert.equal(result.repo,repo);
     assert.equal(result.mode,"live");
+    checkDay(result.budget_day);
     await page.waitForSelector("#wt-result");
     assert.match(result.budget_at,/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/);
     assert.equal(await page.getAttribute("#wt-budget-at","datetime"),result.budget_at);
@@ -81,7 +82,7 @@ module.exports=async function workflowRoleBudget({page,url,repo,snap}) {
     await page.click("#pref-tab-workflow");
     assert.deepEqual(posts,[endpoint,endpoint]);
 
-    // The disposable controller has spent over $2, most of it outside
+    // The disposable controller has spent at least $2, most of it outside
     // the repository ledger. Only the global draft cap is changed here.
     const daily=page.locator("#wt-daily-budget"), original=await page.inputValue("#pref-daily_usd");
     await page.click("#pref-tab-models");
