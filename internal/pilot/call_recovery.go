@@ -209,7 +209,7 @@ func (e *Engine) holdLostResponse(intent callIntent, rec CallRecord) error {
 // Delete only this exact registration and record the settlement in the same
 // state replacement. A failed write leaves either a settled record or the
 // original intent on disk. The storage fault prevents all subsequent writes.
-func (e *Engine) completeCall(intent callIntent, rec CallRecord) error {
+func (e *Engine) completeCall(intent callIntent, rec CallRecord, sdkStop bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	i := slices.Index(e.db.Inflight, intent)
@@ -217,6 +217,12 @@ func (e *Engine) completeCall(intent callIntent, rec CallRecord) error {
 		return errors.New("找不到待结算的模型调用")
 	}
 	e.db.Inflight = slices.Delete(e.db.Inflight, i, i+1)
+	if sdkStop {
+		t := e.find(intent.TaskID)
+		if t.Attempt == rec.Attempt && (t.Status == "running" || t.Status == "reviewing") {
+			t.ReviewStop = sdkSettledStop
+		}
+	}
 	return e.recordCallLocked(intent.TaskID, rec, intent.Estimate)
 }
 

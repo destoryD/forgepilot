@@ -172,6 +172,21 @@ func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, qu
 				if readErr != nil || resp.StatusCode < 400 || resp.StatusCode >= 600 || !sdkRejected(raw) {
 					return raw, &uncertainResultError{errIncomplete}
 				}
+				// Earlier gateways reject the new alias syntax with 400.
+				// Check the serialized job, not the client's default model:
+				// reviews and goal planning can override it independently.
+				if resp.StatusCode == http.StatusPreconditionFailed ||
+					resp.StatusCode == http.StatusBadRequest && sdkBoundRequest(body) {
+					return nil, ErrSDKBindingMismatch
+				}
+				var cause error = statusError(resp.StatusCode)
+				if resp.StatusCode == http.StatusTooManyRequests {
+					cause = rejection429(resp.Header.Get("Retry-After"))
+				}
+				if IsTransient(cause) {
+					return nil, fmt.Errorf("%w: %w", ErrSDKUnavailable, cause)
+				}
+				return nil, fmt.Errorf("%w: %w", ErrSDKRejected, cause)
 			} else if len(raw) > 0 && int64(len(raw)) <= limit {
 				_, usage, _ := wire.answer(raw)
 				if usage.Input > 0 || usage.Output > 0 {

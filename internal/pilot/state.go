@@ -223,6 +223,16 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 	e.day()
 	e.recoverCalls()
 	for _, t := range e.db.Tasks {
+		// In-flight accounting has precedence. If a sibling returned an
+		// explicit rejection, recover that verdict ahead of service errors.
+		if t.ReviewStop == sdkSettledStop && !interruptedReviewRejected(t, e.openAttempt(t.ID)) {
+			t.ReviewStop = reviewService
+			t.fail("云端 Agent 已停止，本轮调用已结算，服务在完成任务记录前中断。请核对绑定、执行记录和费用后手动重试。")
+			if a := e.openAttempt(t.ID); a != nil {
+				a.Failure = "云端 Agent 停止后中断"
+			}
+			continue
+		}
 		if t.Status == "reviewing" && e.stopInterruptedReview(t) {
 			continue
 		}
@@ -471,7 +481,13 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 func (t *Task) move(s, msg string) {
 	t.Updated = now()
 	t.Status = s
-	if s != "failed" {
+	// Siblings may register after a terminal SDK receipt in the same
+	// parallel wave. Never erase the stop until that wave has drained.
+	if t.ReviewStop == sdkSettledStop {
+		if s != "running" && s != "reviewing" {
+			t.ReviewStop = ""
+		}
+	} else if s != "failed" {
 		t.ReviewStop = ""
 	}
 	switch s {

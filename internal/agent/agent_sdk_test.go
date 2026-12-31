@@ -133,6 +133,74 @@ func TestAgentSDKValidation(t *testing.T) {
 	}
 }
 
+func TestAgentSDKBoundAlias(t *testing.T) {
+	name := strings.Repeat("a", 64)
+	suffix := "@" + strings.Repeat("0a", 32)
+	id := name + suffix
+	if !BoundSDKAlias(id) || (Profile{Model: id}).ValidateFor(ProtocolAgentSDK) != nil {
+		t.Fatal("full length binding rejected")
+	}
+	for _, bad := range []string{name + "0" + suffix, name + "@", id + "0", id[:len(id)-1], name + strings.ToUpper(suffix), id + suffix, "_writer" + suffix, id + "\n"} {
+		if BoundSDKAlias(bad) || (Profile{Model: bad}).ValidateFor(ProtocolAgentSDK) == nil {
+			t.Fatal("accepted malformed binding", bad)
+		}
+	}
+	c := sdkTestClient(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.Body != nil {
+			t.Fatal("generation on catalog read")
+		}
+		fmt.Fprintf(w, `{"data":[{"id":%q},{"id":%q},{"id":"writer@invalid"}]}`, id, name)
+	})
+	got, err := c.InspectCatalog(t.Context())
+	if err != nil || !got.Supported || !got.Limited || !slices.Equal(got.IDs, []string{name, id}) {
+		t.Fatal(got, err)
+	}
+}
+
+func TestAgentSDKBindingOutcome(t *testing.T) {
+	const rejected = `{"status":"rejected"}`
+	for _, tc := range []struct {
+		name string
+		code int
+		raw  string
+		kind string
+	}{
+		{"legacy", 400, rejected, "stale"},
+		{"changed", 412, rejected, "stale"},
+		{"extra", 412, `{"status":"rejected","hint":"private-value"}`, "unknown"},
+		{"duplicate", 412, `{"status":"accepted","status":"rejected"}`, "unknown"},
+		{"charged", 412, `{"status":"failed","usage":{"input_tokens":10,"output_tokens":0}}`, "charged"},
+		{"unknown", 412, `{"status":"unknown"}`, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bound := "reader@" + strings.Repeat("f", 64)
+			sent := 0
+			c := sdkTestClient(func(w http.ResponseWriter, r *http.Request) {
+				sent++
+				var job struct{ Model string }
+				if json.NewDecoder(r.Body).Decode(&job) != nil || job.Model != bound {
+					t.Fatal("lost binding")
+				}
+				w.WriteHeader(tc.code)
+				io.WriteString(w, tc.raw)
+			})
+			c.ReviewModel = bound
+			c.Options = Profile{RateLimitRetries: 2}
+			c.KeyPool, _ = NewKeyPool(fixtureKey, []string{"second-fixture-key"})
+			p := Proposal{Changes: map[string]string{"a.go": "y"}}
+			got, err := c.Review(t.Context(), Task{Title: "test", Files: map[string]string{"a.go": "x"}}, p)
+			if err == nil || sent != 1 || got.Approved || errors.Is(err, ErrSDKBindingMismatch) != (tc.kind == "stale") ||
+				UncertainResult(err) != (tc.kind == "unknown") || IsTransient(err) || IsAuthError(err) ||
+				errors.Is(err, ErrSDKRunFailed) != (tc.kind == "charged") || strings.Contains(err.Error(), "private-value") {
+				t.Fatal(err, got, sent)
+			}
+			if tc.kind == "charged" && got.Usage.Input != 10 || tc.kind == "stale" && got.Usage != (Usage{}) {
+				t.Fatal("incorrect usage", got)
+			}
+		})
+	}
+}
+
 func TestAgentSDKRunOutcomes(t *testing.T) {
 	good := sdkTestCompletion(`{"advice":"ok"}`)
 	failed := `{"status":"failed","usage":{"input_tokens":15,"output_tokens":0}}`
@@ -177,6 +245,8 @@ func TestAgentSDKRunOutcomes(t *testing.T) {
 			c.Options = Profile{RateLimitRetries: 2, Timeout: 1}
 			plan, err := c.Plan(t.Context(), Task{Title: "test", Files: map[string]string{"a.go": "x"}})
 			if err == nil || sends != 1 || plan.Advice != "" || UncertainResult(err) != (tc.kind == "unknown") || IsTransient(err) != (tc.kind == "transient") ||
+				errors.Is(err, ErrSDKUnavailable) != (tc.kind == "transient") ||
+				errors.Is(err, ErrSDKRejected) != (tc.kind == "auth" || tc.kind == "reject") ||
 				IsAuthError(err) != (tc.kind == "auth") || errors.Is(err, ErrSDKRunFailed) != (tc.kind == "failed") || strings.Contains(err.Error(), "private-reply") || strings.Contains(err.Error(), fixtureKey) {
 				t.Fatal(sends, plan, err)
 			}

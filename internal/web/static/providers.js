@@ -105,7 +105,8 @@
       role.append(node("strong",b.name));
       if (b.name!==stages.get(b.stage)) role.append(node("small",stages.get(b.stage)));
       const route=b.route?"路由 #"+b.route:"默认配置";
-      model.append(node("code",b.model),node("small",route+" · "+(b.fallback?"备用":"主选")));
+      const pinned=p.protocol==="agent_sdk" && window.ForgeAgents.agentSDK.pinned(b.model);
+      model.append(node("code",b.model),node("small",route+" · "+(b.fallback?"备用":"主选")+(pinned?" · 固定别名":"")));
       item.append(role,model,badge(match(p,b)));
       return item;
     });
@@ -131,7 +132,9 @@
       root.append(input,empty);
     }
     list.append(...rows);
-    root.append(list,node("p","目录仅供核对模型 ID，可能省略别名。实际生成权限请向服务商确认。","pv-note"));
+    const hint=p.protocol==="agent_sdk" ? "固定别名需与目录中的完整指纹一致。"+window.ForgeAgents.agentSDK.pinHint :
+      "目录仅供核对模型 ID，可能省略别名。";
+    root.append(list,node("p",hint+"实际生成权限请向服务商确认。","pv-note"));
   }
 
   function open() {

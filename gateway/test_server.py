@@ -51,6 +51,46 @@ class GatewayConfigTests(unittest.TestCase):
             self.assertEqual(target, Target(sdk, SPEC["model"], expected, KEY))
             self.assertNotIn(KEY, repr(target))
 
+    def test_binding_identity_and_rotation(self):
+        spec = dict(SPEC, pin=True)
+        first = next(iter(self.read({"writer": spec})[1]))
+        self.assertRegex(first, r"^writer@[a-f0-9]{64}$")
+        self.assertNotIn(KEY, first)
+        self.assertNotIn(TOKEN, first)
+        for alias, change in (("writer2", {}), ("writer", {"model": "other"}),
+                              ("writer", {"base_url": "https://other.invalid"}),
+                              ("writer", {"sdk": "pydantic-anthropic"})):
+            with self.subTest(alias=alias, field=list(change)):
+                self.assertNotIn(first, self.read({alias: spec | change})[1])
+        (self.secrets / "upstream").write_text(KEY + "-rotated", encoding="ascii")
+        (self.secrets / "gateway").write_text(TOKEN + "-rotated", encoding="ascii")
+        self.assertIn(first, self.read({"writer": spec | {"base_url": BASES[SPEC["sdk"]] + "/"}})[1])
+        self.assertEqual(list(self.read({"writer": SPEC | {"pin": False}})[1]), ["writer"])
+        for pin in ("true", 1, {}, None):
+            with self.subTest(pin=pin), self.assertRaises(ValueError):
+                self.read({"writer": SPEC | {"pin": pin}})
+        with self.assertRaises(ValueError):
+            self.read({first: SPEC})
+
+    def test_resolve_bound_id_offline(self):
+        alias = "w" * 64
+        _, targets = self.read({alias: SPEC | {"pin": True}, "stable": SPEC})
+        resolved = next(iter(targets))
+        self.assertEqual(len(resolved), 129)
+        with patch("server.uvicorn.run") as run, patch("builtins.print") as out:
+            main(["--resolve", alias], self.config, self.secrets)
+            out.assert_called_once_with(resolved)
+            main(["--resolve", "stable"], self.config, self.secrets)
+            out.assert_called_with("stable")
+            main(["--check", resolved, "stable"], self.config, self.secrets)
+            with self.assertRaisesRegex(SystemExit, "position 1$"):
+                main(["--check", alias], self.config, self.secrets)
+            for args in (["--resolve", KEY], ["--resolve", alias, "extra"], ["--resolve"]):
+                with self.subTest(args=args), self.assertRaises(SystemExit) as ctx:
+                    main(args, self.config, self.secrets)
+                self.assertNotIn(KEY, str(ctx.exception))
+            run.assert_not_called()
+
     def test_check_config_offline(self):
         self.read({"writer": SPEC, "audit": dict(SPEC, model="test2")})
         with patch("server.uvicorn.run") as run, patch("builtins.print") as out:
@@ -147,6 +187,47 @@ class GatewayEndpointTests(unittest.IsolatedAsyncioTestCase):
                     response = await self.client.request(method, path + query, headers=headers, json=JOB)
                     self.check(response, 401)
         self.run_job.assert_not_awaited()
+
+    async def test_binding_must_match_even_while_busy(self):
+        pinned = "writer@" + "c" * 64
+        stale = "writer@" + "a" * 64
+        app = app_for(TOKEN, {pinned: self.targets["writer"]}, run=self.run_job, concurrency=1)
+        started = asyncio.Event()
+        wait = asyncio.Event()
+
+        async def hold(*args):
+            started.set()
+            await wait.wait()
+            return ANSWER
+
+        self.run_job.side_effect = hold
+        async with asyncio.timeout(5), http.AsyncClient(
+                transport=http.ASGITransport(app=app), base_url="http://test.local", trust_env=False) as client:
+            catalog = await client.get("/models", headers=AUTH)
+            self.check(catalog, 200, {"data": [{"id": pinned}]})
+
+            async def submit(model):
+                return await client.post("/runs", headers=AUTH, json=JOB | {"model": model})
+
+            for invalid in ("writer@", "writer@" + "A" * 64, "writer@" + "c" * 65, pinned + "@"):
+                self.check(await submit(invalid), 400)
+            self.check(await submit(stale), 412)
+            self.check(await submit("writer"), 412)
+            self.run_job.assert_not_awaited()
+            first = asyncio.create_task(submit(pinned))
+            try:
+                await started.wait()
+                self.check(await submit(stale), 412)
+                self.check(await submit("writer"), 412)
+                self.check(await submit(pinned), 429)
+            finally:
+                wait.set()
+                self.check(await first, 200, ANSWER)
+            self.run_job.assert_awaited_once_with(self.targets["writer"], JOB | {"model": pinned})
+        # Removing a pinned mapping or reverting to a floating one must not
+        # let a previously selected deployment fall back to the bare name.
+        self.check(await self.submit(json=JOB | {"model": pinned}), 412)
+        self.run_job.assert_awaited_once()
 
     async def test_valid_job_is_forwarded_once_and_usage_is_preserved(self):
         for settings in ({"temperature": 0, "max_output_tokens": 1},

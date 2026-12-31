@@ -1,5 +1,6 @@
 """Optional ForgePilot cloud Agent SDK gateway. Read credentials only at startup."""
 import asyncio
+import hashlib
 import hmac
 import json
 import re
@@ -15,7 +16,15 @@ from starlette.routing import Route
 from providers import BASES, Target, UnsupportedSettings, invoke, unique
 
 ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+MODEL_ID = re.compile(ALIAS.pattern + r"(?:@[0-9a-f]{64})?")
 MAX_BODY = 2 << 20
+
+
+def bound_alias(name, target):
+    """Identify an exact public deployment mapping, independent of key rotation."""
+    identity = ["forgepilot.agent.v1", name, target.sdk, target.model, target.base_url]
+    encoded = json.dumps(identity, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    return name + "@" + hashlib.sha256(encoded).hexdigest()
 
 
 def secret(root, name):
@@ -35,7 +44,8 @@ def load(config, secrets):
     targets = {}
     for name, spec in mappings.items():
         if (not ALIAS.fullmatch(name) or not isinstance(spec, dict)
-                or set(spec) - {"sdk", "model", "credential", "base_url"}):
+                or set(spec) - {"sdk", "model", "credential", "base_url", "pin"}
+                or type(spec.get("pin", False)) is not bool):
             raise ValueError("invalid deployment mapping")
         sdk, model = spec["sdk"], spec["model"]
         if sdk not in BASES or not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}", model):
@@ -51,7 +61,10 @@ def load(config, secrets):
         key = secret(secrets, spec["credential"])
         if hmac.compare_digest(key, token):
             raise ValueError("use separate gateway and upstream keys")
-        targets[name] = Target(sdk, model, base, key)
+        target = Target(sdk, model, base, key)
+        # A pinned deployment accepts only its bound name. Never expose a
+        # second, floating name which could bypass the deployment check.
+        targets[bound_alias(name, target) if spec.get("pin") else name] = target
     return token, targets
 
 
@@ -70,11 +83,13 @@ def valid_job(data):
     for key in ("temperature", "top_p"):
         if key in data and (type(data[key]) not in (int, float) or not 0 <= data[key] <= 1):
             return False
-    return bool(ALIAS.fullmatch(data["model"]))
+    return bool(MODEL_ID.fullmatch(data["model"]))
 
 
 def app_for(token, targets, run=invoke, concurrency=4):
     active = 0
+    readers = asyncio.Semaphore(concurrency)
+    pinned = {name.partition("@")[0] for name in targets if "@" in name}
 
     def reply(body, code=200):
         return JSONResponse(body, status_code=code, headers={"Cache-Control": "no-store"})
@@ -93,24 +108,30 @@ def app_for(token, targets, run=invoke, concurrency=4):
         nonlocal active
         if not authorized(request):
             return reply({"status": "rejected"}, 401)
+        # Bound the number of buffered requests separately. A stale binding
+        # must never turn into a retryable 429 merely because SDK slots are full.
+        try:
+            async with asyncio.timeout(15), readers:
+                buf = bytearray()
+                async for chunk in request.stream():
+                    if len(buf) + len(chunk) > MAX_BODY:
+                        return reply({"status": "rejected"}, 413)
+                    buf.extend(chunk)
+                data = json.loads(buf.decode(), object_pairs_hook=unique)
+                if not valid_job(data):
+                    return reply({"status": "rejected"}, 400)
+                model = data["model"]
+                if model not in targets:
+                    stale = "@" in model or model in pinned
+                    return reply({"status": "rejected"}, 412 if stale else 400)
+                data["input"].encode()
+                data["instructions"].encode()
+        except (ValueError, RecursionError, TimeoutError):
+            return reply({"status": "rejected"}, 400)
         if active >= concurrency:
             return reply({"status": "rejected"}, 429)
         active += 1
         try:
-            try:
-                buf = bytearray()
-                async with asyncio.timeout(15):
-                    async for chunk in request.stream():
-                        if len(buf) + len(chunk) > MAX_BODY:
-                            return reply({"status": "rejected"}, 413)
-                        buf.extend(chunk)
-                data = json.loads(buf.decode(), object_pairs_hook=unique)
-                if not valid_job(data) or data["model"] not in targets:
-                    return reply({"status": "rejected"}, 400)
-                data["input"].encode()
-                data["instructions"].encode()
-            except (ValueError, RecursionError, TimeoutError):
-                return reply({"status": "rejected"}, 400)
             # From here on a billable request may have been sent. A timeout or
             # broken upstream reply must never authorize another generation.
             try:
@@ -133,12 +154,19 @@ def app_for(token, targets, run=invoke, concurrency=4):
 
 
 def main(args, config=Path("/etc/gateway/agents.json"), secrets=Path("/run/secrets")):
-    if args and args[0] != "--check":
-        raise SystemExit("Usage: server.py [--check [ALIAS ...]]")
+    resolve = len(args) == 2 and args[0] == "--resolve" and ALIAS.fullmatch(args[1])
+    if args and args[0] != "--check" and not resolve:
+        raise SystemExit("Usage: server.py [--check [ALIAS ...] | --resolve NAME]")
     try:
         token, targets = load(config, secrets)
     except Exception:
         raise SystemExit("Check SDK gateway aliases, model IDs, URLs and credential files.") from None
+    if resolve:
+        for model in targets:
+            if model.partition("@")[0] == args[1]:
+                print(model)
+                return
+        raise SystemExit("Missing SDK gateway alias")
     if args:
         missing = [str(i) for i, alias in enumerate(args[1:], 1) if alias not in targets]
         if missing:

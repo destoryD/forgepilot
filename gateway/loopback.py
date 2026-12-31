@@ -9,10 +9,10 @@ from test_providers import ALIASES, MODELS, answer, target
 import uvicorn
 from starlette.responses import JSONResponse
 from starlette.routing import Route
-from server import app_for
+from server import app_for, bound_alias
 
 
-async def main():
+async def once(pinned):
     calls = []
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -22,6 +22,8 @@ async def main():
         # production loader always requires HTTPS for model credentials.
         aliases = {name: replace(target(sdk), base_url=local + "/" + name)
                    for name, sdk in ALIASES.items()}
+        if pinned:
+            aliases = {bound_alias(name, target): target for name, target in aliases.items()}
         service = app_for("offline-gateway-test-key", aliases)
 
         async def provider(request):
@@ -44,7 +46,8 @@ async def main():
                         await worker
                         raise RuntimeError("gateway failed to start")
                     await asyncio.sleep(.03)
-            env = dict(os.environ, FORGEPILOT_SDK_TEST_URL=local, GOPROXY="off")
+            env = dict(os.environ, FORGEPILOT_SDK_TEST_URL=local, GOPROXY="off",
+                       FORGEPILOT_SDK_TEST_PINNED="1" if pinned else "0")
             proc = await asyncio.create_subprocess_exec(
                 "go", "test", "-tags=sdkloopback", "-count=1", "-v", "-run",
                 "^TestSDKGatewayLoopback$", "./internal/pilot", env=env,
@@ -54,6 +57,11 @@ async def main():
         finally:
             server.should_exit = True
             await worker
+
+
+async def main():
+    await once(False)
+    await once(True)
 
 
 if __name__ == "__main__":

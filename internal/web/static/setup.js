@@ -5,7 +5,7 @@
   const steps = ['仓库与测试', '模型与预算', '调度与审批', '导出与部署'];
   const maxProviders = 8;
   const protocols = '<option value="">OpenAI 兼容 · Chat Completions</option><option value="anthropic">Anthropic · Messages</option><option value="gemini">Google Gemini · GenerateContent</option><option value="agent_sdk">云端 Agent SDK</option>';
-  const sdkHint = '可使用 OpenAI Agents、Pydantic AI 或自建服务的兼容网关。填写 HTTPS 根地址，本机回环地址可用 HTTP。系统自动追加 POST /runs 和 GET /models。必须在服务器配置 Bearer 密钥。';
+  const sdkHint = '可使用 OpenAI Agents、Pydantic AI 或自建服务的兼容网关。填写 HTTPS 根地址，本机回环地址可用 HTTP。系统自动追加 POST /runs 和 GET /models。必须在服务器配置 Bearer 密钥。使用内置网关时，可在网关容器中运行 /opt/venv/bin/python server.py --resolve writer，将 writer 换为实际名称，粘贴完整结果。';
   const providerID = /^[a-z][a-z0-9_]{0,31}$/;
   const defaultListen = '127.0.0.1:8080';
   const defaultData = 'data';
@@ -76,6 +76,7 @@
         <label>审查模型（选填）<input id="setup-review_model" placeholder="留空时复用编码模型"></label>
       </div>
       <p class="muted" id="setup-alias-hint" hidden></p>
+      <p class="muted" id="setup-pin-hint" role="status" hidden></p>
       <div class="setup-box">
         <h4>默认费率与每日预算</h4>
         <p class="muted">各 Agent 默认使用此费率，可在下方单独调整。每日额度在 UTC 00:00 重置。</p>
@@ -731,6 +732,14 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     }
     function updateHints() {
       if (step===2) policyEditor?.validate();
+      const pinned=[];
+      if (value('model_protocol')==='agent_sdk') {
+        if (window.ForgeAgents.agentSDK.pinned(value('model'))) pinned.push('编码');
+        if (window.ForgeAgents.agentSDK.pinned(value('review_model'))) pinned.push('审查');
+      }
+      const pinHint=get('pin-hint');
+      pinHint.hidden=!pinned.length;
+      pinHint.textContent=pinned.length ? pinned.join('、')+'使用固定别名。'+window.ForgeAgents.agentSDK.pinHint : '';
       get('reserve').textContent = reserveLabel();
       if (step === 1) note.textContent = '单次最高预留 ' + get('reserve').textContent;
       get('sandbox-slots').placeholder = value('workers') || '并行执行器数';

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net/http"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -335,6 +337,121 @@ func TestGoalPlanningPanicSettlesOnce(t *testing.T) {
 	}
 	if m := e.Metrics(); m.Active != 0 || m.Reserved != 0 || m.PlanningEstimated != 1 || m.PlanningEstimatedUSD != m.Spent || m.Failed != 1 || f.requests.Load() != 1 {
 		t.Fatal("panic leaked a reservation or lost a charge", m)
+	}
+}
+
+func TestGoalPlanningSDKBindingRejection(t *testing.T) {
+	bound := "planner@" + strings.Repeat("a", 64)
+	const rejected = `{"status":"rejected"}`
+	for _, tc := range []struct {
+		name, model string
+		status      int
+		reply       string
+		estimated   bool
+		cost        float64
+	}{
+		{"mismatch", bound, 412, rejected, false, 0},
+		{"explicit-mismatch", "planner", 412, rejected, false, 0},
+		{"legacy-gateway", bound, 400, rejected, false, 0},
+		{"plain-alias", "planner", 400, rejected, true, 0},
+		{"empty-response", bound, 412, "", true, 0},
+		{"usage-reported", bound, 412, `{"status":"rejected","usage":{"input_tokens":12,"output_tokens":7}}`, false, .000026},
+		{"billed-failure", bound, 200, `{"status":"failed","usage":{"input_tokens":7,"output_tokens":0}}`, false, .000007},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &planFixture{recorder: &recorder{}}
+			base := openPlanning(t, t.TempDir(), f)
+			cfg := base.defaults
+			cfg.Data, cfg.Protocol = t.TempDir(), agent.ProtocolAgentSDK
+			team := *cfg.Team
+			team.Planner.Model = tc.model
+			cfg.Team = &team
+			sends := 0
+			client := &agent.Client{APIKey: "fixture-plan-key", HTTPClient: &http.Client{Transport: settingsTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				sends++
+				var job struct{ Model string }
+				if r.Method != "POST" || r.URL.Path != "/v1/runs" || json.NewDecoder(r.Body).Decode(&job) != nil || job.Model != tc.model {
+					t.Fatal("unexpected planning request", job.Model)
+				}
+				return &http.Response{StatusCode: tc.status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.reply))}, nil
+			})}}
+			open := func() *Engine {
+				x, err := Open(cfg, f, client, base.test)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { x.Close() })
+				return x
+			}
+			e := open()
+			input := PlanInput{Repo: cfg.Repos[0].Name, GoalBrief: agent.GoalBrief{Title: "Plan a small change"}}
+			quote, err := e.PreviewPlan(input)
+			if err != nil || quote.Model != tc.model || quote.Estimate <= 0 || sends != 0 {
+				t.Fatal("preview", quote, err)
+			}
+			req := PlanRequest{PlanInput: input, Revision: quote.Revision, Confirm: true, Key: "sdk-planning-test-key"}
+			want := tc.cost
+			if tc.estimated {
+				want = quote.Estimate
+			}
+			// The same key cannot retry the run, including after restart.
+			for i := 0; i < 3; i++ {
+				if i == 2 {
+					if err := e.Close(); err != nil {
+						t.Fatal(err)
+					}
+					e = open()
+				}
+				got, err := e.DecomposeGoal(t.Context(), req)
+				if err == nil || len(got.Steps) != 0 || sends != 1 || len(e.db.Access.Audit) != 1 ||
+					len(e.db.Tasks)+len(e.db.Goals) != 0 || e.planCancel != nil || len(e.allowance.seats)+len(e.allowance.claims) != 0 || e.reserved != 0 {
+					t.Fatal("rejected planning was dispatched again or retained resources", i, sends, err)
+				}
+				history := e.PlanHistory()
+				if len(history) != 1 || history[0].Call.Status != "failed" || history[0].Call.Model != tc.model ||
+					history[0].Estimate != quote.Estimate || history[0].Estimated != tc.estimated {
+					t.Fatal("incorrect failure receipt", history)
+				}
+				if errors.Is(err, agent.ErrSDKBindingMismatch) != (want == 0) ||
+					want == 0 && (!strings.Contains(err.Error(), "未计费") || history[0].Call.Usage != (agent.Usage{})) {
+					t.Fatal("binding rejection lost its zero-cost result", err, history)
+				}
+				checkCallSpend(t, want, history[0].Call.Cost, e.db.Spent, e.db.RoleSpend["planner"], e.db.RepoSpend[req.Repo])
+				if m := e.Metrics(); m.Failed != 1 || m.Active != 0 || m.Reserved != 0 || (m.PlanningEstimated == 1) != tc.estimated {
+					t.Fatal(m)
+				}
+			}
+		})
+	}
+}
+
+func TestGoalPlanningSDKBindingErrorIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		err       error
+		estimated bool
+		free      bool
+	}{
+		{"wrapped", fmt.Errorf("planner: %w", agent.ErrSDKBindingMismatch), false, true},
+		{"same-message", errors.New(agent.ErrSDKBindingMismatch.Error()), false, false},
+		{"uncertain-usage", agent.ErrSDKBindingMismatch, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &planFixture{recorder: &recorder{}, run: func(context.Context) (agent.GoalDraft, error) {
+				return agent.GoalDraft{Estimated: tc.estimated}, tc.err
+			}}
+			e := openPlanning(t, t.TempDir(), f)
+			req := planningRequest(t, e)
+			_, err := e.DecomposeGoal(t.Context(), req)
+			if err == nil || errors.Is(err, agent.ErrSDKBindingMismatch) != tc.free || len(e.db.Plans) != 1 {
+				t.Fatal(err)
+			}
+			p := e.db.Plans[0]
+			if p.Estimated == tc.free || tc.free && p.Call.Cost != 0 || !tc.free && p.Call.Cost != p.Estimate {
+				t.Fatal("unexpected binding settlement", p)
+			}
+		})
 	}
 }
 

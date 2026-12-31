@@ -74,21 +74,30 @@ func TestSDKGatewayLoopback(t *testing.T) {
 	})
 	c := &agent.Client{BaseURL: base, Protocol: agent.ProtocolAgentSDK, APIKey: key, Model: "unused-writer",
 		HTTPClient: &http.Client{Transport: wire, Timeout: 10 * time.Second}}
+	pinned := os.Getenv("FORGEPILOT_SDK_TEST_PINNED") == "1"
 	catalog, err := c.InspectCatalog(t.Context())
 	if err != nil || !catalog.Supported || catalog.Limited || catalog.KeyNumber != 1 ||
-		!slices.Equal(catalog.IDs, []string{"claude", "gemini", "oa"}) {
+		len(catalog.IDs) != 3 {
 		t.Fatalf("GET /models: catalog=%+v err=%v", catalog, err)
+	}
+	aliases := map[string]string{}
+	for i, name := range []string{"claude", "gemini", "oa"} {
+		id := catalog.IDs[i]
+		if (!pinned && id != name) || (pinned && (!agent.BoundSDKAlias(id) || !strings.HasPrefix(id, name+"@"))) {
+			t.Fatalf("unexpected deployment ID %q", id)
+		}
+		aliases[name] = id
 	}
 	t.Logf("GET /models aliases=%v", catalog.IDs)
 	for _, name := range []string{"oa", "claude", "gemini"} {
-		alias = name
+		alias = aliases[name]
 		r := role{name: "审查", stage: "review", profile: agent.Profile{Model: alias,
 			InputPrice: 2, OutputPrice: 5, CacheReadPrice: .5, CacheWritePrice: 4}}
 		c.ReviewModel, c.Options = alias, r.profile
 		got, err := c.Review(t.Context(), task, proposal)
 		want := agent.Usage{Input: 43, Output: 10, CacheRead: 2}
 		total, write := .000133, 0.0 // 41 ordinary inputs, 2 reads, 10 outputs
-		if alias == "claude" {
+		if name == "claude" {
 			want.CacheWrite = 3
 			total, write = .000139, .000012 // 38 ordinary inputs, 2 reads, 3 writes, 10 outputs
 		}
@@ -102,7 +111,19 @@ func TestSDKGatewayLoopback(t *testing.T) {
 		t.Logf("POST /runs alias=%s approved=true input=%d output=%d cache_read=%d cache_write=%d cost_usd=%.6f read_usd=%.6f write_usd=%.6f",
 			alias, got.Usage.Input, got.Usage.Output, got.Usage.CacheRead, got.Usage.CacheWrite, cost, cacheRead, cacheWrite)
 	}
-	if !slices.Equal(sent, []string{"models", "oa", "claude", "gemini"}) {
+	want := []string{"models", aliases["oa"], aliases["claude"], aliases["gemini"]}
+	if pinned {
+		for _, missing := range []string{"oa", "oa@" + strings.Repeat("f", 64)} {
+			alias, c.ReviewModel, c.Options.Model = missing, missing, missing
+			got, err := c.Review(t.Context(), task, proposal)
+			if !errors.Is(err, agent.ErrSDKBindingMismatch) || got.Approved || got.Usage != (agent.Usage{}) {
+				t.Fatal("stale binding reached the upstream", got, err)
+			}
+			want = append(want, missing)
+		}
+		t.Log("bare and stale IDs rejected before SDK dispatch")
+	}
+	if !slices.Equal(sent, want) {
 		t.Fatal("unexpected request sequence", sent)
 	}
 }

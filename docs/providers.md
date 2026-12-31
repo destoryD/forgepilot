@@ -26,7 +26,7 @@ test -f keys/gateway || openssl rand -hex 32 > keys/gateway
 
 1. 编辑 `agents.json`，将[示例](../gateway/agents.example.json)中的模型 ID 换成账户可以使用的型号。只保留需要的别名。每项的 `credential` 对应 `keys/` 下的文件名。在服务器上用凭据管理系统分别提供 `keys/openai`、`keys/anthropic` 或 `keys/gemini`。每个文件一把密钥，16–4096 个可见 ASCII 字符。网关令牌须和所有模型密钥不同。不要放入 Git 或镜像。
 2. 容器以 UID、GID 10001 运行。让这个用户能读取 `agents.json` 及专用密钥并能进入 `keys/`。例如在普通 Linux Docker 上用 `sudo chgrp 10001 agents.json keys keys/*`、`sudo chmod 750 keys` 和 `sudo chmod 640 agents.json keys/*`。启用用户映射的 Docker 需匹配映射后的组。
-3. 按下面的命令从 `gateway/` 构建镜像，检查映射和密钥文件，然后再启动。预检命令不调用模型。将最后三个别名替换成所有启用角色及其备用、路由实际使用的名称。只配置一个别名时只写这一个。没有参数的 `--check` 仅检查映射与凭据。示例模型名必须替换。缺少别名时按给出的参数序号核对。单核主机先把 [Compose 文件](../gateway/compose.yaml) 中的 `cpus` 调整为 1。
+3. 按下面的命令从 `gateway/` 构建镜像，检查映射和密钥文件，然后再启动。预检命令不调用模型。将最后三个别名替换成所有启用角色及其备用、路由实际使用的名称。只配置一个别名时只写这一个。若使用[固定别名](#固定云端-agent)，构建后先用 `--resolve` 得到完整标识，再将下方预检命令中的相应名称替换为该值。没有参数的 `--check` 仅检查映射与凭据。示例模型名必须替换。缺少别名时按给出的参数序号核对。单核主机先把 [Compose 文件](../gateway/compose.yaml) 中的 `cpus` 调整为 1。
 
    ```sh
    docker compose -p forgepilot-sdk config -q
@@ -54,9 +54,42 @@ test -f keys/gateway || openssl rand -hex 32 > keys/gateway
    按 [Linux 部署说明](docker.md#选择一种凭证方式)准备控制台令牌、GitHub 凭据及 `.env`。在文件挂载模式下设置 `FORGEPILOT_MODEL_KEY_FILE=/run/secrets/forgepilot/model-key` 并执行 `sh scripts/deploy.sh live doctor --secrets`。核对通过后使用 `sh scripts/deploy.sh live up --secrets`。异机部署用密钥管理系统向两端分别分发同一网关令牌。额外网关使用[独立凭据](agents.md#多服务商和独立密钥)。先在控制面检查目录，再授权试运行。
 6. 修改映射或密钥前先暂停派发、等待空闲并备份配置。在 `gateway/` 重新预检后运行 `docker compose -p forgepilot-sdk up -d --force-recreate --wait`。只换上游密钥时主服务无需改动。更换网关令牌须同步替换控制面的 `secrets/model-key` 且在项目根目录按[同路径更新](deployment.md#同路径更新密钥和配置)执行 `sh scripts/deploy.sh live reload --secrets`。停用网关前先将所有角色切往其他服务并确认空闲，再在 `gateway/` 中执行 `docker compose -p forgepilot-sdk down`。
 
+### 固定云端 Agent
+
+1.87 起可为每个部署单独选择是否固定模型。普通别名沿用原有语义。启用后只有带指纹的完整标识有效，旧的同名调用将停止。需要同时服务新旧任务时，先创建一个新别名，保留旧映射至任务结束。
+
+在 `gateway/agents.json` 对应条目中增加 `"pin": true`，例如下方的编码角色。模型名须替换成账户可访问的实际型号。其余模型可以独立设置。
+
+```json
+{
+  "writer": {
+    "sdk": "openai-agents",
+    "model": "REPLACE_OPENAI_MODEL_ID",
+    "credential": "openai",
+    "pin": true
+  }
+}
+```
+
+在 `gateway/` 中按前文构建并准备好凭据后，先解析别名，再用完整结果预检。此处示例只启用编码别名。其他角色须使用已部署的别名。
+
+```sh
+writer=$(docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/venv/bin/python server.py --resolve writer) &&
+  docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/venv/bin/python server.py --check "$writer" &&
+  printf '%s\n' "$writer"
+```
+
+只有预检成功后才启动或重建网关。部署中的实例先暂停并等到空闲。将输出的完整值粘贴到向导的模型输入框，或在已部署控制面的「Agent 控制台」读取对应的主用或备用目录后选择。列表只简写指纹，保存和导出使用完整值。重新选择服务商时会取消原目录请求。检查默认模型、审查模型、目标规划、各角色主备和路由覆盖，逐项更新单价。保存后重新核对报价再授权。
+
+- 完整标识由原名称、`@` 和 64 位小写十六进制指纹组成。网关按别名、适配器、模型 ID 和去掉末尾斜线的实际基础地址计算。缺省地址与显式填写相同地址等价。密钥、凭据文件名和费率不参与计算。换钥不需要更换标识。指纹无法识别厂商对同名模型的内部更新、账户权限或费率变化。
+- 执行任务时，在首个付费角色前按实际路线检查启用的主用固定别名，每个服务商读取一次目录，合计限时 8 秒。未列出完整值、无权读取或目录无效均停止。单次重审只核对该次审查角色。备用模型仅在切换时由网关核对。独立目标拆解直接由网关检查，不额外读取目录。
+- 映射失效后，网关在调用厂商前拒绝，控制面不改用同名普通别名。明确的绑定拒绝不自动换钥、切备用或重新编码。已完成的其他角色正常结算。未通过的单次重审需要重新确认费用。缺少可信回执时仍须核账。
+- 任务收到明确的其他 4xx 拒绝时，401 或 403 先按配置轮换凭据，仍失败则人工处理。408、429 与 5xx 的明确拒绝沿用临时故障策略。网关错误和已计费失败均不能替代审查意见。重试保留原有反馈，首轮必需角色继续执行。独立目标拆解仅在明确绑定拒绝时释放空用量预留，其他无可信用量的失败仍保守估算。
+- 回退到 1.86 或更早版本前，先暂停并备份，移除活动配置中所有固定标识，确认旧网关能识别的映射和价格。旧版网关配置不支持 `pin` 键，即使为 `false` 也要移除。按[部署与恢复](deployment.md)使用目标镜像验证配置和存量数据。无法读取时使用升级前备份，保留历史记录原样。
+
 ### 切换别名和计价
 
-控制面快照固定的是别名和单价，不感知同名别名背后的模型变化。换模型时建议新增 `writer-v2` 并暂留旧别名。预检两者，在控制面核对目录，更新默认、角色、路由和备用配置的别名及单价，重新核对预算和待审报价。确认旧任务结束、没有配置引用旧别名后再移除旧映射。
+未启用固定别名时，快照中的别名和单价无法反映网关的映射变化。换模型时建议新增 `writer-v2` 并暂留旧别名。预检两者，在控制面核对目录，更新默认、角色、路由和备用配置的别名及单价，重新核对预算和待审报价。确认旧任务结束、没有配置引用旧别名后再移除旧映射。
 
 ### 网关用量核对
 
@@ -72,8 +105,9 @@ test -f keys/gateway || openssl rand -hex 32 > keys/gateway
 
 所有请求均使用 `Authorization: Bearer <网关令牌>`。部署端必须只允许预置的别名。控制面不向网关提供 GitHub 访问令牌、执行器套接字或任意工具权限。请求会包含授权范围内的代码和任务上下文，先确认上游有权处理这些内容。
 
-- `GET /models` 返回 `{"data":[{"id":"writer"},{"id":"reviewer"}]}`。别名长度为 1–64，以英文字母或数字开头，其余字符可用字母、数字、点、短横线和下划线。
+- `GET /models` 返回 `{"data":[{"id":"writer"},{"id":"reviewer"}]}`。普通别名长度为 1–64，以英文字母或数字开头，其余字符可用字母、数字、点、短横线和下划线。支持固定绑定时，每个固定条目只返回一个完整的 `名称@指纹`。自建服务须按前述字段顺序，将 `["forgepilot.agent.v1", name, sdk, model, base_url]` 编码为无额外空白的 ASCII JSON 数组，指纹为其 SHA-256 小写十六进制值。
 - `POST /runs` 使用 JSON 对象，必填 `model`、`instructions`、`input` 和 `max_output_tokens`。前两项为别名和系统指令，`input` 是已序列化的任务 JSON 字符串。可选 `temperature` 或 `top_p`，范围 0–1，不能同时提供。不要设置 `reasoning_effort`、`token_field` 或 `response_format=json_object`。网关拒绝被 SDK 静默省略的采样或输出上限设置。
+- 对固定名称必须精确匹配。若绑定已变更、已撤下或仅提交了其普通名称，应在发起生成前返回 HTTP 412 及单字段 `{"status":"rejected"}`。禁止自动退回普通名称。带指纹请求在旧网关遇到 HTTP 400 和同一拒绝体时也会停止。若返回真实失败用量、额外字段或响应不完整，则按下方费用与未知结果规则判断。
 - 成功时 HTTP 200 返回唯一终态。下例是审查结果。实际输出内容必须遵循本次角色的 JSON 指令，不允许额外工具调用。输入总数包含缓存读写，输出包含计费的推理 Token。不要按缓存重复加总。
 
 ```json

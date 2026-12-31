@@ -14,13 +14,16 @@ type reviewStop string
 const (
 	reviewCapacity reviewStop = "capacity"
 	reviewService  reviewStop = "service"
+	// This transient marker is persisted with a settled, terminal SDK
+	// failure. It closes the crash window before the worker finalizes.
+	sdkSettledStop reviewStop = "sdk"
 )
 
 var errReviewStop = errors.New("invalid review stop")
 
 func (v *reviewStop) UnmarshalJSON(raw []byte) error {
 	var code string
-	if json.Unmarshal(raw, &code) != nil || reviewStop(code) != reviewCapacity && reviewStop(code) != reviewService {
+	if json.Unmarshal(raw, &code) != nil || reviewStop(code) != reviewCapacity && reviewStop(code) != reviewService && reviewStop(code) != sdkSettledStop {
 		return errReviewStop
 	}
 	*v = reviewStop(code)
@@ -31,9 +34,27 @@ func (s *State) validReviewStop(t *Task) bool {
 	if t.ReviewStop == "" {
 		return true
 	}
+	if s.Mode != "live" || s.Schema < 10 || t.Attempt < 1 || t.ApprovalID != "" ||
+		t.JournalDigest != "" || t.ReviewSource != 0 || t.ManualRepair {
+		return false
+	}
+	if t.ReviewStop == sdkSettledStop {
+		if _, pending := s.Pending[t.ID]; pending || t.Error != "" {
+			return false
+		}
+		for _, c := range t.Calls {
+			if c.Attempt != t.Attempt || c.Status != "failed" {
+				continue
+			}
+			if t.Status == "running" && (c.Stage == "plan" || c.Stage == "code") ||
+				t.Status == "reviewing" && c.Stage == "review" {
+				return true
+			}
+		}
+		return false
+	}
 	return (t.ReviewStop == reviewCapacity || t.ReviewStop == reviewService) &&
-		s.Mode == "live" && s.Schema >= 10 && t.Status == "failed" && t.Attempt > 0 && t.Error != "" &&
-		t.ApprovalID == "" && t.JournalDigest == "" && t.ReviewSource == 0 && !t.ManualRepair
+		t.Status == "failed" && t.Error != ""
 }
 
 // CheckReviewStop is a capability check for maintenance. Old readers may

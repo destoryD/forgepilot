@@ -191,6 +191,47 @@ def review_stop_snapshot(reason="capacity"):
     return dict(STATE, mode="live", schema_version=10, tasks=[task])
 
 
+def sdk_stop_snapshot(stage="review", *, sibling=False, charged=False):
+    """A terminal SDK receipt was saved before the worker finished the attempt."""
+    state = dict(inflight_snapshot(), schema_version=10)
+    task, = state["tasks"]
+    intent, = state["inflight_calls"]
+    row, = state["history"]["abc"]
+    status = "reviewing" if stage == "review" else "running"
+    cost = 0.00002 if charged else 0
+    role = {"plan": "规划", "code": "主 Agent", "review": "QA"}[stage]
+    receipt = {"time": intent["started_at"], "attempt": 1, "name": role,
+               "provider": "default", "model": "alias@" + "a"*64, "stage": stage, "status": "failed",
+               "cost_usd": cost, "usage": {"prompt_tokens": 20 if charged else 0, "completion_tokens": 0}}
+    task.update(status=status, review_stop="sdk", error="", agent_calls=[receipt], cost_usd=cost)
+    state["spent_usd"] = cost
+    if sibling:
+        row.update(status=status, calls=1, cost_usd=cost)
+        intent.update(name="审查", stage="review", slot="reviewer")
+    else:
+        del state["inflight_calls"], state["history"]
+    return state
+
+
+def invalid_sdk_stop_snapshots():
+    state = sdk_stop_snapshot()
+    task, = state["tasks"]
+    call, = task["agent_calls"]
+    yield dict(state, mode="demo")
+    yield dict(state, schema_version=9)
+    yield dict(json.loads(ops.restore_bytes(state, b"wrapped")), restore_source_schema=9)
+    yield dict(state, pending={"abc": {}})
+    for change in ({"status": "failed", "error": "stopped"}, {"status": "queued"}, {"status": "running"},
+                   {"status": "testing"}, {"review_stop": "service"}, {"review_stop": "capacity"},
+                   {"attempt": 0}, {"attempt": True}, {"error": "stopped"}, {"error": None},
+                   {"approval_id": "abc"}, {"journal_digest": "a"*64}, {"review_source_attempt": 1},
+                   {"manual_repair": True}, {"agent_calls": []}, {"agent_calls": [None]}):
+        yield dict(state, tasks=[dict(task, **change)])
+    for change in ({"attempt": 2}, {"attempt": True}, {"status": "ok"}, {"status": "interrupted"},
+                   {"stage": "code"}, {"stage": "plan"}, {"stage": "goal"}):
+        yield dict(state, tasks=[dict(task, agent_calls=[dict(call, **change)])])
+
+
 def invalid_review_decision_snapshots():
     state = review_decision_snapshot()
     yield dict(state, mode="demo")
@@ -1013,10 +1054,26 @@ class Snapshots(unittest.TestCase):
         self.assertFalse(self.path.exists())
         d.offline.assert_not_called()
 
+    def test_sdk_stop_backup_and_restore_preserve_current_failed_call(self):
+        for stage in ("plan", "code", "review"):
+            with self.subTest(stage=stage):
+                state = sdk_stop_snapshot(stage, charged=stage == "code")
+                self.assertNotIn("history", state)
+                raw = json.dumps(state).encode()
+                path = ops.backup(raw, "live")
+                self.assertEqual(ops.verify(path, "live"), state)
+                restored = ops.snapshot(ops.restore_bytes(state, raw), "live")
+                self.assertEqual(restored["tasks"], state["tasks"])
+                self.assertEqual(restored["spent_usd"], state["spent_usd"])
+                self.assertEqual(restored["restore_review"]["interrupted_calls"], 0)
+                with self.assertRaisesRegex(ValueError, "active tasks"):
+                    ops.idle(restored)
+
     def test_invalid_review_stops_rejected_before_backup_or_restore(self):
         state = review_stop_snapshot()
         task, = state["tasks"]
         invalid = [dict(state, mode="demo"), dict(state, schema_version=9)]
+        invalid.extend(invalid_sdk_stop_snapshots())
         invalid.extend(dict(state, tasks=[dict(task, review_stop=code)]) for code in ("", "unknown", False, None))
         for change in ({"status": "queued"}, {"attempt": 0}, {"attempt": True}, {"error": ""},
                        {"approval_id": "abc"}, {"journal_digest": "a"*64}, {"review_source_attempt": 1},
@@ -2337,6 +2394,22 @@ class Compatibility(unittest.TestCase):
         if "-check-review-stop" in command:
             raise ValueError("unsupported command")
         return self.inspect(image, command, data)
+
+    def test_sdk_stop_restore_requires_compatible_image_with_parallel_call(self):
+        state = sdk_stop_snapshot(sibling=True, charged=True)
+        path, _ = self.live_checkpoint(state)
+        self.probe.side_effect = self.reject_review_stop
+        with self.assertRaisesRegex(ValueError, "review stop support"):
+            self.d.restore(path)
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-review-stop live", path.read_bytes())
+        self.d.offline.assert_not_called()
+        self.run.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.d.restore(path)
+        restored = ops.snapshot(self.d.read_offline.return_value, "live")
+        self.assertEqual(restored["tasks"], state["tasks"])
+        self.assertEqual(restored["inflight_calls"], state["inflight_calls"])
+        self.assertEqual(restored["restore_review"]["interrupted_calls"], 1)
 
     def test_review_stop_restore_checks_before_writable_mount(self):
         state = review_stop_snapshot("service")

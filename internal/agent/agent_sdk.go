@@ -17,7 +17,24 @@ const ProtocolAgentSDK = "agent_sdk"
 // Only the bearer header and the read-only /models catalog follow OpenAI.
 type agentSDK struct{ openAI }
 
-var sdkAlias = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+var sdkAlias = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}(@[0-9a-f]{64})?$`)
+
+// A bound alias is one model ID throughout configuration, budgets, approvals
+// and dispatch. Never fall back to its bare name when a binding disappears.
+func BoundSDKAlias(id string) bool {
+	return strings.Contains(id, "@") && sdkAlias.MatchString(id)
+}
+
+// ErrSDKBindingMismatch is a definite pre-dispatch stop. It is never
+// returned for ambiguous responses or a run with known billing.
+var ErrSDKBindingMismatch = errors.New("云端 Agent 绑定未通过，请重新读取目录并核对别名、参数与单价")
+
+// These identify strict pre-dispatch rejections only. The wrapped HTTP
+// status still controls key rotation, retry delays and fallback eligibility.
+var (
+	ErrSDKRejected    = errors.New("云端 Agent 拒绝请求，请核对网关凭据、别名和请求参数")
+	ErrSDKUnavailable = errors.New("云端 Agent 暂时无法接收请求")
+)
 
 func ValidateSDKKey(key string) error {
 	if key == "" || strings.IndexFunc(key, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
@@ -29,7 +46,7 @@ func ValidateSDKKey(key string) error {
 func (p Profile) validateAgentSDK() error {
 	// An unset role inherits its alias before dispatch.
 	if p.Model != "" && !sdkAlias.MatchString(p.Model) {
-		return errors.New("agent_sdk requires a 1–64 character agent alias starting with a letter or digit and containing only letters, digits, dots, dashes and underscores")
+		return errors.New("agent_sdk requires a 1–64 character alias starting with a letter or digit, optionally followed by @ and 64 lowercase hexadecimal digits")
 	}
 	if p.TokenField != "" || p.Reasoning != "" || p.ResponseFormat == "json_object" {
 		return errors.New("agent_sdk requires empty token_field and reasoning_effort, and empty or text response_format")
@@ -102,6 +119,13 @@ func (agentSDK) answer(raw []byte) (string, Usage, error) {
 		return "", u, &uncertainResultError{errIncomplete}
 	}
 	return content, u, nil
+}
+
+func sdkBoundRequest(body []byte) bool {
+	var job struct {
+		Model string `json:"model"`
+	}
+	return json.Unmarshal(body, &job) == nil && BoundSDKAlias(job.Model)
 }
 
 // Only this exact rejection envelope certifies that no run was accepted.

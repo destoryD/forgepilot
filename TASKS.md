@@ -127,6 +127,7 @@
 - [ ] P0 防止审查等待名额超时导致重复编码，整单重试保留原审查条件。
 - [ ] P1 接入多种云端 Agent SDK，按角色选别名并沿用预算、权限和审批。
 - [x] P0 SDK 网关离线预检、解析原始用量、保留明确失败的费用。真实账户和账单另验。
+- [x] P0 可选固定别名、任务预检、拦截失效绑定、目标拆解拒绝计费修复与主备目录切换回归。实际云账户仍待授权验证。
 
 ### 可复查的构建
 
@@ -298,6 +299,8 @@
 
 1.86.0 的[网关预检与计费](docs/testing.md#网关预检与计费)验证别名、未替换的模型名、令牌文件、原始用量、重复字段和明确停止场景。
 
+1.87.0 的[固定别名验收](docs/testing.md#固定别名验收)覆盖部署变化、旧绑定拦截、预检失败、重审、用量结算、重启与主备目录选择。读取目录期间 PR 已合并、结算后中断和旧版本拒绝新快照均有独立回归。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -305,6 +308,7 @@
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 执行器启动 | Docker 响应缓慢时仍要检查完毕再监听，失败可排查 | 本地已验 | 沿用执行器状态页面 | Compose 直接查询引擎，启动检查超时最多复查一次 | 仅服务日志 | 日常就绪检查保持单次 | Linux 进程、Unix 套接字、日志 | 旧版没有错误分类 | P0 | 未就绪时不监听，不重叠执行，不记录底层输出 | TestServeStartupLinux、TestRunnerFailureLog、TestCheckEngineDocker |
+| 固定云端 Agent | 防止同一别名改绑后沿用旧价格和授权 | 验收中 | 主备目录、向导、路由、切换取消与核价提示 | 预检当前任务使用的主用绑定，网关派发前复核 | 使用完整模型标识，已有版本、报价与费用记录保留 | GET /models、POST /runs、离线解析 | Go、Python、Edge、回环模拟 | 无法感知厂商对同一型号的内部更新、账户或定价变化 | P0 | 旧部署不得执行，重启不重放，明确的拒绝结算零费用 | TestAgentSDKBindingDispatch、TestGoalPlanningSDKBindingRejection、TestAgentSDKBindingRecovery、TestAgentSDKReceiptKeepsReviewPhase、test-maintenance.py、test-agent-sdk.cjs |
 | SDK 预检与回执核对 | 接入前检查部署，接入后核实每次用量 | 验收中 | 复用目录与费用查看 | SDK 原始计数及终态校验 | 复用调用记录与核账流程 | 本地预检，沿用 /runs | 离线运行三个 SDK、模拟上游回环 | 云厂商实账待验，网关侧别名变更须人工协调 | P0 | 缺少映射可发现，用量矛盾不重发，明确失败保留用量 | GatewayConfigTests、ProviderTests、TestSDKGatewayLoopback |
 | 云端 Agent SDK | 不同角色接入不同的云端 Agent | 验收中 | 实仓接入向导、主备别名目录、模型路由 | Go 协议客户端与可选 Python 网关 | 沿用现有服务商、角色、调用和账本 | 网关目录与单次执行 | Go、Edge、Python、回环集成 | 未使用真实云凭据，暂不支持异步会话和远程工具 | P1 | 选择别名并完成审查，未知结果不重发、费用可追溯 | TestAgentSDK、gateway/loopback.py、test-agent-sdk.cjs |
 | 审查并发与反馈恢复 | 同批审查等待模型或角色名额超时 | 验收中 | 工作流和重审说明 | 区分等待超时、暂时故障与拒绝 | 格式 10 可选停止原因 | 原重试和重审接口 | Go、Edge、维护与命令行 | 旧版已覆盖的反馈无法恢复 | P0 | 保留原审查分支和指令，未经确认不重复付费 | TestReviewSeatTimeout、TestReviewRetryPhase、test-review-retry.cjs |

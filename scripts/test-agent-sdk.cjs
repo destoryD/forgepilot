@@ -22,6 +22,13 @@ module.exports=async function agentSDK({page,url,snap}) {
   delete config.agents.main.reasoning_effort;
   const [primary,secondary]=summary.providers;
   primary.protocol=secondary.protocol="agent_sdk";
+  const fingerprint="0123456789abcdef".repeat(4);
+  const writer="Writer_v3@"+fingerprint, reviewer="Review.1@"+"b".repeat(64);
+  const longest="A".repeat(64)+"@"+fingerprint;
+  const invalidPins=["@"+fingerprint,"a".repeat(65)+"@"+fingerprint,"a@"+fingerprint.slice(1),
+    "a@"+fingerprint+"0","a@"+fingerprint.toUpperCase(),"a@@"+fingerprint,"a@"+"g".repeat(64)];
+  primary.bindings.push({name:"固定编码测试",stage:"code",model:writer,route:0,fallback:false});
+  let pinnedCatalog=false;
   const requests=[],routes=[];
   async function stub(path,handler) {
     const endpoint=url+"/api/"+path;
@@ -46,6 +53,7 @@ module.exports=async function agentSDK({page,url,snap}) {
     await stub("models",request=>{
       const body=request.postDataJSON();
       requests.push(body);
+      if (pinnedCatalog) return {models:[body.provider ? reviewer : writer,...invalidPins]};
       return {models:[body.provider ? "Review.1" : "Writer_v3","org/not-an-alias","x".repeat(65)]};
     });
     await page.keyboard.press("Control+k");
@@ -54,6 +62,10 @@ module.exports=async function agentSDK({page,url,snap}) {
     await page.waitForSelector("#provider-check:enabled");
     assert.equal(await page.innerText("#provider-protocol"),sdk);
     assert.match(await page.innerText("#provider-check-hint"),/GET \/models/);
+    const binding=page.locator("#provider-bindings li").filter({hasText:"固定编码测试"});
+    assert.equal(await binding.locator("code").textContent(),writer);
+    assert.match(await binding.innerText(),/固定别名/);
+    assert.match(await page.innerText("#provider-bindings"),/重新读取目录.*单价.*预算/);
     await click("#provider-check");
     await page.locator("#provider-check-result").filter({hasText:"已更新"}).waitFor();
     assert.deepEqual(requests,[{provider:"default"}]);
@@ -71,6 +83,7 @@ module.exports=async function agentSDK({page,url,snap}) {
     const anon=page.locator('.setup-provider [name="provider_anonymous"]');
     assert.equal(await protocol.inputValue(),"agent_sdk");
     assert.equal(await provider.inputValue(),"agent_sdk");
+    assert.match(await page.innerText("#setup-sdk-hint"),/server\.py --resolve writer.*粘贴完整/);
     assert.match(await page.innerText("#setup-sdk-hint"),/OpenAI Agents.*Pydantic AI.*POST \/runs.*GET \/models.*Bearer/);
     assert.ok(await anon.isDisabled());
     await provider.selectOption("");
@@ -131,6 +144,12 @@ module.exports=async function agentSDK({page,url,snap}) {
     await key("temperature").fill("1");
     await valid(key("temperature"));
     await protocol.selectOption("agent_sdk");
+    await page.fill("#setup-model",longest);
+    await page.fill("#setup-review_model",reviewer);
+    await key("model").fill(writer);
+    assert.match(await page.innerText("#setup-pin-hint"),/编码、审查使用固定别名.*更换模型或上游地址/);
+    assert.equal(await main.locator('[data-ag-pin="primary"]').getAttribute("title"),writer);
+    assert.equal(await page.locator("#setup-agents [data-ag-catalog]").count(),0);
     await next();
     await page.waitForSelector("#setup-require_approval");
     const validated=page.waitForResponse(r=>r.url()===url+"/api/config/validate");
@@ -141,6 +160,9 @@ module.exports=async function agentSDK({page,url,snap}) {
     assert.equal(preview.model_protocol,"agent_sdk");
     assert.equal(preview.model_providers[0].protocol,"agent_sdk");
     assert.ok(!preview.model_providers[0].anonymous);
+    assert.equal(preview.model,longest);
+    assert.equal(preview.review_model,reviewer);
+    assert.equal(preview.agents.main.model,writer);
     assert.match(await page.textContent("#setup-provider-files"),/secrets\/provider-secondary/);
     assert.equal(preview.agents.main.fallback.provider,"secondary");
     assert.equal(preview.agents.main.fallback.model,"Review.1");
@@ -152,6 +174,8 @@ module.exports=async function agentSDK({page,url,snap}) {
     await page.fill("#pref-review_model","org/reviewer");
     for (const k of ["model","review_model"]) {
       await invalid(page.locator("#pref-"+k));
+      await page.fill("#pref-"+k,writer);
+      await valid(page.locator("#pref-"+k));
       await page.fill("#pref-"+k,config[k] || "");
       await valid(page.locator("#pref-"+k));
     }
@@ -170,6 +194,69 @@ module.exports=async function agentSDK({page,url,snap}) {
     assert.deepEqual(requests,[{provider:"default"},{provider:""},{provider:"secondary"}]);
     await snap("agent-sdk-catalog");
     await mobile(card.locator('[data-ag-catalog="backup"]'),"mobile-agent-sdk-catalog");
+
+    // Editing the text field must allow choosing the same catalog entry again.
+    const mainModel=card.locator('[data-key="model"]'),fallback=card.locator('[data-fb="model"]');
+    const backupCatalog=card.locator('[data-ag-catalog="backup"] select');
+    for (const [input,select,value] of [[mainModel,catalog,"Writer_v3"],[fallback,backupCatalog,"Review.1"]]) {
+      await input.fill("Other");
+      assert.equal(await select.inputValue(),"");
+      await select.selectOption(value);
+      assert.equal(await input.inputValue(),value);
+    }
+    // Return to the same provider while the first read is pending. Even a
+    // transport that delivers the cancelled response cannot touch the new one.
+    const race=await card.evaluate(async el=>{
+      const original=window.pilotAPI, pending=[];
+      window.pilotAPI=(path,body,signal)=>path==="/api/models" ?
+        new Promise(resolve=>pending.push({resolve,signal})) : original(path,body,signal);
+      const provider=el.querySelector('[data-key="provider"]');
+      const button=el.querySelector('[data-action="models"]'),select=el.querySelector(".ag-catalog select");
+      try {
+        button.click();
+        for (const value of ["secondary",""]) {
+          provider.value=value;
+          provider.dispatchEvent(new Event("input",{bubbles:true}));
+          if (button.disabled || !select.hidden) throw new Error("Provider change did not reset the catalog");
+        }
+        button.click();
+        pending[0].resolve({models:["Stale"]});
+        await Promise.resolve();
+        const ignored=button.disabled && select.hidden && !select.options.length;
+        pending[1].resolve({models:["Fresh"]});
+        await Promise.resolve();
+        return [pending[0].signal.aborted,ignored,button.disabled,[...select.options].map(o=>o.value)];
+      } finally {
+        window.pilotAPI=original;
+      }
+    });
+    assert.deepEqual(race,[true,true,false,["","Fresh"]]);
+    assert.equal(await mainModel.inputValue(),"Writer_v3");
+    assert.equal(await backupCatalog.inputValue(),"Review.1");
+
+    pinnedCatalog=true;
+    for (const [side,input,select,alias] of [["primary",mainModel,catalog,writer],["backup",fallback,backupCatalog,reviewer]]) {
+      const box=card.locator('[data-ag-catalog="'+side+'"]');
+      await box.locator("button").click();
+      await box.locator("output").filter({hasText:"本次目录未列出当前别名"}).waitFor();
+      assert.equal(await input.inputValue(),alias.split("@")[0]);
+      assert.equal(await select.locator("option").count(),2);
+      await select.selectOption(alias);
+      assert.equal(await input.inputValue(),alias);
+      assert.equal(await select.inputValue(),alias);
+      assert.match(await select.locator("option:checked").textContent(),/固定别名.*@.{8}….{6}$/);
+      const pin=card.locator('[data-ag-pin="'+side+'"]');
+      assert.equal(await pin.getAttribute("title"),alias);
+      assert.match(await pin.innerText(),/固定别名.*重新读取目录.*单价.*预算/);
+      await valid(input);
+      await input.fill("");
+      assert.ok(await pin.isHidden());
+      assert.equal(await select.inputValue(),"");
+      await select.selectOption(alias);
+      assert.equal(await input.inputValue(),alias);
+    }
+    assert.deepEqual(requests.slice(3),[{provider:""},{provider:"secondary"}]);
+    await mobile(card.locator('[data-ag-catalog="backup"]'),"mobile-agent-sdk-pinned");
     await click("#pref-tab-routes");
     const rule=page.locator('.mr-rule [data-route-role="main"]');
     const target=rule.locator('[data-route="model"]');
@@ -178,6 +265,12 @@ module.exports=async function agentSDK({page,url,snap}) {
     await rule.locator('[data-route="provider"]').selectOption("secondary");
     await invalid(target);
     await target.fill("writer-latest");
+    await valid(target);
+    for (const bad of invalidPins) {
+      await target.fill(bad);
+      await invalid(target);
+    }
+    await target.fill(writer);
     await valid(target);
     await click("#pref-close");
     await click("#pref-accept");

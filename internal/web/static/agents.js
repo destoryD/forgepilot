@@ -318,6 +318,7 @@
         </div>
         ${allowModels ? `<div class="ag-catalog" data-ag-catalog="primary">${action("models","读取模型目录")}
           <select aria-label="从目录选择模型" hidden></select><output></output></div>` : ""}
+        <p class="ag-pin" data-ag-pin="primary" hidden></p>
         <div class="ag-prompt-link">
           <label>提示词模板<select data-key="prompt_template"></select></label>
           <button type="button" class="ag-action" data-action="prompts" hidden>管理提示词库</button>
@@ -348,6 +349,7 @@
             </div>
             ${allowModels ? `<div data-ag-catalog="backup" hidden>${action("backup-models","读取备用 Agent 目录")}
               <select aria-label="从目录选择备用 Agent 别名" hidden></select><output></output></div>` : ""}
+            <p class="ag-pin" data-ag-pin="backup" hidden></p>
             <div class="ag-pair">
               <label>备用输入单价<input data-fb="input_per_million_usd" type="number" min="0" max="1000000000" step="any" placeholder="继承角色单价"></label>
               <label>备用输出单价<input data-fb="output_per_million_usd" type="number" min="0" max="1000000000" step="any" placeholder="继承角色单价"></label>
@@ -422,8 +424,11 @@
   }
   const agentSDK = {
     name:"云端 Agent SDK",
-    aliasHint:"模型 ID 请填写已部署的 Agent 别名。限 1–64 位，以英文字母或数字开头，可含点、下划线和连字符。",
-    validAlias:id=>typeof id==="string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(id)
+    aliasHint:"Agent 别名限 1–64 位，以英文字母或数字开头，可含点、下划线和连字符。固定别名须在名称后附加 @ 和 64 位小写十六进制指纹。",
+    pinHint:"更换模型或上游地址后，旧指纹失效。请重新读取目录，核对单价和预算，再替换完整别名。",
+    validAlias:id=>typeof id==="string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}(?:@[a-f0-9]{64})?$/.test(id),
+    pinned:id=>agentSDK.validAlias(id) && id.includes("@"),
+    label:id=>agentSDK.pinned(id) ? "固定别名 · "+id.slice(0,-56)+"…"+id.slice(-6) : id
   };
   function protocolSet(cfg,p) {
     return new Set([protocol(cfg,p.provider),...(p.fallback?[protocol(cfg,p.fallback.provider)]:[])]);
@@ -436,6 +441,14 @@
     const sdk = set.has("agent_sdk"), singleSample = anth || sdk;
     const mainSDK = protocol(cfg,p.provider)==="agent_sdk";
     const backupSDK = protocol(cfg,p.fallback?.provider)==="agent_sdk";
+    const primary = validationModel(cfg,card.dataset.role,p);
+    for (const [side,id] of [["primary",mainSDK && primary],["backup",backupSDK && p.fallback?.model]]) {
+      const note=card.querySelector('[data-ag-pin="'+side+'"]');
+      note.hidden=!agentSDK.pinned(id);
+      note.textContent=note.hidden ? "" : (side==="primary" && !p.model ? "继承" : "")+
+        agentSDK.label(id)+"。"+agentSDK.pinHint;
+      note.title=note.hidden ? "" : id;
+    }
     control(card,"model").closest("label").firstChild.nodeValue = mainSDK ? "Agent 别名（模型 ID）" : "模型 ID";
     card.querySelector('[data-fb="model"]').closest("label").firstChild.nodeValue = backupSDK ? "备用 Agent 别名" : "备用模型 ID";
     const catalog = card.querySelector(".ag-catalog");
@@ -485,26 +498,68 @@
       "备用缓存单价独立设置，留空或填 0 使用备用模型的普通输入单价。";
   }
 
+  // The two selectors are independent. A provider can change back before
+  // an earlier request settles, so comparing the provider alone is unsafe.
+  const catalogRequests = new WeakMap();
+  function resetCatalog(box) {
+    catalogRequests.get(box)?.abort();
+    catalogRequests.delete(box);
+    box.querySelector("button").disabled=false;
+    const select=box.querySelector("select");
+    select.hidden=true;
+    select.replaceChildren();
+    box.querySelector("output").textContent="";
+  }
+
+  function syncCatalog(box,id) {
+    const select=box.querySelector("select");
+    if (select.hidden) return;
+    select.value=id;
+    if (select.selectedIndex<0) select.value="";
+    select.title=select.value;
+    const sdk=box.dataset.sdk==="true";
+    box.querySelector("output").textContent=(select.options.length-1)+(sdk ? " 个 Agent" : " 个模型")+
+      (sdk && id && !select.value ? " · 本次目录未列出当前别名，请核对部署和单价。" : "");
+  }
+
   async function catalog(card,cfg,box) {
     const backup = box.dataset.agCatalog==="backup";
     const source = backup ? card.querySelector('[data-fb="provider"]') : control(card,"provider");
+    const model = backup ? card.querySelector('[data-fb="model"]') : control(card,"model");
     const select = box.querySelector("select"), out = box.querySelector("output");
     const button = box.querySelector("button"), provider = source.value;
     const sdk = protocol(cfg,provider)==="agent_sdk";
+    resetCatalog(box);
+    const request=new AbortController();
+    catalogRequests.set(box,request);
+    const current=()=>card.isConnected && source.value===provider && catalogRequests.get(box)===request;
     out.textContent = "正在读取…";
     button.disabled = select.hidden = true;
     try {
-      const {models} = await window.pilotAPI("/api/models",{provider});
-      if (!card.isConnected || source.value !== provider) return;
-      const ids = (models || []).filter(x => sdk ? agentSDK.validAlias(x) : typeof x === "string" && x.trim());
-      select.replaceChildren(new Option(sdk ? "选择 Agent 别名" : "选择模型 ID",""),...ids.map(id=>new Option(id,id)));
-      select.hidden = !ids.length;
-      out.textContent = sdk ? ids.length ? `${ids.length} 个 Agent` : "目录中没有可用的别名，请手动填写。"
-        : ids.length ? `${ids.length} 个模型` : "目录为空，请手动填写模型 ID。";
+      const {models} = await window.pilotAPI("/api/models",{provider},request.signal);
+      if (!current()) return;
+      const ids = [...new Set((models || []).filter(x => sdk ? agentSDK.validAlias(x) : typeof x === "string" && x.trim()))];
+      if (!ids.length) {
+        out.textContent = sdk ? "目录中没有可用的别名，请手动填写。" : "目录为空，请手动填写模型 ID。";
+        return;
+      }
+      const prompt = new Option(sdk ? "选择 Agent 别名" : "选择模型 ID","");
+      prompt.disabled=true;
+      select.replaceChildren(prompt,...ids.map(id=>{
+        const option=new Option(sdk ? agentSDK.label(id) : id,id);
+        option.title=id;
+        return option;
+      }));
+      box.dataset.sdk=String(sdk);
+      select.hidden=false;
+      syncCatalog(box,model.value);
     } catch (error) {
-      if (source.value === provider) out.textContent = error.message;
+      if (current()) out.textContent = error.message;
     } finally {
-      button.disabled = false;
+      if (catalogRequests.get(box)===request) {
+        catalogRequests.delete(box);
+        button.disabled=false;
+      }
     }
   }
 
@@ -640,8 +695,9 @@
           card.querySelector('[data-action="down"]').disabled = index===custom.length-1;
         }
         const stage = specialist(role) ? (p.stage==="plan" ? "分析" : "复审") + " · " : "";
-        subtitle.textContent = stage + (optional(role) && !p.enabled ? "未启用 · " : "") + resolved.model;
-        subtitle.title = subtitle.textContent;
+        const prefix=stage + (optional(role) && !p.enabled ? "未启用 · " : "");
+        subtitle.textContent = prefix + (protocol(cfg,p.provider)==="agent_sdk" ? agentSDK.label(resolved.model) : resolved.model);
+        subtitle.title = prefix + resolved.model;
         control(card,"model").placeholder = resolved.inherited ? "继承 · "+resolved.inherited : "填入模型 ID 或继承默认值";
         control(card,"context_kib").placeholder = resolved.context;
         control(card,"max_tokens").placeholder = resolved.output;
@@ -725,6 +781,7 @@
     }
 
     function setValue(value = {}) {
+      for (const box of find(root,"[data-ag-catalog]")) resetCatalog(box);
       root.innerHTML = `<div class="ag-agents">
         <div class="ag-preview"><div><b>执行路线</b><span class="ag-total"></span></div>
           <div class="orch-toolbar" role="group" aria-label="预览执行方式">
@@ -762,15 +819,17 @@
       if (!card) return;
       if (e.target.dataset.key==="prompt") originalPrompts.delete(e.target);
       if (e.target.dataset.key==="enabled" && e.target.checked) expand(card,true);
-      if (allowModels && (e.target.dataset.key==="provider" || e.target.dataset.fb==="provider")) {
+      const field=e.target.dataset.key || e.target.dataset.fb;
+      if (allowModels && (field==="provider" || field==="model")) {
         const box=card.querySelector(e.target.dataset.fb ? '[data-ag-catalog="backup"]' : ".ag-catalog");
-        box.querySelector("select").hidden = true;
-        box.querySelector("output").textContent = "";
+        if (field==="provider") resetCatalog(box);
+        else syncCatalog(box,e.target.value);
       }
       const box=e.target.closest("[data-ag-catalog]");
       if (box && e.target.value) {
         const model=box.dataset.agCatalog==="backup" ? card.querySelector('[data-fb="model"]') : control(card,"model");
         model.value=e.target.value;
+        syncCatalog(box,model.value);
       }
       changed();
     };
@@ -790,8 +849,10 @@
       if (actionName==="add" && extras().length<6) {
         const item = appendSpecialist({enabled:true,stage:"plan"});
         control(item,"name").focus();
-      } else if (actionName==="remove") card.remove();
-      else if (actionName==="up" && card.previousElementSibling) card.previousElementSibling.before(card);
+      } else if (actionName==="remove") {
+        for (const box of find(card,"[data-ag-catalog]")) resetCatalog(box);
+        card.remove();
+      } else if (actionName==="up" && card.previousElementSibling) card.previousElementSibling.before(card);
       else if (actionName==="down" && card.nextElementSibling) card.nextElementSibling.after(card);
       else return;
       changed();

@@ -2,7 +2,8 @@
   "writer": {
     "sdk": "openai-agents",
     "model": "REPLACE_OPENAI_MODEL_ID",
-    "credential": "openai"
+    "credential": "openai",
+    "pin": false
   },
   "reviewer": {
     "sdk": "pydantic-anthropic",

@@ -349,11 +349,19 @@ func (e *Engine) step(ctx context.Context) bool {
 	return true
 }
 
+func terminalSDKFailure(err error) bool {
+	return errors.Is(err, agent.ErrSDKBindingMismatch) || errors.Is(err, agent.ErrSDKRejected) || errors.Is(err, agent.ErrSDKRunFailed)
+}
+
 func (e *Engine) work(ctx, sub context.Context, t Task) {
 	var res result
 	err := e.execute(sub, t, &res)
-	if errors.Is(err, agent.ErrSDKRunFailed) {
-		// The gateway has already executed and billed this run.
+	bindingStop := errors.Is(err, agent.ErrSDKBindingMismatch) || errors.Is(err, errSDKCatalog)
+	sdkStop := terminalSDKFailure(err) || errors.Is(err, errSDKCatalog)
+	sdkUnavailable := errors.Is(err, agent.ErrSDKUnavailable)
+	if sdkStop {
+		// Permanent rejections and billed failures require operator attention.
+		// Replaying the whole task could charge earlier roles twice.
 		res.permanent = true
 	}
 	e.mu.Lock()
@@ -448,16 +456,21 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	case current.Status == "cancelled":
 	case issueStop != nil:
 		e.stopIssue(current, issueStop)
+	case bindingStop && t.reviewDraft != nil && e.returnLimitedReview(t, current, attempt):
+		current.ReviewStop = reviewService
+		current.fail(err.Error() + "。未开始复测或生成，已保留原补丁，请重新确认费用")
 	case limitedReview && e.returnLimitedReview(t, current, attempt):
 		// The worker was still live at settlement. Shutdown after release
 		// cannot invalidate the observed preflight limit or renew consent.
 		current.fail("GitHub 限流，本轮尚未复测或调用模型。已保留原补丁，请重新确认复测与审查费用")
-	case res.review != nil && (res.reviewWait || current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
+	case res.review != nil && (bindingStop || res.reviewWait || current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
 		// A storage or policy limit must never turn a manual stop into a
 		// new paid coding attempt, even when the patch cannot be retained.
 		reason := "独立审查服务暂不可用"
 		current.ReviewStop = reviewService
-		if res.reviewWait {
+		if bindingStop {
+			reason = agent.ErrSDKBindingMismatch.Error()
+		} else if res.reviewWait {
 			current.ReviewStop = reviewCapacity
 			reason = "独立审查等待模型并发名额超时"
 		}
@@ -466,6 +479,11 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		} else {
 			current.fail(reason + "，未能保留补丁。请人工核对后决定是否从头重试")
 		}
+	case refusal == nil && (sdkStop || sdkUnavailable && !stopping && (res.permanent || current.Attempt >= current.Max)):
+		// Gateway diagnostics are not patch feedback. Preserve the
+		// original first/repair phase on an explicit full retry.
+		current.ReviewStop = reviewService
+		current.fail(err.Error())
 	case res.reviewWait:
 		// An existing PR or a mixed failure cannot retain this patch.
 		current.ReviewStop = reviewCapacity
@@ -527,7 +545,12 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	case res.permanent || current.Attempt >= current.Max:
 		current.fail(err.Error())
 	default:
-		e.retry(current, err.Error())
+		if sdkUnavailable && refusal == nil {
+			// Keep first-only reviewers active. No code verdict was issued.
+			e.scheduleRetry(current, err.Error())
+		} else {
+			e.retry(current, err.Error())
+		}
 		if retryAt.After(current.Next) {
 			current.Next = retryAt
 		}
@@ -547,6 +570,10 @@ func (e *Engine) retry(t *Task, msg string) {
 	if !t.retryingReview() {
 		t.Feedback = clip(msg, 3000)
 	}
+	e.scheduleRetry(t, msg)
+}
+
+func (e *Engine) scheduleRetry(t *Task, msg string) {
 	t.Next = now().Add(e.cfg.Workflow.delay(t.Attempt))
 	t.move("queued", "安排重试 · "+t.Repetition.progress()+msg)
 }
@@ -670,6 +697,12 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	if err = wait(); err != nil {
 		return err
 	}
+	// A catalog lookup can also outlast a repair signal. Preserve the
+	// claimed phase and refresh PR state only after both remote reads.
+	path := cfg.route(t.Feedback != "")
+	if err := e.checkSDKBindings(ctx, t, path); err != nil {
+		return err
+	}
 	if !demo && t.Number > 0 {
 		// Fetch the snapshot first: archive retrieval can take many seconds.
 		// Never authorize a paid repair using only the pre-backoff signal.
@@ -691,7 +724,6 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 	} else {
 		req.IncludePreviousAttempt(t.Diff)
 	}
-	path := cfg.route(t.Feedback != "")
 	var p agent.Proposal
 	if draft := t.reviewDraft; draft != nil {
 		if snap.SHA != draft.BaseSHA || !e.reviewDataAllowed(&t, draft.Changes, r) {

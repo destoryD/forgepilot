@@ -272,8 +272,10 @@ func (e *Engine) DecomposeGoal(ctx context.Context, req PlanRequest) (PlanResult
 	p.Call.Usage = draft.Usage.Normalized()
 	p.Call.Cost, p.Call.CacheReadUSD, p.Call.CacheWriteUSD = offer.role.charges(p.Call.Usage)
 	p.Estimated = draft.Estimated
-	if p.Call.Usage == (agent.Usage{}) {
-		// A lost reply is not proof that a generation was free.
+	// Only the gateway's definite pre-dispatch rejection can settle a
+	// zero-usage plan for free. Keep the original estimate on its receipt.
+	rejected := errors.Is(callErr, agent.ErrSDKBindingMismatch) && !agent.UncertainResult(callErr) && !draft.Estimated
+	if p.Call.Usage == (agent.Usage{}) && !rejected {
 		p.Estimated, p.Call.Cost = true, p.Estimate
 	}
 	p.Call.Status = "failed"
@@ -304,6 +306,11 @@ func (e *Engine) planResult(p planReceipt, replayed bool) (PlanResult, error) {
 		}
 		return PlanResult{Steps: steps, Provider: p.Call.Provider, Model: p.Call.Model, Cost: p.Call.Cost, Estimated: p.Estimated, Replayed: replayed, Remaining: max(0, e.cfg.Daily-e.db.Today)}, nil
 	default:
+		// The failed receipt survives a restart. Every other empty-usage
+		// failure (including a crash) is charged at the reserved estimate.
+		if p.Call.Status == "failed" && !p.Estimated && p.Call.Cost == 0 && p.Call.Usage == (agent.Usage{}) {
+			return PlanResult{}, fmt.Errorf("%w。目标拆解未计费，未创建任务，原请求不会重复调用", agent.ErrSDKBindingMismatch)
+		}
 		basis := "按用量"
 		if p.Estimated {
 			basis = "按估算"
