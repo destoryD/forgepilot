@@ -144,7 +144,7 @@
 | POST /api/goals/plan/preview | 仅管理员。传 repo、title、description。只读返回 revision、provider、model、estimate_usd 和 remaining。可选 context_paths 为 1–8 个不同的当前索引路径。附带时额外返回按 UTF-8 字节排序的 context_paths、indexed_at、truncated 和 prompt_bytes。详见[规划调用](goal-planning-ui.md) |
 | POST /api/goals/plan | 仅管理员。携带预览输入、revision、confirm 为 true 和 idempotency_key。包含 context_paths 时还要传 context_confirmed 为 true。选择变化、权限收紧或报价失效时请求被拒绝。可能产生费用，返回 steps、provider、model、cost_usd、estimated、remaining 及 replayed，不创建任务 |
 | POST /api/goals/plan/lookup | 仅管理员。使用完全相同的预览输入查找近期最近一条成功草稿，响应同上。无匹配时返回 404，不调用模型 |
-| GET /api/goals/plan/history | 仅管理员。返回 plans 数组，包含 repo、estimate_usd、estimated 和 call，不返回输入、草稿或幂等键 |
+| GET /api/goals/plan/history | 仅管理员。返回 plans 数组，包含 repo、estimate_usd、estimated、call 和可选 [rejection](#规划拒绝原因)，不返回输入、草稿或幂等键 |
 | GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |
 | GET /api/state?view=report | [运行报告与费用分析](reports.md#费用分析)共用的只读快照，按授权仓库返回任务统计与调用记录。仅实仓部署管理员可读取独立规划明细 |
 | GET /api/issues | [本地 Issue 关联任务](task-queries.md#issue-查询)，支持 repo、status、q、archived、limit、cursor。默认不含归档，只读 |
@@ -302,6 +302,12 @@ Content-Type: application/json
 - 每项含 `task_id`、`kind`（`approval` 待审、`publishing` 已授权或待核对、`pull` 原 PR 尚未确认结束）、`shared`（当前受影响路径数）、`paths`（按文件名排序的前 5 条）。可选 `pr_number`、`same_patch`（两份待发布内容相同）、`tree_conflict`（文件与目录冲突）。
 - `blocked:true` 时不能批准。未阻止时，具有审批权限的身份可读取 `revision`，它绑定该身份、服务启动、配置、当前审批和全部相关路径与发布证据。存储故障时不提供确认版本。
 - `POST /api/decide` 批准时，在原字段上加 `"overlap_confirmed":true` 和 `"overlap_revision":"当前 revision"`。服务端在同一把锁内重新核验，缺少确认、清单失效或禁止批准返回 409。应重新获取详情并由审批人核对。无重叠及退回均省略两项。成功仅授权排队，审计动作 `publication.overlap` 与排队记录一起保存。
+
+## 规划拒绝原因
+
+管理员读取 `GET /api/v1/goals/plan/history` 时，`plans[]` 可含 `rejection`。值为 `binding`（部署绑定失效）、`request`（请求不被接受）或 `unavailable`（网关暂不可用）。只有 `call.status` 为 `failed`、`estimated` 为 false、用量与结算金额全部为零时才返回。`estimate_usd` 保留原报价。旧记录可省略该字段，客户端应只展示已知枚举的说明。参见[未执行的规划](goal-planning-ui.md#规划被网关拒绝)。
+
+原始规划请求及其相同编号的重放仍返回 HTTP 409。读取历史或用同一编号核对不会重发保留的请求。不会向客户端传递网关错误正文或凭据。
 
 ## 长期目标上下文
 

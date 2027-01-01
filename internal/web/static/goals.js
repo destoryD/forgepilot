@@ -143,6 +143,24 @@
   }
   const planMoney = n => n>0 && n<1e-8 ? "< $0.00000001" :
     "$"+n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:8});
+  const rejectionReasons=new Map([
+    ["binding","云端 Agent 绑定已失效，请重新读取目录并核对别名、参数与单价。"],
+    ["request","网关拒绝了请求，请核对网关凭据、别名和请求参数。"],
+    ["unavailable","网关暂不可用，请检查网关状态，恢复后再发起新请求。"]
+  ]);
+  const planTokenFields=new Set(["prompt_tokens","completion_tokens","cache_read_tokens","cache_write_tokens"]);
+  const planTokens=n=>Number.isSafeInteger(n) && n>=0 ? n : "—";
+  function planRejection({rejection,estimated,call}) {
+    // A zero price alone does not prove the model never ran.
+    const reason=rejectionReasons.get(rejection), usage=call.usage;
+    if (!reason || call.status!=="failed" || estimated!==false || call.cost_usd!==0 ||
+        (call.estimated!==undefined && call.estimated!==false) ||
+        (call.cache_read_usd!==undefined && call.cache_read_usd!==0) ||
+        (call.cache_write_usd!==undefined && call.cache_write_usd!==0) ||
+        usage?.prompt_tokens!==0 || usage.completion_tokens!==0 ||
+        Object.entries(usage).some(([key,value])=>!planTokenFields.has(key) || value!==0)) return "";
+    return reason;
+  }
   let historyRead;
   function closeHistory() {
     historyRead?.abort();
@@ -165,17 +183,25 @@
       const data=await window.pilotAPI("goals/plan/history",undefined,controller.signal);
       if (historyRead!==controller || !canPlan() || !dialog.open) return;
       const labels={running:"进行中",ok:"成功",failed:"失败",interrupted:"已中断"};
-      const entries=data.plans.slice(0,64).map(({repo,call,estimate_usd,estimated})=>{
+      const entries=data.plans.slice(0,64).map(record=>{
+        const {repo,call,estimate_usd,estimated}=record, reason=planRejection(record);
         const li=document.createElement("li"),name=document.createElement("strong"),
           cost=document.createElement("span"),meta=document.createElement("small");
         const running=call.status==="running", amount=running ? estimate_usd : call.cost_usd;
         name.textContent=repo+" · "+call.provider+" / "+call.model;
-        cost.textContent=(labels[call.status] || "未知状态")+" · "+(Number.isFinite(amount) ?
+        cost.textContent=reason ? "未执行 · 未计费" : (labels[call.status] || "未知状态")+" · "+(Number.isFinite(amount) ?
           (running?"预估 ":estimated?"按估算记账 ":"")+planMoney(amount) : "待核对");
         meta.textContent=new Date(call.time).toLocaleString("zh-CN")+
-          (running ? "" : " · "+(call.usage?.prompt_tokens??"—")+" 输入 / "+(call.usage?.completion_tokens??"—")+
+          (running ? "" : " · "+planTokens(call.usage?.prompt_tokens)+" 输入 / "+planTokens(call.usage?.completion_tokens)+
             " 输出 · "+(call.duration_ms/1000).toFixed(2)+" 秒");
-        li.append(name,cost,meta);
+        li.append(name,cost);
+        if (reason) {
+          const hint=document.createElement("span");
+          hint.className="goal-plan-rejection";
+          hint.textContent=reason;
+          li.append(hint);
+        }
+        li.append(meta);
         return li;
       });
       note.textContent=entries.length?"最近 "+entries.length+" 次规划调用，费用以服务商账单为准。":"暂无规划调用记录。";

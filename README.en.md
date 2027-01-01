@@ -72,7 +72,7 @@ The demo exercises scheduling, policy checks, Go parsing, type checking of non-t
 - [Plan larger changes](docs/goals.md) as dependent tasks and track progress through review and merge.
 - [Configure agents](docs/agents.md) for planning, coding, repair, review and up to six custom roles. Select providers, fallbacks, execution order and parallel groups.
 - [Follow each PR](docs/github.md) and update its branch after an actionable check failure or review request.
-- [Track costs](docs/allowance.md) by repository, role and model. Inspect reservations and unresolved calls before retrying.
+- [Track costs](docs/allowance.md) by repository, role and model. [Planning history](docs/goal-planning-ui.md#规划被网关拒绝) distinguishes unbilled rejections from uncertain calls that need reconciliation.
 - [Delegate access](docs/access.md) through local accounts or repository-scoped tokens.
 
 ## Connect a repository

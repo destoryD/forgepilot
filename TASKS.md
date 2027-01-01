@@ -301,6 +301,8 @@
 
 1.87.0 的[固定别名验收](docs/testing.md#固定别名验收)覆盖部署变化、旧绑定拦截、预检失败、重审、用量结算、重启与主备目录选择。读取目录期间 PR 已合并、结算后中断和旧版本拒绝新快照均有独立回归。
 
+1.88.0 的[规划回执验收](docs/testing.md#规划拒绝回执验收)覆盖明确拒绝、模糊响应、预算释放、重启、历史权限和旧镜像拒绝。提交模板可用 `sh scripts/test-commit-message.sh` 验证。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -308,6 +310,7 @@
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 执行器启动 | Docker 响应缓慢时仍要检查完毕再监听，失败可排查 | 本地已验 | 沿用执行器状态页面 | Compose 直接查询引擎，启动检查超时最多复查一次 | 仅服务日志 | 日常就绪检查保持单次 | Linux 进程、Unix 套接字、日志 | 旧版没有错误分类 | P0 | 未就绪时不监听，不重叠执行，不记录底层输出 | TestServeStartupLinux、TestRunnerFailureLog、TestCheckEngineDocker |
+| 规划拒绝与费用 | 规划失败后确认是否调用模型、能否重试 | 本地已验 | 原因、费用和恢复提示 | 明确拒绝释放预留 | Schema 10 幂等回执及目标兼容性校验 | 管理员规划历史 | Go、HTTP、Edge、维护脚本 | 云端实账待授权验证 | P0 | 仅明确未执行且零用量才显示免计费，重放不再派发 | TestGoalPlanSDKReceiptsHTTP、TestPlanRejectionsCLI、test-goal-plan-history.cjs |
 | 固定云端 Agent | 防止同一别名改绑后沿用旧价格和授权 | 验收中 | 主备目录、向导、路由、切换取消与核价提示 | 预检当前任务使用的主用绑定，网关派发前复核 | 使用完整模型标识，已有版本、报价与费用记录保留 | GET /models、POST /runs、离线解析 | Go、Python、Edge、回环模拟 | 无法感知厂商对同一型号的内部更新、账户或定价变化 | P0 | 旧部署不得执行，重启不重放，明确的拒绝结算零费用 | TestAgentSDKBindingDispatch、TestGoalPlanningSDKBindingRejection、TestAgentSDKBindingRecovery、TestAgentSDKReceiptKeepsReviewPhase、test-maintenance.py、test-agent-sdk.cjs |
 | SDK 预检与回执核对 | 接入前检查部署，接入后核实每次用量 | 验收中 | 复用目录与费用查看 | SDK 原始计数及终态校验 | 复用调用记录与核账流程 | 本地预检，沿用 /runs | 离线运行三个 SDK、模拟上游回环 | 云厂商实账待验，网关侧别名变更须人工协调 | P0 | 缺少映射可发现，用量矛盾不重发，明确失败保留用量 | GatewayConfigTests、ProviderTests、TestSDKGatewayLoopback |
 | 云端 Agent SDK | 不同角色接入不同的云端 Agent | 验收中 | 实仓接入向导、主备别名目录、模型路由 | Go 协议客户端与可选 Python 网关 | 沿用现有服务商、角色、调用和账本 | 网关目录与单次执行 | Go、Edge、Python、回环集成 | 未使用真实云凭据，暂不支持异步会话和远程工具 | P1 | 选择别名并完成审查，未知结果不重发、费用可追溯 | TestAgentSDK、gateway/loopback.py、test-agent-sdk.cjs |

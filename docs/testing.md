@@ -1,5 +1,17 @@
 # 测试与验收
 
+## 规划拒绝回执验收
+
+```sh
+go test -count=3 -run 'TestGoalPlan|TestPlanRejectionsCLI|TestStorageFieldManifest' ./internal/pilot ./internal/web ./cmd/forgepilot
+python3 -I -B scripts/test-maintenance.py
+```
+
+- 通过本地模拟的 SDK 端点检查绑定失效、鉴权拒绝、限流和过载。核对原报价、调用次数、角色和仓库费用、预留释放、重启与相同请求编号重放。
+- 使用带用量失败、重复字段、附带额外信息的拒绝、空响应和不确定响应作对照。验证非管理员无法读取记录，服务商响应正文不会出现在 API 中。
+- 运行 `scripts/test-ui.cjs`，检查桌面和手机端记录、网络失败后刷新、保留草稿和只读历史请求。`scripts/test-goal-plan-history.cjs` 使用合成记录，未调用真实模型。
+- 维护测试覆盖快照、还原包装与回退。含标记时还须用目标镜像执行 `-check-plan-rejections live`。1.87 的通用状态检查可通过，但不支持专项检查，不能作为带标记快照的目标。
+
 ## 固定别名验收
 
 运行 `go test -count=3 -run 'TestAgentSDK|TestGoalPlanningSDKBinding' ./internal/agent ./internal/pilot` 和下方 Python 命令。覆盖普通与带指纹目录、别名长度与格式、换钥、模型或地址更新、并发满载下的明确拒绝、预检失败、路由保存及回滚、重启和报价失效。使用同一提交生成的前后端执行 `scripts/test-ui.cjs`，检查向导中 129 字符完整导出、主备选择、手动编辑、快速切换服务商、过期响应和手机布局。

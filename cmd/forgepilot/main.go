@@ -101,6 +101,14 @@ func run() (result error) {
 		reviewStop = true
 		return nil
 	})
+	var planRejections bool
+	flags.Func("check-plan-rejections", "validate live state from stdin and require a rejected planning receipt", func(mode string) error {
+		if planRejections || mode != "live" {
+			return errors.New("expected one mode: live")
+		}
+		planRejections = true
+		return nil
+	})
 	var attemptSettings bool
 	flags.Func("check-attempt-settings", "validate live state from stdin and require a dispatch settings reference", func(mode string) error {
 		if attemptSettings || mode != "live" {
@@ -134,7 +142,7 @@ func run() (result error) {
 				fmt.Fprintln(os.Stderr, result)
 			}
 		}()
-		if *validate || *checkReview != "" || *checkState != "" || scanMode != "" || decisions || reviewFeedback || reviewCompletion || reviewStop || attemptSettings || *health || flags.NArg() != 0 {
+		if *validate || *checkReview != "" || *checkState != "" || scanMode != "" || decisions || reviewFeedback || reviewCompletion || reviewStop || planRejections || attemptSettings || *health || flags.NArg() != 0 {
 			return errors.New("conflicting doctor flags")
 		}
 	}
@@ -172,6 +180,13 @@ func run() (result error) {
 		}
 		failure = observability.StateInvalid
 		return pilot.CheckReviewStop("live", os.Stdin)
+	}
+	if planRejections {
+		if flags.NFlag() != 1 || flags.NArg() != 0 {
+			return errors.New("conflicting planning rejection check flags")
+		}
+		failure = observability.StateInvalid
+		return pilot.CheckPlanRejections("live", os.Stdin)
 	}
 	if attemptSettings {
 		if flags.NFlag() != 1 || flags.NArg() != 0 {

@@ -240,6 +240,7 @@
     "call": "pilot.CallRecord",
     "estimate_usd": "",
     "estimated": "",
+    "rejection": "",
     "repo": ""
   },
   "pilot.PromptTemplate": {
@@ -501,6 +502,7 @@
     "estimate_usd": "",
     "estimated": "",
     "key_digest": "",
+    "rejection": "",
     "repo": "",
     "request_digest": "",
     "steps": "[]pilot.GoalStep"

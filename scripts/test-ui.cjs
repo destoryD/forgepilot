@@ -403,6 +403,7 @@ async function liveCatalog(page,config,data,token,snap) {
     await page.click("#goal-plan-history-toggle");
     await page.waitForSelector("#goal-plan-history-list li");
     assert.ok((await page.innerText("#goal-plan-history-list")).includes("planner-v1"));
+    if(native) await require("./test-goal-plan-history.cjs")({page,url,snap});
     const headers={Authorization:"Bearer "+token,"Content-Type":"application/json"};
     const replay=await fetch(url+"/api/v1/goals/plan",{method:"POST",headers,body:generated.request().postData()});
     assert.equal((await replay.json()).replayed,true);

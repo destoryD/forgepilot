@@ -150,6 +150,46 @@ def retry_plan():
                      "provider": "default", "model": "offline", "attempt": 1, "rate_limit_retries": 0}}
 
 
+def plan_rejection_snapshot(reason="request"):
+    plan = retry_plan()
+    del plan["call"]["rate_limit_retries"]
+    plan.update(rejection=reason, estimated=False)
+    plan["call"].update(cost_usd=0, usage={"prompt_tokens": 0, "completion_tokens": 0})
+    return dict(STATE, mode="live", schema_version=10, tasks=[], goal_plans=[plan])
+
+
+def invalid_plan_rejections():
+    state = plan_rejection_snapshot()
+    plan, = state["goal_plans"]
+    call = plan["call"]
+    yield dict(state, mode="demo")
+    yield dict(state, schema_version=9)
+    yield dict(json.loads(ops.restore_bytes(state, b"wrapped")), restore_source_schema=9)
+    for reason in ("", "other", "Binding", None, False, 1, {}):
+        yield plan_rejection_snapshot(reason)
+    for field in ("estimated", "call.cost_usd", "call.usage", "call.usage.prompt_tokens", "call.usage.completion_tokens"):
+        incomplete = plan_rejection_snapshot()
+        target = incomplete["goal_plans"][0]
+        parts = field.split(".")
+        for part in parts[:-1]:
+            target = target[part]
+        del target[parts[-1]]
+        yield incomplete
+        target[parts[-1]] = None
+        yield incomplete
+    for change in ({"estimated": True}, {"estimated": 0}, {"Rejection": "binding"}, {"estimate_usd": 0},
+                   {"steps": [{"title": "unexpected"}]}):
+        yield dict(state, goal_plans=[dict(plan, **change)])
+    for change in ({"status": "running"}, {"status": "ok"}, {"status": "interrupted"}, {"stage": "code"},
+                   {"name": "Review"}, {"attempt": 2}, {"fallback": True}, {"estimated": True},
+                   {"cost_usd": 0.001}, {"cache_read_usd": 0.00001},
+                   {"cache_write_usd": 0.001}, {"cost_usd": False}, {"usage": None}):
+        yield dict(state, goal_plans=[dict(plan, call=dict(call, **change))])
+    for field in ("prompt_tokens", "completion_tokens", "cache_read_tokens", "cache_write_tokens"):
+        for value in (1, False, 0.0, None):
+            yield dict(state, goal_plans=[dict(plan, call=dict(call, usage=dict(call["usage"], **{field: value})))])
+
+
 def review_decision_snapshot():
     """The provider succeeded, but the reviewer requested changes."""
     state = dict(retry_snapshot(), schema_version=10)
@@ -1481,6 +1521,30 @@ class Snapshots(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 ops.snapshot(json.dumps(bad).encode(), bad["mode"])
 
+    def test_plan_rejections_preserved_on_backup_and_restore(self):
+        for reason in ("binding", "request", "unavailable"):
+            state = plan_rejection_snapshot(reason)
+            raw = json.dumps(state).encode()
+            path = ops.backup(raw, "live")
+            self.assertEqual(ops.verify(path, "live"), state)
+            restored = ops.snapshot(ops.restore_bytes(state, raw), "live")
+            self.assertEqual(restored["goal_plans"], state["goal_plans"])
+            self.assertEqual(restored["restore_review"]["interrupted_calls"], 0)
+            ops.idle(restored)
+
+    def test_invalid_plan_rejections_rejected_before_backup_or_restore(self):
+        d = object.__new__(ops.Deployment)
+        d.offline = Mock()
+        for index, state in enumerate(invalid_plan_rejections()):
+            d.mode = state["mode"]
+            raw = json.dumps(state).encode()
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                ops.backup(raw, d.mode)
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                d.restore(self.external_snapshot(raw))
+        self.assertFalse(self.path.exists())
+        d.offline.assert_not_called()
+
     def test_wait_for_planning_calls_on_all_supported_live_schemas(self):
         for version in range(3, ops.CURRENT_SCHEMA + 1):
             state = dict(STATE, schema_version=version, mode="live", goal_plans=[{"call": {"status": "running"}}])
@@ -1490,6 +1554,7 @@ class Snapshots(unittest.TestCase):
             ops.idle(ops.snapshot(json.dumps(state).encode(), "live"))
 
     def test_manifest_and_unknown_nesting(self):
+        self.assertIn("rejection", ops.FIELD_SPECS["pilot.planReceipt"])
         self.assertIn("inflight_calls", ops.FIELD_SPECS["pilot.State"])
         self.assertIn("publication_proofs", ops.FIELD_SPECS["pilot.State"])
         self.assertIn("publication_digest", ops.FIELD_SPECS["forge.PublicationProof"])
@@ -2190,6 +2255,63 @@ class Compatibility(unittest.TestCase):
         if "-check-scan-receipts" in command:
             raise ValueError("unsupported command")
         return self.inspect(image, command, data)
+
+    def reject_plan_rejections(self, image, command, data=None):
+        if "-check-plan-rejections" in command:
+            raise ValueError("unsupported command")
+        return self.inspect(image, command, data)
+
+    def test_plan_rejections_restore_checks_before_writable_mount(self):
+        state = plan_rejection_snapshot("unavailable")
+        path, _ = self.live_checkpoint(state)
+        self.probe.side_effect = self.reject_plan_rejections
+        with self.assertRaisesRegex(ValueError, "plan rejection support"):
+            self.d.restore(path)
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-plan-rejections live", path.read_bytes())
+        self.d.offline.assert_not_called()
+        self.run.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.d.restore(path)
+        restored = ops.snapshot(self.d.read_offline.return_value, "live")
+        self.assertEqual(restored["goal_plans"], state["goal_plans"])
+
+    def test_plan_rejections_upgrade_rechecks_stopped_snapshot(self):
+        self.prebuilt_fixture()
+        self.probe.side_effect = self.reject_plan_rejections
+        raw = json.dumps(plan_rejection_snapshot("binding")).encode()
+        self.d.read_offline.return_value = raw
+        with self.assertRaisesRegex(ValueError, "plan rejection support"):
+            self.d.prebuilt("upgrade")
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-plan-rejections live", raw)
+        self.run.assert_any_call(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.assertEqual(self.d.upgrade_backup(self.d.read_release())[0], raw)
+
+    def test_plan_rejections_rollback_probes_only_marked_snapshots(self):
+        previous = plan_rejection_snapshot()
+        del previous["goal_plans"][0]["rejection"]
+        path, _ = self.live_checkpoint(previous)
+        self.running = self.new
+        self.probe.side_effect = self.reject_plan_rejections
+        state = plan_rejection_snapshot()
+        # The newest plan can be an ordinary receipt from an older deployment.
+        state["goal_plans"].insert(0, dict(previous["goal_plans"][0], key_digest="3"*64))
+        raw = json.dumps(state).encode()
+        self.d.current.return_value = self.d.read_offline.return_value = raw
+        with self.assertRaisesRegex(ValueError, "plan rejection support"):
+            self.d.rollback()
+        self.probe.assert_called_with(ops.rollback_tag(self.old), "exec forgepilot -check-plan-rejections live", raw)
+        self.run.assert_not_called()
+        self.d.current.return_value = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "plan rejection support"):
+            self.d.rollback()
+        self.run.assert_called_once_with(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.probe.reset_mock()
+        self.d.read_offline.return_value = path.read_bytes()
+        self.d.rollback()
+        self.d.start.assert_called_once()
+        self.assertFalse(any("-check-plan-rejections" in c.args[1] for c in self.probe.call_args_list))
 
     def reject_attempt_settings(self, image, command, data=None):
         if "-check-attempt-settings" in command:

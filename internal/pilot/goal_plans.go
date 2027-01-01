@@ -274,9 +274,20 @@ func (e *Engine) DecomposeGoal(ctx context.Context, req PlanRequest) (PlanResult
 	p.Estimated = draft.Estimated
 	// Only the gateway's definite pre-dispatch rejection can settle a
 	// zero-usage plan for free. Keep the original estimate on its receipt.
-	rejected := errors.Is(callErr, agent.ErrSDKBindingMismatch) && !agent.UncertainResult(callErr) && !draft.Estimated
-	if p.Call.Usage == (agent.Usage{}) && !rejected {
-		p.Estimated, p.Call.Cost = true, p.Estimate
+	if p.Call.Usage == (agent.Usage{}) {
+		if !draft.Estimated && draft.Usage == (agent.Usage{}) {
+			switch agent.SDKRejection(callErr) {
+			case agent.ErrSDKBindingMismatch:
+				p.Rejection = planBinding
+			case agent.ErrSDKRejected:
+				p.Rejection = planRequestRejected
+			case agent.ErrSDKUnavailable:
+				p.Rejection = planUnavailable
+			}
+		}
+		if p.Rejection == "" {
+			p.Estimated, p.Call.Cost = true, p.Estimate
+		}
 	}
 	p.Call.Status = "failed"
 	if callErr == nil && invalid == nil && e.planStepsAllowedLocked(*p, offer.scope, plan.Steps) {
@@ -306,10 +317,14 @@ func (e *Engine) planResult(p planReceipt, replayed bool) (PlanResult, error) {
 		}
 		return PlanResult{Steps: steps, Provider: p.Call.Provider, Model: p.Call.Model, Cost: p.Call.Cost, Estimated: p.Estimated, Replayed: replayed, Remaining: max(0, e.cfg.Daily-e.db.Today)}, nil
 	default:
-		// The failed receipt survives a restart. Every other empty-usage
-		// failure (including a crash) is charged at the reserved estimate.
 		if p.Call.Status == "failed" && !p.Estimated && p.Call.Cost == 0 && p.Call.Usage == (agent.Usage{}) {
-			return PlanResult{}, fmt.Errorf("%w。目标拆解未计费，未创建任务，原请求不会重复调用", agent.ErrSDKBindingMismatch)
+			reason := p.Rejection.reason()
+			if reason == nil {
+				// 1.87 saved a zero-usage, unestimated failure only for a
+				// binding rejection. Leave the original record unchanged.
+				reason = agent.ErrSDKBindingMismatch
+			}
+			return PlanResult{}, fmt.Errorf("%w。目标拆解未计费，未创建任务，原请求不会重复调用", reason)
 		}
 		basis := "按用量"
 		if p.Estimated {

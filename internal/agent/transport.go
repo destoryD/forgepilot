@@ -184,9 +184,9 @@ func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, qu
 					cause = rejection429(resp.Header.Get("Retry-After"))
 				}
 				if IsTransient(cause) {
-					return nil, fmt.Errorf("%w: %w", ErrSDKUnavailable, cause)
+					return nil, &sdkRejection{ErrSDKUnavailable, cause}
 				}
-				return nil, fmt.Errorf("%w: %w", ErrSDKRejected, cause)
+				return nil, &sdkRejection{ErrSDKRejected, cause}
 			} else if len(raw) > 0 && int64(len(raw)) <= limit {
 				_, usage, _ := wire.answer(raw)
 				if usage.Input > 0 || usage.Output > 0 {

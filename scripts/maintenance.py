@@ -138,6 +138,27 @@ def model_calls(state):
         yield None, plan["call"]
 
 
+def check_plan_rejections(plans, version):
+    for plan in plans:
+        if "rejection" not in plan:
+            continue
+        call = plan["call"]
+        usage = call.get("usage")
+        costs = (call.get(k, 0) for k in ("cost_usd", "cache_read_usd", "cache_write_usd"))
+        # The admission quote survives a refusal. Only settled amounts and
+        # usage must be zero. Never infer a reason for an older failed call.
+        require(version >= 10 and plan["rejection"] in ("binding", "request", "unavailable")
+                and type(plan.get("estimate_usd")) in (int, float) and 0 < plan["estimate_usd"] <= sys.float_info.max
+                and not plan.get("steps") and plan.get("estimated") is False
+                and call.get("name") == "规划" and call.get("stage") == "goal" and call["status"] == "failed"
+                and type(call.get("attempt")) is int and call["attempt"] == 1
+                and call.get("fallback", False) is False and call.get("estimated", False) is False
+                and "cost_usd" in call and all(type(cost) in (int, float) and cost == 0 for cost in costs)
+                and isinstance(usage, dict) and "prompt_tokens" in usage and "completion_tokens" in usage
+                and all(type(n) is int and n == 0 for n in usage.values()),
+                "Invalid goal planning rejection")
+
+
 def review_decisions(state):
     # Goal planning uses the same stored call type but cannot reject a patch.
     for task, call in model_calls(state):
@@ -714,6 +735,7 @@ def snapshot(raw, mode):
             and all(isinstance(plan, dict) and isinstance(plan.get("call"), dict)
                     and plan["call"].get("status") in ("running", "ok", "failed", "interrupted")
                     for plan in plans), "Invalid goal planning receipts")
+    check_plan_rejections(plans, version)
     check_model_retries(state)
     check_goal_context(state, version)
     for task, call in review_decisions(state):
@@ -897,6 +919,13 @@ def validate_image(image, mode, raw, state, config):
     check_workflow_limits(base.get("workflow"))
     check_state = "-check-restore-review" if "restore_review" in state else "-check-state"
     probe(image, f"exec forgepilot {check_state} {mode}", raw)
+    if mode == "live" and any("rejection" in plan for plan in state.get("goal_plans", [])):
+        # Older schema-10 readers accept these receipts but lose the reason
+        # on save, changing the result of an idempotent planning request.
+        try:
+            probe(image, "exec forgepilot -check-plan-rejections live", raw)
+        except ValueError as exc:
+            raise ValueError("Cannot verify plan rejection support in the target image") from exc
     if "scan_receipts" in state:
         # Earlier schema-10 images silently discard the receipt on save.
         # A successful generic state check alone cannot prove support.

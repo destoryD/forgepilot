@@ -36,6 +36,31 @@ var (
 	ErrSDKUnavailable = errors.New("云端 Agent 暂时无法接收请求")
 )
 
+// Preserve status handling for the credential pool without exposing upstream
+// text. One concrete rejection is distinct from a join of multiple errors.
+type sdkRejection struct{ reason, cause error }
+
+func (e *sdkRejection) Error() string        { return e.reason.Error() + ": " + e.cause.Error() }
+func (e *sdkRejection) Unwrap() error        { return e.cause }
+func (e *sdkRejection) Is(target error) bool { return target == e.reason }
+
+// SDKRejection returns the reason only for a single definitive rejection.
+// Mixed or uncertain outcomes must keep their original billing treatment.
+func SDKRejection(err error) error {
+	if UncertainResult(err) {
+		return nil
+	}
+	for ; err != nil; err = errors.Unwrap(err) {
+		if rejection, ok := err.(*sdkRejection); ok {
+			return rejection.reason
+		}
+		if err == ErrSDKBindingMismatch {
+			return err
+		}
+	}
+	return nil
+}
+
 func ValidateSDKKey(key string) error {
 	if key == "" || strings.IndexFunc(key, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
 		return errors.New("agent_sdk requires a nonempty Bearer token")

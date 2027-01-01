@@ -349,14 +349,24 @@ func TestGoalPlanningSDKBindingRejection(t *testing.T) {
 		reply       string
 		estimated   bool
 		cost        float64
+		reason      planRejection
 	}{
-		{"mismatch", bound, 412, rejected, false, 0},
-		{"explicit-mismatch", "planner", 412, rejected, false, 0},
-		{"legacy-gateway", bound, 400, rejected, false, 0},
-		{"plain-alias", "planner", 400, rejected, true, 0},
-		{"empty-response", bound, 412, "", true, 0},
-		{"usage-reported", bound, 412, `{"status":"rejected","usage":{"input_tokens":12,"output_tokens":7}}`, false, .000026},
-		{"billed-failure", bound, 200, `{"status":"failed","usage":{"input_tokens":7,"output_tokens":0}}`, false, .000007},
+		{"mismatch", bound, 412, rejected, false, 0, planBinding},
+		{"explicit-mismatch", "planner", 412, rejected, false, 0, planBinding},
+		{"legacy-gateway", bound, 400, rejected, false, 0, planBinding},
+		{"plain-alias", "planner", 400, rejected, false, 0, planRequestRejected},
+		{"authentication", bound, 401, rejected, false, 0, planRequestRejected},
+		{"forbidden", bound, 403, rejected, false, 0, planRequestRejected},
+		{"payload", bound, 413, rejected, false, 0, planRequestRejected},
+		{"timeout", bound, 408, rejected, false, 0, planUnavailable},
+		{"rate", bound, 429, rejected, false, 0, planUnavailable},
+		{"busy", bound, 503, rejected, false, 0, planUnavailable},
+		{"extra", bound, 401, `{"status":"rejected","detail":"private"}`, true, 0, ""},
+		{"duplicate", bound, 429, `{"status":"unknown","status":"rejected"}`, true, 0, ""},
+		{"provider-lost", bound, 503, `{"status":"unknown"}`, true, 0, ""},
+		{"empty-response", bound, 412, "", true, 0, ""},
+		{"usage-reported", bound, 412, `{"status":"rejected","usage":{"input_tokens":12,"output_tokens":7}}`, false, .000026, ""},
+		{"billed-failure", bound, 200, `{"status":"failed","usage":{"input_tokens":7,"output_tokens":0}}`, false, .000007, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &planFixture{recorder: &recorder{}}
@@ -386,14 +396,27 @@ func TestGoalPlanningSDKBindingRejection(t *testing.T) {
 			}
 			e := open()
 			input := PlanInput{Repo: cfg.Repos[0].Name, GoalBrief: agent.GoalBrief{Title: "Plan a small change"}}
+			// docs/agents.md: reserve the input budget at the highest rate.
+			// This planner caps output below the global goal limit.
+			const inputs = agent.GoalContextKiB*1024 + 2656
+			outputs := min(agent.GoalMaxTokens, team.Planner.MaxTokens)
+			reserveRate := max(cfg.InputPrice, team.Planner.CacheReadPrice, team.Planner.CacheWritePrice)
+			reserve := (inputs*reserveRate + float64(outputs)*cfg.OutputPrice) / 1e6
 			quote, err := e.PreviewPlan(input)
-			if err != nil || quote.Model != tc.model || quote.Estimate <= 0 || sends != 0 {
+			if err != nil || quote.Model != tc.model || quote.Estimate != reserve || reserve <= 0 || sends != 0 {
 				t.Fatal("preview", quote, err)
 			}
 			req := PlanRequest{PlanInput: input, Revision: quote.Revision, Confirm: true, Key: "sdk-planning-test-key"}
 			want := tc.cost
+			var estimatedUsage agent.Usage
 			if tc.estimated {
-				want = quote.Estimate
+				// A missing response consumes the reserve. An ambiguous JSON
+				// response supplies estimated counts with no cache activity.
+				want = reserve
+				if json.Valid([]byte(tc.reply)) {
+					estimatedUsage = agent.Usage{Input: inputs, Output: outputs}
+					want = (inputs*cfg.InputPrice + float64(outputs)*cfg.OutputPrice) / 1e6
+				}
 			}
 			// The same key cannot retry the run, including after restart.
 			for i := 0; i < 3; i++ {
@@ -413,7 +436,13 @@ func TestGoalPlanningSDKBindingRejection(t *testing.T) {
 					history[0].Estimate != quote.Estimate || history[0].Estimated != tc.estimated {
 					t.Fatal("incorrect failure receipt", history)
 				}
-				if errors.Is(err, agent.ErrSDKBindingMismatch) != (want == 0) ||
+				if tc.estimated && history[0].Call.Usage != estimatedUsage || history[0].Call.CacheReadUSD != 0 || history[0].Call.CacheWriteUSD != 0 {
+					t.Fatal("incorrect estimated usage or cache charges", history)
+				}
+				if errors.Is(err, agent.ErrSDKBindingMismatch) != (tc.reason == planBinding) ||
+					errors.Is(err, agent.ErrSDKRejected) != (tc.reason == planRequestRejected) ||
+					errors.Is(err, agent.ErrSDKUnavailable) != (tc.reason == planUnavailable) ||
+					history[0].Rejection != tc.reason || (want == 0) != (tc.reason != "") ||
 					want == 0 && (!strings.Contains(err.Error(), "未计费") || history[0].Call.Usage != (agent.Usage{})) {
 					t.Fatal("binding rejection lost its zero-cost result", err, history)
 				}
@@ -436,6 +465,9 @@ func TestGoalPlanningSDKBindingErrorIdentity(t *testing.T) {
 		{"wrapped", fmt.Errorf("planner: %w", agent.ErrSDKBindingMismatch), false, true},
 		{"same-message", errors.New(agent.ErrSDKBindingMismatch.Error()), false, false},
 		{"uncertain-usage", agent.ErrSDKBindingMismatch, true, false},
+		{"mixed", errors.Join(agent.ErrSDKBindingMismatch, agent.ErrSDKRunFailed), false, false},
+		{"bare-status", agent.ErrSDKRejected, false, false},
+		{"bare-unavailable", agent.ErrSDKUnavailable, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &planFixture{recorder: &recorder{}, run: func(context.Context) (agent.GoalDraft, error) {
