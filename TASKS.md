@@ -377,6 +377,8 @@
 
 1.101.1 完成[审查结论和人工退回](docs/testing.md#审查结论和人工退回)两轮专项、Go 全量、竞态、vet、示例、报表、225 项维护测试、27 项网关测试、三种 SDK 各两种别名的回环联调、Edge 全流程与 Linux 双架构启动恢复测试。外部 PR 和真实账单仍未验证。
 
+1.101.1 的 [CI](https://github.com/destoryD/forgepilot/actions/runs/53125315378)、[Compose](https://github.com/destoryD/forgepilot/actions/runs/53125315422) 和 [镜像上传](https://github.com/destoryD/forgepilot/actions/runs/53125315421/job/164511112724) 均通过。已核对三个组件的 `1.101.1-preview-834744f2dbc4` 标签、公开索引和双架构，未更新 `latest`。
+
 ### 历史运行注释核对
 
 上方各版本的 CI 与 Compose 链接对应原提交。对 1.39.0 至 1.54.0 的 16 个版本逐一复核，32 次首次运行中，每版 CI 的 3 个作业和 Compose 的 5 个作业都未获分配运行器。公开摘要的 128 条注释均提示账户计费或消费限额问题，未指明具体是哪一种。每个作业均无执行步骤，不能据此判断代码是否通过测试。
@@ -389,8 +391,8 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 人工退回修订补丁 | 已有 PR 的修改意见进入返修 | 本地已验 | 计数、超限、修正、提交 | 合并最新信号与人工原文 | 格式 10 保留反馈 | decide、任务重试 | HTTP、重启、Edge | 早期截断的文字无法恢复 | P0 | 引用冲突不丢验收要求，上下文不足不计费，未通过时目标依赖不释放 | TestApprovalFeedbackExistingPR、TestApprovalFeedbackHTTP、test-overlap-volume.cjs |
-| 审查结论有效性 | 防止跳过首轮审查 | 本地已验 | 任务失败和调用历史 | 直连及 SDK 校验、核账、暂停 | 复用格式 10 临时停止标记 | 任务详情、重试 | Go、SDK 回环、并行和重启 | 厂商真实用量待验 | P0 | 缺少有效结论不自动派发，重启后手工重试保留原轮次，真实拒绝正常处理 | TestInvalidReviewPreservesPhase、TestInvalidReviewCrashAfterSettlement、TestSDKGatewayLoopback |
+| 人工退回修订补丁 | 已有 PR 的修改意见进入返修 | 本地及 CI 已验 | 计数、超限、修正、提交 | 合并最新信号与人工原文 | 格式 10 保留反馈 | decide、任务重试 | HTTP、重启、Edge | 早期截断的文字无法恢复 | P0 | 引用冲突不丢验收要求，上下文不足不计费，未通过时目标依赖不释放 | TestApprovalFeedbackExistingPR、TestApprovalFeedbackHTTP、test-overlap-volume.cjs |
+| 审查结论有效性 | 防止跳过首轮审查 | 本地及 CI 已验 | 任务失败和调用历史 | 直连及 SDK 校验、核账、暂停 | 复用格式 10 临时停止标记 | 任务详情、重试 | Go、SDK 回环、并行和重启 | 厂商真实用量待验 | P0 | 缺少有效结论不自动派发，重启后手工重试保留原轮次，真实拒绝正常处理 | TestInvalidReviewPreservesPhase、TestInvalidReviewCrashAfterSettlement、TestSDKGatewayLoopback |
 | 服务商条件与密钥切换 | 查找会执行的主备角色 | 本地及 CI 已验 | 条件筛选、失效提示 | 轮换和绑定分别核对 | 配置入卷，检查仅在内存 | providers、providers/check | Go、竞态、Edge | 复用 ID 的历史费用无法按地址拆分 | P1 | 首选换回原编号和并发晚到均不恢复旧命中，不公开仓库名 | TestProviderCatalogReturningKey、TestProviderBindingConditions、test-provider-conditions.cjs |
 | 模型价格与路由条件 | 导入多服务商的角色和选择规则 | 本地及 CI 已验 | 主备单价、导入、向导、错误定位 | 检查原始数字与显式空值 | 格式 10 当前和历史设置 | config/validate、settings、workflows/preview | Go、HTTP、维护、Edge | 已丢失的原始价格和选择条件无法重建 | P0 | 不误继承，不扩大范围，保留合法零值和默认服务商 | TestBudgetJSON、test-role-budget-input.cjs、test-review-budget.cjs、test-maintenance.py |
 | 定时扫描每日名额 | 剩余任务数少于扫描候选数 | 本地已验 | 显示 UTC 记账日与全局余量 | 领取后核对名额，入队时复查 | 沿用格式 10 与整组分钟记录 | GET schedules | Go、HTTP、Edge、真实分钟与重启 | 历史零新增不能区分跳过和无候选 | P0 | 满额不读仓库或打断预览，最后一项入队不误报，真实错误可见 | TestScheduleDailyAdmission、TestScheduleDailyConcurrentAdmission、test-goal-quota-volume.cjs |

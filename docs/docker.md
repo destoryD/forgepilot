@@ -154,10 +154,10 @@ sh scripts/deploy.sh live logs --secrets
 **试用主分支预览版。** 打开 [Release Docker images](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml)，选择对应 `main` 提交且上传作业通过的运行，复制摘要中的 `docker pull` 命令。三个包使用同一个 `X.Y.Z-preview-<提交前12位>` 标签。下载与该提交匹配的部署脚本。私有包需要先用有读取权限的账号[登录 GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)。1.98 起，可把完整预览标签粘贴到向导。
 
 
-例如，[这次预览](https://github.com/destoryD/forgepilot/actions/runs/53123603621)对应 [2f6c2cbe0fb1](https://github.com/destoryD/forgepilot/tree/2f6c2cbe0fb1892813d1409fe94d5cdd9e907807)。以下命令会拉取控制面和执行器，使用云端 SDK 时再按需拉取网关。
+例如，[这次预览](https://github.com/destoryD/forgepilot/actions/runs/53125315421)对应 [834744f2dbc4](https://github.com/destoryD/forgepilot/tree/834744f2dbc4d8109ed5d828cbba614bbf13ad01)。以下命令会拉取控制面和执行器，使用云端 SDK 时再按需拉取网关。
 
 ```sh
-version=1.101.0-preview-2f6c2cbe0fb1
+version=1.101.1-preview-834744f2dbc4
 docker pull "ghcr.io/destoryd/forgepilot-server:$version" &&
 docker pull "ghcr.io/destoryd/forgepilot-runner:$version"
 # 可选

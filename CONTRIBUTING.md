@@ -103,6 +103,12 @@ go test ./...
 | 云端 Agent 网关 | 运行[协议和用量测试](docs/testing.md#固定别名验收)，区分模拟端点与已授权的真实服务 |
 | 文档、模板或钩子 | 检查相对链接、命令和示例。涉及提交规则时运行 `sh scripts/test-commit-message.sh` |
 
+## 版本与发布节奏
+
+日常开发按功能分开提交。小修复、文档调整和测试补充先归入[更新记录](CHANGELOG.md)的「未发布」部分，保留当前版本号。完成一项较大的功能改进，或积累多项值得一起交付的变化后，再统一验收、选择语义化版本号并整理版本索引。
+
+集中发版时更新 `internal/pilot/settings.go` 中的 `SoftwareVersion`。推送到 `main` 后，核对 [CI](.github/workflows/ci.yml)、[Compose](.github/workflows/compose.yml) 和[镜像工作流](.github/workflows/release-images.yml)。主分支版本更新使用独立的预览标签，只有正式 Release 更新 `latest`。
+
 ## 发起 Pull Request
 
 使用与提交相同的标题格式，按 [PR 模板](.github/pull_request_template.md) 填写背景、改动与验证结果。界面变化请附脱敏截图。涉及运维行为时同步修改相应指南，发布版本时维护 [更新记录](CHANGELOG.md) 与 [版本索引](docs/versions.md)。
