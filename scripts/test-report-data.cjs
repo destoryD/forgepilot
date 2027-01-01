@@ -91,6 +91,35 @@ for(const amount of [null,undefined,-1,NaN,Infinity]) assert.equal(usd(amount),"
 }
 
 {
+  // Label numbers belong to one response. Only dimensions are shared,
+  // even when a task and a standalone plan refer to the same number.
+  const {usageSnapshotOf}=window.ForgeReportData;
+  const receipt={label:0,time:at,status:"ok",input:12,output:1,cost_usd:.125};
+  const first={stage:"goal",name:"拆解",provider:"first",model:"one"};
+  const second={stage:"goal",name:"分解",provider:"second",model:"two"};
+  const other={stage:"plan",name:"拆解",provider:"third",model:"one"};
+  const ignored={stage:"review",name:"跳过",provider:"omitted",model:"unused"};
+  const read=label=>usageSnapshotOf({...data,view:"usage",labels:[label,other,ignored],
+    tasks:[{...task,agent_calls:[{...receipt,label:2,time:"2028-02-30T00:00:00Z"},
+      {...receipt,time:"2028-03-01T00:15:00+01:00"},{...receipt,label:1},
+      {...receipt,label:2,time:"2028-03-01T23:30:00-01:00"}]}],
+    planning_calls:[{repo:task.repo,estimated:true,call:{...receipt,status:"interrupted"}}]});
+  const a=read(first), b=read(second), again=read(first);
+  for (const [s,l] of [[a,first],[b,second],[again,first]]) {
+    const model=JSON.stringify([l.provider,l.model]), agent=JSON.stringify([l.stage,l.name]);
+    assert.deepEqual([...s.providers],[[l.provider,l.provider],["third","third"]]);
+    assert.deepEqual([...s.models],[[model,l.provider+" / "+l.model],['["third","one"]',"third / one"]]);
+    assert.deepEqual([...s.agents],[[agent,"目标规划 / "+l.name],['["plan","拆解"]',"规划 / 拆解"]]);
+    assert.deepEqual(s.calls.map(c=>[c.task,c.day,c.at,c.model,c.agent,c.estimated]),[
+      [task.id,s.end-1,Date.UTC(2028,1,29,23,15),model,agent,false],
+      [task.id,s.end,Date.parse(at),'["third","one"]','["plan","拆解"]',false],
+      [null,s.end,Date.parse(at),model,agent,true]
+    ]);
+    assert.deepEqual(s.issues,[{repo:"Sample/App",omitted:2,capped:false,mismatch:false}]);
+  }
+}
+
+{
   const legacy={time:at,status:"ok",usage:empty,cost_usd:0};
   const hidden={...call,stage:"",provider:"内容已隐藏",model:"内容已隐藏",name:"内容已隐藏"};
   const s=snapshotOf(withCalls(legacy,hidden));

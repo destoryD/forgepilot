@@ -99,11 +99,21 @@ func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) {
 		}
 		rows[key{r.Day, r.Repo, r.Kind}] = i
 	}
+	// Consecutive calls usually belong to the same task and UTC day.
+	// Recheck both boundaries since tasks need not be in time order.
+	var start, end time.Time
+	var date string
+	var last key
+	lastIndex := -1
 	add := func(repo, kind string, c CallRecord, estimated bool) {
 		if c.Status == "simulated" {
 			return
 		}
-		date := c.Time.UTC().Format(time.DateOnly)
+		if c.Time.Before(start) || !c.Time.Before(end) {
+			start = c.Time.UTC().Truncate(24 * time.Hour)
+			end = start.Add(24 * time.Hour)
+			date = start.Format(time.DateOnly)
+		}
 		if c.Time.IsZero() || date > h.Day {
 			h.Partial = true
 			return
@@ -112,8 +122,12 @@ func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) {
 			return
 		}
 		k := key{date, repo, kind}
-		i, exists := rows[k]
+		i, exists := lastIndex, lastIndex >= 0 && k == last
+		if !exists {
+			i, exists = rows[k]
+		}
 		if exists {
+			last, lastIndex = k, i
 			if !h.Rows[i].add(c, estimated) {
 				h.Partial = true
 			}
@@ -124,7 +138,8 @@ func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) {
 			h.Partial = true
 			return
 		}
-		rows[k] = len(h.Rows)
+		last, lastIndex = k, len(h.Rows)
+		rows[k] = lastIndex
 		h.Rows = append(h.Rows, r)
 	}
 	for _, t := range tasks {

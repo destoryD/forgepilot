@@ -37,10 +37,10 @@
   // Missing or undated history is counted in coverage. Timestamps without
   // a zone must not drift between days according to the viewer's locale.
   const stamp = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
-  function recordDay(time) {
+  function recordTime(time) {
     if (!optionalString(time)) throw malformed;
     if (!time || time.startsWith("0001-") || !stamp.test(time)) return NaN;
-    const value=day(time);
+    const value=Date.parse(time);
     // Date.parse normalizes 24:00 and February 30 into the next day.
     if (!Number.isFinite(value) || time.slice(11,13)==="24") return NaN;
     if (time.slice(8,10)>="29") {
@@ -77,14 +77,28 @@
       ledger.set(repo,load.spent_usd);
     }
 
-    // Resolve one receipt at a time so a large response never needs a
-    // second, expanded copy. A label index is local to this response.
+    // Only register labels after a receipt passes the time and status
+    // checks. A later response can reuse an index for a different model.
+    const labelKeys=compact ? new Array(state.labels.length) : null;
+    function dimensions(r) {
+      if (compact && labelKeys[r.label]) return labelKeys[r.label];
+      const provider=r.provider || "";
+      const model=JSON.stringify([provider,r.model || ""]);
+      const agent=JSON.stringify([r.stage || "",r.name || ""]);
+      providers.set(provider,provider || "未知服务商");
+      models.set(model,providers.get(provider)+" / "+(r.model || "未知模型"));
+      agents.set(agent,(stages.get(r.stage) || "其他")+" / "+(r.name || "未知角色"));
+      const keys={provider,model,agent};
+      if (compact) labelKeys[r.label]=keys;
+      return keys;
+    }
+    // Resolve one receipt at a time without keeping an expanded copy.
     function receipt(c) {
       if (!compact) return c;
       if (!units(c?.label) || c.label>=state.labels.length ||
           typeof c.time!=="string" || typeof c.status!=="string") throw malformed;
       const {stage,name,provider,model}=state.labels[c.label];
-      return {stage,name,provider,model,time:c.time,status:c.status,cost_usd:c.cost_usd,
+      return {label:c.label,stage,name,provider,model,time:c.time,status:c.status,cost_usd:c.cost_usd,
         estimated:c.estimated,fallback:c.fallback,review_rejected:c.review_rejected,
         usage:{prompt_tokens:c.input,completion_tokens:c.output,cache_read_tokens:c.read,cache_write_tokens:c.write}};
     }
@@ -97,22 +111,17 @@
           !optionalString(r.model) || !optionalString(r.stage) || !optionalString(r.name) ||
           !optionalString(r.status) || (r.cache_read_usd!==undefined && !recorded(r.cache_read_usd)) ||
           (r.cache_write_usd!==undefined && !recorded(r.cache_write_usd))) throw malformed;
-      const completed=recordDay(r.time);
+      const at=recordTime(r.time), completed=Math.floor(at / DAY);
       const statuses=planning ? ["ok","failed","interrupted"] : ["ok","failed","simulated"];
       if (!Number.isFinite(completed) || completed>end || !statuses.includes(r.status)) return null;
       // The report API already filters private labels. Do not infer missing
       // values from today's configuration, or fold different providers.
-      const provider=r.provider || "";
-      const model=JSON.stringify([provider,r.model || ""]);
-      const agent=JSON.stringify([r.stage || "",r.name || ""]);
-      providers.set(provider,provider || "未知服务商");
-      models.set(model,providers.get(provider)+" / "+(r.model || "未知模型"));
-      agents.set(agent,(stages.get(r.stage) || "其他")+" / "+(r.name || "未知角色"));
+      const {provider,model,agent}=dimensions(r);
       const input=r.usage.prompt_tokens;
       const read=r.usage.cache_read_tokens ?? 0, write=r.usage.cache_write_tokens ?? 0;
       const valid=units(read) && units(write) && read+write<=input;
       const cost=r.status==="simulated" ? 0 : r.cost_usd;
-      calls.push({repo,day:completed,time:r.time,at:Date.parse(r.time),task,estimated,provider,model,agent,cost_usd:cost,status:r.status,
+      calls.push({repo,day:completed,time:r.time,at,task,estimated,provider,model,agent,cost_usd:cost,status:r.status,
         rejected:!planning && reviewRejected(r,state.mode),
         fallback:!!r.fallback,ms:r.status!=="interrupted" && !(estimated && !input && !r.usage.completion_tokens) && recorded(r.duration_ms) ? r.duration_ms : null,
         input,output:r.usage.completion_tokens,
@@ -137,7 +146,7 @@
         created_at:t.created_at, updated_at:t.updated_at, attempt:t.attempt,
         cost_usd:t.cost_usd, pr_number:t.pr_number || null
       };
-      const created = recordDay(t.created_at);
+      const created = Math.floor(recordTime(t.created_at) / DAY);
       if (Number.isFinite(created) && created <= end) {
         history.push({repo,day:created,summary,
           missingCalls:demo && !t.agent_calls?.length && ["pr_open","merged","closed"].includes(t.status)});

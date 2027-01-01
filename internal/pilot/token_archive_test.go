@@ -350,6 +350,40 @@ func TestTokenArchiveFullTailRestart(t *testing.T) {
 	}
 }
 
+func TestTokenHistoryUnorderedUTCBoundaries(t *testing.T) {
+	midnight := time.Date(2028, 3, 1, 0, 0, 0, 0, time.UTC)
+	h := tokenHistory{Day: "2028-03-01", From: tokenStart("2028-03-01"), Planning: true}
+	first, err := time.Parse(time.DateOnly, h.From)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(at time.Time, input int) CallRecord {
+		return CallRecord{Time: at, Status: "ok", Usage: agent.Usage{Input: input}}
+	}
+	west, east := time.FixedZone("west", -7*3600), time.FixedZone("east", 8*3600)
+	last := midnight.Add(24*time.Hour - time.Nanosecond)
+	leap := midnight.Add(-time.Nanosecond)
+	tasks := []taskUsageTail{
+		{"a/b", []CallRecord{call(midnight.In(west), 1), call(last.In(east), 2), call(leap.In(east), 4)}},
+		{"x/y", []CallRecord{call(leap, 8), call(first.Add(-time.Nanosecond), 16), call(first.In(west), 32)}},
+		{"a/b", []CallRecord{call(midnight, 64), call(midnight.In(east), 128)}},
+	}
+	plans := []PlanRecord{{Repo: "a/b", Call: call(midnight, 256), Estimated: true}}
+	h.merge(tasks, plans)
+	if h.Partial || len(h.Rows) != 5 {
+		t.Fatalf("unexpected coverage: %+v", h)
+	}
+	var got []string
+	for _, r := range h.Rows {
+		got = append(got, fmt.Sprintf("%s %s %s %d %d %d", r.Day, r.Repo, r.Kind, r.Calls, r.Input, r.Estimated))
+	}
+	want := []string{h.From + " x/y task 1 32 0", "2028-02-29 a/b task 1 4 0", "2028-02-29 x/y task 1 8 0",
+		"2028-03-01 a/b planning 1 256 1", "2028-03-01 a/b task 4 195 0"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("unexpected UTC grouping: %v", got)
+	}
+}
+
 func TestTokenArchiveLegacyAndUncertainCalls(t *testing.T) {
 	at, _ := time.Parse(time.DateOnly, "2028-01-02")
 	s := State{Mode: "live", Schema: 10, Day: "2028-01-02", Plans: make([]planReceipt, 64)}
