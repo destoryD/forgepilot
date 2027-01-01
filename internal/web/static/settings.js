@@ -420,7 +420,7 @@
         repos:snapshot.config.repositories || [],disabled:values.disabled_repos || []
       }),
       confirm:fn=>prompt("应用工作流模板？","这会调整全局 Agent 草稿。所选仓库、来源和复杂度仅用于试算。保存设置后，所有仓库新领取的任务都会使用修改后的角色，可能增加模型费用。","应用到草稿",fn),
-      setTeam:team=>{editors.agents.setValue(team); modified();}
+      setTeam:team=>{editors.agents.applyWorkflow(team); modified();}
     });
     for (const b of all("[data-default]")) b.onclick = () => {
       const key = b.dataset.default;

@@ -1288,7 +1288,7 @@ async function main() {
     await page.selectOption("#pref-mobile","agents");
     assert.equal(await page.locator(field("main","model")).inputValue(),"");
     await require("./test-inactive-agents.cjs").demo({page,url,saved});
-    await require("./test-role-drafts.cjs")({page});
+    await require("./test-role-drafts.cjs")({page,snap});
     await require("./test-route-editor.cjs")({page,snap});
     const roleAction=key=>'#pref-agents [data-rl="'+key+'"]';
     await click("#pref-agents .role-library > summary");
@@ -1378,14 +1378,21 @@ async function main() {
     page.once("dialog",dialog=>dialog.accept());
     await page.setInputFiles(roleAction("import"),{name:"roles.json",mimeType:"application/json",buffer:fs.readFileSync(rolePath)});
     await page.waitForFunction(()=>document.querySelectorAll('#pref-agents [data-role="specialist"]').length===1);
-    // Saving in serial mode replaces the draft. A fresh editor starts without edges.
+    // A save replaces the draft, including suspended dependencies and delays.
     await click(card("specialist")+" .ag-fold");
     assert.ok(await reviewGate.isChecked());
     await parallel.uncheck();
+    await click(card("specialist")+" .ag-advanced summary");
+    await fill(field("specialist","rate_limit_retries"),"1");
+    await fill(field("specialist","retry_delay_seconds"),"17");
+    await fill(field("specialist","rate_limit_retries"),"");
     const serialSave=page.waitForRequest(r=>r.url()===url+"/api/settings" && r.method()==="POST");
     await saved();
-    serialOnly((await serialSave).postDataJSON());
+    const serialRequest=(await serialSave).postDataJSON();
+    serialOnly(serialRequest);
+    assert.ok(!Object.hasOwn(serialRequest.values.agents.specialists[0],"retry_delay_seconds"));
     await page.waitForFunction(()=>!document.querySelector("#pref-editor").disabled && document.querySelector("#pref-save").disabled);
+    assert.equal(await page.inputValue(field("specialist","retry_delay_seconds")),"");
     await page.reload();
     await click(card("specialist")+" .ag-fold");
     assert.ok(!await parallel.isChecked());

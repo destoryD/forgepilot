@@ -3,7 +3,7 @@ const assert=require("node:assert/strict");
 const fs=require("node:fs");
 
 // Use the clean demo editor. Every operation is local to the draft.
-module.exports=async function roleDrafts({page}) {
+module.exports=async function roleDrafts({page,snap}) {
   const root=page.locator("#pref-agents"), main=root.locator('[data-role="main"]');
   const roles=root.locator('[data-role="specialist"]');
   const first=roles.nth(0), other=roles.nth(1), copy=roles.nth(2);
@@ -62,7 +62,8 @@ module.exports=async function roleDrafts({page}) {
   page.once("dialog",dialog=>dialog.accept());
   const download=page.waitForEvent("download");
   await root.locator('[data-rl="export"]').click();
-  const {agents}=JSON.parse(fs.readFileSync(await (await download).path(),"utf8"));
+  const exported=fs.readFileSync(await (await download).path());
+  const {agents}=JSON.parse(exported.toString("utf8"));
   for(const role of [agents.main,...agents.specialists]) {
     for(const key of ["parallel","depends_on","retry_delay_seconds"]) assert.ok(!Object.hasOwn(role,key));
   }
@@ -71,9 +72,61 @@ module.exports=async function roleDrafts({page}) {
   assert.equal(source.fallback.input_per_million_usd,0);
   assert.deepEqual(duplicate,{...source,name:"安全合规审查 副本",enabled:false});
 
+  // A workflow recipe appends a role to the current draft. A suspended
+  // edge may have become invalid while hidden, but it is still our edit.
+  await fit(1360);
+  const renamed=copy.locator('[data-orch="depends"][value="测试分析"]');
+  await parallel(copy).check();
+  await renamed.check();
+  await parallel(copy).uncheck();
+  await field(other,"name").fill("已改名的分析角色");
+  await page.click("#pref-tab-workflow");
+  await page.waitForSelector("#wt-template:enabled");
+  const preview=async()=>{
+    await page.selectOption("#wt-template","release");
+    const reply=page.waitForResponse(r=>new URL(r.url()).pathname==="/api/workflows/preview" && r.request().method()==="POST");
+    await page.click("#wt-preview");
+    const response=await reply;
+    assert.equal(response.status(),200);
+    const team=response.request().postDataJSON().values.agents;
+    for(const role of [team.main,...team.specialists.slice(0,3)]) {
+      assert.ok(!Object.hasOwn(role,"depends_on") && !Object.hasOwn(role,"retry_delay_seconds"));
+    }
+    await page.waitForSelector("#wt-result");
+  };
+  await preview();
+  await page.click("#wt-apply");
+  await page.click("#pref-accept");
+  await page.waitForSelector("#wt-apply",{state:"hidden"});
+  await preview();
+  assert.ok(await page.isHidden("#wt-apply"),"reapplying a recipe would duplicate its role");
+  await page.click("#pref-tab-agents");
+  assert.equal(await roles.count(),4);
+  const added=roles.nth(3);
+  assert.equal(await field(added,"name").inputValue(),"发布前独立补丁复核");
+  assert.equal(await delay(added).inputValue(),"");
+  assert.equal(await added.locator('[data-orch="depends"]:checked').count(),0);
+  for(const card of [main,first,other,copy]) {
+    if (await card.locator(".ag-body").isHidden()) await card.locator(".ag-fold").click();
+    if (await retries(card).isHidden()) await card.locator(".ag-advanced summary").click();
+  }
+  assert.match(await copy.locator(".orch-note").innerText(),/暂留 2 项并行依赖/);
+  for (const width of [1360,320]) {
+    await fit(width);
+    await copy.locator(".orch-note").evaluate(el=>el.scrollIntoView({block:"center"}));
+    await snap((width===320?"mobile-":"")+"workflow-held-draft");
+  }
+  await fit(1360);
+  await parallel(copy).check();
+  assert.ok(await renamed.isChecked());
+  assert.equal(await renamed.getAttribute("aria-invalid"),"true");
+  // Clearing a stale edge removes its option from the rebuilt list.
+  await renamed.click();
+  assert.equal(await renamed.count(),0);
+  await parallel(copy).uncheck();
+
   // Restoring a held dependency must revalidate its stage. Edits to the
   // copy must never change the source or another card's retained values.
-  await fit(1360);
   await field(copy,"stage").selectOption("plan");
   await parallel(copy).check();
   assert.equal(await gate(copy).getAttribute("aria-invalid"),"true");
@@ -92,10 +145,24 @@ module.exports=async function roleDrafts({page}) {
   assert.ok(!await gate(copy).isChecked());
   assert.equal(await delay(copy).inputValue(),"12");
   assert.equal(await root.locator("[aria-invalid=true]").count(),0);
+  // A confirmed full import replaces even same-name cards. Discard must
+  // also remove draft values from the four fixed slots.
+  await retries(main).fill("");
+  await parallel(first).uncheck();
+  page.once("dialog",dialog=>dialog.accept());
+  await root.locator('[data-rl="import"]').setInputFiles({name:"original.json",mimeType:"application/json",buffer:exported});
+  await page.waitForFunction(()=>document.querySelectorAll('#pref-agents [data-role="specialist"]').length===3);
+  assert.equal(await delay(main).inputValue(),"");
+  await first.locator(".ag-fold").click();
+  await parallel(first).check();
+  assert.ok(!await gate(first).isChecked());
+  await main.locator(".ag-advanced summary").click();
+  await pause(main,"11");
   await page.setViewportSize(viewport);
   await page.click("#pref-discard");
   await page.click("#pref-accept");
   assert.equal(await roles.count(),0);
+  assert.equal(await delay(main).inputValue(),"");
   assert.ok(await page.isDisabled("#pref-save"));
-  console.log("Role copies and templates preserve independent draft dependencies and retry delays");
+  console.log("Copies and workflow recipes preserve held values, imports and discard clear them");
 };

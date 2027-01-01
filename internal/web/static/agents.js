@@ -780,6 +780,32 @@
       reveal(match || nodes[0] || route);
     }
 
+    // Recipes extend the current draft. The server sees only active settings,
+    // so restore suspended controls on the same roles for this render only.
+    // Ordinary setValue (including a full import) starts with a clean slate.
+    function applyWorkflow(team) {
+      const draft={...team,specialists:[...(team.specialists || [])]};
+      let index=0;
+      for (const card of cards()) {
+        const role=card.dataset.role, custom=specialist(role);
+        const target=custom ? draft.specialists : draft;
+        const key=custom ? index++ : role;
+        const profile=target[key];
+        if (!profile || custom && (profile.name!==control(card,"name").value ||
+            profile.stage!==control(card,"stage").value)) continue;
+        const next={...profile};
+        const delay=control(card,"retry_delay_seconds");
+        if (delay.disabled && !profile.rate_limit_retries && !profile.retry_delay_seconds) {
+          next.retry_delay_seconds=delay.value;
+        }
+        if (custom && !profile.parallel && !card.querySelector('[data-orch="parallel"]').checked) {
+          next.depends_on=window.ForgeOrchestration.selectedDependencies(card);
+        }
+        target[key]=next;
+      }
+      setValue(draft);
+    }
+
     function setValue(value = {}) {
       for (const box of find(root,"[data-ag-catalog]")) resetCatalog(box);
       root.innerHTML = `<div class="ag-agents">
@@ -858,7 +884,7 @@
       changed();
     };
     setValue(initial || {});
-    return {getValue, setValue, validate, refresh, focusError,setPromptTemplate};
+    return {getValue, setValue, applyWorkflow, validate, refresh, focusError,setPromptTemplate};
   }
   window.ForgeAgents = {mount,validationModel,protocol,agentSDK,reservation,budget,reviewLimit,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
 })();
