@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"forgepilot/internal/agent"
 )
@@ -114,6 +117,78 @@ func TestDispatchPlanReviewOnlyAndReplay(t *testing.T) {
 		t.Fatal("approval not queued", err)
 	}
 	noDispatchPlan(t, e, AdminEntry(), task)
+}
+
+func TestReviewQuotePlanMatchesGrant(t *testing.T) {
+	for _, phase := range []string{"first", "repair"} {
+		t.Run(phase, func(t *testing.T) {
+			cfg := strings.Replace(reviewPolicy, `"workflow":`, `"repo_policies":[{"repo":"demo/checkout","test_timeout_seconds":46}],"workflow":`, 1)
+			e, _, m := startReview(t, cfg)
+			task := e.db.Tasks[0]
+			if phase == "repair" {
+				m.unavailable, m.bad = false, "refusal"
+				if !e.step(t.Context()) || task.Status != "queued" || task.Feedback == "" {
+					t.Fatal("missing repair feedback")
+				}
+				m.unavailable, m.bad = true, ""
+				task.Next = time.Time{}
+			}
+			if !e.step(t.Context()) || task.Status != "failed" {
+				t.Fatal("missing stopped review", task.Status)
+			}
+			before, calls := digest(e.db), len(m.calls)
+			q := reviewQuote(t, e)
+			p := q.Plan
+			if p == nil || !p.ReviewOnly || p.Repair != (phase == "repair") || p.Approval != "required" ||
+				p.TestTimeout != 46 || p.Reserved != q.EstimateUSD || p.AttemptUSD != q.EstimateUSD ||
+				len(p.Waves) != 2 || p.Waves[0].Stage != "review" || p.Waves[1].Stage != "review" {
+				t.Fatal("wrong scope in review offer", p)
+			}
+			role := p.Waves[0].Roles[0]
+			if role.Model != "review" || role.Fallback == nil || role.Fallback.Model != "fallback" ||
+				role.Fallback.Reserved <= 0 || role.Reserved <= role.Fallback.Reserved ||
+				p.Waves[1].Roles[0].Model != map[string]string{"first": "QA", "repair": "second"}[phase] {
+				t.Fatal("wrong reviewer or fallback", p.Waves)
+			}
+			if digest(e.db) != before || len(m.calls) != calls || e.reserved != 0 || e.db.ReviewCandidates[task.ID].AuthorizedRevision != "" {
+				t.Fatal("preview changed the saved patch, costs or authorization")
+			}
+			enqueueReview(t, e)
+			queued := readDispatchPlan(t, requireQueueDetail(t, e, task, "ready"))
+			if !reflect.DeepEqual(*p, queued) || reviewQuote(t, e).Plan != nil {
+				t.Fatal("review changed after consent or duplicated the plan")
+			}
+		})
+	}
+}
+
+func TestReviewQuotePlanRoutingAndVisibility(t *testing.T) {
+	e, _, _ := budgetReviewFixture(t, .5, 0)
+	if q := reviewQuote(t, e); q.BlockedReason == "" || q.Plan != nil {
+		t.Fatal("blocked quote disclosed the route")
+	}
+	e.cfg.Budget = 1
+	first := reviewQuote(t, e)
+	if first.Plan == nil || first.Plan.Route != 1 || first.Plan.Waves[0].Roles[0].Model != "routed" || first.Plan.Reserved != .69728 {
+		t.Fatal("used a full attempt instead of selecting the review-only route")
+	}
+	task := e.db.Tasks[0]
+	v, err := e.TaskDetail(AdminEntry(), task.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.cfg.ModelRoutes[0].Reviewer.Model = "updated-reviewer"
+	next, err := e.TaskDetail(AdminEntry(), task.ID, v.ETag)
+	if err != nil || next.ETag == v.ETag || !bytes.Contains(next.Body, []byte("updated-reviewer")) ||
+		e.RetryReview(AdminEntry(), task.ID, ReviewRetryInput{first.Revision, true}) == nil {
+		t.Fatal("stale same-price reviewer remained authorized")
+	}
+	for _, label := range []string{"token=hidden", "https://invalid.example/", "review-test-secret", privateText} {
+		e.cfg.ModelRoutes[0].Reviewer.Model = label
+		if q := reviewQuote(t, e); q.Plan != nil || q.Revision == "" {
+			t.Fatal("sensitive model label was exposed or lost the quote")
+		}
+	}
 }
 
 func TestDispatchPlanStorageGate(t *testing.T) {

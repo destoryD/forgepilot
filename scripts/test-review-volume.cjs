@@ -130,11 +130,39 @@ async function checkReviewVolume({page,url,repo,data,headers,snap,startControl,s
     await page.click("#pref-close");
     const current=(await get(detail)).review_retry;
     assert.equal(current.wait_until,until);
+    assert.ok(current.plan.review_only && current.plan.approval==="required");
+    assert.equal(current.plan.reserved_usd,current.estimate_usd);
+    assert.ok(current.plan.waves.every(w=>w.stage==="review"));
+    assert.ok(current.plan.waves.some(w=>w.roles.some(r=>r.fallback?.model===standby)));
+    assert.ok(!JSON.stringify(prior.plan).includes(standby));
     assert.match(current.revision,/^[0-9a-f]{64}$/);
     assert.notEqual(current.revision,prior.revision);
     assert.equal((await submit(prior.revision)).status,409);
     await open();
     assert.equal(await page.locator("#dispatch-plan").count(),0);
+    const previewPlan=page.locator("#review-quote-plan");
+    const previewToggle=previewPlan.locator("summary");
+    assert.match(await previewToggle.innerText(),/核对审查角色与费用.*单次重审/s);
+    await previewToggle.focus();
+    await page.keyboard.press("Enter");
+    assert.ok(await previewPlan.evaluate(el=>el.open));
+    assert.deepEqual(await previewPlan.locator("li[data-stage]").evaluateAll(rows=>rows.map(row=>row.dataset.stage)),
+      ["test",...current.plan.waves.map(()=>"review"),"approval"]);
+    assert.ok((await previewPlan.innerText()).includes(standby));
+    assert.equal(await previewPlan.locator(".dp-role").count(),current.plan.waves.flatMap(w=>w.roles).length);
+    assert.ok(!await page.isChecked("#review-retry-checked") && await page.isDisabled("#review-retry-submit"));
+    const viewport=page.viewportSize();
+    for (const size of [viewport,{width:320,height:740}]) {
+      await page.setViewportSize(size);
+      await previewToggle.evaluate(el=>el.scrollIntoView({block:"start"}));
+      for (const sel of ["#review-quote-plan","#review-retry","#detail-body"]) {
+        assert.ok(await page.locator(sel).evaluate(el=>el.scrollWidth<=el.clientWidth+1),"overflow "+sel);
+      }
+      await snap((size===viewport?"":"mobile-")+"review-quote-plan");
+    }
+    await page.setViewportSize(viewport);
+    await previewToggle.click();
+    assert.equal((await get(detail)).review_retry.revision,current.revision);
     assert.equal(await page.innerText(wait+" time"),display);
     assert.match(await page.innerText(wait),/提交后先排队/);
     await page.check("#review-retry-checked");
@@ -146,6 +174,7 @@ async function checkReviewVolume({page,url,repo,data,headers,snap,startControl,s
     assert.equal(sent.status(),200);
     assert.deepEqual(sent.request().postDataJSON(),{revision:current.revision,confirmed:true});
     await page.locator("#review-retry").filter({hasText:"单次重审已排队"}).waitFor();
+    assert.equal(await page.locator("#review-quote-plan").count(),0);
     assert.equal(await page.innerText(wait+" time"),display);
     assert.match(await page.innerText(wait),/已排队.*到期后.*检查派发条件/);
     assert.equal((await submit(current.revision)).status,409);
@@ -176,6 +205,8 @@ async function checkReviewVolume({page,url,repo,data,headers,snap,startControl,s
     assert.equal(Object.hasOwn(after.tasks.find(item=>item.id===id),"review_retry"),false);
     assert.equal(Object.hasOwn(after.tasks.find(item=>item.id===id),"dispatch_plan"),false);
     const plan=t.dispatch_plan;
+    assert.deepEqual(plan,current.plan);
+    assert.equal(Object.hasOwn(t.review_retry,"plan"),false);
     assert.equal(plan.review_only,true);
     assert.equal(plan.approval,"required");
     assert.equal(plan.attempt_usd,current.estimate_usd);

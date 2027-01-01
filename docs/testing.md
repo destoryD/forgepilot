@@ -1,5 +1,15 @@
 # 测试与验收
 
+## 审查网关拒绝与单次重审报价
+
+```sh
+go test -count=3 -run 'TestAgentSDKRejectedReview|TestReviewQuotePlan|TestSDKReviewRetryHTTP|TestReviewBudgetHTTP|TestAgentSDKReceiptKeepsReviewPhase' ./internal/pilot ./internal/web
+```
+
+使用内存网关、固定基准快照和测试执行器，核对首次与返修补丁、重复拒绝、重启、旧授权拒绝、实际调用次数及费用。真实修改意见、已执行后失败、含歧义用量或已有 PR 时不能据此提供候选。再次复测通过后必须人工批准。未经外部模型账户和 GitHub 仓库验证。
+
+`scripts/test-ui.cjs` 包含 `test-review-retry.cjs` 和 `test-review-volume.cjs`。前者注入角色权限与无效计划，后者在暂停的临时实仓卷里修改备用模型，验证旧报价失效、展开报价、键盘操作、320 像素布局、单次授权与重启后的排队计划一致。用新的临时卷运行，不使用实际业务数据。
+
 ## 发版镜像验收
 
 ```sh

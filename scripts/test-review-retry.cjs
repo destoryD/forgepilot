@@ -14,6 +14,10 @@ module.exports=async function reviewRetryUI({page,url,id,snap=async()=>{}}) {
   const until=stamp+".123456789Z",display=stamp.replace("T"," ")+" UTC";
   const posts=[],unexpected=[],sha="1a".repeat(20);
   const base={base_sha:sha,source_attempt:1,estimate_usd:.03,revision:"1".repeat(64),queued:false};
+  const proposed={route:0,complexity:"standard",review_only:true,repair:false,approval:"required",
+    attempt_usd:.03,reserved_usd:.03,test_timeout_seconds:60,waves:[{stage:"review",wave:1,
+      roles:[{name:"独立审查",model:"review-quote-only",provider:"default",reserved_usd:.03,
+        timeout_seconds:60,rate_limit_retries:0,retry_delay_seconds:0}]}]};
   let role="approver",restore=false,offer={...base,wait_until:until},status="failed",extra={};
   const match=u=>u.origin===url && u.pathname.startsWith("/api/");
   const inject=async route=>{
@@ -91,6 +95,17 @@ module.exports=async function reviewRetryUI({page,url,id,snap=async()=>{}}) {
       await close();
     }
     extra={};
+    // Do not display a mismatched plan as part of consent. The valid
+    // quote and explicit confirmation remain usable on older servers.
+    for (const plan of [{...proposed,approval:"conditional"},{...proposed,review_only:false},
+      {...proposed,waves:[{...proposed.waves[0],stage:"code"}]},
+      {...proposed,reserved_usd:.04,attempt_usd:.04}, {...proposed,waves:[]}]) {
+      offer={...base,plan};
+      await open();
+      assert.equal(await page.locator("#review-quote-plan").count(),0);
+      assert.ok(await page.isEnabled(check) && await page.isDisabled(button));
+      await close();
+    }
     // A deadline is an optional admin hint. Unknown, expired or malformed
     // metadata must not hide a valid offer or appear as a current limit.
     for (const wait_until of [undefined,null,0,[until],"private-invalid","2020-01-01T00:00:00Z",
@@ -171,10 +186,12 @@ module.exports=async function reviewRetryUI({page,url,id,snap=async()=>{}}) {
     await layout(panel);
     await snap("review-retry");
     await close();
-    offer={...base,wait_until:until};
+    offer={...base,wait_until:until,plan:proposed};
     extra={error:"独立审查等待模型并发名额超时，已保留通过测试的补丁。可确认费用后重新测试并审查"};
     await reload("operator");
     await open();
+    assert.equal(await page.locator("#review-quote-plan").count(),0);
+    assert.ok(!(await page.locator(panel).textContent()).includes("review-quote-only"));
     assert.equal(await page.locator(wait).count(),0);
     assert.ok(!(await page.innerText(panel)).includes(display));
     assert.match(await page.innerText("#detail-body"),/独立审查等待模型并发名额超时，已保留/);

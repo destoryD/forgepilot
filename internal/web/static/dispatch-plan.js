@@ -15,7 +15,7 @@
 
   // A preview is optional. Keep the ordinary quote when a newer server
   // supplies an unsupported stage or the response is incomplete.
-  function valid(p,t) {
+  function valid(p,t,quote=false) {
     if (!p || p.blocked || !count(p.route) || !amount(p.attempt_usd) || p.attempt_usd !== p.reserved_usd ||
         !["simple","standard","complex"].includes(p.complexity) ||
         typeof p.review_only !== "boolean" || typeof p.repair !== "boolean" ||
@@ -23,7 +23,10 @@
         !Array.isArray(p.waves) || !p.waves.length || p.waves.length > 9 ||
         (p.max_attempt_usd !== undefined && !amount(p.max_attempt_usd)) ||
         (p.matched_route !== undefined && !count(p.matched_route))) return false;
-    if (p.review_only !== Boolean(t.review_source_attempt) ||
+    if (quote) {
+      if (!p.review_only || p.approval!=="required" || t.review_source_attempt ||
+          p.reserved_usd!==t.review_retry?.estimate_usd || t.review_retry.queued!==false) return false;
+    } else if (p.review_only !== Boolean(t.review_source_attempt) ||
         (p.review_only && (p.approval !== "required" || t.review_retry?.queued !== true))) return false;
     let previous = -1, total = 0, size = 0;
     const seen = [0,0,0];
@@ -77,7 +80,16 @@
   }
   function panel(t,open) {
     if (!visible(t)) return "";
-    const p = t.dispatch_plan, steps = [];
+    return render(t.dispatch_plan,open,false);
+  }
+  function reviewQuote(t,open) {
+    const p=t.review_retry?.plan;
+    if (t.status!=="failed" || state?.mode!=="live" || !window.pilotIsAdmin() || scopedAccess ||
+        state.restore_required || state.storage_fault || t.review_retry?.blocked_reason || !valid(p,t,true)) return "";
+    return render(p,open,true);
+  }
+  function render(p,open,quote) {
+    const steps = [];
     let roles = 0;
     function step(stage,title,note,content="") {
       steps.push(`<li data-stage="${stage}"><div class="dp-step"><strong>${title}</strong>${note ? `<span>${note}</span>` : ""}</div>${content}</li>`);
@@ -94,9 +106,10 @@
     const required = p.approval === "required";
     step("approval",required ? "人工审批" : "按条件审批",required ? "批准后才能发布" : "策略、额度或文件重叠可能要求人工审批");
     const kind = p.review_only ? "单次重审 · "+(p.repair ? "返修补丁" : "首次补丁") : p.repair ? "返修" : "完整流程";
-    return `<details id="dispatch-plan" ${open ? "open" : ""}>
-      <summary id="dispatch-plan-summary">
-        <span class="dp-line"><strong>${icon("right")}本轮执行计划</strong><span class="dp-cost">预计预留 ${esc(preciseMoney(p.reserved_usd))}</span></span>
+    const id=quote ? "review-quote-plan" : "dispatch-plan";
+    return `<details class="dp-plan" id="${id}" ${open ? "open" : ""}>
+      <summary id="${id}-summary">
+        <span class="dp-line"><strong>${icon("right")}${quote ? "核对审查角色与费用" : "本轮执行计划"}</strong>${quote ? "" : `<span class="dp-cost">预计预留 ${esc(preciseMoney(p.reserved_usd))}</span>`}</span>
         <span class="dp-lead">${kind} · ${roles} 个角色 · ${esc(window.ForgeAgents.describeRoute(p,preciseMoney))}</span>
         ${contextWarning(p)}
       </summary>
@@ -106,5 +119,5 @@
       </div>
     </details>`;
   }
-  window.ForgeDispatchPlan = {panel, contextBlocked:t=>visible(t) && Boolean(limitedStage(t.dispatch_plan))};
+  window.ForgeDispatchPlan = {panel,reviewQuote,contextBlocked:t=>visible(t) && Boolean(limitedStage(t.dispatch_plan))};
 })();

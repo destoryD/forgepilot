@@ -4,6 +4,7 @@
 
 ## 交付记录
 
+- [x] P0 允许符合条件的已测试补丁在 SDK 网关拒绝审查请求后单独复测与重审。管理员在确认费用前能核对主备模型和角色分组。
 - [x] P0 迁移旧格式并持久化每次调用。设置支持预览和回滚。发布中断后先对账再决定重放。
 - [x] P0 在 Linux CI 验证镜像升级、备份校验、回滚及停机还原。拒绝跨模式恢复及运行中覆盖。
 - [x] P1 接入原生协议、模型故障转移、角色模板、条件并行与限额。实仓访问仍以模拟传输测试为证。
@@ -305,6 +306,8 @@
 
 1.88.0 的[镜像试构建](https://github.com/destoryD/forgepilot/actions/runs/53086799906)在 Linux AMD64 与 QEMU ARM64 核对控制面、执行器版本及 SDK 模块加载，发布任务跳过。GHCR 写入与匿名拉取留待[正式发版](docs/deployment.md#发布-docker-镜像)核验。
 
+1.89.0 的[审查网关拒绝与报价验收](docs/testing.md#审查网关拒绝与单次重审报价)核对 SDK 回执、计费、候选恢复、重复授权、重审角色与权限边界。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -442,6 +445,7 @@
 | 角色管理 | 组织多角色 | 部分 | 复制、模板、导入导出 | 四个固定槽和六个自定义槽 | 配置历史 | settings | 协议、浏览器 | 模板按阶段执行，非独立工具，费用随槽位 | P1 | 调用使用已保存模型及价格 | TestTeamDispatchReviewVetoAndRepair |
 | 工作流 | 独立质量复核 | 部分 | 依赖和路线预览 | 并行、条件、重试 | 配置和调用记录 | settings | 并发 | 子工作流、任意节点恢复及映射 | P1 | 否决阻断、并发可取消 | TestOrchestrationParallelCallsAndVeto |
 | 单次重审 | 独立审查服务不可用 | 已有 | 设置、任务详情、历史与审计 | 单次领取、复测、全组重审与人审 | 格式 9，最多 32 份私有补丁 | tasks/{id}/review-retry | 模拟模型、HTTP、Edge、重启、竞态与 AMD64 Docker | 已发布 PR 和其他阶段不能复用 | P1 | 不重复编码，拒绝重复确认，过期、复测失败、收费未知均不能自动发布 | TestReviewRetryDocker、TestReviewRetryRestartsAndRechecksAllReviewers、TestReviewRetryHTTP、TestReviewCandidateCapacityNeverRequeuesPaidWork、test-review-volume.cjs |
+| 云端审查请求被拒 | 复用已经测试的补丁 | 已有 | 管理员确认前核对角色和预留 | 逐分支检查、重新报价与强制人审 | 沿用格式 10 单次候选 | tasks/{id} 的 review_retry.plan | HTTP、权限、重启与浏览器 | 结算后保存候选前强制退出可能没有补丁，云账户未验 | P0 | 禁止混合拒绝、未知账单重用，费用与实际审查路线一致 | TestAgentSDKRejectedReviewRetainsTestedPatch、TestReviewQuotePlanMatchesGrant、TestSDKReviewRetryHTTP、test-review-volume.cjs |
 | 任务中心 | 批量运维 | 部分 | 标签、复制、暂停和筛选 | 互斥、重试 | 格式 3 | tasks/batch | 浏览器及重启 | 审查以外的阶段重试和看板全量摘要 | P1 | 暂停保留退避与依赖 | TestTaskPauseRespectsDelayPriorityAndRestart、TestTaskPauseAtomicBatchAndDuplicates |
 | 定时扫描 | 每轮限制新任务数 | 已有 | 创建、编辑、继承预览、冲突恢复 | UTC 五段 Cron、扫描后去重计数 | 格式 10 整组分钟和单项上限 | schedules | 并发、取消、重启、Edge、回退 | 不补跑错过时段，限额不控制其他来源 | P1 | 同分钟只扫一次且按最严值，重启、删除与修改不能重复领取 | TestScheduleLimitAtAdmission、TestScheduleLimitCoalescedAndDurable、TestScheduleLimitHTTP、test-schedule-limits.cjs |
 | 目标前置文件 | 子任务选取当前源码 | 已有 | 工作流、向导、详情与调用 | 合并身份校验、同分排序和请求计数 | 格式 9 可选字段 | settings、tasks/{id}、logs | 协议、恢复、权限、Edge | 当前限直接依赖，不能证明模型引用了内容 | P1 | 不传历史正文，优先项不扩大窗口，计数与实际请求一致 | TestGoalContextUsesNewSnapshotAfterDependencyMerge、TestGoalContextWireAndUsage、TestGoalContextHTTP、test-goal-context.cjs |

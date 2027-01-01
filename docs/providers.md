@@ -105,6 +105,8 @@ writer=$(docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/ven
 
 ### 自建 SDK 网关协议
 
+如果未发布 PR 的补丁已经通过测试，独立审查收到明确、不可重试的执行前拒绝时，系统会尝试保留补丁供[单次重审](agents.md#单次重审)。例如 HTTP 401 且完整响应仅为 `{"status":"rejected"}`。此时先检查网关令牌。响应含 `usage`、不完整、混有其他字段或已有审查角色要求修改时，不依据该回执保留补丁。408、429 和 5xx 的临时拒绝仍按现有退避、备用模型和工作流设置处理。
+
 所有请求均使用 `Authorization: Bearer <网关令牌>`。部署端必须只允许预置的别名。控制面不向网关提供 GitHub 访问令牌、执行器套接字或任意工具权限。请求会包含授权范围内的代码和任务上下文，先确认上游有权处理这些内容。
 
 - `GET /models` 返回 `{"data":[{"id":"writer"},{"id":"reviewer"}]}`。普通别名长度为 1–64，以英文字母或数字开头，其余字符可用字母、数字、点、短横线和下划线。支持固定绑定时，每个固定条目只返回一个完整的 `名称@指纹`。自建服务须按前述字段顺序，将 `["forgepilot.agent.v1", name, sdk, model, base_url]` 编码为无额外空白的 ASCII JSON 数组，指纹为其 SHA-256 小写十六进制值。

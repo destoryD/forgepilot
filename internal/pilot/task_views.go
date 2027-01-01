@@ -281,6 +281,9 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	}
 	task := *e.visibleTaskPaths([]*Task{t})[0]
 	review, selection := e.reviewSelectionLocked(actor, t)
+	if review != nil && selection != nil && e.showPlanning(actor) {
+		review.Plan = e.reviewQuotePlan(t, review, *selection)
+	}
 	goal, _ := e.goalContextLocked(t)
 	overlap := e.overlapDetailLocked(actor, t)
 	stage := e.db.Proofs[t.ID].Stage
@@ -298,6 +301,9 @@ func (e *Engine) TaskDetail(actor AccessEntry, id, prior string) (TaskView, erro
 	// A plan can reveal the length or presence of the routing inputs.
 	if task.Title == privateText || task.Description == privateText || task.Feedback == privateText {
 		queue.Plan = nil
+		if review != nil {
+			review.Plan = nil
+		}
 		pending = nil
 	}
 	body, err := json.Marshal(struct {

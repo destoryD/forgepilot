@@ -12,13 +12,14 @@ import (
 // ReviewRetryQuote contains no proposal bytes. Only the actor who requested
 // the current quote can accept it, and only while the task remains failed.
 type ReviewRetryQuote struct {
-	SourceAttempt int     `json:"source_attempt"`
-	BaseSHA       string  `json:"base_sha"`
-	EstimateUSD   float64 `json:"estimate_usd"`
-	Revision      string  `json:"revision,omitempty"`
-	Queued        bool    `json:"queued"`
-	WaitUntil     string  `json:"wait_until,omitempty"`
-	BlockedReason string  `json:"blocked_reason,omitempty"`
+	SourceAttempt int           `json:"source_attempt"`
+	BaseSHA       string        `json:"base_sha"`
+	EstimateUSD   float64       `json:"estimate_usd"`
+	Revision      string        `json:"revision,omitempty"`
+	Queued        bool          `json:"queued"`
+	WaitUntil     string        `json:"wait_until,omitempty"`
+	BlockedReason string        `json:"blocked_reason,omitempty"`
+	Plan          *dispatchPlan `json:"plan,omitempty"`
 	authorization string
 }
 

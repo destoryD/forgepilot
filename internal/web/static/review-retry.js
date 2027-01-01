@@ -51,6 +51,7 @@
         <dt>基准提交</dt><dd><code id="review-retry-base">${esc(r.base_sha)}</code></dd>
         <dt>预估费用</dt><dd><strong id="review-retry-cost">${esc(preciseMoney(r.estimate_usd))}</strong> · 含主备模型，受预算和并发限制</dd>
       </dl>
+      ${window.ForgeDispatchPlan.reviewQuote(t,$("review-quote-plan")?.open)}
       ${blocked ? `<p id="review-retry-limit" role="status">${esc(blocked)}。当前设置下，即使当日尚未消费也无法派发。</p>` :
         waitNotice(r)+`<p class="muted" id="review-retry-terms">若复测前读取仓库快照时遇到 GitHub 限流，且补丁仍符合重审条件，系统会保留补丁，但需重新确认。</p>
         <p class="muted" id="review-retry-wait-cost">独立审查等待并发名额超时（约 30 秒）会停止本轮。未取得名额的请求不计费，已完成的调用照常结算。若补丁仍符合重审条件，有该仓库权限的管理员或操作员须重新确认费用才能再次重审。</p>`}

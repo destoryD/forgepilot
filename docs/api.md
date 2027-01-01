@@ -317,6 +317,8 @@ Content-Type: application/json
 
 ## 单次重审
 
+1.89 起，实仓全局管理员在 `GET /api/v1/tasks/{id}` 或短路径读取失败任务时，若报价可确认，`review_retry.plan` 可预览[本轮执行计划](task-queries.md#本轮执行计划)。其中 `review_only=true`、`approval="required"`，仅含审查组，`attempt_usd` 和 `reserved_usd` 均等于 `review_retry.estimate_usd`。操作员、固定预算阻止、排队后或模型信息无法安全显示时省略该字段。确认仍然只提交 `revision` 和 `confirmed`，不接收客户端指定的模型或价格。排队后由顶层 `dispatch_plan` 提供计划。
+
 1.54 起，若该次重审超出固定预算，`review_retry` 返回 `blocked_reason` 和本次预留 `estimate_usd`，不签发 `revision`。此时提交确认返回 409。当天余额不足仍可排队。`POST /api/v1/workflows/preview` 在实仓增加 `review_first` 和 `review_repair`，包含分别选路的金额、组次和可选的 `blocked_reason`。
 
 1.45 起，实仓全局管理员读取 `GET /api/v1/tasks/{id}` 或旧路径时，处于已知 GitHub 等待期的报价可附带 `review_retry.wait_until`（RFC 3339 UTC）。未排队和已排队均可出现。只有第一项排队原因是 GitHub 限流时，详情顶层才有机会返回 `github_retry_at`。操作员无权查看全局等待时间。截止时间变化会更新详情 ETag，不会自行改变费用授权。
