@@ -40,14 +40,23 @@ type usageReceipt struct {
 	Write  *int `json:"cache_write_tokens,omitempty"`
 }
 
-func (u Usage) MarshalJSON() ([]byte, error) {
-	r := usageReceipt{Input: u.Input, Output: u.Output}
+// CacheCounters returns the optional counters exactly as stored on a
+// receipt. A nil counter is distinct from an explicitly reported zero.
+func (u Usage) CacheCounters() (read, write *int) {
 	if u.CacheRead != 0 || u.zeroRead {
-		r.Read = &u.CacheRead
+		n := u.CacheRead
+		read = &n
 	}
 	if u.CacheWrite != 0 || u.zeroWrite {
-		r.Write = &u.CacheWrite
+		n := u.CacheWrite
+		write = &n
 	}
+	return read, write
+}
+
+func (u Usage) MarshalJSON() ([]byte, error) {
+	r := usageReceipt{Input: u.Input, Output: u.Output}
+	r.Read, r.Write = u.CacheCounters()
 	return json.Marshal(r)
 }
 

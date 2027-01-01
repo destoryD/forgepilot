@@ -31,10 +31,11 @@
 | `/api/tasks` | 服务端筛选、排序的摘要页。返回 `tasks`、`total`、`limit`、`next_cursor` |
 | `/api/tasks/{id}` | 单个任务对象，除完整响应中的公开内容外，按权限增加身份、发布进度、重审等详情专用字段。使用服务生成的 16 位小写十六进制 ID。任务不存在或仓库未授权时统一返回 404 |
 | `/api/state?view=report` | `view` 为 `report`。只含模式、UTC 日期、今日支出、可用仓库、仓库支出和报表所需任务及调用记录。限定仓库身份的今日支出是授权仓库账本之和 |
+| `/api/state?view=usage` | [精简用量快照](api.md#留存用量快照)。保留调用顺序、角色与模型、费用、缓存拆分和授权可见的独立规划 |
 
 摘要每条包含 `id`、`title`、`repo`、`source`、`status`、`archived`、`prioritized`、`attempt`、`max_attempts`、`created_at`、`updated_at`、`next_run`、`pr_number`、`pr_url`、`cost_usd`。可选字段有 `paused`、`labels`、`goal_id`、`depends_on` 和 `issue_number`。审批、复制任务和查看补丁都须先读取最新详情。
 
-报表中每个任务包含 `id`、`repo`、`source`、`status`、`archived`、`attempt`、`created_at`、`updated_at`、`cost_usd`、`pr_number` 及可选 `agent_calls`。它保留已有的调用记录上限，可能无法完整反推历史账单。调用包含角色、服务商和模型名称，仅在需要核对时读取。标题、描述、标签、链接、日志和补丁都不进入报表响应。
+`view=report` 中每个任务包含 `id`、`repo`、`source`、`status`、`archived`、`attempt`、`created_at`、`updated_at`、`cost_usd`、`pr_number` 及可选 `agent_calls`。它保留已有的调用记录上限，可能无法完整反推历史账单。调用包含角色、服务商和模型名称，仅在需要核对时读取。标题、描述、标签、链接、日志和补丁都不进入报表响应。
 
 ## 本轮执行计划
 
@@ -129,7 +130,7 @@ GET /api/v1/tasks?repo=demo%2Fcheckout&status=queued&paused=true&archived=false&
 
 ## 缓存和权限
 
-看板摘要 `GET /api/state?view=summary`、调用报告 `GET /api/state?view=report`、Token 趋势 `GET /api/tokens/history` 和相应的 `/api/v1/` 别名支持传输压缩。客户端显式接受 gzip 且未优先指定 identity 时，达到 16 KiB 的 JSON 会带 `Content-Encoding: gzip`。服务端先按当前权限筛选、脱敏，再压缩。浏览器自动解压，命令行可使用 `curl --compressed`。
+看板摘要 `GET /api/state?view=summary`、调用报告 `GET /api/state?view=report`、用量快照 `GET /api/state?view=usage`、Token 趋势 `GET /api/tokens/history` 和相应的 `/api/v1/` 别名支持传输压缩。客户端显式接受 gzip 且未优先指定 identity 时，达到 16 KiB 的 JSON 会带 `Content-Encoding: gzip`。服务端先按当前权限筛选、脱敏，再压缩。浏览器自动解压，命令行可使用 `curl --compressed`。
 
 保留 `Vary: Accept-Encoding`。参与压缩协商和直接返回原文的请求使用不同的 `ETag`，包括不足 16 KiB 的响应。对同一协商方式下的未变更数据，返回 304 时不重新生成正文。完整状态、任务列表和任务详情不经过该压缩路径。
 

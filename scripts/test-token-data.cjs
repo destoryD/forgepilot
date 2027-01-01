@@ -47,6 +47,40 @@ const select=(snapshot,options)=>analyze(snapshot,{...month,...options});
 const query=options=>select(s,options);
 const reject=fn=>assert.throws(fn,error=>error===malformed);
 
+// Compare both public projections using the same receipts, including an
+// explicit zero cache read, an invalid split and an interrupted plan.
+{
+  const {usageSnapshotOf}=window.ForgeReportData;
+  const fixture=require("./usage-fixture.cjs");
+  const wire=JSON.parse(JSON.stringify(fixture(raw)));
+  const compact=usageSnapshotOf(wire);
+  for (const key of ["end","month","demo","planning","planningAtCap","repos","providers","models",
+                     "agents","ledger","calls","issues"]) assert.deepEqual(compact[key],s[key],key);
+  for (const group of [...dimensions,"task"]) {
+    for (const kind of ["all","task","planning","missing","fallback","failed"]) {
+      assert.deepEqual(select(compact,{group,kind}),query({group,kind}));
+    }
+  }
+  const zero=wire.tasks[0].agent_calls[1];
+  assert.equal(zero.read,0);
+  assert.ok(!Object.hasOwn(zero,"write"));
+  assert.equal(usageSnapshotOf(fixture(report)).planning,false);
+  assert.equal(usageSnapshotOf(fixture({...report,planning_calls:[]})).planning,true);
+  reject(()=>snapshotOf(wire));
+  reject(()=>usageSnapshotOf(raw));
+  for (const mutate of [
+    r=>delete r.labels, r=>delete r.labels[0].stage, r=>r.labels[0].model=null,
+    r=>delete r.repo_limits, r=>delete r.tasks[0].agent_calls, r=>delete r.tasks[0].created_at,
+    r=>r.planning_calls[0].call.label=0, r=>delete r.planning_calls[0].call.label,
+    r=>delete r.tasks[0].agent_calls[0].input, r=>r.tasks[0].agent_calls[0].output=-1,
+    ...[-1,.3,"0",null,wire.labels.length].map(index=>r=>r.tasks[0].agent_calls[0].label=index)
+  ]) {
+    const bad=structuredClone(wire);
+    mutate(bad);
+    reject(()=>usageSnapshotOf(bad));
+  }
+}
+
 // The control plane's accounting day anchors every range. Calls use the
 // completion timestamp, independently of the archived task's creation date.
 for (const [period,start] of [["today",end],["week","2028-02-25"],["month",first],

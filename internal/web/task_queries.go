@@ -115,7 +115,7 @@ func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
 			return
 		}
 		view := q.Get("view")
-		if view == "summary" || view == "report" {
+		if view == "summary" || view == "report" || view == "usage" {
 			writeEncodedView(w, r, view == "summary", func(prior string) (pilot.TaskView, error) {
 				return e.StateView(identity(r), view, prior)
 			})

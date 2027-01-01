@@ -39,12 +39,13 @@ module.exports=async ({page,url,plans,receipt,generated,afterRecovery=false})=>{
       await page.click("#goal-close");
     }
     const [response]=await Promise.all([
-      page.waitForResponse(r=>r.url()===url+"/api/state?view=report"),
+      page.waitForResponse(r=>r.url()===url+"/api/state?view=usage"),
       page.evaluate(()=>window.ForgeNavigation.open("tokens"))
     ]);
     assert.equal(response.status(),200);
     const report=await response.json();
     assert.equal(report.mode,"live");
+    assert.equal(report.view,"usage");
     assert.equal(report.planning_calls.length,1);
     await page.waitForSelector("#tokens-content");
     await page.selectOption("#tokens-period","all");

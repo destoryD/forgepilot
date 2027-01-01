@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const {readReport,modelOptions,date,usd,malformed}=window.ForgeReportData;
+  const {readUsage,modelOptions,date,usd,malformed}=window.ForgeReportData;
   const {analyze,bounds,dimensions,hasMetric,retained}=window.ForgeTokenData;
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const number=n=>n.toLocaleString("zh-CN");
@@ -412,7 +412,7 @@
     async function load(entering=false) {
       active?.abort();
       const controller=active=new AbortController();
-      const path=longTerm?"tokens/history":"state?view=report";
+      const path=longTerm?"tokens/history":"state?view=usage";
       // Clear the page immediately. Only the same tab's in-flight request
       // may reuse its prior data, after a matching, authenticated 304.
       const prior=validated?.path===path?validated:undefined;
@@ -423,7 +423,7 @@
       el("error").hidden=true;
       try {
         const {data,etag,tag}=longTerm ? await resource(path,undefined,controller.signal,prior) :
-          await readReport(controller.signal,prior);
+          await readUsage(controller.signal,prior);
         if(!page.open || active!==controller) return;
         if(etag) validated={path,etag,data};
         if(longTerm) {

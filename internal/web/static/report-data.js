@@ -23,8 +23,7 @@
   const reviewRejected = (call,mode) => mode==="live" && call.stage==="review" &&
     call.status==="ok" && call.review_rejected===true;
 
-  // A missing call list means no retained calls only in the dedicated report
-  // view. Never treat a dashboard summary or an old server as a zero report.
+  // Never treat a dashboard summary or a mismatched view as an empty report.
   const malformed = Symbol("incomplete report");
   const recorded = n => Number.isFinite(n) && n >= 0;
   const units = n => Number.isSafeInteger(n) && n>=0;
@@ -46,11 +45,16 @@
     }
     return value;
   }
-  function snapshotOf(state) {
-    if (state?.view!=="report" || !["demo","live"].includes(state.mode) ||
+  const snapshotOf=state=>buildSnapshot(state,false);
+  const usageSnapshotOf=state=>buildSnapshot(state,true);
+  function buildSnapshot(state,compact) {
+    if (state?.view!==(compact?"usage":"report") || !["demo","live"].includes(state.mode) ||
         !Number.isFinite(day(state.day)) || date(day(state.day))!==state.day || !recorded(state.spent_usd) ||
         (state.repo_limits!==undefined && (!state.repo_limits || typeof state.repo_limits!=="object" || Array.isArray(state.repo_limits))) ||
         !optionalFlag(state.planning_at_cap) || !Array.isArray(state.tasks) || !Array.isArray(state.repositories)) throw malformed;
+    if (compact && (!Array.isArray(state.labels) || !state.repo_limits ||
+        state.labels.some(l=>!l || typeof l.stage!=="string" || typeof l.name!=="string" ||
+          typeof l.provider!=="string" || typeof l.model!=="string"))) throw malformed;
     const snapshot = new Date().toISOString();
     const end = day(state.day), demo = state.mode === "demo";
     const history = [], calls = [], issues = [];
@@ -69,6 +73,17 @@
       ledger.set(repo,load.spent_usd);
     }
 
+    // Resolve one receipt at a time so a large response never needs a
+    // second, expanded copy. A label index is local to this response.
+    function receipt(c) {
+      if (!compact) return c;
+      if (!units(c?.label) || c.label>=state.labels.length ||
+          typeof c.time!=="string" || typeof c.status!=="string") throw malformed;
+      const {stage,name,provider,model}=state.labels[c.label];
+      return {stage,name,provider,model,time:c.time,status:c.status,cost_usd:c.cost_usd,
+        estimated:c.estimated,fallback:c.fallback,review_rejected:c.review_rejected,
+        usage:{prompt_tokens:c.input,completion_tokens:c.output,cache_read_tokens:c.read,cache_write_tokens:c.write}};
+    }
     // Only task calls participate in a task's running total. Independent
     // planning receipts use their settled cost, never the quote on top of it.
     function appendCall(r,repo,task,estimated=false) {
@@ -108,7 +123,8 @@
       if (!text(t?.id) || ids.has(t.id) || !text(t.status) || !recorded(t.cost_usd) ||
           !optionalString(t.source) || !optionalString(t.updated_at) || !optionalFlag(t.archived) ||
           (t.pr_number!=null && !units(t.pr_number)) || (t.attempt!==undefined && !units(t.attempt)) ||
-          (t.agent_calls!==undefined && !Array.isArray(t.agent_calls))) throw malformed;
+          (compact && typeof t.created_at!=="string") ||
+          ((compact || t.agent_calls!==undefined) && !Array.isArray(t.agent_calls))) throw malformed;
       ids.add(t.id);
       const repo = repository(t.repo);
       // Only this explicit task projection is part of the overview download.
@@ -131,7 +147,7 @@
       const records = t.agent_calls || [];
       let omitted = 0, tracked = 0;
       for (const r of records) {
-        const cost=appendCall(r,repo,t.id,r?.estimated===true);
+        const cost=appendCall(receipt(r),repo,t.id,r?.estimated===true);
         if (cost===null) omitted++;
         else tracked+=cost;
       }
@@ -143,10 +159,11 @@
     if (planning) {
       if (!Array.isArray(state.planning_calls)) throw malformed;
       for (const p of state.planning_calls) {
-        if (!text(p?.repo) || p.call?.stage!=="goal" || typeof p.estimated!=="boolean") throw malformed;
-        if (p.call.status==="running") continue;
+        const call=receipt(p?.call);
+        if (!text(p?.repo) || call?.stage!=="goal" || typeof p.estimated!=="boolean") throw malformed;
+        if (call.status==="running") continue;
         const repo=repository(p.repo);
-        if (appendCall(p.call,repo,null,p.estimated || p.call.estimated===true)===null) issues.push({repo,omitted:1,planning:true});
+        if (appendCall(call,repo,null,p.estimated || call.estimated===true)===null) issues.push({repo,omitted:1,planning:true});
       }
     }
     return {snapshot,end,month:day(date(end).slice(0,7)+"-01"),demo,history,calls,issues,planning,
@@ -156,15 +173,17 @@
 
   // Each open page owns its own validated snapshot. resource only returns
   // the previous object after checking the session and a matching 304.
-  async function readReport(signal,prior) {
-    const {etag,data,tag}=await resource("state?view=report",undefined,signal,prior);
-    return {etag,tag,data:prior && data===prior.data ? data : snapshotOf(data)};
+  async function readView(view,decode,signal,prior) {
+    const {etag,data,tag}=await resource("state?view="+view,undefined,signal,prior);
+    return {etag,tag,data:prior && data===prior.data ? data : decode(data)};
   }
+  const readReport=(signal,prior)=>readView("report",snapshotOf,signal,prior);
+  const readUsage=(signal,prior)=>readView("usage",usageSnapshotOf,signal,prior);
   // A model's display name alone does not identify its provider. Preserve
   // the distinct unknown provider ("") when no filter is set (undefined).
   function modelOptions(models,provider) {
     const entries=Array.from(models);
     return provider===undefined?entries:entries.filter(([key])=>JSON.parse(key)[0]===provider);
   }
-  window.ForgeReportData = Object.freeze({snapshotOf,readReport,modelOptions,malformed,usd,date,day,pullKey,reviewRejected});
+  window.ForgeReportData = Object.freeze({snapshotOf,usageSnapshotOf,readReport,readUsage,modelOptions,malformed,usd,date,day,pullKey,reviewRejected});
 })();

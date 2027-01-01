@@ -76,6 +76,7 @@ for path in ("/healthz", "/readyz"):
     assert request(path)["status"] == "ok", path
 request("/api/state", expected=401)
 request("/api/v1/state?view=report", expected=401)
+request("/api/v1/state?view=usage", expected=401)
 request("/api/tokens/history", expected=401)
 request("/api/v1/schedules", expected=401)
 request("/api/settings", expected=401)
@@ -86,6 +87,12 @@ mode = sys.argv[1]
 report = request("/api/v1/state?view=report", auth=True)
 assert report["view"] == "report" and report["mode"] == mode and isinstance(report["tasks"], list)
 assert ("planning_calls" in report) == (mode == "live")
+compact = request("/api/v1/state?view=usage", auth=True)
+assert compact["view"] == "usage" and compact["mode"] == mode
+assert ("planning_calls" in compact) == (mode == "live")
+assert isinstance(compact["labels"], list)
+assert [t["id"] for t in compact["tasks"]] == [t["id"] for t in report["tasks"]]
+assert all(isinstance(t["agent_calls"], list) for t in compact["tasks"])
 long_term = request("/api/v1/tokens/history", auth=True)
 assert long_term["view"] == "token_history" and long_term["mode"] == mode
 assert long_term["planning"] == (mode == "live") and isinstance(long_term["rows"], list)
@@ -133,6 +140,7 @@ for key in ("FORGEPILOT_TOKEN", "FORGEPILOT_GITHUB_TOKEN", "FORGEPILOT_MODEL_KEY
         assert os.environ[key] not in json.dumps(center), "provider summary exposed credentials"
         assert os.environ[key] not in json.dumps(runner), "runner summary exposed credentials"
         assert os.environ[key] not in json.dumps(report), "report exposed credentials"
+        assert os.environ[key] not in json.dumps(compact), "usage exposed credentials"
 
 # Validate an export in both modes without deploying it or contacting a provider.
 draft = {

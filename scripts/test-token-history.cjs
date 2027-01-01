@@ -1,4 +1,5 @@
 "use strict";
+const usageFixture=require("./usage-fixture.cjs");
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
 
@@ -42,7 +43,7 @@ module.exports=async ({page,url,snap})=>{
   const desktop={width:1360,height:880}, saved=page.viewportSize();
   const open=id=>page.evaluate(id=>window.ForgeNavigation.open(id),id);
   const el=id=>page.locator("#tokens-"+id), h=id=>el("history-"+id);
-  const report=url+"/api/state?view=report", history=url+"/api/tokens/history", api=url+"/api/**";
+  const report=url+"/api/state?view=usage", history=url+"/api/tokens/history", api=url+"/api/**";
   const reads=[],unexpected=[];
   let next;
   const guard=async route=>{
@@ -54,7 +55,7 @@ module.exports=async ({page,url,snap})=>{
         next=null;
         reads.push(req.url());
         if(hold) await hold;
-        return route.fulfill({json,status});
+        return route.fulfill({json:usageFixture(json),status});
       }
     }
     unexpected.push(req.method()+" "+new URL(req.url()).pathname);

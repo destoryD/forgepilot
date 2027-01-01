@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const {readReport,modelOptions,malformed,usd,date}=window.ForgeReportData;
+  const {readUsage,modelOptions,malformed,usd,date}=window.ForgeReportData;
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const states={ok:"成功",failed:"失败",interrupted:"中断",simulated:"模拟"};
   const failed=c=>c.status==="failed" || c.status==="interrupted";
@@ -312,7 +312,7 @@
       el("loading").hidden=false;
       const controller=active=new AbortController();
       try {
-        const next=await readReport(controller.signal,prior);
+        const next=await readUsage(controller.signal,prior);
         if(!page.open || controller!==active) return;
         if(next.etag) validated=next;
         s=next.data;

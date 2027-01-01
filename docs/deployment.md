@@ -33,9 +33,9 @@
 
 1.104.0 请同步升级控制面与 SDK 网关，以便区分上游明确报告的缓存零值和缺失的缓存字段。旧网关可能补零，旧控制面保存时可能省略零值。无需变更 Compose 参数或数据卷。
 
-控制面内嵌 `token-data.js`、`token-history.js`、`tokens.js` 与 `tokens.css`。升级后刷新 `#/tokens`，核对「调用明细」和「长期趋势」。反向代理需保留 `view=report` 参数，允许访问 `/api/tokens/history` 和 `/api/v1/tokens/history`，禁止跨用户缓存。无需新增服务或挂载。
+控制面内嵌 `token-data.js`、`token-history.js`、`tokens.js` 与 `tokens.css`。升级后刷新 `#/tokens`，核对「调用明细」和「长期趋势」。反向代理需保留 `view=usage` 和 `view=report` 参数，允许访问 `/api/tokens/history` 和 `/api/v1/tokens/history`，禁止跨用户缓存。无需新增服务或挂载。
 
-通过代理访问时保留 `Accept-Encoding`、`Content-Encoding`、`Vary`、`If-None-Match`、`ETag` 和 `X-State-Tag` 的语义。检查开发者工具中的 `state?view=report`，显式接受 gzip 的浏览器首次读取达到 16 KiB 的报表应收到压缩响应。未发生状态变更时，在同一页面刷新应收到无正文的 304。切换页面后重新读取，禁止共享缓存。详见[缓存和权限](task-queries.md#缓存和权限)。
+通过代理访问时保留 `Accept-Encoding`、`Content-Encoding`、`Vary`、`If-None-Match`、`ETag` 和 `X-State-Tag` 的语义。检查开发者工具中的 `state?view=usage` 和 `state?view=report`，显式接受 gzip 的浏览器首次读取达到 16 KiB 的报表应收到压缩响应。未发生状态变更时，在同一页面刷新应收到无正文的 304。切换页面后重新读取，禁止共享缓存。详见[缓存和权限](task-queries.md#缓存和权限)。
 
 **回退前先备份**　升级、还原和回退请使用配套的 `scripts/maintenance.py` 及 `scripts/state-fields.json`。含 [Token 归档](database.md#token-日汇总11030)的卷会额外验证目标控制面能否执行 `forgepilot -check-token-archive live`。仅通过 `-check-state live` 不足以证明兼容。已用临时卷验证 1.102.0 会在启动保存时丢失此字段，请勿直接用旧镜像挂载新卷。
 
@@ -350,7 +350,7 @@ Docker 显示从未启动只描述当前容器，不能证明卷内没有旧数�
 
 ## 早期版本升级
 
-1.36 通过控制服务内嵌 `costs.js`、`costs.css` 和 `report-data.js`。升级沿用既有格式 10、环境变量、镜像目标、端口与挂载。反向代理应允许带授权信息读取 `/api/state?view=report` 及其 v1 等价路径，不缓存用户快照。清除旧静态缓存后，选一个已有任务的演示环境，检查 `#/costs` 能显示模拟调用和零费用，点任务编号后可以返回原明细。
+1.36 通过控制服务内嵌 `costs.js`、`costs.css` 和 `report-data.js`。升级沿用既有格式 10、环境变量、镜像目标、端口与挂载。反向代理应允许带授权信息读取 `/api/state?view=usage`、`/api/state?view=report` 及其 v1 等价路径，不缓存用户快照。清除旧静态缓存后，选一个已有任务的演示环境，检查 `#/costs` 能显示模拟调用和零费用，点任务编号后可以返回原明细。
 
 1.34 的任务发现页面随控制服务一同发布。无需增加镜像、端口、卷或环境变量。升级后先在独立演示环境打开 `#/discovery`，选择重复代码，确认预览前后任务数及当日额度相同。已有任务可能将这条样例标为已存在。实仓预览消耗 GitHub 读取配额。代理需允许向 `/api/v1/scan/preview` 和 `/api/scan/preview` 提交 JSON，超时应覆盖配置的扫描时长。
 

@@ -18,9 +18,9 @@ import (
 	"forgepilot/internal/pilot"
 )
 
-// A paused live volume exercises real authorization and both projections
+// A paused live volume exercises real authorization and all projections
 // without running a model, worker or external service.
-func reportEncodingEngine(t testing.TB, repo, private string, tasks []*pilot.Task) *pilot.Engine {
+func reportEncodingEngine(t testing.TB, repo, private string, state map[string]any) *pilot.Engine {
 	t.Helper()
 	cfg := pilot.Defaults()
 	cfg.Mode, cfg.Data, cfg.Model, cfg.Endpoint = "live", t.TempDir(), "fixture", "https://model.invalid/v1"
@@ -44,8 +44,9 @@ func reportEncodingEngine(t testing.TB, repo, private string, tasks []*pilot.Tas
 	}
 	add(0, private, "task")
 	add(0, repo, "planning")
-	raw, err := json.Marshal(map[string]any{"schema_version": 10, "mode": "live", "day": now.Format(time.DateOnly),
-		"paused": true, "tasks": tasks, "token_archive": map[string]any{"rows": rows}})
+	state["schema_version"], state["mode"], state["paused"] = 10, "live", true
+	state["day"], state["token_archive"] = now.Format(time.DateOnly), map[string]any{"rows": rows}
+	raw, err := json.Marshal(state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,10 +65,9 @@ func reportEncodingEngine(t testing.TB, repo, private string, tasks []*pilot.Tas
 	return e
 }
 
-func BenchmarkReportEncoding(b *testing.B) {
-	const repo = "demo/checkout"
+func reportEncodingTasks(repo string, count int) []*pilot.Task {
 	start := time.Date(2026, 2, 3, 0, 0, 0, 0, time.UTC)
-	tasks := make([]*pilot.Task, 1000)
+	tasks := make([]*pilot.Task, count)
 	for i := range tasks {
 		id := fmt.Sprintf("%016x", i+1)
 		at := start.Add(time.Duration(i) * time.Hour)
@@ -83,13 +83,23 @@ func BenchmarkReportEncoding(b *testing.B) {
 		}
 		tasks[i] = task
 	}
-	e := reportEncodingEngine(b, repo, "demo/private", tasks)
-	benchmarkViewEncoding(b, Handler(e, fixtureRoot), "state?view=report")
+	return tasks
 }
+
+func benchmarkReceiptEncoding(b *testing.B, view string) {
+	const repo = "demo/checkout"
+	e := reportEncodingEngine(b, repo, "demo/private", map[string]any{"tasks": reportEncodingTasks(repo, 1000)})
+	benchmarkViewEncoding(b, Handler(e, fixtureRoot), "state?view="+view)
+}
+
+func BenchmarkReportEncoding(b *testing.B) { benchmarkReceiptEncoding(b, "report") }
+func BenchmarkUsageEncoding(b *testing.B)  { benchmarkReceiptEncoding(b, "usage") }
 
 func TestReportEncoding(t *testing.T) {
 	const repo, private = "demo/checkout", "demo/private"
-	e := reportEncodingEngine(t, repo, private, []*pilot.Task{})
+	// Exercise both repeated labels and tasks with no calls. The same
+	// authorized data must exceed the gzip threshold in both wire formats.
+	e := reportEncodingEngine(t, repo, private, map[string]any{"tasks": reportEncodingTasks(repo, 24)})
 	addSummaryTasks(t, e, 100)
 	mint := func(name string, repos ...string) string {
 		t.Helper()
@@ -104,6 +114,7 @@ func TestReportEncoding(t *testing.T) {
 	type reply struct {
 		tag, state string
 		body       []byte
+		wireSize   int
 	}
 	get := func(key, path, offer, prior string, status int, coding string) reply {
 		t.Helper()
@@ -120,7 +131,7 @@ func TestReportEncoding(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		hdr := w.Header()
-		r := reply{hdr.Get("ETag"), hdr.Get("X-State-Tag"), w.Body.Bytes()}
+		r := reply{hdr.Get("ETag"), hdr.Get("X-State-Tag"), w.Body.Bytes(), w.Body.Len()}
 		if w.Code != status || hdr.Get("Cache-Control") != "no-store" || hdr.Get("Content-Encoding") != coding {
 			t.Fatalf("%s offer %q: got %d %v, want %d encoding %q and no-store", path, offer, w.Code, hdr, status, coding)
 		}
@@ -156,10 +167,11 @@ func TestReportEncoding(t *testing.T) {
 		return r
 	}
 
-	const report, history = "state?view=report", "tokens/history"
+	const report, usage, history = "state?view=report", "state?view=usage", "tokens/history"
 	before := map[string]reply{}
 	for _, tc := range []struct{ path, prefix, planning string }{
 		{report, `"report.`, `"planning_calls"`},
+		{usage, `"usage.`, `"planning_calls"`},
 		{history, `"tokens.`, `"kind":"planning"`},
 	} {
 		path := tc.path
@@ -172,6 +184,9 @@ func TestReportEncoding(t *testing.T) {
 			t.Fatal("wrong small representation", path)
 		}
 		get(empty, path, "gzip", auto.tag, 304, "")
+		if path == usage && (!bytes.Contains(small.body, []byte(`"labels":[]`)) || !bytes.Contains(small.body, []byte(`"tasks":[]`))) {
+			t.Fatal("empty scope must receive empty arrays")
+		}
 
 		plain := get(reader, path, "", auto.tag, 200, "")
 		zipped := get(reader, "v1/"+path, "br, GZip", plain.tag, 200, "gzip")
@@ -198,13 +213,31 @@ func TestReportEncoding(t *testing.T) {
 			t.Fatal("planning scope lost during negotiation", path)
 		}
 		get("", "v1/"+path, "gzip", admin.tag, 401, "")
+		if path == usage && (!strings.HasPrefix(admin.tag, `"auto.admin.usage.`) ||
+			!bytes.Contains(admin.body, []byte(`"planning_calls":[]`)) || !bytes.Contains(plain.body, []byte(`"agent_calls":[]`))) {
+			t.Fatal("wrong administrator validator or missing empty receipts")
+		}
 		if got := get(reader, path, "gzip", admin.tag, 200, "gzip"); !bytes.Equal(got.body, plain.body) || got.tag != zipped.tag {
 			t.Fatal("admin validator reused for scoped reader", path)
 		}
 		before[path] = zipped
 	}
-	if got := get(reader, history, "gzip", before[report].tag, 200, "gzip"); got.tag != before[history].tag || !bytes.Equal(got.body, before[history].body) {
-		t.Fatal("cross-view validator changed history")
+	for source, prior := range before {
+		for path, expected := range before {
+			if source == path {
+				continue
+			}
+			got := get(reader, path, "gzip", prior.tag, 200, "gzip")
+			if got.tag != expected.tag || got.state != prior.state || !bytes.Equal(got.body, expected.body) {
+				t.Fatalf("validator from %s changed %s", source, path)
+			}
+		}
+	}
+	full, compact := before[report], before[usage]
+	checkUsageProjection(t, full.body, compact.body)
+	if len(compact.body) >= len(full.body) || compact.wireSize >= full.wireSize {
+		t.Fatalf("expected smaller usage response: report %d (%d gzip), usage %d (%d gzip)",
+			len(full.body), full.wireSize, len(compact.body), compact.wireSize)
 	}
 	if err := e.Create(repo, "new task without usage", ""); err != nil {
 		t.Fatal(err)

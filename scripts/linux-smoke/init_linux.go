@@ -224,6 +224,30 @@ func pull() string {
 	return row.ID
 }
 
+func checkUsage(id string) {
+	var v struct {
+		View, Mode string
+		Labels     []struct{ Name, Stage, Provider, Model string }
+		Planning   json.RawMessage `json:"planning_calls"`
+		Tasks      []struct {
+			ID    string
+			Calls []struct {
+				Label  *int
+				Status string
+				Cost   *float64 `json:"cost_usd"`
+			} `json:"agent_calls"`
+		}
+	}
+	must(request("/api/v1/state?view=usage", "", &v))
+	check(v.View == "usage" && v.Mode == "demo" && v.Planning == nil, "unexpected usage scope")
+	check(len(v.Tasks) == 1 && v.Tasks[0].ID == id && len(v.Tasks[0].Calls) > 0, "missing demo receipts")
+	for _, c := range v.Tasks[0].Calls {
+		check(c.Label != nil && *c.Label >= 0 && *c.Label < len(v.Labels), "invalid call label")
+		check(c.Status == "simulated" && c.Cost != nil && *c.Cost == 0, "unexpected demo charge")
+	}
+	fmt.Printf("SMOKE usage task=%s calls=%d labels=%d simulated=true cost=0\n", id, len(v.Tasks[0].Calls), len(v.Labels))
+}
+
 func checkState(id string) {
 	stat, err := os.Stat("/data/demo.json")
 	must(err)
@@ -306,6 +330,7 @@ func run() {
 		check(time.Now().Before(until), "timeout waiting for simulated PR")
 	}
 	fmt.Printf("SMOKE POST /api/v1/tasks -> GET /api/v1/pulls id=%s status=pr_open simulated=true\n", id)
+	checkUsage(id)
 	stop(first)
 	checkState(id)
 	// Inject a known interruption before replacement into the isolated tmpfs.
@@ -325,6 +350,7 @@ func run() {
 	fmt.Println("SMOKE interrupted save blocked, both snapshots retained")
 	second := start()
 	check(pull() == id, "PR was not preserved across service restart")
+	checkUsage(id)
 	stop(second)
 	checkState(id)
 	fmt.Println("SMOKE restart preserved task and simulated PR")

@@ -1,4 +1,5 @@
 "use strict";
+const usageFixture=require("./usage-fixture.cjs");
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
 
@@ -33,7 +34,7 @@ module.exports=async ({page,url,snap})=>{
   const el=id=>page.locator("#tokens-"+id), h=id=>el("history-"+id);
   const bin=date=>h("rows").locator('li[data-history-from="'+date+'"]');
   const detail=date=>bin(date).locator("button[data-history-detail]");
-  const api=url+"/api/**", calls=url+"/api/state?view=report", trend=url+"/api/tokens/history";
+  const api=url+"/api/**", calls=url+"/api/state?view=usage", trend=url+"/api/tokens/history";
   const unexpected=[];
   let next;
   const guard=async route=>{
@@ -43,7 +44,7 @@ module.exports=async ({page,url,snap})=>{
       if(req.url()===next?.endpoint) {
         const {json,tag,status}=next;
         next=null;
-        return route.fulfill({status,json,headers:{"X-State-Tag":tag}});
+        return route.fulfill({status,json:usageFixture(json),headers:{"X-State-Tag":tag}});
       }
     }
     unexpected.push(req.method()+" "+req.url());

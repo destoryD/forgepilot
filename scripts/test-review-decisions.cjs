@@ -1,5 +1,6 @@
 "use strict";
 const assert=require("node:assert/strict");
+const usageFixture=require("./usage-fixture.cjs");
 
 // Reuse liveCatalog's paused local controller and its real signed-in session.
 // Replace only GET responses. Never dispatch work or alter the ledger.
@@ -43,7 +44,7 @@ module.exports=async function reviewDecisionsUI({page,url,id,snap=async()=>{}}) 
   assert.equal(row.id,id);
   const report={view:"report",mode:"live",day,spent_usd:row.cost_usd,repositories:[task.repo],
     tasks:[{...row,agent_calls:records}],planning_calls:[]};
-  const blocked=[],api=url+"/api/**";
+  const blocked=[],views=[],api=url+"/api/**";
   const inject=route=>{
     const req=route.request(), path=req.url().slice(url.length);
     if (req.method()!=="GET") {
@@ -54,7 +55,11 @@ module.exports=async function reviewDecisionsUI({page,url,id,snap=async()=>{}}) 
     if (path==="/api/state?view=summary") return send({...summary,tasks:[row],actions:{},task_estimates:{}},"board");
     if (path==="/api/tasks/"+id) return send({...task,...row,logs:[],error:"",agent_calls:records},"task");
     if (path==="/api/attempts?id="+id) return route.fulfill({json:{attempts}});
-    if (path==="/api/state?view=report") return route.fulfill({json:report});
+    if (path==="/api/state?view=usage" || path==="/api/state?view=report") {
+      const json=path.endsWith("=usage")?usageFixture(report):report;
+      views.push(json.view);
+      return route.fulfill({json});
+    }
     if (path.startsWith("/api/logs?")) {
       const events=[refusal,errors[0],legacy].map(c=>({
         task:id,repo:task.repo,title:row.title,agent:c.name,kind:"call",time:c.time,status:c.status,
@@ -137,6 +142,7 @@ module.exports=async function reviewDecisionsUI({page,url,id,snap=async()=>{}}) 
     await page.waitForSelector("#report-errors");
     assert.equal(await page.innerText("#report-errors"),"28.6%");
     assert.match(await page.innerText("#report-body"),/审查要求修改共 1 次/);
+    assert.deepEqual(views,["usage","report"]);
     await page.click("#report-close");
     await page.waitForSelector("#task-workspace");
     await page.evaluate(()=>window.ForgeLogs.open());

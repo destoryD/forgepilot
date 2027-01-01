@@ -1,4 +1,5 @@
 "use strict";
+const usageFixture=require("./usage-fixture.cjs");
 const assert=require("node:assert/strict");
 
 // Keep the browser's real fetch, session checks and page lifecycle. Only the
@@ -6,7 +7,7 @@ const assert=require("node:assert/strict");
 module.exports=async function(page) {
   const {origin}=new URL(page.url());
   assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/);
-  const detail=origin+"/api/state?view=report", history=origin+"/api/tokens/history";
+  const detail=origin+"/api/state?view=usage", history=origin+"/api/tokens/history";
   const api=origin+"/api/**", isReport=url=>url===detail || url===history;
   const el=id=>page.locator("#tokens-"+id);
   const open=id=>page.evaluate(id=>window.ForgeNavigation.open(id),id);
@@ -57,7 +58,7 @@ module.exports=async function(page) {
     if(etag) headers.ETag=etag;
     let release;
     const hold=pending && new Promise(resolve=>{release=resolve;});
-    next={url,hold,reply:status===304?{status,headers}:{status,headers,json}};
+    next={url,hold,reply:status===304?{status,headers}:{status,headers,json:usageFixture(json)}};
     const trigger=async()=>{
       try {
         if(action==="open") await open("tokens");
@@ -141,6 +142,14 @@ module.exports=async function(page) {
     await read(history,{action:"trace-back",etag:annual,json:trend,pending:true});
     await total(105,"history-total");
     assert.equal(await el("history-repo").inputValue(),shop);
+    // A stale label index must never resolve against the last dictionary.
+    const broken=usageFixture(report(100));
+    broken.tasks[0].agent_calls[0].label=broken.labels.length;
+    await read(detail,{action:"history-peak-detail",etag:first,json:broken,pending:true});
+    assert.match(await el("error").innerText(),/数据不完整/);
+    await cleared();
+    await read(detail,{etag:updated,json:report(100),pending:true});
+    await total(105);
   } finally {
     try {
       await open("tasks");

@@ -42,8 +42,8 @@ module.exports=async ({page,data,localAddress,snap,stop})=>{
     await api("pause",{paused:true});
     assert.ok((await api("state")).paused);
     const {revision}=await api("settings");
-    await api("settings",{revision,values:{daily_tasks:100}});
-    assert.equal((await api("goals")).remaining,100);
+    await api("settings",{revision,values:{daily_tasks:150}});
+    assert.equal((await api("goals")).remaining,150);
 
     const areas=["购物车","订单确认","优惠券","库存同步","支付回执","运费计算","退款申请","电子发票","售后记录"];
     const changes=["统一金额显示","补齐异常提示","优化移动端布局","检查键盘操作","完善回归用例"];
@@ -61,6 +61,12 @@ module.exports=async ({page,data,localAddress,snap,stop})=>{
       assert.match(saved.id,/^[0-9a-f]{16}$/);
       ids.unshift(saved.id);
     }
+    // Keep the same 43 goals and three pages. One paused bulk admission
+    // makes even the compact usage projection exceed 16 KiB without calls.
+    const items=Array.from({length:45},(_,i)=>({repo:"demo/checkout",title:"核对结算明细 "+(i+1)}));
+    const bulk=await api("tasks/bulk",{items,idempotency_key:"report-encoding-fixture"});
+    assert.equal(bulk.created,items.length);
+    const taskCount=86+items.length;
     const {goals,paused}=await api("goals");
     assert.ok(paused);
     assert.deepEqual(goals.map(g=>g.id),ids);
@@ -120,7 +126,7 @@ module.exports=async ({page,data,localAddress,snap,stop})=>{
     assert.match((await large.request().allHeaders())["accept-encoding"],/\bgzip\b/i);
     assert.equal(previous["content-encoding"],"gzip");
     assert.match(previous.vary,/accept-encoding/i);
-    assert.equal((await large.json()).tasks.length,86);
+    assert.equal((await large.json()).tasks.length,taskCount);
     const [cached]=await Promise.all([dashboard(304),page.evaluate(()=>window.refreshPilot())]);
     assert.equal(cached.request().headers()["if-none-match"],previous.etag);
     assert.equal(cached.headers().etag,previous.etag);
@@ -155,7 +161,7 @@ module.exports=async ({page,data,localAddress,snap,stop})=>{
     assert.deepEqual(unexpected,[]);
     const state=await api("state");
     assert.ok(state.paused && state.mode==="demo" && state.spent_usd===0);
-    assert.equal(state.tasks.length,86);
+    assert.equal(state.tasks.length,taskCount);
     assert.ok(state.tasks.every(t=>t.status==="queued" && !t.attempt && !t.agent_calls?.length));
     const updated=dashboard(200);
     await api("tasks",{repo:"demo/checkout",title:"核对付款后的发票申请"});
@@ -164,20 +170,27 @@ module.exports=async ({page,data,localAddress,snap,stop})=>{
     assert.equal(changed.headers()["content-encoding"],"gzip");
     assert.notEqual(changed.headers().etag,previous.etag);
     assert.notEqual(changed.headers()["x-state-tag"],previous["x-state-tag"]);
-    assert.equal((await changed.json()).tasks.length,87);
-    await page.waitForFunction(()=>state?.tasks.length===87 && state.paused);
-    const report=status=>page.waitForResponse(r=>r.url()===url+"/api/state?view=report" && r.status()===status);
+    assert.equal((await changed.json()).tasks.length,taskCount+1);
+    await page.waitForFunction(count=>state?.tasks.length===count && state.paused,taskCount+1);
+    const report=(view,status)=>page.waitForResponse(r=>r.url()===url+"/api/state?view="+view && r.status()===status);
     for(const [route,prefix,content] of [
       ["tokens","tokens","#tokens-content"],["costs","costs","#costs-content"],["reports","report","#report-filters"]
     ]) {
-      const [firstReport]=await Promise.all([report(200),page.evaluate(id=>window.ForgeNavigation.open(id),route)]);
+      const view=route==="reports"?"report":"usage";
+      const [firstReport]=await Promise.all([report(view,200),page.evaluate(id=>window.ForgeNavigation.open(id),route)]);
       assert.equal(firstReport.request().headers()["if-none-match"],undefined);
       assert.equal(firstReport.headers()["content-encoding"],"gzip");
       assert.match(firstReport.headers().vary,/accept-encoding/i);
-      assert.equal((await firstReport.json()).tasks.length,87);
+      const body=await firstReport.json();
+      assert.equal(body.view,view);
+      assert.equal(body.tasks.length,taskCount+1);
+      if(view==="usage") {
+        assert.deepEqual(body.labels,[]);
+        assert.ok(body.tasks.every(t=>Array.isArray(t.agent_calls) && !t.agent_calls.length));
+      }
       await page.locator(content).waitFor();
       const refresh="#"+prefix+"-refresh";
-      const [reused]=await Promise.all([report(304),page.click(refresh)]);
+      const [reused]=await Promise.all([report(view,304),page.click(refresh)]);
       assert.equal(reused.request().headers()["if-none-match"],firstReport.headers().etag);
       assert.equal(reused.headers().etag,firstReport.headers().etag);
       await page.locator(refresh+":enabled").waitFor();
@@ -186,10 +199,10 @@ module.exports=async ({page,data,localAddress,snap,stop})=>{
     }
     // A new task changes the state while the same report remains open.
     await api("tasks",{repo:"demo/checkout",title:"确认报表重新获取新增任务"});
-    const [changedReport]=await Promise.all([report(200),page.click("#report-refresh")]);
+    const [changedReport]=await Promise.all([report("report",200),page.click("#report-refresh")]);
     assert.ok(changedReport.request().headers()["if-none-match"]);
     assert.notEqual(changedReport.headers().etag,changedReport.request().headers()["if-none-match"]);
-    assert.equal((await changedReport.json()).tasks.length,88);
+    assert.equal((await changedReport.json()).tasks.length,taskCount+2);
     await page.locator('#pilot-report[data-phase="ready"]').waitFor();
     console.log("Compressed reports and conditional refresh verified on Token, cost and report pages");
     console.log("Compressed dashboard and conditional refresh verified before and after a task change");

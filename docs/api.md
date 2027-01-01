@@ -143,7 +143,7 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 
 1.38 保持 `GET /api/v1/state?view=summary` 的字段和条件请求不变。服务在同一状态快照上完成授权和路径筛选，随后处理本次响应的文本脱敏。一个响应不会混入随后更新的标题、标签或 PR。导航的折叠和查找没有写操作。
 
-看板摘要、`GET /api/state?view=report`、`GET /api/tokens/history` 及相应的 `/api/v1/` 别名可按 `Accept-Encoding` 使用 gzip。响应包含 `Vary: Accept-Encoding`。压缩协商使用独立的 `ETag`，`X-State-Tag` 仍标识同一权限范围内的状态。两个用量端点在读取快照和判断 304 前再次核对身份与授权，凭据已撤销或过期返回 401。详情见[缓存和权限](task-queries.md#缓存和权限)。
+看板摘要、`GET /api/state?view=report`、`GET /api/state?view=usage`、`GET /api/tokens/history` 及相应的 `/api/v1/` 别名可按 `Accept-Encoding` 使用 gzip。响应包含 `Vary: Accept-Encoding`。压缩协商使用独立的 `ETag`，`X-State-Tag` 仍标识同一权限范围内的状态。报表、用量和趋势端点在读取快照和判断 304 前再次核对身份与授权，凭据已撤销或过期返回 401。详情见[缓存和权限](task-queries.md#缓存和权限)。
 
 1.37 保持路由与响应字段兼容。原 PR 核对通过后，当前任务的 `files` 反映已知发布路径，未发布的返修详情按执行历史授权访问。任务和日志接口会过滤不可证明路径权限的旧文本，检索总数相应变化。预构建镜像选择仅由 Linux 维护命令控制，无远程部署 API。
 
@@ -175,7 +175,8 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 | POST /api/goals/plan/replay | 1.103.0 起，仅管理员。原预览输入加 idempotency_key，精确找回原请求。仅返回仍可读取的成功草稿，replayed 为 true。无匹配时返回 404，不改查其他请求，不调用模型 |
 | GET /api/goals/plan/history | 仅管理员。返回 plans 数组，包含 repo、estimate_usd、estimated、call 和可选 [rejection](#规划拒绝原因)，不返回输入、草稿或幂等键 |
 | GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |
-| GET /api/state?view=report | 运行报告、[Token 用量](reports.md#token-用量)与[费用分析](reports.md#费用分析)共用的只读快照，按授权仓库返回 `tasks[].agent_calls`。仅未限制仓库的实仓管理员可读 `planning_calls[].call`。独立规划已占满 64 个保留位置时，这些管理员可见 `planning_at_cap: true`，运行中的回执仍不返回。读取 `usage.prompt_tokens` 和 `usage.completion_tokens`，可选的 `cache_read_tokens`、`cache_write_tokens` 已含在输入中 |
+| GET /api/state?view=report | 运行报告的只读快照，按授权仓库返回 `tasks[].agent_calls`。仅未限制仓库的实仓管理员可读 `planning_calls[].call`。独立规划已占满 64 个保留位置时，这些管理员可见 `planning_at_cap: true`，运行中的回执仍不返回。读取 `usage.prompt_tokens` 和 `usage.completion_tokens`，可选的 `cache_read_tokens`、`cache_write_tokens` 已含在输入中 |
+| GET /api/state?view=usage | [Token 用量](reports.md#token-用量)与[费用分析](reports.md#费用分析)的[留存用量快照](#留存用量快照)，返回已授权的调用、标签和今日账本 |
 | GET /api/tokens/history | [Token 长期趋势](#token-长期趋势)，返回授权仓库最近 366 天内的每日用量、费用和覆盖情况 |
 | GET /api/issues | [本地 Issue 关联任务](task-queries.md#issue-查询)，支持 repo、status、q、archived、limit、cursor。默认不含归档，只读 |
 | GET /api/pulls | [关联 PR 分页与统计](task-queries.md#合并请求查询)，支持 repo、status、q、archived、limit、cursor。读取本地记录，不请求 GitHub |
@@ -333,6 +334,23 @@ Content-Type: application/json
 - 每项含 `task_id`、`kind`（`approval` 待审、`publishing` 已授权或待核对、`pull` 原 PR 尚未确认结束）、`shared`（当前受影响路径数）、`paths`（按文件名排序的前 5 条）。可选 `pr_number`、`same_patch`（两份待发布内容相同）、`tree_conflict`（文件与目录冲突）。
 - `blocked:true` 时不能批准。未阻止时，具有审批权限的身份可读取 `revision`，它绑定该身份、服务启动、配置、当前审批和全部相关路径与发布证据。存储故障时不提供确认版本。
 - `POST /api/decide` 批准时，在原字段上加 `"overlap_confirmed":true` 和 `"overlap_revision":"当前 revision"`。服务端在同一把锁内重新核验，缺少确认、清单失效或禁止批准返回 409。应重新获取详情并由审批人核对。无重叠及退回均省略两项。成功仅授权排队，审计动作 `publication.overlap` 与排队记录一起保存。
+
+## 留存用量快照
+
+`GET /api/state?view=usage` 与 `GET /api/v1/state?view=usage` 返回 `view: "usage"`。与 `view=report` 的仓库范围、账本和规划权限相同。快照包含归档任务中仍留存的调用，滚出明细窗口的调用只计入[长期趋势](#token-长期趋势)。
+
+| 字段 | 读取方式 |
+| --- | --- |
+| `mode`、`day`、`repositories`、`spent_usd`、`repo_limits` | 模式、UTC 记账日、启用的可见仓库、授权范围内的今日支出和各仓库支出。已停用仓库仍可能有支出或历史任务 |
+| `labels` | 本次响应内的标签数组，每项含 `stage`、`name`、`provider`、`model` 四个字符串。允许空字符串。仅对脱敏后的相同组合复用下标 |
+| `tasks` | 每项含 `id`、`repo`、`created_at`、`status`、`cost_usd` 和 `agent_calls` 数组。任务总费用可能含已移出留存窗口的调用 |
+| `planning_calls` | 仅未限制仓库的实仓管理员可见。每项含 `repo`、`estimated`、`call`。不含运行中的记录，已占满 64 个位置时另有 `planning_at_cap: true` |
+| `agent_calls[]` 与 `planning_calls[].call` | 必有 `label`、`time`、`status`、`cost_usd`、`input`、`output`。可选 `read`、`write`、`estimated`、`fallback`、`review_rejected` |
+
+用 `labels[call.label]` 解析本次响应里的调用，索引从 0 开始。下次读取时同一个下标可以表示另一组标签。数组为空时返回 `[]`，无规划权限时省略 `planning_calls`。`read` 和 `write` 已包含在 `input` 中，明确的 0 与字段缺失含义不同。计算费用直接取 `cost_usd`。核对调用耗时、尝试次数和缓存分项金额时读取 `view=report`。
+
+两种快照和长期趋势各用独立的 `ETag`。相同授权范围内的同一状态仍可通过 `X-State-Tag` 核对。客户端不能把缺失标签或无效下标算作零用量。
+
 
 ## Token 长期趋势
 

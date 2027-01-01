@@ -74,11 +74,26 @@
 - 本地兼容性实测使用同一临时卷，按 1.102.0 → 开发版 → 1.102.0 → 开发版交替启动。第一次调用记录 0.0015 美元，升级后按原键找回、重送已保留确认和拒绝未匹配的旧报价均未新增费用。显式用新报价和新编号授权第二次调用后，两版均读到 0.003 美元和两条记录。最后按两个编号分别取回对应草稿，无任务入队。仅使用本地模拟模型。
 
 
+## 精简用量快照
+
+- `TestUsageViewHTTP` 对比授权相同的 `report` 和 `usage`。核对顺序、标签、费用、空数组、规划回执、已知零和未提供的缓存拆分。缩小账户权限后，旧会话返回 401。重新登录并发送旧校验标识只能读到新范围内的记录。`TestUsageView` 系列还验证脱敏后标签合并和条件请求前的授权复核。
+- `node scripts/test-report-data.cjs` 将同一批调用分别交给两种解析器，逐一核对筛选、分组、仓库、费用和留存警告。缺少标签、错用响应和非整数或越界下标必须被拒绝。`test-token-revalidate.cjs` 通过浏览器核对接收损坏下标后清空结果、禁止导出，再次刷新能恢复。
+- `scripts/test-linux.sh` 在两个架构的 Linux 中检查任务创建后和重启后的相同任务编号、模拟状态、标签和零费用。`scripts/test-compose.sh` 在控制面容器外检查匿名调用、授权读取、任务范围和凭据泄漏。
+- 另在无外网 Linux AMD64 虚拟机中以本地导入镜像运行 Docker Compose。1.104.0 的 65 次模拟规划升级后再执行两次，重建控制面与执行器。比较完整报告和用量快照，64 条留存回执合计 1,600 Token 和 0.005760 美元，32 条明确零拆分，32 条未知。条件请求返回 304，普通读者看不到独立规划，撤权后返回 401。未使用真实计费模型或远程镜像。
+- 在同一台 Windows amd64 主机上以 Go 1.27.5、`GOMAXPROCS=3` 运行 `go test ./internal/web -run '^$' -bench '^Benchmark(Report|Usage)Encoding$' -benchmem -benchtime=300ms -count=2`。1,000 项任务各有 8 次合成调用，半数任务归档。下表是本机 HTTP 处理及响应记录器的结果，未计网络传输和页面解析。标签重复程度会影响压缩效果。
+
+| 请求 | 完整报告字节 | 用量快照字节 | 用量快照两轮每次用时 |
+| --- | ---: | ---: | ---: |
+| 原文 | 2,169,695 | 1,014,745 | 5.10、5.07 ms |
+| gzip | 103,427 | 61,251 | 6.12、6.01 ms |
+| gzip 协商且未变更 | 0 | 0 | 3.79、3.99 µs |
+
+
 ## 分析页筛选与条件读取
 
-- `go test -count=3 -race -run 'Test(Report|TaskViews|AccountSession|Privacy|Token|DashboardSummaryGzip|SummaryGzip)' ./internal/pilot ./internal/web`。`TestReportCurrentGrant` 复现初次认证后、取得报表锁前撤销授权的情况。退出其中一个会话、撤销仓库令牌后，有无验证标识都必须拒绝旧身份，同一账户的独立会话仍能读取和复核。`TestReportEncoding` 覆盖两个接口前缀、两个用量视图、不同角色、错误、明文与 gzip、空正文 304 和任务更新。
+- `go test -count=3 -race -run 'Test(UsageView|Report|TaskViews|AccountSession|Privacy|Token|DashboardSummaryGzip|SummaryGzip)' ./internal/pilot ./internal/web`。`TestReportCurrentGrant` 复现初次认证后、取得报表锁前撤销授权的情况。退出其中一个会话、撤销仓库令牌后，有无验证标识都必须拒绝旧身份，同一账户的独立会话仍能读取和复核。`TestReportEncoding` 覆盖两个接口前缀、三种报表视图、不同角色、错误、明文与 gzip、空正文 304 和任务更新。
 - `scripts/test-token-filter.cjs` 和 `test-costs.cjs` 让两家服务商使用同名模型。切换后须清空旧排行、详情和金额，直到明确选择，不能静默套用同名型号。在各自的模拟数据中，重选后分别为 21,200 Token 和 3.50 美元。`test-token-revalidate.cjs` 覆盖等待中、304、403、缩小授权、旧服务没有验证标识，以及两个页签的隔离。
-- `scripts/test-goal-summary.cjs` 通过 Edge 连接临时控制面。在 87 项任务的暂停调度卷上分别打开 Token 用量、费用分析和运行报告，核对压缩的 200、同页刷新 304 和切页后的重新读取。新增任务后，原页面必须收到新的 200 和 88 项任务。`test-ui.cjs` 另核对 503 后重试与过滤条件保留。
+- `scripts/test-goal-summary.cjs` 通过 Edge 连接临时控制面。在 132 项任务的暂停调度卷上分别打开 Token 用量、费用分析和运行报告，核对压缩的 200、同页刷新 304 和切页后的重新读取。新增任务后，原页面必须收到新的 200 和 133 项任务。`test-ui.cjs` 另核对 503 后重试与过滤条件保留。
 - `go test -run '^$' -bench '^BenchmarkReportEncoding$' -benchtime=20x -benchmem -count=2 ./internal/web`。本机 Windows amd64、Go 1.27.5、i5-12600KF、`GOMAXPROCS=3`。临时卷含 1000 项任务、8000 次合成模型调用，半数任务已归档。下表统计 HTTP 处理和响应记录器开销，不含请求头、网络延迟与浏览器解析。正文缩减 95.2% 是这组数据的结果，首次生成仍随明细数量增长。
 
 | 明细报表请求 | 正文字节 | 两轮每次用时 |
@@ -129,7 +144,7 @@
 
 此样本的正文减少约 93%，压缩会增加服务端计算和内存开销。标题重复度、时间、编号和实际网络会影响结果。当前看板仍下载全部可见任务摘要。
 
-`scripts/test-goal-summary.cjs` 在暂停的本机演示实例中验证 Edge 使用 gzip、解码 86 条任务、按原 `ETag` 收到 304。增加一条任务后，核对状态和响应标识都已变化，浏览器状态更新至 87 条。Go 测试另行覆盖编码切换、跨仓库权限、16 KiB 边界与并发复用。
+`scripts/test-goal-summary.cjs` 在暂停的本机演示实例中验证 Edge 使用 gzip、解码 131 条任务、按原 `ETag` 收到 304。增加一条任务后，核对状态和响应标识都已变化，浏览器状态更新至 132 条。Go 测试另行覆盖编码切换、跨仓库权限、16 KiB 边界与并发复用。
 
 
 ## 目标排队步骤验收

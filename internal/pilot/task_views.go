@@ -222,11 +222,12 @@ func (e *Engine) StateView(actor AccessEntry, view, prior string) (TaskView, err
 		tag, body, err := e.ViewFor(actor, prior)
 		return TaskView{tag, tag, body}, err
 	}
-	if view != "summary" && view != "report" {
+	reporting := view == "report" || view == "usage"
+	if view != "summary" && !reporting {
 		return TaskView{}, ErrInvalidTaskQuery
 	}
 	e.mu.Lock()
-	if view == "report" {
+	if reporting {
 		// Match TokenHistoryView. A grant can change between request
 		// authentication and this snapshot, including on a conditional GET.
 		current, ok := e.currentActorLocked(actor)
@@ -241,8 +242,8 @@ func (e *Engine) StateView(actor AccessEntry, view, prior string) (TaskView, err
 	out := TaskView{StateTag: tag, ETag: `"` + view + "." + strings.Trim(tag, `"`) + `"`}
 	// Global delegates and root share the same stream. Only the root
 	// report includes private planning calls, so its validator must differ.
-	if view == "report" && e.showPlanning(actor) {
-		out.ETag = `"admin.report.` + strings.Trim(tag, `"`) + `"`
+	if reporting && e.showPlanning(actor) {
+		out.ETag = `"admin.` + view + "." + strings.Trim(tag, `"`) + `"`
 	}
 	var value any
 	if prior != out.ETag {
@@ -268,6 +269,9 @@ func (e *Engine) StateView(actor AccessEntry, view, prior string) (TaskView, err
 			for i, p := range *report.Planning {
 				(*report.Planning)[i].Call = cache.call(e, p.Call)
 			}
+		}
+		if view == "usage" {
+			value = report.usage()
 		}
 	}
 	var err error

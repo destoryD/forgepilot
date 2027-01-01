@@ -1,4 +1,5 @@
 "use strict";
+const usageFixture=require("./usage-fixture.cjs");
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const path=require("node:path");
@@ -127,7 +128,7 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
     const trace={from,to,kind:"planning",repo:brief.repo};
     const link=period===peak?"#tokens-history-peak-detail":
       '#tokens-history-rows li[data-history-from="'+from+'"] button[data-history-detail]';
-    const reportURL=url+"/api/state?view=report",historyURL=url+"/api/tokens/history";
+    const reportURL=url+"/api/state?view=usage",historyURL=url+"/api/tokens/history";
     const reads=[],viewport=page.viewportSize();
     const observe=req=>{
       if([reportURL,historyURL].includes(req.url()) || req.url().startsWith(url+"/api/goals/plan")) {
@@ -156,6 +157,10 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
       const report=await follow(link,reportURL);
       await page.waitForSelector("#tokens-trace");
       assert.ok(report.planning_at_cap && report.planning_calls.length===64);
+      assert.equal(report.view,"usage");
+      const reference=JSON.parse(JSON.stringify(usageFixture(details)));
+      assert.deepEqual(report.labels,reference.labels);
+      assert.deepEqual(report.planning_calls,reference.planning_calls);
       const receipts=report.planning_calls.filter(p=>{
         const date=new Date(p.call.time).toISOString().slice(0,10);
         return p.repo===trace.repo && from<=date && date<=to;

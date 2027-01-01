@@ -1,5 +1,6 @@
 "use strict";
 const assert = require("node:assert/strict");
+const usageFixture = require("./usage-fixture.cjs");
 
 // The controller's UTC day, not the browser clock, anchors every period.
 // Calls outside June distinguish month-to-date, rolling 30 days and all time.
@@ -48,7 +49,7 @@ function liveReport() {
 module.exports = async ({page,url,snap}) => {
   assert.match(url,/^http:\/\/127\.0\.0\.1:\d+$/);
   assert.equal(new URL(page.url()).origin,url);
-  const desktop=page.viewportSize(), endpoint=url+"/api/state?view=report";
+  const desktop=page.viewportSize(), usage=url+"/api/state?view=usage", full=url+"/api/state?view=report";
   const nav=id=>page.locator('#nav-panel [data-nav="'+id+'"]');
   const el=id=>page.locator("#costs-"+id);
   const groups=page.locator("#costs-groups [data-cost-group]");
@@ -88,12 +89,12 @@ module.exports = async ({page,url,snap}) => {
   };
 
   const blocked=[];
-  let reads=0, next=null;
+  let reads=0, next=null, endpoint=usage;
   const api=url+"/api/**";
   const guard=route=>{
     const req=route.request();
-    if (req.method()==="GET") {
-      if (req.url()!==endpoint) return route.fallback(); // normal dashboard polling
+    if (req.method()==="GET" && ![usage,full].includes(req.url())) return route.fallback(); // dashboard polling
+    if (req.method()==="GET" && req.url()===endpoint) {
       if (++reads===1) return route.fallback(); // the real signed-in demo
       if (next) {
         const reply=next;
@@ -112,7 +113,7 @@ module.exports = async ({page,url,snap}) => {
     return res.json();
   };
   const refresh=async (json,status=200)=>{
-    next={json,status};
+    next={json:status===200?usageFixture(json):json,status};
     await read(()=>el("refresh").click(),status);
     assert.equal(next,null);
     await page.locator("#costs-refresh:enabled").waitFor();
@@ -120,7 +121,7 @@ module.exports = async ({page,url,snap}) => {
   await page.route(api,guard);
   try {
     const demo=await read(()=>nav("costs").click());
-    assert.equal(demo.view,"report");
+    assert.equal(demo.view,"usage");
     assert.equal(demo.mode,"demo");
     await page.locator("#costs-page[open]").waitFor();
     await page.locator("#costs-refresh:enabled").waitFor();
@@ -303,7 +304,11 @@ module.exports = async ({page,url,snap}) => {
     await total(10);
     assert.equal(reads,9);
     assert.deepEqual(blocked,[]);
-    const old={...demo,tasks:[{repo:demo.repositories[0],id:"b".repeat(16),source:"manual",
+    // A historical task without calls uses [] on the usage wire, while
+    // the full report omits agent_calls as it did before the compact view.
+    const old={view:"report",mode:demo.mode,day:demo.day,spent_usd:demo.spent_usd,
+      repositories:demo.repositories,repo_limits:demo.repo_limits,
+      tasks:[{repo:demo.repositories[0],id:"b".repeat(16),source:"manual",
       status:"pr_open",created_at:demo.day+"T10:20:59Z",attempt:1,pr_number:0,cost_usd:0}]};
     await refresh(old);
     await total(0);
@@ -314,6 +319,7 @@ module.exports = async ({page,url,snap}) => {
     await page.setViewportSize({width:320,height:640});
     await el("empty").scrollIntoViewIfNeeded();
     await snap("mobile-costs-legacy");
+    endpoint=full;
     next={json:old,status:200};
     await read(()=>page.locator("#costs-empty button").click());
     await page.waitForFunction(()=>location.hash==="#/reports");
