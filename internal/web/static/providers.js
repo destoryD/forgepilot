@@ -83,6 +83,14 @@
       });
   }
   const label=v=>typeof v==="string" && v && !/[\p{Cc}]|:\/\/|^\/\//u.test(v);
+  const tokenLimit=n=>Number.isSafeInteger(n) && n>=1 && n<=65536;
+  function validOutput(p,b) {
+    const requested=b.requested_output_tokens, max=b.max_output_tokens;
+    if(requested===undefined) return max===undefined;
+    return p.protocol==="agent_sdk" && tokenLimit(requested) &&
+      (b.stage!=="goal" || requested<=4096) &&
+      (max===undefined || b.matched===true && tokenLimit(max));
+  }
   function validProvider(p) {
     const c=p?.last_check;
     return typeof p?.id==="string" && (p.check_blocked===true || /^[a-z][a-z0-9_]{0,31}$/.test(p.id)) &&
@@ -90,7 +98,7 @@
       label(p.host) && !/[\\/@?#\s]/.test(p.host) && typeof p.anonymous==="boolean" &&
       counts(p.keys,["total","preferred","rejected","limited","switches"]) && validUsage(p.usage) &&
       Array.isArray(p.bindings) && p.bindings.every(b=>label(b?.name) && label(b.model) && stages.has(b.stage) &&
-        counts(b,["route"]) && typeof b.fallback==="boolean" && validConditions(b)) && validModelUsage(p) &&
+        counts(b,["route"]) && typeof b.fallback==="boolean" && validConditions(b) && validOutput(p,b)) && validModelUsage(p) &&
       (!c || ["ok","failed","unsupported"].includes(c.status) && counts(c,["model_count","duration_ms"]) &&
         (c.stale===undefined || typeof c.stale==="boolean") &&
         (c.key_number===undefined || counts(c,["key_number"])) &&
@@ -107,11 +115,15 @@
     if (check.limited) return ["部分目录","warn"];
     return check.model_count?["已读取目录","ok"]:["目录为空","warn"];
   }
+  const currentDirectory=p=>!p.check_blocked && !p.checking && !changedKey(p) &&
+    p.last_check?.status==="ok" && p.last_check.model_count>0;
+  const exceeded=(p,b)=>currentDirectory(p) && b.matched===true &&
+    b.max_output_tokens!==undefined && b.requested_output_tokens>b.max_output_tokens;
   function match(p,b) {
-    const c=p.last_check;
-    if (!p.check_blocked && !p.checking && !changedKey(p) && c?.status==="ok" && c.model_count>0) {
+    if (currentDirectory(p)) {
+      if (exceeded(p,b)) return ["输出超限","warn"];
       if (b.matched===true) return ["已列出","ok"];
-      if (b.matched===false && !c.limited) return ["未列出","warn"];
+      if (b.matched===false && !p.last_check.limited) return ["未列出","warn"];
     }
     return ["未确认",""];
   }
@@ -235,6 +247,13 @@
       model.append(node("code",b.model),node("small",route+" · "+(b.fallback?"备用":"主选")+(pinned?" · 固定别名":"")));
       const limits=conditions(b);
       if (limits) model.append(node("small",limits,"pv-conditions"));
+      if (b.requested_output_tokens) {
+        const request="请求 "+count(b.requested_output_tokens);
+        const listed=currentDirectory(p) && b.matched===true;
+        const text=listed && b.max_output_tokens ? request+" · 网关上限 "+count(b.max_output_tokens)+" Token" :
+          request+" Token"+(listed?" · 网关未声明上限":"");
+        model.append(node("small",text,"pv-output-limit"));
+      }
       item.append(role,model,badge(match(p,b)));
       return item;
     });
@@ -368,6 +387,8 @@
           if (c.limited) extra.push("部分条目被过滤或超出上限，未确认项请手动核对。");
         }
         if (changedKey(p) && c.key_number>0) extra.push("首选密钥已变更，请重新读取目录以核对模型绑定。");
+        const over=p.bindings.filter(b=>exceeded(p,b)).length;
+        if(over) extra.push(count(over)+" 项绑定输出超限，请在 Agent 控制台调整输出上限或更换别名。");
       }
       const info=by("provider-check-info");
       info.hidden=!extra.length;

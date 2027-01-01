@@ -446,6 +446,8 @@ POST 成功返回 200 和 message，审计动作 `tasks.review-retry`。请求�
 
 每个服务商返回 id、protocol、host（主机和可选端口）、anonymous、keys、bindings、usage、checking 和可选的 last_check、check_blocked。keys 给出 total、preferred、rejected、limited、switches，编号从 1 开始，0 表示没有凭据。bindings 每项包含 name、stage（code、plan、review、goal）、model、fallback、route（0 表示默认配置）。仅在检查对当前绑定和首选密钥仍有效时提供 matched。缺省表示未确认。check_blocked 表示标识已隐藏且不能检查。
 
+开发版的 `GET /api/providers` 和 `POST /api/providers/check` 及 v1 别名在可见的 SDK 绑定上返回 `requested_output_tokens`，表示当前角色请求的输出上限。任务规划采用任务参数，独立目标拆解沿用报价逻辑，最多 4096。只有有效目录中 `matched:true` 且明确提供上限的别名才返回 `max_output_tokens`。两项都是 1–65536 的整数。请求量大于网关上限表示超限。目录未列出、上限未声明或检查失效时请按未知处理，不能把缺省值当成零。
+
 从 1.101.0 起，`bindings[]` 可含 `when`（`first` 或 `repair`）、`sources`（原任务来源数组）、`complexity`（`simple`、`standard`、`complex`）和 `repo_scoped: true`。未指定的条件省略。路由来源存在时以单元素数组返回。该接口不提供仓库名或其摘要。主备模型共享作用条件，独立目标拆解只用规划主选。
 
 若非空目录对应的首选密钥已变更，`last_check.stale` 为 `true`，省略所有 `matched`，即使密钥编号已切回。保留检查时间、数量和冷却信息。绑定条件变化时仅省略不再匹配的绑定结论。刷新列表和读取目录是两个独立操作。

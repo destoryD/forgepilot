@@ -63,6 +63,12 @@ func (e *Engine) runningCount() int {
 	return n
 }
 
+// Standalone decomposition and the provider overview must agree even when
+// the planner's regular task profile inherits a different default.
+func goalOutputLimit(p agent.Profile) int {
+	return tighterCap(p.MaxTokens, agent.GoalMaxTokens)
+}
+
 // Use the configured planner's primary model and pricing only. No source,
 // history, free-form instructions or credentials are added to the brief.
 func (e *Engine) offerLocked(input planSelection) (planOffer, error) {
@@ -82,7 +88,7 @@ func (e *Engine) offerLocked(input planSelection) (planOffer, error) {
 	r := e.cfg.route(false).before[0]
 	p := &r.profile
 	p.Fallback, p.Prompt, p.PromptTemplate, p.ContextKiB = nil, "", "", agent.GoalContextKiB
-	p.MaxTokens = tighterCap(p.MaxTokens, agent.GoalMaxTokens)
+	p.MaxTokens = goalOutputLimit(*p)
 	p.Timeout = tighterCap(p.Timeout, agent.GoalTimeoutSeconds)
 	client, err := e.clientFor(e.cfg, *p)
 	if err != nil {

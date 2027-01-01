@@ -59,16 +59,18 @@ type ProviderKeys struct {
 }
 
 type ProviderBinding struct {
-	Name       string   `json:"name"`
-	Stage      string   `json:"stage"`
-	Model      string   `json:"model"`
-	Fallback   bool     `json:"fallback"`
-	Route      int      `json:"route"`
-	When       string   `json:"when,omitempty"`
-	Sources    []string `json:"sources,omitempty"`
-	Complexity string   `json:"complexity,omitempty"`
-	RepoScoped bool     `json:"repo_scoped,omitempty"`
-	Matched    *bool    `json:"matched,omitempty"`
+	Name                  string   `json:"name"`
+	Stage                 string   `json:"stage"`
+	Model                 string   `json:"model"`
+	Fallback              bool     `json:"fallback"`
+	Route                 int      `json:"route"`
+	When                  string   `json:"when,omitempty"`
+	Sources               []string `json:"sources,omitempty"`
+	Complexity            string   `json:"complexity,omitempty"`
+	RepoScoped            bool     `json:"repo_scoped,omitempty"`
+	Matched               *bool    `json:"matched,omitempty"`
+	RequestedOutputTokens int      `json:"requested_output_tokens,omitempty"`
+	MaxOutputTokens       int      `json:"max_output_tokens,omitempty"`
 
 	// Distinguish changes between two scoped repositories without
 	// including either the name or its digest in the API response.
@@ -77,6 +79,7 @@ type ProviderBinding struct {
 
 func (b ProviderBinding) matchKey() string {
 	b.Matched = nil
+	b.MaxOutputTokens = 0
 	return digest(b) + b.repoDigest
 }
 
@@ -117,8 +120,13 @@ type providerCheckState struct {
 	checking      bool
 	until         time.Time
 	last          ProviderCheck
-	matches       map[string]bool
+	matches       map[string]providerMatch
 	keyGeneration uint64
+}
+
+type providerMatch struct {
+	found           bool
+	maxOutputTokens int
 }
 
 type providerTotals struct {
@@ -255,10 +263,14 @@ func (e *Engine) ProviderOverview() ProviderOverview {
 				p.LastCheck.Stale = check.last.Status == "ok" && check.last.ModelCount > 0
 				continue
 			}
+			if check.checking {
+				continue
+			}
 			for j := range p.Bindings {
 				binding := &p.Bindings[j]
-				if ok, known := check.matches[binding.matchKey()]; known {
-					binding.Matched = &ok
+				if match, known := check.matches[binding.matchKey()]; known {
+					binding.Matched = &match.found
+					binding.MaxOutputTokens = match.maxOutputTokens
 				}
 			}
 		}
@@ -321,6 +333,13 @@ func (e *Engine) configuredProviders(cfg Config) []ProviderSummary {
 		b.Stage = r.stage
 		b.Model = e.providerLabel(r.profile.Model)
 		b.Sources = slices.Clone(b.Sources)
+		if rows[i].Protocol == agent.ProtocolAgentSDK && b.Name != hiddenProviderLabel && b.Model != hiddenProviderLabel {
+			if r.stage == "goal" {
+				b.RequestedOutputTokens = goalOutputLimit(r.profile)
+			} else {
+				b.RequestedOutputTokens = r.profile.TaskOutputLimit(r.stage)
+			}
+		}
 		rows[i].Bindings = append(rows[i].Bindings, b)
 	}
 	bind := func(r role, b ProviderBinding) {
@@ -405,7 +424,7 @@ func (e *Engine) startProviderCheck(id string) (Config, error) {
 
 // A nonempty result is subject to both the adapter's limits and this
 // view's independent cap. An incomplete list cannot prove absence.
-func (c *providerCheckState) compare(p ProviderSummary, ids []string) {
+func (c *providerCheckState) compare(p ProviderSummary, ids []string, limits map[string]int) {
 	c.last.Status = "ok"
 	keep := make(map[string]bool, min(providerCatalogLimit, len(ids)))
 	for _, id := range ids {
@@ -423,14 +442,19 @@ func (c *providerCheckState) compare(p ProviderSummary, ids []string) {
 	if len(keep) == 0 {
 		return
 	}
-	c.matches = make(map[string]bool, len(p.Bindings))
+	c.matches = make(map[string]providerMatch, len(p.Bindings))
 	for _, b := range p.Bindings {
 		if b.Model == hiddenProviderLabel || b.Name == hiddenProviderLabel {
 			continue
 		}
-		found := keep[agent.ModelID(p.Protocol, b.Model)]
+		id := agent.ModelID(p.Protocol, b.Model)
+		found := keep[id]
 		if found || !c.last.Limited {
-			c.matches[b.matchKey()] = found
+			match := providerMatch{found: found}
+			if found && b.RequestedOutputTokens > 0 {
+				match.maxOutputTokens = limits[id]
+			}
+			c.matches[b.matchKey()] = match
 		}
 	}
 }
@@ -472,7 +496,7 @@ func (e *Engine) runProviderCheck(ctx context.Context, cfg Config, id string) {
 	result.last.Limited = catalog.Limited || len(ids) != len(catalog.IDs)
 	for _, p := range e.configuredProviders(cfg) {
 		if p.ID == id {
-			result.compare(p, ids)
+			result.compare(p, ids, catalog.OutputLimits)
 			return
 		}
 	}

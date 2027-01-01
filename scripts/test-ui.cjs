@@ -590,6 +590,7 @@ async function liveCatalog(page,config,data,token,snap) {
       assert.equal(plans.length,beforeRotation);
       await require("./test-token-history-volume.cjs")({page,url,headers,data,config,plans,startControl,stopControl:()=>stop(live),snap});
       await require("./test-provider-usage.cjs")({page,url,headers,data,config,plans,startControl,stopControl:()=>stop(live),snap});
+      await require("./test-provider-sdk-output.cjs")({page,url,headers,data,config,startControl,stopControl:()=>stop(live),snap});
       assert.deepEqual(requests.slice(rotationStart),Array(5).fill(catalogPath));
     }
     if (!native) {
