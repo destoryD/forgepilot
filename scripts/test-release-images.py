@@ -1,4 +1,5 @@
 """Check release metadata and Buildx commands without a daemon or registry."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -50,7 +51,7 @@ class ReleaseImagesTest(unittest.TestCase):
     @patch("subprocess.run")
     def test_builds_three_distinct_local_archives(self, run):
         run.return_value.stdout = INDEX
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, patch("builtins.print"):
             images.build(Path(directory), "1.88.0")
         outputs, inspected, targets = set(), set(), []
         for call in run.call_args_list:
@@ -85,18 +86,28 @@ class ReleaseImagesTest(unittest.TestCase):
     @patch("subprocess.run")
     def test_smoke_checks_binaries_and_gateway_without_network(self, run):
         def command(cmd, **kwargs):
+            if cmd[:2] == ["skopeo", "inspect"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout=INDEX)
             program = "forgepilot-runner" if "runner" in cmd[-2] else "forgepilot"
             return subprocess.CompletedProcess(cmd, 0, stdout=program + " 1.88.0\n")
 
         run.side_effect = command
-        images.smoke(Path("archives"), "1.88.0")
+        digests = {name: "sha256:" + hashlib.sha256(INDEX).hexdigest() for name in images.IMAGES}
+        with patch("builtins.print"):
+            images.smoke(Path("archives"), "1.88.0", digests)
+        copies = [call.args[0] for call in run.call_args_list if call.args[0][1] == "copy"]
+        self.assertEqual(len(copies), 3)
+        for cmd in copies:
+            self.assertTrue(cmd[-1].startswith("oci:"))
+            self.assertIn("--all", cmd)
+            self.assertIn("--preserve-digests", cmd)
         commands = [call.args[0] for call in run.call_args_list if call.args[0][0] == "docker"]
         self.assertEqual(len(commands), 6)
         for cmd in commands:
             self.assertIn("--network=none", cmd)
             self.assertIn("--pull=never", cmd)
-        with self.assertRaises(ValueError):
-            images.smoke(Path("archives"), "1.89.0")
+        with patch("builtins.print"), self.assertRaisesRegex(ValueError, "Unexpected forgepilot version"):
+            images.smoke(Path("archives"), "1.89.0", digests)
 
     @patch.dict(os.environ, ENV)
     @patch("subprocess.run")

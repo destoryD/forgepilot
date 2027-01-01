@@ -52,8 +52,9 @@ jobs:
       contents: read
       packages: write
     concurrency:
-      group: release-images-${{ github.ref }}
-      cancel-in-progress: false
+      # All releases share the same rolling tags, even when their Git refs differ.
+      group: forgepilot-ghcr-publish
+      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

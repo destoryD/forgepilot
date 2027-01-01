@@ -6,7 +6,7 @@
 
 1. 先确认发布提交包含工作流，`internal/pilot/settings.go` 中的 `SoftwareVersion` 与标签一致。例如 `v1.88.0` 或 `1.88.0` 对应镜像标签 `1.88.0`。先在 Actions 选择 **Release Docker images → Run workflow** 可以只构建和验证。
 2. 在 GitHub **Releases** 选择对应提交，发布正式版。单独推送 Git 标签、保存草稿、发布预发布版均不会推送镜像。工作流用内置 `GITHUB_TOKEN`，仅发布任务需要 `packages: write`。若同名包已存在，请先在包设置中确认此仓库拥有写入权限。
-3. 在工作流摘要核对三个镜像的拉取命令和 SHA-256 摘要。全部版本标签通过远端校验后，仅当前 GitHub Latest 正式版会更新 `latest`。任一标签失败时检查运行日志，确认三个包一致后再部署。修复外部问题后可重跑，若中间归档已过期，请重跑全部任务。
+3. 在工作流摘要核对三个镜像的拉取命令和 SHA-256 摘要。不同正式版排队写入 GHCR。全部版本标签通过远端校验后，仅当前 GitHub Latest 正式版会更新 `latest`。任一标签失败时检查运行日志，确认三个包一致后再部署。修复外部问题后可重跑，若中间归档已过期，请重跑全部任务。
 4. GHCR 首次创建的包默认私有。需要匿名拉取时，包管理员在 [Packages](https://github.com/destoryD?tab=packages) 分别打开 `forgepilot-server`、`forgepilot-runner` 和 `forgepilot-gateway`，选择 **Package settings → Change visibility → Public**。GitHub 说明[转为公开后不能再转回私有](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)。后续版本沿用各包的可见性。
 
 ## 云端 Agent 部署

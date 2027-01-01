@@ -303,6 +303,8 @@
 
 1.88.0 的[规划回执验收](docs/testing.md#规划拒绝回执验收)覆盖明确拒绝、模糊响应、预算释放、重启、历史权限和旧镜像拒绝。提交模板可用 `sh scripts/test-commit-message.sh` 验证。
 
+1.88.0 的[镜像试构建](https://github.com/destoryD/forgepilot/actions/runs/53086799906)在 Linux AMD64 与 QEMU ARM64 核对控制面、执行器版本及 SDK 模块加载，发布任务跳过。GHCR 写入与匿名拉取留待[正式发版](docs/deployment.md#发布-docker-镜像)核验。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。

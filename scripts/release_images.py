@@ -40,8 +40,17 @@ def archive(directory, name):
     return f"oci-archive:{directory / (name + '.tar')}"
 
 
+def copy_verified(source, destination, digest):
+    subprocess.run([
+        "skopeo", "copy", "--all", "--preserve-digests", source, destination,
+    ], check=True)
+    if inspect(destination) != digest:
+        raise ValueError(f"Unexpected digest for {destination}")
+
+
 def build(directory, release):
     directory.mkdir(parents=True, exist_ok=True)
+    digests = {}
     for name in IMAGES:
         target = ["gateway"] if name == "gateway" else ["--target", name, "."]
         subprocess.run([
@@ -51,17 +60,23 @@ def build(directory, release):
             "--label", "org.opencontainers.image.version=" + release,
             "--output", f"type=oci,dest={directory / (name + '.tar')}", *target,
         ], check=True)
-        print(name, inspect(archive(directory, name)), flush=True)
+        digests[name] = inspect(archive(directory, name))
+        print(name, digests[name], flush=True)
+    return digests
 
 
-def smoke(directory, release):
-    for name in IMAGES:
+def smoke(directory, release, digests):
+    for name, digest in digests.items():
+        # Exercise the same full-index copy as GHCR, entirely on the build host.
+        layout = f"oci:{directory / name}"
+        copy_verified(archive(directory, name), layout, digest)
         for platform in PLATFORMS:
+            print(f"Checking {name} {release} on {platform}", flush=True)
             arch = platform.split("/")[1]
             local = f"forgepilot-check-{name}:{arch}"
             subprocess.run([
                 "skopeo", "--override-arch", arch, "copy",
-                archive(directory, name), f"docker-daemon:{local}",
+                layout, f"docker-daemon:{local}",
             ], check=True)
             command = [
                 "docker", "run", "--rm", "--pull=never", "--network=none",
@@ -86,12 +101,7 @@ def publish(directory, release, release_id):
         for name, digest in digests.items():
             image = f"{root}-{name}"
             destination = f"docker://{image}:{tag}"
-            subprocess.run([
-                "skopeo", "copy", "--all", "--preserve-digests",
-                archive(directory, name), destination,
-            ], check=True)
-            if inspect(destination) != digest:
-                raise ValueError(f"Unexpected digest for {image}:{tag}")
+            copy_verified(archive(directory, name), destination, digest)
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
                 print(f"- `docker pull {image}:{tag}` · `{digest}`", file=summary)
 
@@ -120,8 +130,8 @@ def main(command):
     source = Path("internal/pilot/settings.go").read_text(encoding="utf-8")
     number = version(source, tag)
     if command == "build":
-        build(directory, number)
-        smoke(directory, number)
+        digests = build(directory, number)
+        smoke(directory, number, digests)
     elif command == "publish":
         publish(directory, number, release["id"])
     else:
