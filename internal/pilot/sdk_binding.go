@@ -11,6 +11,7 @@ import (
 )
 
 var errSDKCatalog = errors.New("无法核对云端 Agent 固定绑定，请检查服务商目录、权限与连接")
+var errSDKLimit = errors.New("云端 Agent 输出超过网关上限")
 
 // Before buying any work, check the active primary roles in the frozen
 // route, including later reviewers. One catalog per provider, one deadline
@@ -52,6 +53,9 @@ func (e *Engine) checkSDKBindings(ctx context.Context, t Task, path route) error
 					return fmt.Errorf("%s: %w", r.name, errSDKCatalog)
 				}
 				return fmt.Errorf("%s: %w", r.name, agent.ErrSDKBindingMismatch)
+			}
+			if limit := catalog.OutputLimits[p.Model]; limit > 0 && p.TaskOutputLimit(r.stage) > limit {
+				return fmt.Errorf("%s: %w（请求 %d，最多 %d Token），请调整角色输出上限或切换别名", r.name, errSDKLimit, p.TaskOutputLimit(r.stage), limit)
 			}
 		}
 	}

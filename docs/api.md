@@ -4,6 +4,8 @@
 
 `agent_sdk` 的模型字段可保存[固定别名](providers.md#固定云端-agent)。目录与任务请求采用同一完整标识。HTTP 412 与严格未执行拒绝体代表绑定不匹配，控制面停止自动重试。普通 4xx 的严格拒绝在凭据轮换后停止本轮，408、429 仍按临时故障处理。带实际用量的失败和不完整回执分别按已计费、需核账处理。新增网关部署命令 `server.py --resolve NAME` 只输出所指定的已配置标识。
 
+SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出上限)。同名条目上限有冲突、类型或范围不合法时，丢弃该目录。网关收到超限请求时返回 422 和严格的未执行拒绝体。网关忙时也优先检查绑定和限额。
+
 自带网关对已确认的截断、内容拒绝和要求续写的结果返回 `failed` 与核实后的用量，不提交下一轮。用量冲突、计数类型错误或字段重复时返回 HTTP 502 和 `unknown`，交由控制面核账。`server.py --check` 仅在部署端检查，不新增 HTTP 管理接口。
 
 `POST /runs` 的 HTTP 502 响应在 `status=unknown` 时允许携带[已校验的用量](providers.md#云端-agent-sdk)。控制面只将计数用于结算。不得从中取得补丁、审批或规划步骤。直连生成请求的[部分计量](call-recovery.md#非-200-响应报告用量)也会阻止自动重发。任务记录的 `estimated` 表示计量是否含估算，独立于调用的成功或失败。
@@ -192,7 +194,7 @@
 | GET /api/providers | 仅管理员。本地汇总 mode、message、providers、unassigned，演示返回空数组。见[字段和检查规则](#服务商检查) |
 | POST /api/providers/check | 仅管理员。提交 `{"provider":"default"}` 或已部署的服务商 ID。只请求该服务商的目录，返回对应服务商的单项汇总 |
 | POST /api/diagnostics | `{}` 返回 checks 数组，实仓会查询分支与模型目录 |
-| POST /api/models | `{"provider":""}` 查询默认目录，也可填部署服务商 ID。返回 models 数组。演示不对外连接 |
+| POST /api/models | `{"provider":""}` 查询默认目录，也可填部署服务商 ID。管理员可用。返回 `models` 数组。SDK 目录可附带 `output_limits`，如 `{"models":["writer"],"output_limits":{"writer":8192}}`。键与返回的完整别名一致，没有可见限额时省略。演示不对外连接 |
 | POST /api/config/validate | 实仓 config.json 对象，只验证配置，不写入 |
 | POST /api/scan/preview | [单仓预览](#单仓扫描预览)，必填 `repo`，可选 `source`，不创建任务 |
 | POST /api/scan/selected | [按预览选择入队](#按预览选择入队)，管理员或操作员 |

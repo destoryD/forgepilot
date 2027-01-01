@@ -56,6 +56,15 @@ test -f keys/gateway || openssl rand -hex 32 > keys/gateway
    按 [Linux 部署说明](docker.md#选择一种凭证方式)准备控制台令牌、GitHub 凭据及 `.env`。在文件挂载模式下设置 `FORGEPILOT_MODEL_KEY_FILE=/run/secrets/forgepilot/model-key` 并执行 `sh scripts/deploy.sh live doctor --secrets`。核对通过后使用 `sh scripts/deploy.sh live up --secrets`。异机部署用密钥管理系统向两端分别分发同一网关令牌。额外网关使用[独立凭据](agents.md#多服务商和独立密钥)。先在控制面检查目录，再授权试运行。
 6. 修改映射或密钥前先暂停派发、等待空闲并备份配置。在 `gateway/` 重新预检后运行 `docker compose -p forgepilot-sdk up -d --force-recreate --wait`。只换上游密钥时主服务无需改动。更换网关令牌须同步替换控制面的 `secrets/model-key` 且在项目根目录按[同路径更新](deployment.md#同路径更新密钥和配置)执行 `sh scripts/deploy.sh live reload --secrets`。停用网关前先将所有角色切往其他服务并确认空闲，再在 `gateway/` 中执行 `docker compose -p forgepilot-sdk down`。
 
+### 别名输出上限
+
+网关映射文件的每个别名都可以指定 `max_output_tokens`，例如[示例映射](../gateway/agents.example.json)中 `writer` 为 8192。只接受 1–65536 的整数。省略时不额外限制，仍有请求协议的 65536 上限。请自行核实所接模型和账户的实际限制。修改后运行网关预检并重建实例。修改上限不改变固定别名的指纹。
+
+在「Agent 控制台」读取主用或备用目录。设置页会分别显示对应别名的网关上限和本次配置的输出值，不会自动改写设置。主 Agent 和返修默认 8192，任务规划 2048，审查 1536。独立目标拆解只使用规划主模型，留空或填 0 时请求 4096，显式设置时取该值和 4096 中较小者。比如网关限制为 3072 时，默认任务规划可用，独立拆解需调低规划角色的输出上限。
+
+任务启动时，若本轮启用的固定主用别名超过目录上限，控制面会在首次生成前停止，包括尚未运行的审查角色。普通别名、备用调用和独立拆解由网关在实际请求时检查。超限返回 HTTP 422 和单字段 `{"status":"rejected"}`，不调用上游、不截短请求、不自动重试。此前已执行的角色仍按实际用量结算。目录内容可能在检查后变化，最终以网关接收请求时的部署为准。
+
+
 ### 固定云端 Agent
 
 1.87 起可为每个部署单独选择是否固定模型。普通别名沿用原有语义。启用后只有带指纹的完整标识有效，旧的同名调用将停止。需要同时服务新旧任务时，先创建一个新别名，保留旧映射至任务结束。
@@ -109,7 +118,7 @@ writer=$(docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/ven
 
 所有请求均使用 `Authorization: Bearer <网关令牌>`。部署端必须只允许预置的别名。控制面不向网关提供 GitHub 访问令牌、执行器套接字或任意工具权限。请求会包含授权范围内的代码和任务上下文，先确认上游有权处理这些内容。
 
-- `GET /models` 返回 `{"data":[{"id":"writer"},{"id":"reviewer"}]}`。普通别名长度为 1–64，以英文字母或数字开头，其余字符可用字母、数字、点、短横线和下划线。支持固定绑定时，每个固定条目只返回一个完整的 `名称@指纹`。自建服务须按前述字段顺序，将 `["forgepilot.agent.v1", name, sdk, model, base_url]` 编码为无额外空白的 ASCII JSON 数组，指纹为其 SHA-256 小写十六进制值。
+- `GET /models` 返回 `{"data":[{"id":"writer"},{"id":"reviewer"}]}`。普通别名长度为 1–64，以英文字母或数字开头，其余字符可用字母、数字、点、短横线和下划线。支持固定绑定时，每个固定条目只返回一个完整的 `名称@指纹`。自建服务须按前述字段顺序，将 `["forgepilot.agent.v1", name, sdk, model, base_url]` 编码为无额外空白的 ASCII JSON 数组，指纹为其 SHA-256 小写十六进制值。 各条目可选 `max_output_tokens` 整数，详见[别名输出上限](#别名输出上限)。
 - `POST /runs` 使用 JSON 对象，必填 `model`、`instructions`、`input` 和 `max_output_tokens`。前两项为别名和系统指令，`input` 是已序列化的任务 JSON 字符串。可选 `temperature` 或 `top_p`，范围 0–1，不能同时提供。不要设置 `reasoning_effort`、`token_field` 或 `response_format=json_object`。网关拒绝被 SDK 静默省略的采样或输出上限设置。
 - 对固定名称必须精确匹配。若绑定已变更、已撤下或仅提交了其普通名称，应在发起生成前返回 HTTP 412 及单字段 `{"status":"rejected"}`。禁止自动退回普通名称。带指纹请求在旧网关遇到 HTTP 400 和同一拒绝体时也会停止。若返回真实失败用量、额外字段或响应不完整，则按下方费用与未知结果规则判断。
 - 成功时 HTTP 200 返回唯一终态。下例是审查结果。实际输出内容必须遵循本次角色的 JSON 指令，不允许额外工具调用。输入总数包含缓存读写，输出包含计费的推理 Token。不要按缓存重复加总。

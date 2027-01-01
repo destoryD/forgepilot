@@ -12,6 +12,39 @@ import (
 	"testing"
 )
 
+func TestInspectCatalogSDKLimits(t *testing.T) {
+	for _, rows := range []string{
+		`{"id":"a","max_output_tokens":null}`,
+		`{"id":"a","max_output_tokens":false}`,
+		`{"id":"a","max_output_tokens":"32"}`,
+		`{"id":"a","max_output_tokens":0}`,
+		`{"id":"a","max_output_tokens":65537}`,
+		`{"id":"a","max_output_tokens":12.5}`,
+		`{"id":"a","Max_Output_Tokens":20}`,
+		`{"id":"a","max_output_tokens":12,"max_output_tokens":11}`,
+		`{"id":"a","max_output_tokens":12},{"id":"a","max_output_tokens":11}`,
+		`{"id":"a"},{"id":"a","max_output_tokens":11}`,
+	} {
+		c := pooledClient(t, func(*http.Request) (*http.Response, error) {
+			return poolReply(200, `{"data":[{"id":"first","max_output_tokens":5},`+rows+`]}`)
+		})
+		c.Protocol = ProtocolAgentSDK
+		got, err := c.InspectCatalog(t.Context())
+		if err != nil || got.Supported || got.IDs != nil || got.OutputLimits != nil {
+			t.Errorf("invalid SDK limits accepted: %s, %+v, %v", rows, got, err)
+		}
+	}
+	c := pooledClient(t, func(*http.Request) (*http.Response, error) {
+		return poolReply(200, `{"data":[{"id":"a","max_output_tokens":1},{"id":"a","max_output_tokens":1},{"id":"b","max_output_tokens":65536},{"id":"c"}]}`)
+	})
+	c.Protocol = ProtocolAgentSDK
+	got, err := c.CatalogDetails(t.Context())
+	if err != nil || !got.Supported || !slices.Equal(got.IDs, []string{"a", "b", "c"}) ||
+		len(got.OutputLimits) != 2 || got.OutputLimits["a"] != 1 || got.OutputLimits["b"] != 65536 {
+		t.Fatal(got, err)
+	}
+}
+
 func TestInspectCatalogUnavailableNeverPromotes(t *testing.T) {
 	for _, tc := range []struct {
 		name, protocol string

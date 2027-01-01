@@ -111,7 +111,7 @@ func TestAgentSDKBindingSnapshotAndCatalog(t *testing.T) {
 // The reviewer is billed later than the writer. A stale reviewer known
 // before dispatch must not consume the earlier role's allowance.
 func TestAgentSDKBindingDispatch(t *testing.T) {
-	for _, initial := range []string{"missing", "offline", "race", "primary", "ok"} {
+	for _, initial := range []string{"missing", "offline", "race", "primary", "limit", "custom", "ok"} {
 		t.Run(initial, func(t *testing.T) {
 			old, base := liveHarness(t)
 			repo := &reviewRepo{base, reviewBase, "old"}
@@ -120,6 +120,9 @@ func TestAgentSDKBindingDispatch(t *testing.T) {
 			writer := "writer@" + strings.Repeat("a", 64)
 			reviewer := "reviewer@" + strings.Repeat("b", 64)
 			cfg.Model, cfg.Reviewer = writer, reviewer
+			if initial == "custom" {
+				cfg.Team.Reviewer.MaxTokens = 1537
+			}
 			// An inactive condition does not depend on the presence of that model.
 			cfg.Team.Specialists = []Specialist{{Name: "repair-only", Stage: "review", When: "repair", OptionalAgent: OptionalAgent{Enabled: true, Profile: agent.Profile{Model: "fix@" + strings.Repeat("c", 64)}}}}
 			mode := initial
@@ -140,6 +143,13 @@ func TestAgentSDKBindingDispatch(t *testing.T) {
 					id := reviewer
 					if mode == "missing" {
 						id = "reviewer"
+					}
+					if mode == "limit" || mode == "custom" || initial == "ok" {
+						limit := 1536
+						if mode == "limit" {
+							limit--
+						}
+						return response(200, fmt.Sprintf(`{"data":[{"id":%q,"max_output_tokens":8192},{"id":%q,"max_output_tokens":%d}]}`, writer, id, limit))
 					}
 					return response(200, fmt.Sprintf(`{"data":[{"id":%q},{"id":%q}]}`, writer, id))
 				}
@@ -183,7 +193,7 @@ func TestAgentSDKBindingDispatch(t *testing.T) {
 			want := []string{writer, reviewer}
 			cost := .000064
 			switch mode {
-			case "missing", "offline":
+			case "missing", "offline", "limit", "custom":
 				want, cost = nil, 0
 			case "primary":
 				want, cost = []string{writer}, 0
@@ -198,8 +208,14 @@ func TestAgentSDKBindingDispatch(t *testing.T) {
 				if task.Status != "awaiting_approval" {
 					t.Fatal(task.Status, task.Error)
 				}
-			} else if task.Status != "failed" || task.Attempt != 1 || task.Max < 2 || task.ReviewStop != reviewService || task.Feedback != "" || !strings.Contains(task.Error, "绑定") {
+			} else if task.Status != "failed" || task.Attempt != 1 || task.Max < 2 || task.ReviewStop != reviewService || task.Feedback != "" {
 				t.Fatal("should stop the original phase", task.Status, task.Error, task.ReviewStop)
+			} else if mode == "limit" || mode == "custom" {
+				if !strings.Contains(task.Error, "审查") || !strings.Contains(task.Error, "网关上限") {
+					t.Fatal("missing reviewer limit reason", task.Error)
+				}
+			} else if !strings.Contains(task.Error, "绑定") {
+				t.Fatal("missing binding reason", task.Error)
 			}
 			checkCallSpend(t, cost, task.Cost, e.db.Spent)
 			checkCallSpend(t, 0, e.reserved)
@@ -213,7 +229,7 @@ func TestAgentSDKBindingDispatch(t *testing.T) {
 				t.Fatal("unexpected automatic retry")
 			}
 			switch mode {
-			case "missing", "offline", "primary":
+			case "missing", "offline", "primary", "limit", "custom":
 				mode = "ok"
 				if err := e.Action(task.ID, "retry"); err != nil {
 					t.Fatal(err)

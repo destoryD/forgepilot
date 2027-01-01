@@ -27,7 +27,7 @@
   };
   const options = {
     reasoning_effort:["推理强度",{"":"模型默认",minimal:"极简 · minimal",low:"低 · low",medium:"中 · medium",high:"高 · high",xhigh:"极高 · xhigh"}],
-    token_field:["输出上限字段",{"":"默认 · max_tokens",max_tokens:"max_tokens",max_completion_tokens:"max_completion_tokens"}],
+    token_field:["输出参数名（OpenAI）",{"":"默认 · max_tokens",max_tokens:"max_tokens",max_completion_tokens:"max_completion_tokens"}],
     response_format:["返回格式",{"":"默认 · JSON",json_object:"json_object",text:"text"}],
     stage:["执行阶段",{plan:"编码前 · 分析",review:"审查阶段 · 复审"}]
   };
@@ -339,7 +339,8 @@
           <label>模型 ID<input type="text" data-key="model" autocomplete="off" spellcheck="false" placeholder="继承默认模型"></label>
         </div>
         ${allowModels ? `<div class="ag-catalog" data-ag-catalog="primary">${action("models","读取模型目录")}
-          <select aria-label="从目录选择模型" hidden></select><output></output></div>` : ""}
+          <select aria-label="从目录选择模型" hidden></select><output></output>
+          <span data-ag-limit="primary" role="status" hidden></span></div>` : ""}
         <p class="ag-pin" data-ag-pin="primary" hidden></p>
         <div class="ag-prompt-link">
           <label>提示词模板<select data-key="prompt_template"></select></label>
@@ -349,6 +350,7 @@
           <summary>高级参数与附加指令</summary>
           <div class="ag-advanced-body">
             <div class="ag-triple">${number("max_tokens")}${number("context_kib")}${number("timeout_seconds")}</div>
+            ${allowModels ? '<p class="ag-limit-warning" hidden></p>' : ""}
             <p>留空或填 0 使用默认值。输出最多 65,536 Token，上下文 8–256 KiB，超时不超过 1,800 秒。</p>
             <div class="ag-retry" role="group" aria-label="主调用限流重试">
               <div class="ag-pair">${number("rate_limit_retries")}${number("retry_delay_seconds")}</div>
@@ -370,7 +372,8 @@
               <label>备用服务商<select data-fb="provider"></select></label>
             </div>
             ${allowModels ? `<div data-ag-catalog="backup" hidden>${action("backup-models","读取备用 Agent 目录")}
-              <select aria-label="从目录选择备用 Agent 别名" hidden></select><output></output></div>` : ""}
+              <select aria-label="从目录选择备用 Agent 别名" hidden></select><output></output>
+              <span data-ag-limit="backup" role="status" hidden></span></div>` : ""}
             <p class="ag-pin" data-ag-pin="backup" hidden></p>
             <div class="ag-pair">
               <label>备用输入单价<input data-fb="input_per_million_usd" type="number" min="0" max="1000000000" step="any" placeholder="继承角色单价"></label>
@@ -454,7 +457,8 @@
     pinHint:"更换模型或上游地址后，旧指纹失效。请重新读取目录，核对单价和预算，再替换完整别名。",
     validAlias:id=>typeof id==="string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}(?:@[a-f0-9]{64})?$/.test(id),
     pinned:id=>agentSDK.validAlias(id) && id.includes("@"),
-    label:id=>agentSDK.pinned(id) ? "固定别名 · "+id.slice(0,-56)+"…"+id.slice(-6) : id
+    short:id=>agentSDK.pinned(id) ? id.slice(0,-56)+"…"+id.slice(-6) : id,
+    label:id=>agentSDK.pinned(id) ? "固定别名 · "+agentSDK.short(id) : id
   };
   function protocolSet(cfg,p) {
     return new Set([protocol(cfg,p.provider),...(p.fallback?[protocol(cfg,p.fallback.provider)]:[])]);
@@ -503,8 +507,8 @@
     if (anth) hints.push("Anthropic 由提示词约束 JSON。");
     if (sdk) hints.push("云端 Agent SDK 使用已部署的 Agent 别名，返回格式请选择默认或 text。");
     if (gem) hints.push("Gemini 使用 maxOutputTokens，模型 ID 可带 models/ 前缀。");
-    if (singleSample || gem) hints.push("请留空推理强度和输出上限字段。");
-    else hints.push("推理强度与输出上限字段依模型而定。不确定时保留默认值。");
+    if (singleSample || gem) hints.push("推理强度和输出参数名请保留默认值。可设置输出上限（Token）。");
+    else hints.push("推理强度与输出参数名依模型而定。不确定时保留默认值。");
     hints.push("采样支持因型号而异，所有结果均需符合角色 JSON 格式。");
     card.querySelector(".ag-protocol").textContent = [...set].map(v=>v==="agent_sdk"?agentSDK.name:v).join(" / ") + " · " + hints.join("");
 
@@ -527,14 +531,54 @@
   // The two selectors are independent. A provider can change back before
   // an earlier request settles, so comparing the provider alone is unsafe.
   const catalogRequests = new WeakMap();
+  const catalogLimits = new WeakMap();
   function resetCatalog(box) {
     catalogRequests.get(box)?.abort();
     catalogRequests.delete(box);
+    catalogLimits.delete(box);
     box.querySelector("button").disabled=false;
     const select=box.querySelector("select");
     select.hidden=true;
+    select.title="";
     select.replaceChildren();
     box.querySelector("output").textContent="";
+  }
+
+  // Catalog limits describe a particular deployment, not a constraint on
+  // the saved role. Compare the full (possibly pinned) alias on each edit.
+  function showOutputLimits(card,cfg,p,defaultOutput) {
+    const role=card.dataset.role, valid=control(card,"max_tokens").validity.valid;
+    const warnings=[];
+    for (const box of find(card,"[data-ag-catalog]")) {
+      const backup=box.dataset.agCatalog==="backup", route=backup?p.fallback:p;
+      const id=backup?route?.model:validationModel(cfg,role,p);
+      const limit=protocol(cfg,route?.provider)==="agent_sdk" && catalogLimits.get(box)?.get(id);
+      const note=box.querySelector("[data-ag-limit]");
+      const name=backup?"备用模型":"主模型";
+      let text="",over=false;
+      if (limit) {
+        text=(!backup && !p.model?"继承别名 "+agentSDK.short(id)+" · ":"")+name+"网关最大输出 "+limit+" Token";
+        if (valid) {
+          const compare=(label,n)=>{
+            if (n>limit) over=true;
+            text+=" · "+label+" "+n+" Token"+(n>limit?"（超限）":"");
+          };
+          compare("任务",p.max_tokens || defaultOutput);
+          // Standalone goal decomposition uses only the planner's primary.
+          if (!backup && role==="planner") compare("独立拆解",Math.min(p.max_tokens || 4096,4096));
+        }
+        if (over) {
+          const onlyGoal=!backup && role==="planner" && (p.max_tokens || defaultOutput)<=limit;
+          warnings.push((onlyGoal?"独立拆解使用的":"")+name+" "+limit+" Token");
+        }
+      }
+      note.hidden=!text;
+      note.classList.toggle("ag-over-limit",over);
+      if (note.textContent!==text) note.textContent=text;
+    }
+    const warning=card.querySelector(".ag-limit-warning");
+    warning.hidden=!warnings.length;
+    warning.textContent=warnings.length ? "请求超过网关上限（"+warnings.join("、")+"），可能被拒绝。请调低输出上限或切换别名。" : "";
   }
 
   function syncCatalog(box,id) {
@@ -548,7 +592,7 @@
       (sdk && id && !select.value ? " · 本次目录未列出当前别名，请核对部署和单价。" : "");
   }
 
-  async function catalog(card,cfg,box) {
+  async function catalog(card,cfg,box,refresh) {
     const backup = box.dataset.agCatalog==="backup";
     const source = backup ? card.querySelector('[data-fb="provider"]') : control(card,"provider");
     const model = backup ? card.querySelector('[data-fb="model"]') : control(card,"model");
@@ -556,13 +600,14 @@
     const button = box.querySelector("button"), provider = source.value;
     const sdk = protocol(cfg,provider)==="agent_sdk";
     resetCatalog(box);
+    refresh();
     const request=new AbortController();
     catalogRequests.set(box,request);
     const current=()=>card.isConnected && source.value===provider && catalogRequests.get(box)===request;
     out.textContent = "正在读取…";
     button.disabled = select.hidden = true;
     try {
-      const {models} = await window.pilotAPI("/api/models",{provider},request.signal);
+      const {models,output_limits:limits} = await window.pilotAPI("/api/models",{provider},request.signal);
       if (!current()) return;
       const ids = [...new Set((models || []).filter(x => sdk ? agentSDK.validAlias(x) : typeof x === "string" && x.trim()))];
       if (!ids.length) {
@@ -579,6 +624,15 @@
       box.dataset.sdk=String(sdk);
       select.hidden=false;
       syncCatalog(box,model.value);
+      if (sdk && limits && typeof limits==="object" && !Array.isArray(limits)) {
+        const valid=new Map();
+        for (const id of ids) {
+          const n=Object.hasOwn(limits,id) && limits[id];
+          if (Number.isInteger(n) && n>=1 && n<=65536) valid.set(id,n);
+        }
+        catalogLimits.set(box,valid);
+        refresh();
+      }
     } catch (error) {
       if (current()) out.textContent = error.message;
     } finally {
@@ -685,7 +739,7 @@
           if (p.response_format==="json_object") problem(control(card,"response_format"),name+" 请使用默认或 text。");
         }
         if (set.has("anthropic") || set.has("gemini") || set.has("agent_sdk")) for (const key of ["reasoning_effort","token_field"]) {
-          if (p[key]) problem(control(card,key),set.has("agent_sdk") ? "云端 Agent SDK 请留空推理强度与输出上限字段。" : "原生协议需要留空此参数。");
+          if (p[key]) problem(control(card,key),set.has("agent_sdk") ? "云端 Agent SDK 的推理强度和输出参数名请保留默认值。" : "原生协议需要留空此参数。");
         }
         const box = card.querySelector(".ag-error");
         box.hidden = !issues.length;
@@ -716,6 +770,7 @@
         const p = readCard(card);
         capabilities(card,cfg,p);
         const resolved = resolve(cfg,role,p);
+        if (allowModels) showOutputLimits(card,cfg,p,resolved.output);
         if (!optional(role) || p.enabled) priced &&= resolved.priced;
         const name = p.name || roles[role][0];
         const title = card.querySelector(".ag-fold b");
@@ -924,7 +979,7 @@
       if (!button || button.disabled) return;
       const actionName = button.dataset.action, card = button.closest(".ag-card");
       if (actionName==="fold") return expand(card,button.getAttribute("aria-expanded")!=="true");
-      if (actionName==="models" || actionName==="backup-models") return catalog(card,config(),button.closest("[data-ag-catalog]"));
+      if (actionName==="models" || actionName==="backup-models") return catalog(card,config(),button.closest("[data-ag-catalog]"),refresh);
       if (actionName==="prompts") return options.openPrompts?.(control(card,"prompt_template").value);
       if (actionName==="add" && extras().length<6) {
         const item = appendSpecialist({enabled:true,stage:"plan"});

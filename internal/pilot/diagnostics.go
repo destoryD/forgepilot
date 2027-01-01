@@ -50,17 +50,37 @@ func (e *Engine) visibleModelIDs(ids []string) []string {
 }
 
 func (e *Engine) ModelCatalog(ctx context.Context, provider string) ([]string, error) {
+	details, err := e.ModelCatalogDetails(ctx, provider)
+	return details.Models, err
+}
+
+type ModelDirectory struct {
+	Models       []string       `json:"models"`
+	OutputLimits map[string]int `json:"output_limits,omitempty"`
+}
+
+func (e *Engine) ModelCatalogDetails(ctx context.Context, provider string) (ModelDirectory, error) {
+	var out ModelDirectory
 	ai, err := e.catalogClient(provider)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	sub, stop := context.WithTimeout(ctx, 8*time.Second)
 	defer stop()
-	models, err := ai.Catalog(sub)
+	catalog, err := ai.CatalogDetails(sub)
 	if err != nil {
-		return nil, errors.New("无法读取模型目录，请检查网络、服务地址和密钥")
+		return out, errors.New("无法读取模型目录，请检查网络、服务地址和密钥")
 	}
-	return e.visibleModelIDs(models), nil
+	out.Models = e.visibleModelIDs(catalog.IDs)
+	if len(catalog.OutputLimits) > 0 {
+		out.OutputLimits = make(map[string]int)
+		for _, id := range out.Models {
+			if limit := catalog.OutputLimits[id]; limit > 0 {
+				out.OutputLimits[id] = limit
+			}
+		}
+	}
+	return out, nil
 }
 
 func (e *Engine) Diagnose(ctx context.Context) ([]Check, error) {

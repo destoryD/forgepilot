@@ -20,7 +20,7 @@ async def once(pinned):
         local = f"http://127.0.0.1:{port}"
         # Only this offline fixture constructs HTTP upstream targets. The
         # production loader always requires HTTPS for model credentials.
-        aliases = {name: replace(target(sdk), base_url=local + "/" + name)
+        aliases = {name: replace(target(sdk), base_url=local + "/" + name, max_output_tokens=1536)
                    for name, sdk in ALIASES.items()}
         if pinned:
             aliases = {bound_alias(name, target): target for name, target in aliases.items()}

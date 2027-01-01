@@ -9,6 +9,7 @@
 - [x] P0 [报表授权与读取](docs/testing.md#分析页筛选与条件读取)。在同一份状态下复核资格与验证标识。校验退出与撤销、压缩与原文切换、独立规划可见性和同名模型。
 - [x] P0 [错误响应与部分计量](docs/testing.md#错误响应与部分计量)。覆盖直连、三个 SDK、任务与独立规划的计费、重试判断和重启后的预算。
 - [x] P1 [小额费用](docs/testing.md#小额费用显示)。核对桌面与窄屏上的看板、运行环境、仓库和目标，缺失时不沿用旧读数。
+- [x] P1 [SDK 别名限额](docs/testing.md#sdk-别名限额)。网关、目录、编辑器和固定角色预检联调，拒绝前无上游请求。
 
 ## 1.103.0 批次验收
 
@@ -535,6 +536,7 @@
 | 分析页筛选与条件读取 | 按授权复核大批调用 | 本地已验 | 服务商与模型联动、刷新和失效清空 | 锁内复核身份、按需压缩 | 沿用原账本，页面内存短暂保留一份结果 | state 报告与 tokens/history | 权限、竞态、HTTP、Edge、8 千条调用基准 | 首次查询仍生成全部可见明细 | P0 | 撤权后不返回数据或 304，同名模型不误配，数据未变时省略正文 | [验收](docs/testing.md#分析页筛选与条件读取) |
 | 失败请求核账 | 限流和上游错误后决定是否重发 | 本地已验 | 既有调用详情和费用分析 | 识别总量、保留部分分价与 SDK 回执 | 沿用账本，重启不重计 | 502 可带已核实用量 | Go、竞态、三个 SDK 回环 | 不追补旧账，线上计费未验 | P0 | 已有消耗信号时不重发或采纳结果，重启各级预算一致 | [验收](docs/testing.md#错误响应与部分计量) |
 | 小额费用显示 | 区分低成本任务和零支出 | 本地已验 | 看板、系统、仓库、目标 | 沿用原金额 | 无变更 | state 与 goals | Edge 1360 和 320 像素、六组读数 | 低于百万分之一显示范围 | P1 | 微小正数不显示为零，字段缺失时移除旧进度 | [验收](docs/testing.md#小额费用显示) |
+| SDK 别名限额 | 预防规划或审查高于模型输出上限 | 本地已验 | 主备及独立拆解提示 | 固定别名预检与网关强制检查 | 部署映射，沿用任务账本 | models 目录、runs 拒绝 | HTTP、Edge、三个 SDK、重启 | 依赖部署者声明，普通别名运行时才强制 | P1 | 上限相等可调用，超限不调用上游，已付费阶段不重复执行 | [验收](docs/testing.md#sdk-别名限额) |
 | 密钥与配置 | 避免误把模型密钥写入可导出字段 | 已有 | 原表单显示错误 | 载入、预览、保存、回滚校验 | 拒绝错误写入 | settings、config/validate、预览 | 启动、HTTP、历史读取 | 仅核对已载入模型密钥 | P0 | 错误、目录和导出无已识别密钥，拒绝覆盖旧状态 | TestConfigCredentialGuardValidationEndpoint、TestConfigCredentialGuardStartupAndHistoricalRotation、TestProviderCatalogCrossPoolFiltering |
 | 取消去重 | 停止返修后保留既有 PR | 已有 | 提示、重试、同步、复制防重 | 限定去重范围并核对 PR | 复用任务、PR、调用和费用 | tasks、tasks/bulk、batch、sync | 取消竞态、中断、归档、重启、Edge | 旧版已生成的重复任务须人工核对 | P0 | 已发布或已计费任务不重复建单，取消后的合并经核实才解锁目标 | TestCancelledPublishedCorrectionRetainsBranch、TestCancelledAmbiguousGenerationSurvivesRescan、TestCancelledGoalWaitsForVerifiedMerge、scripts/test-ui.cjs |
 | 并发预算 | 等待期间其他任务结算超额 | 已有 | 沿用任务失败提示 | 记账前二次检查 | 拒绝超额登记 | 任务详情 | 双任务顺序控制 | 已发出的请求仍可被上游扣款 | P0 | 取得并发名额后的超额结算阻止登记 | TestBudgetAfterSeatBeforeIntent |

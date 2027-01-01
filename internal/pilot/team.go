@@ -270,21 +270,11 @@ func (r role) estimate() float64 {
 	return total
 }
 func (r role) callEstimate() float64 {
-	ctx, out := r.profile.ContextKiB, r.profile.MaxTokens
+	ctx, out := r.profile.ContextKiB, r.profile.TaskOutputLimit(r.stage)
 	if ctx == 0 {
 		ctx = 48
 		if r.stage == "review" {
 			ctx = 64
-		}
-	}
-	if out == 0 {
-		switch r.stage {
-		case "code":
-			out = 8192
-		case "plan":
-			out = 2048
-		case "review":
-			out = 1536
 		}
 	}
 	// The mix of uncached input, reads and writes is unknown at admission.

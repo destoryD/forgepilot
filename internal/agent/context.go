@@ -115,14 +115,32 @@ func taskRequest(t Task) (request, error) {
 // ErrTaskContext marks a local input limit, before any provider request.
 var ErrTaskContext = errors.New("任务内容超出模型上下文限制，请精简任务或补丁，或调大对应角色的上下文上限")
 
-func (p Profile) taskSpec(stage string) (promptSpec, error) {
+// TaskOutputLimit is shared by generation, admission and SDK preflight.
+// Standalone goal decomposition has a separate maximum.
+func (p Profile) TaskOutputLimit(stage string) int {
+	if p.MaxTokens > 0 {
+		return p.MaxTokens
+	}
 	switch stage {
 	case "plan":
-		return p.prepare(planningPrompt, proposalBytes, 2048)
+		return 2048
 	case "code":
-		return p.prepare(codingPrompt, proposalBytes, 8192)
+		return 8192
 	case "review":
-		return p.prepare(reviewPrompt, reviewBytes, 1536)
+		return 1536
+	}
+	return 0
+}
+
+func (p Profile) taskSpec(stage string) (promptSpec, error) {
+	limit := p.TaskOutputLimit(stage)
+	switch stage {
+	case "plan":
+		return p.prepare(planningPrompt, proposalBytes, limit)
+	case "code":
+		return p.prepare(codingPrompt, proposalBytes, limit)
+	case "review":
+		return p.prepare(reviewPrompt, reviewBytes, limit)
 	default:
 		return promptSpec{}, errors.New("unknown task stage")
 	}

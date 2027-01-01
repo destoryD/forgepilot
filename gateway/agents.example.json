@@ -3,6 +3,7 @@
     "sdk": "openai-agents",
     "model": "REPLACE_OPENAI_MODEL_ID",
     "credential": "openai",
+    "max_output_tokens": 8192,
     "pin": false
   },
   "reviewer": {

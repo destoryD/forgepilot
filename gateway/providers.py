@@ -40,6 +40,7 @@ class Target:
     model: str
     base_url: str
     key: str = field(repr=False)
+    max_output_tokens: int | None = None
 
 
 def unique(pairs):

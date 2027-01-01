@@ -36,6 +36,10 @@ def secret(root, name):
     return value
 
 
+def valid_output_limit(value):
+    return type(value) is int and 1 <= value <= 65536
+
+
 def load(config, secrets):
     token = secret(secrets, "gateway")
     mappings = json.loads(config.read_text(encoding="utf8"), object_pairs_hook=unique)
@@ -44,9 +48,11 @@ def load(config, secrets):
     targets = {}
     for name, spec in mappings.items():
         if (not ALIAS.fullmatch(name) or not isinstance(spec, dict)
-                or set(spec) - {"sdk", "model", "credential", "base_url", "pin"}
+                or set(spec) - {"sdk", "model", "credential", "base_url", "pin", "max_output_tokens"}
                 or type(spec.get("pin", False)) is not bool):
             raise ValueError("invalid deployment mapping")
+        if "max_output_tokens" in spec and not valid_output_limit(spec["max_output_tokens"]):
+            raise ValueError("invalid alias output limit")
         sdk, model = spec["sdk"], spec["model"]
         if sdk not in BASES or not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}", model):
             raise ValueError("invalid SDK or model")
@@ -61,7 +67,7 @@ def load(config, secrets):
         key = secret(secrets, spec["credential"])
         if hmac.compare_digest(key, token):
             raise ValueError("use separate gateway and upstream keys")
-        target = Target(sdk, model, base, key)
+        target = Target(sdk, model, base, key, max_output_tokens=spec.get("max_output_tokens"))
         # A pinned deployment accepts only its bound name. Never expose a
         # second, floating name which could bypass the deployment check.
         targets[bound_alias(name, target) if spec.get("pin") else name] = target
@@ -76,7 +82,7 @@ def valid_job(data):
         return False
     if not all(isinstance(data[k], str) and data[k].strip() for k in ("instructions", "model", "input")):
         return False
-    if type(data["max_output_tokens"]) is not int or not 1 <= data["max_output_tokens"] <= 65536:
+    if not valid_output_limit(data["max_output_tokens"]):
         return False
     if "temperature" in data and "top_p" in data:
         return False
@@ -102,7 +108,13 @@ def app_for(token, targets, run=invoke, concurrency=4):
     async def models(request):
         if not authorized(request):
             return reply({"status": "rejected"}, 401)
-        return reply({"data": [{"id": name} for name in sorted(targets)]})
+        catalog = []
+        for name, target in sorted(targets.items()):
+            entry = {"id": name}
+            if target.max_output_tokens is not None:
+                entry["max_output_tokens"] = target.max_output_tokens
+            catalog.append(entry)
+        return reply({"data": catalog})
 
     async def runs(request):
         nonlocal active
@@ -124,6 +136,11 @@ def app_for(token, targets, run=invoke, concurrency=4):
                 if model not in targets:
                     stale = "@" in model or model in pinned
                     return reply({"status": "rejected"}, 412 if stale else 400)
+                # Do not silently lower the requested cap. A configuration
+                # mismatch must remain non-retryable even while all slots are busy.
+                limit = targets[model].max_output_tokens
+                if limit is not None and data["max_output_tokens"] > limit:
+                    return reply({"status": "rejected"}, 422)
                 data["input"].encode()
                 data["instructions"].encode()
         except (ValueError, RecursionError, TimeoutError):

@@ -357,8 +357,8 @@ func terminalModelFailure(err error) bool {
 func (e *Engine) work(ctx, sub context.Context, t Task) {
 	var res result
 	err := e.execute(sub, t, &res)
-	bindingStop := errors.Is(err, agent.ErrSDKBindingMismatch) || errors.Is(err, errSDKCatalog)
-	modelStop := terminalModelFailure(err) || errors.Is(err, errSDKCatalog)
+	bindingStop := errors.Is(err, agent.ErrSDKBindingMismatch) || errors.Is(err, errSDKCatalog) || errors.Is(err, errSDKLimit)
+	modelStop := terminalModelFailure(err) || bindingStop
 	sdkUnavailable := errors.Is(err, agent.ErrSDKUnavailable)
 	if modelStop {
 		// Permanent rejections and billed failures require operator attention.

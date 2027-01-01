@@ -2,6 +2,7 @@
 import asyncio
 import json
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -50,6 +51,18 @@ class GatewayConfigTests(unittest.TestCase):
             expected = base if alias == "writer.v1" else BASES[sdk]
             self.assertEqual(target, Target(sdk, SPEC["model"], expected, KEY))
             self.assertNotIn(KEY, repr(target))
+
+    def test_alias_output_limit_is_optional_and_does_not_change_identity(self):
+        pinned = dict(SPEC, pin=True)
+        _, original = self.read({"writer": pinned})
+        alias = next(iter(original))
+        self.assertIsNone(original[alias].max_output_tokens)
+        for limit in (1, 65536):
+            _, targets = self.read({"writer": dict(pinned, max_output_tokens=limit)})
+            self.assertEqual(targets[alias].max_output_tokens, limit)
+        for limit in (None, True, False, 0, -1, 65537, 1.0, "32", [], {}):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                self.read({"writer": dict(SPEC, max_output_tokens=limit)})
 
     def test_binding_identity_and_rotation(self):
         spec = dict(SPEC, pin=True)
@@ -177,6 +190,18 @@ class GatewayEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post("/runs/", headers=AUTH, json=JOB)).status_code, 404)
         self.run_job.assert_not_awaited()
 
+    async def test_alias_output_limit_is_local_and_never_clamps_a_job(self):
+        self.targets["writer"] = replace(self.targets["writer"], max_output_tokens=32)
+        self.check(await self.client.get("/models", headers=AUTH), 200,
+                   {"data": [{"id": "audit"}, {"id": "writer", "max_output_tokens": 32}]})
+        self.check(await self.submit(json=dict(JOB, max_output_tokens=33)), 422)
+        self.run_job.assert_not_awaited()
+        for model, limit in (("writer", 1), ("writer", 32), ("audit", 65536)):
+            job = dict(JOB, model=model, max_output_tokens=limit)
+            self.check(await self.submit(json=job), 200, ANSWER)
+            self.run_job.assert_awaited_once_with(self.targets[model], job)
+            self.run_job.reset_mock()
+
     async def test_only_one_authorization_header_and_no_query(self):
         duplicate = list(AUTH.items()) * 2
         for method, path in (("GET", "/models"), ("POST", "/runs")):
@@ -191,7 +216,8 @@ class GatewayEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_binding_must_match_even_while_busy(self):
         pinned = "writer@" + "c" * 64
         stale = "writer@" + "a" * 64
-        app = app_for(TOKEN, {pinned: self.targets["writer"]}, run=self.run_job, concurrency=1)
+        target = replace(self.targets["writer"], max_output_tokens=32)
+        app = app_for(TOKEN, {pinned: target}, run=self.run_job, concurrency=1)
         started = asyncio.Event()
         wait = asyncio.Event()
 
@@ -204,10 +230,10 @@ class GatewayEndpointTests(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(5), http.AsyncClient(
                 transport=http.ASGITransport(app=app), base_url="http://test.local", trust_env=False) as client:
             catalog = await client.get("/models", headers=AUTH)
-            self.check(catalog, 200, {"data": [{"id": pinned}]})
+            self.check(catalog, 200, {"data": [{"id": pinned, "max_output_tokens": 32}]})
 
-            async def submit(model):
-                return await client.post("/runs", headers=AUTH, json=JOB | {"model": model})
+            async def submit(model, limit=32):
+                return await client.post("/runs", headers=AUTH, json=dict(JOB, model=model, max_output_tokens=limit))
 
             for invalid in ("writer@", "writer@" + "A" * 64, "writer@" + "c" * 65, pinned + "@"):
                 self.check(await submit(invalid), 400)
@@ -219,11 +245,12 @@ class GatewayEndpointTests(unittest.IsolatedAsyncioTestCase):
                 await started.wait()
                 self.check(await submit(stale), 412)
                 self.check(await submit("writer"), 412)
+                self.check(await submit(pinned, 33), 422)
                 self.check(await submit(pinned), 429)
             finally:
                 wait.set()
                 self.check(await first, 200, ANSWER)
-            self.run_job.assert_awaited_once_with(self.targets["writer"], JOB | {"model": pinned})
+            self.run_job.assert_awaited_once_with(target, JOB | {"model": pinned})
         # Removing a pinned mapping or reverting to a floating one must not
         # let a previously selected deployment fall back to the bare name.
         self.check(await self.submit(json=JOB | {"model": pinned}), 412)

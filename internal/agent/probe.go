@@ -29,6 +29,7 @@ var (
 // changes to the preferred key. Zero means anonymous or no request.
 type CatalogResult struct {
 	IDs           []string
+	OutputLimits  map[string]int
 	Supported     bool
 	Limited       bool
 	KeyNumber     int
@@ -46,11 +47,18 @@ func (c *Client) ProbeModels(ctx context.Context) (bool, error) {
 // Catalog retains its legacy contract: missing, malformed and oversized
 // responses return nil, nil. Page/count limit errors discard partial IDs.
 func (c *Client) Catalog(ctx context.Context) ([]string, error) {
+	result, err := c.CatalogDetails(ctx)
+	return result.IDs, err
+}
+
+// CatalogDetails uses the same all-or-nothing page and row caps as Catalog.
+// Output limits exist only for accepted SDK aliases in this exact lookup.
+func (c *Client) CatalogDetails(ctx context.Context) (CatalogResult, error) {
 	result, err := c.inspectCatalog(ctx)
 	if err != nil {
-		return nil, err
+		return CatalogResult{}, err
 	}
-	return result.IDs, nil
+	return result, nil
 }
 
 // InspectCatalog performs GETs only. All credentials and pages share the
@@ -139,6 +147,12 @@ func (c *Client) catalogWithKey(ctx context.Context, wire protocolAdapter, key s
 				return errCatalogIDLimit
 			}
 			result.IDs = append(result.IDs, id)
+			if limit := page.limits[id]; limit > 0 {
+				if result.OutputLimits == nil {
+					result.OutputLimits = make(map[string]int)
+				}
+				result.OutputLimits[id] = limit
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return err

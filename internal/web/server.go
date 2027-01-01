@@ -99,13 +99,13 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 		if !decode(w, r, &p) {
 			return
 		}
-		models, err := e.ModelCatalog(r.Context(), p.Provider)
+		models, err := e.ModelCatalogDetails(r.Context(), p.Provider)
 		if err != nil {
 			reply(w, 409, "error", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		json.NewEncoder(w).Encode(map[string]any{"models": models})
+		json.NewEncoder(w).Encode(models)
 	})
 	mux.HandleFunc("POST /api/diagnostics", func(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &struct{}{}) {

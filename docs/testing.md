@@ -1,5 +1,11 @@
 # 测试与验收
 
+## SDK 别名限额
+
+- `go test -count=1 -run 'Test(InspectCatalogSDKLimits|AgentSDKOutputLimitsHTTP|AgentSDKBindingDispatch)' ./internal/agent ./internal/web ./internal/pilot`。覆盖非法限额、相互矛盾的重复条目、可见别名、授权与普通协议兼容。固定审查别名上限 1535，默认审查请求 1536，预期只读一次目录、零次生成、零费用。重启不自动重试，改正后手工重试完成编码和审查。
+- `scripts/test-sdk-limits.cjs` 在隔离的 Edge 会话中替换目录，核对主备与继承、同样缩写的不同指纹、过期提示清理、显式值与默认值、规划任务与独立拆解的差异、桌面与 320 像素布局。保存能力不受提示影响。
+- `gateway/test_server.py` 核对配置类型、绑定不变、等于上限放行、繁忙时优先拒绝超限。`gateway/loopback.py` 在普通与固定别名下分别向三种 SDK 请求 1537 个输出，网关限额为 1536，六次均须被拒绝且没有上游请求。随后按上限发出常规请求并核对计量。
+
 ## 小额费用显示
 
 `scripts/test-small-cost.cjs` 随 `scripts/test-ui.cjs` 运行。Edge 在本机演示会话临时替换只读响应，检查任务看板、运行环境、仓库和 6 个目标的费用。测试中预算 0.003126 美元、已用 0.003、预留 0.000001，可用应为 0.000125。再核对极小值、明确零、字段缺失、进度清理和读数恢复。在 1360 与 320 像素宽度检查金额和横向布局，退出后移除模拟数据。

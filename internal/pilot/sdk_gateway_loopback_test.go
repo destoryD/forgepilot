@@ -87,6 +87,9 @@ func TestSDKGatewayLoopback(t *testing.T) {
 			t.Fatalf("unexpected deployment ID %q", id)
 		}
 		aliases[name] = id
+		if catalog.OutputLimits[id] != 1536 {
+			t.Fatal("missing alias output limit", id)
+		}
 	}
 	t.Logf("GET /models aliases=%v", catalog.IDs)
 	expected := []string{"models"}
@@ -95,6 +98,13 @@ func TestSDKGatewayLoopback(t *testing.T) {
 		r := role{name: "审查", stage: "review", profile: agent.Profile{Model: alias,
 			InputPrice: 2, OutputPrice: 5, CacheReadPrice: .5, CacheWritePrice: 4}}
 		c.ReviewModel, c.Options = alias, r.profile
+		c.Options.MaxTokens = 1537
+		rejected, err := c.Review(t.Context(), task, proposal)
+		if agent.SDKRejection(err) != agent.ErrSDKRejected || agent.IsTransient(err) || rejected != (agent.Review{}) {
+			t.Fatal("over-limit request was not rejected before generation", rejected, err)
+		}
+		expected = append(expected, alias)
+		c.Options = r.profile
 		got, err := c.Review(t.Context(), task, proposal)
 		want := agent.Usage{Input: 43, Output: 10, CacheRead: 2}
 		total, write := .000133, 0.0 // 41 ordinary inputs, 2 reads, 10 outputs

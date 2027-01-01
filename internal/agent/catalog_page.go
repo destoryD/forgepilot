@@ -21,11 +21,12 @@ var catalogSchema = jsoncheck.New("catalog", jsoncheck.Records{
 		"total": "", "total_count": "", "totalCount": "",
 	},
 	"links": {"next": ""},
-	"model": {"id": "", "name": "", "error": "", "errors": "", "type": "", "object": "", "supportedGenerationMethods": ""},
+	"model": {"id": "", "name": "", "error": "", "errors": "", "type": "", "object": "", "supportedGenerationMethods": "", "max_output_tokens": ""},
 })
 
 type catalogPage struct {
 	ids      []string
+	limits   map[string]int
 	next     string
 	limited  bool
 	overflow bool
@@ -130,6 +131,7 @@ func decodeCatalogPage(protocol string, b []byte) (catalogPage, bool) {
 			Type    string          `json:"type"`
 			Object  string          `json:"object"`
 			Methods json.RawMessage `json:"supportedGenerationMethods"`
+			Limit   json.RawMessage `json:"max_output_tokens"`
 		}
 		if decoder.Decode(&item) != nil || item.Error != nil || item.Errors != nil || catalogError(item.Type) || catalogError(item.Object) {
 			return page, false
@@ -140,6 +142,23 @@ func decodeCatalogPage(protocol string, b []byte) (catalogPage, bool) {
 		}
 		if id == nil {
 			return page, false
+		}
+		if protocol == ProtocolAgentSDK {
+			var limit int
+			if item.Limit != nil && (json.Unmarshal(item.Limit, &limit) != nil || limit < 1 || limit > 65536) {
+				return page, false
+			}
+			// Keep absence distinct from a conflicting duplicate, including a
+			// second row beyond the retained prefix of a limited catalog.
+			if page.limits == nil {
+				page.limits = make(map[string]int)
+			}
+			if prev, ok := page.limits[*id]; ok && prev != limit {
+				return page, false
+			}
+			if rows <= catalogIDLimit {
+				page.limits[*id] = limit
+			}
 		}
 		if protocol == "gemini" && item.Methods != nil {
 			var methods []string
