@@ -1,5 +1,16 @@
 # 测试与验收
 
+## 发版镜像验收
+
+```sh
+python3 -I -B scripts/test-release-images.py -v
+actionlint .github/workflows/release-images.yml
+```
+
+离线测试替代 Docker、Skopeo 和 GitHub CLI 进程，覆盖版本匹配、触发条件、架构缺失、镜像摘要不一致及旧版重跑。`main` 上仅当[工作流](../.github/workflows/release-images.yml)或两个发版脚本变化时自动试构建。也可在 Actions 手动试跑。两者都没有发布权限。
+
+试跑应完成三份 OCI 归档，分别验证 Linux AMD64 和 ARM64。构建任务从每份归档提取两种架构，在断网、只读容器内核对控制面与执行器的 `-version`，并导入网关模块。ARM64 通过 QEMU 运行。只有[正式发版](deployment.md#发布-docker-镜像)才检验 GHCR 写入、拉回远端清单并比对摘要。首次公开后另在未登录的环境中验证三个镜像均能拉取。
+
 ## 规划拒绝回执验收
 
 ```sh

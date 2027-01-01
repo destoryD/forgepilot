@@ -36,6 +36,8 @@ test -f keys/gateway || openssl rand -hex 32 > keys/gateway
    curl -fsS http://127.0.0.1:9090/healthz
    ```
 
+   如果已[拉取网关镜像](docker.md#从-ghcr-拉取镜像)，请在同一终端先设置 `export FORGEPILOT_SDK_IMAGE="ghcr.io/destoryd/forgepilot-gateway:$version"`，跳过 `build gateway`，保留映射与密钥预检。启动时使用 `docker compose -p forgepilot-sdk up -d --no-build --pull never --wait`。后续操作也要指向同一镜像。
+
    上一步成功后再执行下一步。默认端口仅绑定到主机回环。健康检查只验证进程。预检无法验证云端账户授权、模型存在性、额度和真实单价。网关同时运行最多 4 个请求，单次最多 180 秒。独立目标拆解另有 90 秒上限，请为其选用能及时响应的模型。
 4. 控制面与网关不在同一网络命名空间时，使用受信任的 HTTPS 反向代理，例如让网关主机上的 Caddy 从 `https://agents.example.org` 反向代理到 `127.0.0.1:9090`。请使用实际域名。保留 Authorization 请求头，关闭生成请求的自动重放和正文日志，代理超时应长于网关运行上限。不要把 HTTP 端口直接暴露到公网。主服务容器中的 localhost 指向容器自身。
 5. 从 `gateway/` 回到项目根目录。首次在同一台普通 Linux 主机上部署时，可按下方命令准备[控制面配置](../gateway/forgepilot.example.json)和专用令牌副本。已有文件应逐项核对。不要把整个 `gateway/keys` 挂给主服务。

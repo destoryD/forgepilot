@@ -29,7 +29,9 @@ Choose one of the following setups. The dashboard and detailed guides are in Chi
 
 ### Linux with Docker Compose
 
-Use a local Linux Docker Engine with BuildKit, the Compose plugin supporting `up --wait` and `--wait-timeout`, Git, and `flock` from util-linux. The first build needs network access. For isolated servers, see [prebuilt images](docs/docker.md#使用预构建镜像).
+Stable releases publish [GHCR images](docs/docker.md#从-ghcr-拉取镜像) for Linux AMD64 and ARM64. For isolated servers, see [offline installation](docs/docker.md#使用预构建镜像).
+
+To build from source, use a local Linux Docker Engine with BuildKit, the Compose plugin supporting `up --wait` and `--wait-timeout`, Git, and `flock` from util-linux. The first build needs network access.
 
 ```sh
 git clone https://github.com/destoryD/forgepilot.git

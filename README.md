@@ -29,7 +29,9 @@
 
 ### Linux 服务器部署
 
-准备 Git、Docker Engine、BuildKit、支持 `up --wait` 和 `--wait-timeout` 的 Docker Compose 插件，以及 util-linux 的 `flock`。首次构建需要联网。已有本地镜像可按[离线部署指南](docs/docker.md#使用预构建镜像)操作。
+正式版可从 [GHCR 拉取镜像](docs/docker.md#从-ghcr-拉取镜像)，支持 Linux AMD64 和 ARM64。隔离网络可用[离线部署](docs/docker.md#使用预构建镜像)。
+
+以下命令从源码构建，首次需要联网。准备 Git、Docker Engine、BuildKit、支持 `up --wait` 和 `--wait-timeout` 的 Docker Compose 插件，以及 util-linux 的 `flock`。
 
 ```sh
 git clone https://github.com/destoryD/forgepilot.git

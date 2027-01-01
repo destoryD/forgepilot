@@ -434,6 +434,7 @@
 | 发布 | 维护一个 PR | 部分 | 详情 | App/PAT 与重放 | 完整发布日志 | sync | 丢响应 | 签名提交分支和实仓未验 | P0 | 保留人工编辑，复用原 PR | TestPublicationRecovery、TestManagedBodyKeepsHumanEdits |
 | 审批 | 核对差异 | 已有 | 退回和批准 | 独立权限 | 待发布内容 | decide | 模拟与浏览器 | 实仓待验 | P0 | 旧审批失效，批准不重调模型 | TestApprovalReplayAndPRRevision |
 | Linux | 独立服务器 | 部分 | 向导 | 控制面和执行器 | 命名卷 | 就绪 | 离线双架构启动、Docker 与 Compose | ARM64 实机待验 | P0 | 重建与回滚后保留任务 | scripts/test-linux.sh、scripts/test-prebuilt.sh、.github/workflows/compose.yml |
+| 镜像发布 | 正式版免编译部署 | 部分 | Actions 摘要 | Buildx、Skopeo | GHCR 版本与摘要 | GitHub Release | 离线发布规则、双架构试构建工作流 | 首次正式发布与匿名拉取待验 | P1 | 三镜像双架构摘要一致，试跑无写入，旧版重跑保留最新标签 | scripts/test-release-images.py、.github/workflows/release-images.yml |
 | 缓存计价 | 主备路线按量计费 | 已有 | 角色与报表 | 协议归一化 | 用量与费用 | settings/metrics | 模拟 | 无主动缓存或实账核对 | P0 | 不重复计价 | TestCacheAccountingHistoryAndDiagnostics |
 | 角色限流重试 | 审查服务短暂限流 | 已有 | 设置、向导、试算、历史、服务商 | 共用时限、预算、退避后核对 | 格式 8 配置和调用可选字段 | settings、workflows/preview、tasks、logs、providers、metrics | TCP、重启、竞态、Edge、CLI | 等待占用并发名额，第三方拒绝请求计费待验 | P1 | 不重复规划和编码，不对不确定响应重发，限流次数可追溯 | TestRateLimitRetriesNativeProtocols、TestAgentRateLimitReviewDoesNotReplayPlanningOrCoding、TestAgentRateLimitRecheckBeforePaidRequest、test-rate-limit-retries.cjs |
 | 角色管理 | 组织多角色 | 部分 | 复制、模板、导入导出 | 四个固定槽和六个自定义槽 | 配置历史 | settings | 协议、浏览器 | 模板按阶段执行，非独立工具，费用随槽位 | P1 | 调用使用已保存模型及价格 | TestTeamDispatchReviewVetoAndRepair |

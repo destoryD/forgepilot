@@ -6,7 +6,7 @@
 
 ## 先选部署方式
 
-能联网构建时，按下文默认方式部署。目标机只有本地镜像时，先看[使用预构建镜像](#使用预构建镜像)。
+能联网构建时，按下文默认方式部署。要跳过编译，可以[从 GHCR 拉取镜像](#从-ghcr-拉取镜像)或[导入离线镜像](#使用预构建镜像)。
 
 | 方式 | 容器 | 连接 Docker 守护进程 | 外部调用 |
 |---|---|---|---|
@@ -148,6 +148,43 @@ sh scripts/deploy.sh live logs --secrets
 - 登录后打开 **系统设置 → 状态与诊断**，检查实仓模式、仓库基准分支、执行器和模型目录。只对授权测试仓库的一个小 Issue 加标签，手动扫描。在 **待审批** 中检查补丁，批准后再核对 GitHub 草稿。
 - runner 启动失败时，检查 `docker image inspect 镜像名`、套接字组号、配置可读权限和 0700 的 IPC 目录。确认镜像不需要在运行时下载依赖。禁止为解决权限问题挂载整个宿主机或改用 privileged。
 - 令牌错误时检查是否误把变量名也粘贴进输入框。更换密钥或同一路径的部署配置前，先暂停调度，等待空闲并备份。请保留原容器运行。由下一节的 `reload` 负责停机和重建，单独 `restart` 不会重新解析 Compose 环境变量。
+
+## 从 GHCR 拉取镜像
+
+选择[正式版](https://github.com/destoryD/forgepilot/releases)，确认对应的 [Release Docker images](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 已成功发布。进入同一版本的项目目录，使用支持 `!reset` 和 `up --wait` 的 Compose 插件、Python 3.8 以上、`sh` 和 `flock`。Docker 根据宿主机自动选择 Linux AMD64 或 ARM64。生产环境建议固定版本，按工作流摘要核对镜像摘要。
+
+以下用 `v1.88.0` 举例。将 `version` 换成已发布的版本号，去掉开头的 `v`。演示只需控制面，实仓还需执行器，使用独立 SDK 网关时再拉第三个镜像。
+
+```sh
+set -e
+version=1.88.0
+docker pull "ghcr.io/destoryd/forgepilot-server:$version"
+docker pull "ghcr.io/destoryd/forgepilot-runner:$version"
+docker pull "ghcr.io/destoryd/forgepilot-gateway:$version"
+```
+
+**新建演示**时，给控制面设置 Compose 项目标签。启动后按[演示登录说明](#1-启动演示)读取令牌。
+
+```sh
+export COMPOSE_PROJECT_NAME=fp-demo
+docker image tag "ghcr.io/destoryd/forgepilot-server:$version" fp-demo-forgepilot:latest
+sh scripts/deploy.sh demo up --prebuilt
+curl -fsS http://127.0.0.1:8080/readyz
+```
+
+**实仓**用单独的项目目录。完成仓库授权、配置、文件密钥及测试镜像准备后，在同一终端中设置版本和项目名。示例仅适用于新部署。
+
+```sh
+export COMPOSE_PROJECT_NAME=fp-prod
+docker image tag "ghcr.io/destoryd/forgepilot-server:$version" fp-prod-forgepilot:latest
+docker image tag "ghcr.io/destoryd/forgepilot-runner:$version" fp-prod-runner:latest
+sh scripts/deploy.sh live doctor --prebuilt --secrets
+sh scripts/deploy.sh live up --prebuilt --secrets
+```
+
+**已有服务**应保留原项目名和数据卷。先暂停并备份，按[预构建升级与回退](deployment.md#预构建升级与回退)替换对应项目标签并使用 `upgrade --prebuilt`。网关单独按 [SDK 网关部署步骤](providers.md#linux-部署-sdk-网关)配置。
+
+遇到 `denied` 时，核对包名、发布状态与可见性。公开包支持匿名拉取。私有包需要有读取权限的账户先按 [GitHub 说明](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)登录 `ghcr.io`。
 
 ## 使用预构建镜像
 
