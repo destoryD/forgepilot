@@ -5,6 +5,13 @@
   const fields=[...counts,"input","output","read","write"];
   const number=n=>n.toLocaleString("zh-CN");
   const amount=(r,k)=>r.calls>r.missing?number(r[k]):"—";
+  const cacheAmount=r=>r.read || r.write || r.cache_coverage.reported ? number(r.read)+" / "+number(r.write) : "—";
+  function coverage({known,reported}) {
+    if(!known) return "未知";
+    const pct=100*reported/known;
+    const rate=!reported?"0":reported===known?"100":pct<.1?"＜0.1":pct>99.9?"＞99.9":pct.toFixed(1);
+    return number(reported)+" / "+number(known)+"（"+rate+"%）";
+  }
   const defaults={period:"30",unit:"day",repo:"",kind:"all"};
   function parseDay(text) {
     const n=day(text);
@@ -26,6 +33,13 @@
           !Number.isFinite(r.cost_usd) || r.cost_usd<0 || r.read+r.write>r.input ||
           !Number.isSafeInteger(r.input+r.output) || r.input+r.output<r.calls-r.missing ||
           (r.missing===r.calls)!==(r.input+r.output===0)) throw malformed;
+      if(Object.hasOwn(r,"cache_coverage")) {
+        const c=r.cache_coverage;
+        if(!c || typeof c!=="object" || Array.isArray(c) || Object.keys(c).length!==2 ||
+            !Number.isSafeInteger(c.known) || c.known<1 || c.known>r.calls-r.missing ||
+            !Number.isSafeInteger(c.reported) || c.reported<0 || c.reported>Math.min(c.known,r.input) ||
+            (c.known===r.calls-r.missing && !c.reported && r.read+r.write>0)) throw malformed;
+      }
       const key=r.day+"/"+r.kind+"/"+r.repo;
       if(seen.has(key)) throw malformed;
       seen.add(key);
@@ -37,7 +51,8 @@
     return {raw,first,last,repos};
   }
   function empty() {
-    return {calls:0,missing:0,estimated:0,failed:0,archived:0,input:0,output:0,total:0,read:0,write:0,cost_usd:0};
+    return {calls:0,missing:0,estimated:0,failed:0,archived:0,input:0,output:0,total:0,read:0,write:0,cost_usd:0,
+      cache_coverage:{known:0,reported:0,unknown:0}};
   }
   function add(target,row) {
     // Rolled-off calls already contribute to every metric. Cache tokens
@@ -48,6 +63,12 @@
     }
     target.total=target.input+target.output;
     target.cost_usd+=row.cost_usd;
+    // Older rows preserve token counts but cannot identify how many calls
+    // supplied a cache split. Never infer a count from reads or writes.
+    const c=target.cache_coverage;
+    c.known+=row.cache_coverage?.known ?? 0;
+    c.reported+=row.cache_coverage?.reported ?? 0;
+    c.unknown=target.calls-target.missing-c.known;
     if(!Number.isSafeInteger(target.total) || !Number.isFinite(target.cost_usd)) throw malformed;
   }
   function summarize({raw,first,last,repos},choice) {
@@ -160,6 +181,12 @@
             <small>用量未记录 <span id="tokens-history-missing"></span> 次</small></div>
           <div><dt>记账费用</dt><dd id="tokens-history-cost"></dd>
             <small>含估算 <span id="tokens-history-estimated"></span> 次</small></div>
+          <div id="tokens-history-cache-summary">
+            <dt>缓存拆分覆盖（已上报 / 可核对）</dt>
+            <dd><strong id="tokens-history-cache-coverage"></strong>
+              <span>未见拆分 <b id="tokens-history-cache-unreported"></b> 次</span>
+              <span>无法核对 <b id="tokens-history-cache-unknown"></b> 次</span></dd>
+          </div>
         </dl>
         <p id="tokens-history-empty" class="tu-panel" hidden></p>
         <section class="tu-panel" id="tokens-history-trend" aria-labelledby="tokens-history-title">
@@ -173,7 +200,8 @@
         </section>
         <div id="tokens-history-notes">
           <p>已归档 <strong id="tokens-history-archived"></strong> 次，指已移出调用明细、仍计入长期汇总的调用。失败或中断 <strong id="tokens-history-failed"></strong> 次。</p>
-          <p>缓存读写已含在输入中。费用包含未记录用量的调用，以服务商账单为准。仅汇总可用记录，旧版未保留的调用无法补计。</p>
+          <p>缓存读写已含在输入中。明确记录零也计入拆分覆盖。未见拆分表示明细未保留有效拆分。旧汇总可能只保留读写数量，无法核对次数。无用量记录的调用不计入覆盖率。</p>
+          <p>费用包含未记录用量的调用，以服务商账单为准。仅汇总可用记录，旧版未保留的调用无法补计。</p>
         </div>
         <section class="tu-panel" id="tokens-history-list" aria-labelledby="tokens-history-caption">
           <div class="tu-line">
@@ -198,7 +226,11 @@
       set("warning",warnings.join(""));
       for(const k of counts) set(k,number(m[k]));
       for(const k of ["input","output","total"]) set(k,amount(m,k));
-      set("cache",m.read || m.write?number(m.read)+" / "+number(m.write):"—");
+      const c=m.cache_coverage;
+      set("cache",cacheAmount(m));
+      set("cache-coverage",coverage(c));
+      set("cache-unreported",number(c.known-c.reported));
+      set("cache-unknown",number(c.unknown));
       set("cost",m.calls?usd(m.cost_usd):"—");
       el("empty").hidden=!!m.calls;
       set("empty",demo?"演示环境的模拟调用不计入长期用量。":"当前范围没有匹配的调用记录，请调整时段或筛选条件。");
@@ -256,14 +288,19 @@
       el("rows").replaceChildren(...list.slice(start,start+size).map(b=>{
         const row=document.createElement("li");
         row.dataset.historyFrom=b.from;
-        const item=(top,sub)=>{
+        const item=(top,sub,cls="")=>{
           const column=document.createElement("div"),note=document.createElement("small");
+          column.className=cls;
           note.textContent=sub;
           column.append(top,note);
           row.append(column);
         };
         item(label(b),number(b.calls)+" 次调用 · 已归档 "+number(b.archived)+" 次");
         item(b.calls>b.missing?number(b.total)+" Token":"用量未记录","输入 "+amount(b,"input")+" · 输出 "+amount(b,"output"));
+        const c=b.cache_coverage;
+        item("缓存读 / 写 "+cacheAmount(b),"拆分覆盖 "+coverage(c)+
+          (c.known>c.reported?" · 未见拆分 "+number(c.known-c.reported):"")+
+          (c.unknown?" · 无法核对 "+number(c.unknown):""),"tu-history-cache");
         item(usd(b.cost_usd),"估算 "+number(b.estimated)+" · 未记录 "+number(b.missing)+" · 失败 "+number(b.failed));
         return row;
       }));

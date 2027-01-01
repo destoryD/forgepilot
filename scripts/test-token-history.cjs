@@ -16,12 +16,15 @@ function fixture() {
     row("2026-10-04",shop,4000,1000),
     row("2026-12-02",checkout,2000,1000),
     ...[2,5,3,1,8,4,7,6,9].map((v,i)=>row("2026-12-"+String(3*i+3).padStart(2,"0"),checkout,800*v,200*v,{
-      calls:3,missing:+(i===2),estimated:+(i===2),failed:+(i===1),read:300*v,write:50*v,cost_usd:v/32
+      calls:3,missing:+(i===2),estimated:+(i===2),failed:+(i===1),read:300*v,write:50*v,cost_usd:v/32,
+      ...(i?{cache_coverage:{known:2,reported:1}}:{})
     })),
-    row("2026-12-30",shop,800,200,{kind:"planning",calls:2,read:350,write:50}),
+    row("2026-12-30",shop,800,200,{kind:"planning",calls:2,read:350,write:50,cache_coverage:{known:1,reported:1}}),
     row("2026-12-31",shop,0,0,{calls:2,missing:2,estimated:2,failed:2,cost_usd:.25}),
-    row(day,checkout,300,100,{calls:10,missing:1,estimated:1,failed:1,read:120,write:15,archived:3}),
-    row(day,shop,1200,400,{kind:"planning",calls:2,estimated:1,read:300,write:100,cost_usd:.5})
+    row(day,checkout,300,100,{calls:10,missing:1,estimated:1,failed:1,read:120,write:15,archived:3,
+      cache_coverage:{known:6,reported:4}}),
+    row(day,shop,1200,400,{kind:"planning",calls:2,estimated:1,read:300,write:100,cost_usd:.5,
+      cache_coverage:{known:2,reported:2}})
   ]};
 }
 function detail() {
@@ -97,6 +100,12 @@ module.exports=async ({page,url,snap})=>{
     assert.equal(await h(key).inputValue(),value);
     await stat("total",n);
   };
+  const cache=async (amount,ratio,unreported,unknown)=>{
+    assert.equal(await h("cache").innerText(),amount);
+    assert.equal(await h("cache-coverage").innerText(),ratio);
+    await stat("cache-unreported",unreported);
+    await stat("cache-unknown",unknown);
+  };
   const download=async ()=>{
     const [file]=await Promise.all([page.waitForEvent("download"),el("export").click()]);
     const raw=fs.readFileSync(await file.path(),"utf8");
@@ -117,9 +126,17 @@ module.exports=async ({page,url,snap})=>{
       assert.ok(b.from<=b.to);
       if(i) assert.equal(Date.parse(b.from)-Date.parse(data.series[i-1].to),86400000);
       assert.equal(b.total,b.input+b.output);
+      const {known,reported,unknown}=b.cache_coverage;
+      assert.deepEqual(b.cache_coverage,{known,reported,unknown});
+      assert.ok(known>=reported && reported>=0 && unknown>=0);
+      assert.equal(known+unknown,b.calls-b.missing);
     }
     for(const [key,n] of Object.entries(data.total)) {
-      assert.equal(data.series.reduce((v,b)=>v+b[key],0),n,key);
+      if(key==="cache_coverage") {
+        for(const k of ["known","reported","unknown"]) {
+          assert.equal(data.series.reduce((v,b)=>v+b.cache_coverage[k],0),n[k],k);
+        }
+      } else assert.equal(data.series.reduce((v,b)=>v+b[key],0),n,key);
     }
     return data;
   };
@@ -130,7 +147,8 @@ module.exports=async ({page,url,snap})=>{
       await new Promise(resolve=>requestAnimationFrame(resolve));
       await Promise.allSettled(document.getAnimations().filter(a=>a instanceof CSSTransition).map(a=>a.finished));
     });
-    for(const selector of ["html","body","#tokens-page","#tokens-history","#tokens-history-chart","#tokens-history-rows"]) {
+    for(const selector of ["html","body","#tokens-page","#tokens-history","#tokens-history-chart","#tokens-history-rows",
+      "#tokens-history-cache-summary","#tokens-history-cache-summary dd","#tokens-history-rows li:first-child .tu-history-cache"]) {
       const box=await page.locator(selector).evaluate(node=>{
         const {left,right}=node.getBoundingClientRect();
         return {left,right,width:node.clientWidth,content:node.scrollWidth,viewport:innerWidth};
@@ -139,6 +157,14 @@ module.exports=async ({page,url,snap})=>{
         selector+" overflows "+JSON.stringify(box));
     }
     await snap(name);
+    for(const [suffix,target] of [["cache",h("cache-summary")],["periods",h("rows").locator("li").first()]]) {
+      await target.evaluate(node=>node.scrollIntoView({block:"center",behavior:"instant"}));
+      assert.ok(await target.evaluate(node=>{
+        const {top,bottom}=node.getBoundingClientRect();
+        return top>=0 && bottom<=innerHeight+1;
+      }),name+" "+suffix+" outside viewport");
+      await snap(name+"-"+suffix);
+    }
   };
   const data=fixture();
   await page.route(api,guard);
@@ -156,7 +182,8 @@ module.exports=async ({page,url,snap})=>{
     assert.equal(await h("unit").inputValue(),"day");
     assert.match(await h("range").innerText(),/2026-12-03.*2027-01-01.*UTC/);
     const totals={calls:43,missing:4,estimated:5,failed:4,archived:15,
-      input:38300,output:9700,total:48000,read:14270,write:2415,cost_usd:2.40625};
+      input:38300,output:9700,total:48000,read:14270,write:2415,cost_usd:2.40625,
+      cache_coverage:{known:25,reported:15,unknown:14}};
     for(const key of ["total","input","output","calls","missing","estimated","archived","failed"]) {
       await stat(key,totals[key]);
     }
@@ -164,16 +191,21 @@ module.exports=async ({page,url,snap})=>{
     assert.match(await h("coverage").innerText(),/39\s*\/\s*43/);
     assert.match(await h("warning").innerText(),/未记录/);
     assert.match(await h("chart").getAttribute("aria-label"),/9,000.*2026-12-27/);
+    await cache("14,270 / 2,415","15 / 25（60.0%）",10,14);
+    const rows=h("rows").locator("li"), rowCache=i=>rows.nth(i).locator(".tu-history-cache");
+    assert.match(await rowCache(0).innerText(),/420 \/ 115\s*拆分覆盖 6 \/ 8（75.0%） · 未见拆分 2 · 无法核对 3/);
     await shot("token-history");
     await page.setViewportSize({width:320,height:720});
+    await cache("14,270 / 2,415","15 / 25（60.0%）",10,14);
+    assert.match(await rowCache(0).innerText(),/拆分覆盖 6 \/ 8（75.0%）/);
     await shot("mobile-token-history");
     await page.setViewportSize(desktop);
-    const rows=h("rows").locator("li");
     assert.equal(await rows.count(),8);
     assert.match(await rows.first().innerText(),/2027-01-01/);
     await h("next").click();
     assert.equal(await rows.count(),4);
     assert.match(await rows.last().innerText(),/2026-12-03/);
+    assert.match(await rowCache(3).innerText(),/600 \/ 100\s*拆分覆盖 未知 · 无法核对 3/);
     assert.ok(await h("next").isDisabled());
     await h("prev").click();
     const daily=await save();
@@ -183,8 +215,11 @@ module.exports=async ({page,url,snap})=>{
     assert.equal(daily.period,"30");
     assert.equal(daily.series.length,30);
     assert.equal(daily.series[1].calls,0);
+    assert.deepEqual(daily.series[0].cache_coverage,{known:0,reported:0,unknown:3});
+    assert.deepEqual(daily.series[1].cache_coverage,{known:0,reported:0,unknown:0});
     assert.equal(daily.series.at(-2).missing,2);
     assert.equal(daily.series.at(-1).total,2000);
+    assert.deepEqual(daily.series.at(-1).cache_coverage,{known:8,reported:6,unknown:3});
 
     await choose("period","month",2000);
     assert.match(await h("range").innerText(),/2027-01-01.*UTC/);
@@ -199,11 +234,15 @@ module.exports=async ({page,url,snap})=>{
     assert.equal(yearly.series.length,13);
     assert.deepEqual(yearly.series.map(b=>b.total),[9000,0,0,0,0,0,0,0,0,12000,0,49000,2000]);
     assert.equal(yearly.series.at(-1).from,day);
+    assert.deepEqual(yearly.total.cache_coverage,{known:25,reported:15,unknown:18});
+    assert.deepEqual(yearly.series.at(-2).cache_coverage,{known:17,reported:9,unknown:12});
+    assert.deepEqual(yearly.series.at(-1).cache_coverage,daily.series.at(-1).cache_coverage);
 
     await h("reset").click();
     await choose("repo",shop,2600);
     await choose("kind","task",null);
     await stat("missing",2);
+    await cache("—","未知",0,0);
     assert.equal(await h("cost").innerText(),"$0.25");
     assert.ok(await h("empty").isHidden());
     assert.equal((await save()).total.calls,2);
@@ -220,6 +259,8 @@ module.exports=async ({page,url,snap})=>{
     assert.equal(filtered.total.total,2600);
     assert.equal(filtered.total.estimated,1);
     assert.equal(filtered.total.archived,2);
+    assert.deepEqual(filtered.total.cache_coverage,{known:3,reported:3,unknown:1});
+    await cache("650 / 150","3 / 3（100%）",0,1);
     assert.deepEqual(reads,[report,history],"filters, pagination and downloads must reuse the current snapshot");
 
     // Both selected dimensions disappear. Until reset, neither may widen to all.
@@ -259,11 +300,13 @@ module.exports=async ({page,url,snap})=>{
     assert.equal(await h("repo").locator("option").count(),3);
     await choose("repo",alias,27000);
     assert.equal(await h("cost").innerText(),"$0.080001");
+    await cache("—","未知",0,3);
     const byDay=await download();
     assert.equal(byDay.repo,alias);
     assert.equal(byDay.unit,"day");
     assert.equal(byDay.total.cost_usd,.0800005);
     assert.equal(byDay.total.calls,3);
+    assert.deepEqual(byDay.total.cache_coverage,{known:0,reported:0,unknown:3});
     await choose("unit","month",27000);
     assert.equal(await h("cost").innerText(),"$0.080001");
     const byMonth=await download();
@@ -281,10 +324,53 @@ module.exports=async ({page,url,snap})=>{
     assert.equal(narrowed.total.calls,1);
     await h("reset").click();
 
+    // Only a valid split proves that a zero is measured. An older row with
+    // a positive read still cannot tell us how many calls supplied a split.
+    const sample={...data.rows[0],input:20,output:5,archived:0};
+    const zero={...sample,day:"2026-12-29",cache_coverage:{known:1,reported:1}};
+    const absent={...sample,day:"2026-12-30",repo:shop,cache_coverage:{known:1,reported:0}};
+    const hit={...zero,day:"2026-12-31",repo:shop,kind:"planning",read:10};
+    const legacy={...sample,day,kind:"planning",read:12,archived:1};
+    await load({...data,rows:[zero,absent,hit,legacy]});
+    await stat("total",100);
+    await cache("22 / 0","2 / 3（66.7%）",1,1);
+    assert.match(await rowCache(0).innerText(),/12 \/ 0\s*拆分覆盖 未知 · 无法核对 1/);
+    assert.match(await rowCache(1).innerText(),/10 \/ 0\s*拆分覆盖 1 \/ 1（100%）/);
+    assert.match(await rowCache(2).innerText(),/—\s*拆分覆盖 0 \/ 1（0%） · 未见拆分 1/);
+    assert.match(await rowCache(3).innerText(),/0 \/ 0\s*拆分覆盖 1 \/ 1（100%）/);
+    const split=await save();
+    assert.deepEqual(split.total.cache_coverage,{known:3,reported:2,unknown:1});
+    await choose("unit","month",100);
+    assert.deepEqual((await save()).total,split.total);
+    assert.match(await rowCache(1).innerText(),/拆分覆盖 2 \/ 3（66.7%） · 未见拆分 1/);
+    await choose("kind","task",50);
+    await cache("0 / 0","1 / 2（50.0%）",1,0);
+    await choose("repo",checkout,25);
+    await cache("0 / 0","1 / 1（100%）",0,0);
+    assert.deepEqual((await save()).total.cache_coverage,{known:1,reported:1,unknown:0});
+    await choose("repo",shop,25);
+    await cache("—","0 / 1（0%）",1,0);
+    assert.deepEqual((await save()).total.cache_coverage,{known:1,reported:0,unknown:0});
+    await h("reset").click();
+    await choose("period","month",25);
+    await cache("12 / 0","未知",0,1);
+    await h("reset").click();
+    await load({...data,rows:[{...absent,calls:2,read:10,archived:1}]});
+    await cache("10 / 0","0 / 1（0%）",1,1);
+    assert.deepEqual((await save()).total.cache_coverage,{known:1,reported:0,unknown:1});
+
     for(const malformed of [
       {...data,rows:[...data.rows,data.rows[0]]},
       {...data,rows:[{...data.rows[0],read:8001}]},
-      {...data,planning:false}
+      {...data,planning:false},
+      ...[null,[],{},false,{known:1},{known:1,reported:0,unknown:0},{known:0,reported:0},
+        {known:"1",reported:0},{known:.5,reported:0},{known:1,reported:null},
+        {known:1,reported:-1},{known:1,reported:.5},{known:1,reported:2}
+      ].map(cache_coverage=>({...data,rows:[{...zero,cache_coverage}]})),
+      {...data,rows:[{...zero,missing:1,calls:2,cache_coverage:{known:2,reported:1}}]},
+      {...data,rows:[{...zero,input:0}]},
+      {...data,rows:[{...absent,read:1}]},
+      {...data,rows:[{...absent,write:1}]}
     ]) {
       await load(malformed);
       await el("error").waitFor();

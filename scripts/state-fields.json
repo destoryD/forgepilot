@@ -581,6 +581,7 @@
     "rows": "[]pilot.tokenBucket"
   },
   "pilot.tokenBucket": {
+    "cache_coverage": "pilot.tokenCoverage",
     "calls": "",
     "cost_usd": "",
     "day": "",
@@ -593,5 +594,9 @@
     "read": "",
     "repo": "",
     "write": ""
+  },
+  "pilot.tokenCoverage": {
+    "known": "",
+    "reported": ""
   }
 }

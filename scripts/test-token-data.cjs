@@ -118,6 +118,13 @@ assert.equal(namesBy("total")[0],"unreported");
 assert.equal(namesBy("calls")[0],"unknown");
 assert.equal(namesBy("input").at(-2),"output-only");
 assert.equal(namesBy("input").at(-1),"unknown");
+// Match Usage.CacheReported even if an older report explicitly includes
+// a zero alongside output only. A split requires positive input.
+const outputOnly=snapshotOf({...report,tasks:[task("output",shop,
+  call(end,0,5,.1,{},{cache_read_tokens:0,cache_write_tokens:0})
+)]});
+const outputTotals=analyze(outputOnly,bounds(outputOnly,"today")).total;
+assert.deepEqual([outputTotals.total,outputTotals.reported,outputTotals.cacheReported],[5,1,0]);
 assert.deepEqual(rows("provider").map(r=>[r.name,r.total]),[["north",270],["south",120]]);
 assert.deepEqual(rows("repo").map(r=>[r.key,r.total]),[[shop,270],[lib,120]]);
 assert.deepEqual(rows("task").map(r=>[r.key,r.total]),[["one",170],["two",120],[null,100]]);

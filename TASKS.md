@@ -5,6 +5,7 @@
 ## 未发布
 
 - [x] P1 [缓存读取排行](docs/testing.md#缓存读取排行)。按当前指标区分可用值与未知值，桌面、窄屏和 JSON 顺序一致。
+- [x] P1 [长期缓存覆盖](docs/testing.md#长期缓存覆盖)。日月汇总区分零命中、未见拆分与旧归档缺口，核对升级和重启。
 
 ## 1.104.0 批次验收
 
@@ -544,6 +545,7 @@
 | 小额费用显示 | 区分低成本任务和零支出 | 本地已验 | 看板、系统、仓库、目标 | 沿用原金额 | 无变更 | state 与 goals | Edge 1360 和 320 像素、六组读数 | 低于百万分之一显示范围 | P1 | 微小正数不显示为零，字段缺失时移除旧进度 | [验收](docs/testing.md#小额费用显示) |
 | SDK 别名限额 | 预防规划或审查高于模型输出上限 | 本地已验 | 主备及独立拆解提示 | 固定别名预检与网关强制检查 | 部署映射，沿用任务账本 | models 目录、runs 拒绝 | HTTP、Edge、三个 SDK、重启 | 依赖部署者声明，普通别名运行时才强制 | P1 | 上限相等可调用，超限不调用上游，已付费阶段不重复执行 | [验收](docs/testing.md#sdk-别名限额) |
 | 缓存读取排行 | 核对未命中缓存的模型 | 本地已验 | 排序、默认选择、指标条与导出 | 复用调用快照 | 无变更 | 客户端 JSON 增加 sort | Node 与 Edge | 未报告拆分时没有已知占比 | P1 | 缺失值不排在已知零的前面，筛选后与导出顺序一致 | [验收](docs/testing.md#缓存读取排行) |
+| 长期缓存覆盖 | 核对归档后缓存拆分的可信范围 | 本地已验 | 日月总计、分期、JSON | 按授权合并可核对与上报次数 | 格式 10 可选计数 | GET tokens/history | Go、维护、双版本、Edge、Linux 双架构 | 旧归档无法反推次数，新字段需兼容镜像，容器待验 | P1 | 旧记录不稀释分母，重放和重启不改账，回退前拒绝不兼容卷 | [验收](docs/testing.md#长期缓存覆盖) |
 | 密钥与配置 | 避免误把模型密钥写入可导出字段 | 已有 | 原表单显示错误 | 载入、预览、保存、回滚校验 | 拒绝错误写入 | settings、config/validate、预览 | 启动、HTTP、历史读取 | 仅核对已载入模型密钥 | P0 | 错误、目录和导出无已识别密钥，拒绝覆盖旧状态 | TestConfigCredentialGuardValidationEndpoint、TestConfigCredentialGuardStartupAndHistoricalRotation、TestProviderCatalogCrossPoolFiltering |
 | 取消去重 | 停止返修后保留既有 PR | 已有 | 提示、重试、同步、复制防重 | 限定去重范围并核对 PR | 复用任务、PR、调用和费用 | tasks、tasks/bulk、batch、sync | 取消竞态、中断、归档、重启、Edge | 旧版已生成的重复任务须人工核对 | P0 | 已发布或已计费任务不重复建单，取消后的合并经核实才解锁目标 | TestCancelledPublishedCorrectionRetainsBranch、TestCancelledAmbiguousGenerationSurvivesRescan、TestCancelledGoalWaitsForVerifiedMerge、scripts/test-ui.cjs |
 | 并发预算 | 等待期间其他任务结算超额 | 已有 | 沿用任务失败提示 | 记账前二次检查 | 拒绝超额登记 | 任务详情 | 双任务顺序控制 | 已发出的请求仍可被上游扣款 | P0 | 取得并发名额后的超额结算阻止登记 | TestBudgetAfterSeatBeforeIntent |

@@ -106,6 +106,15 @@
 #tokens-history .tu-filters {
   grid-template-columns:minmax(0,1fr) minmax(0,1.65fr) minmax(0,1.15fr) minmax(0,.8fr) auto
 }
+#tokens-page #tokens-history-cache-summary {
+  grid-column:1/-1;display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px;
+  border-left:0;border-top:var(--page-rule);margin:14px var(--page-pad) 0;padding:12px 0 0
+}
+#tokens-page #tokens-history-cache-summary dd {
+  display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px;min-width:0;
+  font-size:13px;line-height:1.6;font-weight:440;letter-spacing:normal;margin:0
+}
+#tokens-history-cache-coverage {font-size:15px}
 #tokens-history-chart {
   height:160px;margin:16px 0 6px;border-bottom:1px solid var(--tu-rail);
   background:repeating-linear-gradient(to bottom,var(--tu-rail) 0 1px,transparent 1px 40px)
@@ -118,11 +127,12 @@
 #tokens-page #tokens-history-peak {margin-top:10px}
 #tokens-history-rows {padding:0;list-style:none}
 #tokens-history-rows li {
-  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 18px;
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) minmax(0,1.4fr) minmax(0,1fr);gap:10px 18px;
   padding:14px 0;border-bottom:var(--page-rule);font-weight:580
 }
 #tokens-history-rows li:last-child {border:0;padding-bottom:0}
 #tokens-history-rows small {display:block;font-weight:420;margin-top:4px}
+#tokens-history-rows .tu-history-cache small {word-break:keep-all;text-wrap:balance;overflow-wrap:anywhere}
 #tokens-history-rows li>div:last-child {text-align:right}
 [data-theme=dark] #tokens-page {--tu-in:#70acec;--tu-out:#ffa666;--tu-rail:#354454}
 [data-theme=dark] #tokens-page :is(select,input) {border-color:#455167}
@@ -135,6 +145,9 @@
   #tokens-page :is(.tu-stats,.tu-cache) > div:nth-child(odd) {border-left:0}
   .tu-filters {grid-template-columns:repeat(3,minmax(0,1fr))}
   #tokens-history .tu-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #tokens-page #tokens-history-cache-summary {margin-top:0}
+  #tokens-history-rows li {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #tokens-history-rows li>div:last-child {text-align:left}
   #tokens-history-reset {grid-column:-2;justify-self:end}
   #tokens-advanced {justify-self:start}
   #tokens-reset {grid-column:-2;justify-self:end}
@@ -146,7 +159,6 @@
   #tokens-page .tu-switch {width:100%}
   #tokens-page .tu-switch button {min-height:40px}
   #tokens-history-rows li {grid-template-columns:minmax(0,1fr);gap:6px}
-  #tokens-history-rows li>div:last-child {text-align:left}
   #tokens-history-rows li>div {display:flex;align-items:baseline;justify-content:space-between;gap:4px 10px;flex-wrap:wrap}
   #tokens-history-rows li small {margin:0}
   #tokens-page > .dialog-title {gap:6px!important}

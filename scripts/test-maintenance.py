@@ -211,6 +211,16 @@ def invalid_token_archives():
                    {"input": 0, "output": 0, "read": 0}, {"input": 2**53-2}, {"write": 3},
                    {"cost_usd": 10**400}, {"cost_usd": float("inf")}):
         yield dict(state, token_archive={"rows": [dict(row, **change)]})
+    metered = dict(row, calls=3, missing=1, read=0)
+    for coverage in (None, [], {}, {"known": 1}, {"reported": 0}, {"known": 1, "reported": 0, "extra": 0},
+                     {"known": 0, "reported": 0}, {"known": 3, "reported": 0}, {"known": 1, "reported": 2},
+                     *[{"known": n, "reported": 0} for n in (None, True, 1.0, "1", -1)],
+                     *[{"known": 1, "reported": n} for n in (None, False, 0.0, "0", -1)]):
+        yield dict(state, token_archive={"rows": [dict(metered, cache_coverage=coverage)]})
+    for change in ({"input": 1, "cache_coverage": {"known": 2, "reported": 2}},
+                   {"read": 1, "cache_coverage": {"known": 2, "reported": 0}},
+                   {"write": 1, "cache_coverage": {"known": 2, "reported": 0}}):
+        yield dict(state, token_archive={"rows": [dict(metered, **change)]})
 
 
 def invalid_plan_rejections():
@@ -1666,6 +1676,13 @@ class Snapshots(unittest.TestCase):
         row, = state["token_archive"]["rows"]
         limit = 2**53-1
         for archive in ({"rows": [], "incomplete_through": state["day"]},
+                        {"rows": [row,
+                                  dict(row, kind="planning", calls=3, missing=1,
+                                       cache_coverage={"known": 1, "reported": 0}),
+                                  dict(row, repo="demo/no-split", read=0, cache_coverage={"known": 1, "reported": 0}),
+                                  dict(row, repo="demo/zero", read=0, cache_coverage={"known": 1, "reported": 1}),
+                                  dict(row, repo="demo/full", input=limit, output=0, calls=limit,
+                                       cache_coverage={"known": limit, "reported": limit})]},
                         {"rows": [row, dict(row, kind="planning", calls=6, missing=1, failed=6, write=2),
                                   dict(row, day="2024-02-29", calls=limit, missing=limit, estimated=limit,
                                        input=0, output=0, read=0, cost_usd=0),
@@ -2775,6 +2792,48 @@ class Compatibility(unittest.TestCase):
         self.d.rollback()
         self.d.start.assert_called_once()
         self.assertFalse(any("-check-token-archive" in c.args[1] for c in self.probe.call_args_list))
+
+    def test_token_archive_coverage_rollback_checks_before_and_after_stop(self):
+        state = token_archive_snapshot()
+        path, release = self.live_checkpoint(state)
+        legacy = path.read_bytes()
+        row, = state["token_archive"]["rows"]
+        state["token_archive"]["rows"].append(dict(row, kind="planning", read=0,
+                                                   cache_coverage={"known": 1, "reported": 0}))
+        updated = json.dumps(state).encode()
+        self.running = self.new
+        target = ops.rollback_tag(self.old)
+
+        def previous_reader(image, command, data=None):
+            # 1.104.0 supports -check-token-archive, but its strict bucket
+            # decoder rejects new row fields in the initial state probe.
+            if image == target and command == "exec forgepilot -check-state live":
+                if any("cache_coverage" in r for r in json.loads(data)["token_archive"]["rows"]):
+                    raise ValueError("unsupported cache coverage")
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = previous_reader
+        self.d.current.return_value = self.d.read_offline.return_value = updated
+        with self.assertRaisesRegex(ValueError, "unsupported cache coverage"):
+            self.d.rollback()
+        self.probe.assert_called_with(target, "exec forgepilot -check-state live", updated)
+        self.run.assert_not_called()
+        self.d.read_offline.assert_not_called()
+
+        self.d.current.return_value = legacy
+        with self.assertRaisesRegex(ValueError, "unsupported cache coverage"):
+            self.d.rollback()
+        self.probe.assert_any_call(target, "exec forgepilot -check-token-archive live", legacy)
+        self.probe.assert_called_with(target, "exec forgepilot -check-state live", updated)
+        self.run.assert_called_once_with(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.assertEqual(self.d.read_release(), release)
+        self.assertEqual(path.read_bytes(), legacy)
+
+        self.run.reset_mock()
+        self.d.read_offline.return_value = legacy
+        self.d.rollback()
+        self.assert_rollback_start()
 
     def reject_attempt_settings(self, image, command, data=None):
         if "-check-attempt-settings" in command:

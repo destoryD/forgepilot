@@ -580,6 +580,12 @@ print("Offline checker validated dispatch settings references and older history"
 archive = fixtures["token_archive_snapshot"]()
 check(archive, 0, "archived token totals")
 check(archive, 0, "token archive support", "-check-token-archive")
+bucket, = archive["token_archive"]["rows"]
+bucket["cache_coverage"] = {"known": 1, "reported": 1}
+check(archive, 0, "archived cache coverage")
+check(archive, 0, "archived cache coverage support", "-check-token-archive")
+bucket.update(calls=3, missing=1, cache_coverage={"known": 1, "reported": 0})
+check(archive, 0, "unknown older cache split mixed with a receipt", "-check-token-archive")
 del archive["token_archive"]
 check(archive, 1, "missing token archive", "-check-token-archive")
 for index, data in enumerate(fixtures["invalid_token_archives"]()):

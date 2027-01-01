@@ -27,21 +27,43 @@ type tokenArchive struct {
 }
 
 type tokenBucket struct {
-	Day       string  `json:"day"`
-	Repo      string  `json:"repo"`
-	Kind      string  `json:"kind"`
-	Calls     int64   `json:"calls"`
-	Missing   int64   `json:"missing"`
-	Estimated int64   `json:"estimated"`
-	Failed    int64   `json:"failed"`
-	Input     int64   `json:"input"`
-	Output    int64   `json:"output"`
-	Read      int64   `json:"read"`
-	Write     int64   `json:"write"`
-	Cost      float64 `json:"cost_usd"`
+	Day       string        `json:"day"`
+	Repo      string        `json:"repo"`
+	Kind      string        `json:"kind"`
+	Calls     int64         `json:"calls"`
+	Missing   int64         `json:"missing"`
+	Estimated int64         `json:"estimated"`
+	Failed    int64         `json:"failed"`
+	Input     int64         `json:"input"`
+	Output    int64         `json:"output"`
+	Read      int64         `json:"read"`
+	Write     int64         `json:"write"`
+	Cost      float64       `json:"cost_usd"`
+	Coverage  tokenCoverage `json:"cache_coverage,omitzero"`
 }
 
 var errTokenArchive = errors.New("invalid token usage archive")
+
+// Count only metered receipts whose cache fields could be inspected. Rows
+// archived by older versions retain their token totals but contribute no
+// observations. Keep this a value: read-side merges and rollback snapshots
+// copy buckets and must never share mutable counts with the live ledger.
+type tokenCoverage struct {
+	Known    int64 `json:"known"`
+	Reported int64 `json:"reported"`
+}
+
+func (c *tokenCoverage) UnmarshalJSON(raw []byte) error {
+	type plain tokenCoverage
+	v := plain{Reported: -1}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(&v) != nil || v.Known < 1 || v.Reported < 0 || v.Reported > v.Known {
+		return errTokenArchive
+	}
+	*c = tokenCoverage(v)
+	return nil
+}
 
 func (a *tokenArchive) UnmarshalJSON(raw []byte) error {
 	type plain tokenArchive
@@ -70,11 +92,14 @@ func (r *tokenBucket) UnmarshalJSON(raw []byte) error {
 }
 
 func (r tokenBucket) validTotals() bool {
+	c := r.Coverage
 	return r.Calls > 0 && r.Calls <= maxTokenCounter && r.Estimated >= 0 && r.Estimated <= r.Calls &&
 		r.Failed >= 0 && r.Failed <= r.Calls && r.Missing >= 0 && r.Missing <= r.Calls &&
 		r.Input >= 0 && r.Output >= 0 && r.Output <= maxTokenCounter && r.Input <= maxTokenCounter-r.Output &&
 		(r.Calls == r.Missing) == (r.Input+r.Output == 0) && r.Input+r.Output >= r.Calls-r.Missing &&
-		r.Read >= 0 && r.Read <= r.Input && r.Write >= 0 && r.Write <= r.Input-r.Read && validCost(r.Cost)
+		r.Read >= 0 && r.Read <= r.Input && r.Write >= 0 && r.Write <= r.Input-r.Read && validCost(r.Cost) &&
+		c.Known <= r.Calls-r.Missing && c.Reported >= 0 && c.Reported <= min(c.Known, r.Input) &&
+		(c.Known < r.Calls-r.Missing || c.Reported > 0 || r.Read+r.Write == 0)
 }
 
 func validTokenDay(day string) bool {
@@ -220,6 +245,11 @@ func (b *tokenBucket) add(c CallRecord, estimated bool) bool {
 	}
 	if u.Input == 0 && u.Output == 0 {
 		n.Missing++
+	} else {
+		n.Coverage.Known++
+		if u.CacheReported() {
+			n.Coverage.Reported++
+		}
 	}
 	n.Input += int64(u.Input)
 	n.Output += int64(u.Output)

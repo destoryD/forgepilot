@@ -21,7 +21,8 @@ type historySample struct {
 	Rows                  []struct {
 		Day, Repo, Kind                                                         string
 		Calls, Missing, Estimated, Failed, Archived, Input, Output, Read, Write int
-		Cost                                                                    float64 `json:"cost_usd"`
+		Cost                                                                    float64                         `json:"cost_usd"`
+		Coverage                                                                struct{ Known, Reported int64 } `json:"cache_coverage"`
 	}
 }
 
@@ -90,6 +91,9 @@ func TestTokenArchiveEvictionRestartAndRollback(t *testing.T) {
 			t.Fatalf("%+v", r)
 		}
 		p, w := r.Rows[0], r.Rows[1]
+		if p.Coverage.Known != 67 || p.Coverage.Reported != 67 || w.Coverage.Known != 106 || w.Coverage.Reported != 106 {
+			t.Fatalf("coverage lost across retention boundary: %+v %+v", p.Coverage, w.Coverage)
+		}
 		if p.Kind != "planning" || p.Calls != 67 || p.Archived != 3 || p.Input != 67*200 || p.Output != 67*80 ||
 			p.Read != 67*50 || p.Write != 67*25 || p.Estimated+p.Failed+p.Missing != 0 || math.Abs(p.Cost-67*.00036) > 1e-12 {
 			t.Fatalf("planning totals: %+v", p)
@@ -182,6 +186,7 @@ func TestTokenArchiveConcurrentSettlementAndRevocation(t *testing.T) {
 		}
 		row := h.Rows[0]
 		if row.Repo != repo || row.Kind != "task" || row.Calls < prior || row.Archived != row.Calls-taskCallLimit ||
+			row.Coverage.Known != int64(row.Calls) || row.Coverage.Reported != 0 ||
 			row.Input != 3*row.Calls || row.Output != row.Calls || math.Abs(row.Cost-.001*float64(row.Calls)) > 1e-12 {
 			failure = "torn or unscoped history"
 		}
@@ -317,6 +322,69 @@ func TestTokenArchiveLegacyAndUncertainCalls(t *testing.T) {
 	s.archiveCall("a/b", "task", c, false)
 	if slices.Equal(s.TokenArchive.Rows, original.Rows) || original.Rows[0].Calls != 1 {
 		t.Fatal("prior snapshot mutated")
+	}
+}
+
+func TestTokenArchiveMixedCoverageSameDay(t *testing.T) {
+	const repo = "demo/checkout"
+	at := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	old := tokenBucket{Day: at.Format(time.DateOnly), Repo: repo, Kind: "task", Calls: 4, Missing: 1, Input: 20, Output: 5, Read: 5}
+	s := State{Mode: "live", Day: old.Day, TokenArchive: &tokenArchive{Rows: []tokenBucket{old}}}
+	before := s.TokenArchive.clone()
+	add := func(u agent.Usage) {
+		s.archiveCall(repo, "task", CallRecord{Time: at, Status: "ok", Usage: u}, false)
+	}
+	var zero agent.Usage
+	if err := json.Unmarshal([]byte(`{"prompt_tokens":8,"cache_read_tokens":0}`), &zero); err != nil {
+		t.Fatal(err)
+	}
+	add(agent.Usage{})
+	if raw, err := json.Marshal(s.TokenArchive); err != nil || bytes.Contains(raw, []byte("cache_coverage")) {
+		t.Fatalf("missing usage must preserve the old format: %s, %v", raw, err)
+	}
+	add(zero)
+	add(agent.Usage{Input: 2, CacheWrite: 3})
+	add(agent.Usage{Output: 6})
+	want := old
+	want.Calls, want.Missing, want.Input, want.Output = 8, 2, 30, 11
+	want.Coverage = tokenCoverage{Known: 3, Reported: 1}
+	if before.Rows[0] != old || !slices.Equal(s.TokenArchive.Rows, []tokenBucket{want}) {
+		t.Fatalf("incorrect merge or modified rollback copy: %+v, %+v", s.TokenArchive, before)
+	}
+	raw, err := json.Marshal(s.TokenArchive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var after tokenArchive
+	if err := json.Unmarshal(raw, &after); err != nil || !slices.Equal(after.Rows, []tokenBucket{want}) {
+		t.Fatalf("mixed coverage did not survive reload: %s, %v", raw, err)
+	}
+}
+
+func TestTokenArchiveCoverageInput(t *testing.T) {
+	const state = `{"mode":"live","schema_version":10,"day":"2028-03-01","tasks":[],"token_archive":{"rows":[{"day":"2028-02-29","repo":"demo/checkout","kind":"task","calls":4,"input":2,"output":4,"read":1,"write":1,"missing":1,"failed":0,"estimated":1,"cost_usd":0.25`
+	const tail = `}]}}`
+	const key = `,"cache_coverage":`
+	// An old aggregate can contain cache tokens without knowing how many
+	// calls reported them. Appending an unreported call is valid.
+	for _, extra := range []string{"", key + `{"known":1,"reported":0}`, key + `{"known":3,"reported":2}`} {
+		raw := state + extra + tail
+		if CheckTokenArchive("live", strings.NewReader(raw)) != nil || CheckState("live", strings.NewReader(raw)) != nil {
+			t.Fatalf("rejected compatible coverage %s", extra)
+		}
+	}
+	for _, bad := range []string{
+		`null`, `[]`, `{}`, `{"known":1}`, `{"reported":0}`, `{"known":0,"reported":0}`,
+		`{"known":null,"reported":0}`, `{"known":2,"reported":null}`, `{"known":true,"reported":1}`,
+		`{"known":1.0,"reported":1}`, `{"known":1,"reported":-1}`, `{"known":2,"reported":"1"}`,
+		`{"known":2,"reported":0,"unknown":1}`, `{"known":1,"reported":1,"reported":1}`,
+		`{"Known":1,"reported":1}`, `{"known":4,"reported":2}`, `{"known":2,"reported":3}`,
+		`{"known":3,"reported":3}`, `{"known":3,"reported":0}`,
+	} {
+		raw := state + key + bad + tail
+		if CheckTokenArchive("live", strings.NewReader(raw)) == nil || CheckState("live", strings.NewReader(raw)) == nil {
+			t.Fatalf("accepted invalid coverage %s", bad)
+		}
 	}
 }
 

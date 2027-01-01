@@ -250,7 +250,40 @@ func checkState(id string) {
 	fmt.Printf("SMOKE demo.json schema=10 owner=10001 task=%s attempt=1 cost=0 check-state=ok\n", id)
 }
 
+// Validate live snapshots over stdin before the demo opens /data.
+func checkTokenCoverage() {
+	const row = `{"schema_version":10,"mode":"live","day":"2026-12-01","tasks":[],"token_archive":{"rows":[
+		{"day":"2026-12-01","repo":"demo/checkout","kind":"task","calls":4,"missing":1,
+		"estimated":1,"failed":0,"input":20,"output":5,"read":3,"write":0,"cost_usd":0.01`
+	for _, tc := range []struct {
+		name, extra string
+		valid       bool
+	}{
+		{"legacy", "", true},
+		{"mixed", `,"cache_coverage":{"known":2,"reported":1}`, true},
+		// Only three of the four calls have usage.
+		{"overcount", `,"cache_coverage":{"known":4,"reported":1}`, false},
+	} {
+		raw := []byte(row + tc.extra + `}]}}`)
+		for _, flag := range []string{"-check-state", "-check-token-archive"} {
+			out, err := oneShot(program, raw, flag, "live")
+			if tc.valid {
+				check(err == nil, "%s %s: %v %s", flag, tc.name, err, out)
+				continue
+			}
+			var exit *exec.ExitError
+			check(errors.As(err, &exit) && exit.ExitCode() == 1 && strings.Contains(out, "state_check_failed"),
+				"%s %s: %v %s", flag, tc.name, err, out)
+		}
+	}
+	entries, err := os.ReadDir("/data")
+	must(err)
+	check(len(entries) == 0, "archive checks wrote to /data")
+	fmt.Println("SMOKE token_archive legacy=ok cache_coverage=ok overcount=rejected /data=empty")
+}
+
 func run() {
+	checkTokenCoverage()
 	out, err := oneShot("/bin/forgepilot-runner", nil, "-help")
 	check(err == nil && strings.Contains(out, "Usage of forgepilot-runner:") && strings.Contains(out, "-socket"), "runner -help %v %s", err, out)
 	fmt.Println("SMOKE runner -help=ok, Docker not requested")

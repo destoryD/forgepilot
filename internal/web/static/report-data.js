@@ -87,7 +87,7 @@
         rejected:!planning && reviewRejected(r,state.mode),
         fallback:!!r.fallback,ms:r.status!=="interrupted" && !(estimated && !input && !r.usage.completion_tokens) && recorded(r.duration_ms) ? r.duration_ms : null,
         input,output:r.usage.completion_tokens,
-        cacheInvalid:!valid,cacheReported:valid && (r.usage.cache_read_tokens!=null || r.usage.cache_write_tokens!=null),
+        cacheInvalid:!valid,cacheReported:input>0 && valid && (r.usage.cache_read_tokens!=null || r.usage.cache_write_tokens!=null),
         read:valid ? read : 0,write:valid ? write : 0,
         readUSD:valid && read ? (r.cache_read_usd ?? 0) : 0, writeUSD:valid && write ? (r.cache_write_usd ?? 0) : 0});
       return cost;

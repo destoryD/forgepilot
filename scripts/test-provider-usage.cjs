@@ -74,8 +74,13 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
     assert.equal(p.usage.cache_reported_calls,2);
     assert.equal(p.usage.planning_calls,3);
     assert.ok(Math.abs(p.usage.cost_usd-cost)<1e-12);
+    const history=await api("tokens/history");
+    assert.equal(history.rows.reduce((n,r)=>n+r.cache_coverage.known,0),3);
+    assert.equal(history.rows.reduce((n,r)=>n+r.cache_coverage.reported,0),2);
+    assert.equal(history.rows.reduce((n,r)=>n+r.read,0),10);
     await stopControl();
     await startControl(dir);
+    assert.deepEqual((await api("tokens/history")).rows,history.rows);
     const restored=(await api("providers")).providers[0];
     assert.deepEqual(restored.usage,p.usage);
     assert.deepEqual(restored.model_usage,p.model_usage);

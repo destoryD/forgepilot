@@ -342,8 +342,13 @@ Content-Type: application/json
 
 `rows` 按 `day`、`repo` 和 `kind` 升序。每行都是一天内一个仓库和一种来源（`task` 或 `planning`）的合计，包含仍可查到的调用及已移出明细的用量。`calls` 含 `archived` 次归档。`missing`、`estimated`、`failed` 分别记录无用量、带估算、失败或中断的次数，三者可重叠。Token 总数为 `input + output`，缓存读写 `read`、`write` 均已计入输入。`cost_usd` 为账本记录的美元费用。下例中的归档次数和缓存无需再相加。
 
+开发版的行可带 `cache_coverage`。`known` 是有用量且可检查拆分的调用数，`reported` 是其中保留有效拆分的次数，包括正输入时明确上报的零。整个对象缺省时两个计数按零处理。旧行仍可含正数读写。下例中 65 次都有用量，均未见有效拆分。
+
+- 未见拆分为 `known - reported`，无法核对为 `calls - missing - known`。后者主要来自旧归档。
+- 跨期时分别累加计数，以 `sum(reported) / sum(known)` 计算覆盖率。分母为零时比例未知。页面导出的 `total` 与 `series` 各项在 `cache_coverage` 中额外给出 `unknown`，接口和数据卷只存两项计数。
+
 ```json
-{"view":"token_history","mode":"live","day":"2027-01-01","from":"2026-01-01","planning":true,"partial":false,"rows":[{"day":"2027-01-01","repo":"demo/checkout","kind":"planning","calls":65,"missing":0,"estimated":0,"failed":0,"input":22100,"output":5330,"read":0,"write":0,"cost_usd":0.03276,"archived":1}]}
+{"view":"token_history","mode":"live","day":"2027-01-01","from":"2026-01-01","planning":true,"partial":false,"rows":[{"day":"2027-01-01","repo":"demo/checkout","kind":"planning","calls":65,"missing":0,"estimated":0,"failed":0,"input":22100,"output":5330,"read":0,"write":0,"cost_usd":0.03276,"cache_coverage":{"known":65,"reported":0},"archived":1}]}
 ```
 
 ## 按原请求找回规划（1.103.0）

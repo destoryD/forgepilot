@@ -201,10 +201,11 @@ def check_token_archive(state, version):
         check_day(archive["incomplete_through"])
     counters = {"calls", "missing", "estimated", "failed", "input", "output", "read", "write"}
     fields = counters | {"day", "repo", "kind", "cost_usd"}
+    coverage_fields = fields | {"cache_coverage"}
     limit = 2**53 - 1
     seen = set()
     for row in archive["rows"]:
-        require(isinstance(row, dict) and row.keys() == fields and valid_repo(row["repo"])
+        require(isinstance(row, dict) and row.keys() in (fields, coverage_fields) and valid_repo(row["repo"])
                 and row["kind"] in ("task", "planning"), "Invalid token archive row")
         check_day(row["day"])
         key = row["day"], row["repo"], row["kind"]
@@ -218,6 +219,15 @@ def check_token_archive(state, version):
         require(calls > 0 and max(missing, row["estimated"], row["failed"]) <= calls
                 and calls - missing <= total <= limit and (missing == calls) == (total == 0)
                 and row["read"] + row["write"] <= row["input"], "Invalid token archive counts")
+        if "cache_coverage" in row:
+            coverage = row["cache_coverage"]
+            require(isinstance(coverage, dict) and coverage.keys() == {"known", "reported"}
+                    and all(type(n) is int for n in coverage.values()), "Invalid token archive cache coverage")
+            known, reported = coverage["known"], coverage["reported"]
+            # Legacy calls can contribute cache tokens without a report count.
+            require(1 <= known <= calls - missing and 0 <= reported <= min(known, row["input"])
+                    and (known < calls - missing or reported > 0 or row["read"] + row["write"] == 0),
+                    "Invalid token archive cache counts")
 
 
 def review_decisions(state):

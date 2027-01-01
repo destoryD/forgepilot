@@ -54,6 +54,11 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
     assert.ok(history.planning && !history.partial);
     assert.equal(history.rows.reduce((sum,row)=>sum+row.archived,0),1);
     assert.equal(history.rows.reduce((sum,row)=>sum+row.calls,0),65);
+    // These model receipts report input and output but no cache fields.
+    // Evicting the first call must not make it uncheckable after restart.
+    for(const row of history.rows) {
+      assert.deepEqual(row.cache_coverage,{known:row.calls,reported:0});
+    }
     assert.ok(Math.abs(history.rows.reduce((sum,r)=>sum+r.cost_usd,0)-cost)<1e-9);
     await stopControl();
     await start();
@@ -67,11 +72,16 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
     for(const [key,value] of Object.entries({calls:65,input:65*340,output:65*82,total:65*422,archived:1,missing:0,estimated:0})) {
       assert.equal(await page.innerText("#tokens-history-"+key),value.toLocaleString("zh-CN"),key);
     }
+    assert.equal(await page.innerText("#tokens-history-cache-coverage"),"0 / 65（0%）");
+    assert.equal(await page.innerText("#tokens-history-cache-unreported"),"65");
+    assert.equal(await page.innerText("#tokens-history-cache-unknown"),"0");
+    assert.equal(await page.innerText("#tokens-history-cache"),"—");
     const [file]=await Promise.all([page.waitForEvent("download"),page.click("#tokens-export")]);
     const raw=fs.readFileSync(await file.path(),"utf8");
     assert.ok(!/独立规划留存边界复测|核对归档与恢复|idempotency_key|planner-v1|fake-model|fake-github/.test(raw));
     const exported=JSON.parse(raw);
     assert.equal(exported.total.total,27430);
+    assert.deepEqual(exported.total.cache_coverage,{known:65,reported:0,unknown:0});
     assert.ok(Math.abs(exported.total.cost_usd-cost)<1e-9);
     await snap("token-history-volume");
     assert.equal(plans.length-before,65);
