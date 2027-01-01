@@ -330,7 +330,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 type result struct {
 	review          *reviewCandidate
 	reviewWait      bool
-	reviewOutage    bool
+	reviewFailed    bool
 	completedCheck  bool
 	unsent          *unsentCorrection
 	observed        string
@@ -360,9 +360,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	err := e.execute(sub, t, &res)
 	bindingStop := errors.Is(err, agent.ErrSDKBindingMismatch) || errors.Is(err, errSDKCatalog) || errors.Is(err, errSDKLimit)
 	modelStop := terminalModelFailure(err) || bindingStop
-	// A service outage says nothing about the patch, even when no review
-	// candidate can be retained. Local seat timeouts keep their own stop.
-	unavailable := errors.Is(err, agent.ErrSDKUnavailable) || res.reviewOutage && !res.reviewWait
+	// An unsuccessful review is not a repair instruction, even when the
+	// failure is ineligible for patch reuse (e.g. HTTP 401 or a budget gate).
+	preservePhase := errors.Is(err, agent.ErrSDKUnavailable) || res.reviewFailed
 	if modelStop {
 		// Permanent rejections and billed failures require operator attention.
 		// Replaying the whole task could charge earlier roles twice.
@@ -490,7 +490,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		} else {
 			current.fail(reason + "，已保留通过测试的补丁。可确认费用后重新测试并审查")
 		}
-	case contextStop || refusal == nil && (modelStop || unavailable && !stopping && (res.permanent || current.Attempt >= current.Max)):
+	case contextStop || refusal == nil && (modelStop || preservePhase && !stopping && (res.permanent || current.Attempt >= current.Max)):
 		// Local input limits and model diagnostics are not patch
 		// feedback. Even an existing PR with no candidate must keep
 		// its original repair instructions on an explicit retry.
@@ -557,7 +557,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	case res.permanent || current.Attempt >= current.Max:
 		current.fail(err.Error())
 	default:
-		if unavailable && refusal == nil {
+		if preservePhase && refusal == nil {
 			// Keep first-only reviewers active. No code verdict was issued.
 			e.scheduleRetry(current, err.Error())
 		} else {
@@ -566,6 +566,11 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		if retryAt.After(current.Next) {
 			current.Next = retryAt
 		}
+	}
+	// A separate policy gate can stop a review before any verdict. Preserve
+	// the same phase for a later explicit retry without granting patch reuse.
+	if res.reviewFailed && current.Status == "failed" && current.ReviewStop == "" {
+		current.ReviewStop = reviewService
 	}
 	if feedback != "" && (current.Status == "queued" || current.Status == "failed") {
 		current.Feedback = feedback
@@ -816,18 +821,19 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		// the writer would bill it again and skip first-only reviewers.
 		// An explicit refusal still supplies genuine repair feedback.
 		var refusal *reviewRefusal
-		res.reviewWait = !demo && errors.Is(err, errModelSeatTimeout) && !errors.As(err, &refusal)
+		noVerdict := !demo && !errors.As(err, &refusal) && err != errUnpublishedReview
+		res.reviewWait = noVerdict && errors.Is(err, errModelSeatTimeout)
+		res.reviewFailed = noVerdict && !res.reviewWait
 		if errors.Is(err, agent.ErrTaskContext) || err == errUnpublishedReview || res.reviewWait {
 			res.permanent = true
 		}
 		// Cancellation during accounting cannot invalidate an explicit
 		// refusal or an outage already classified by every failing reviewer.
-		rejects := rejectingRoles(err)
-		res.reviewOutage = temporaryReviewFailure(err)
+		rejects, outage := rejectingRoles(err), temporaryReviewFailure(err)
 		_, contextStop := err.(reviewContextFailure)
 		stopped := ctx.Err()
-		res.completedCheck = stopped == nil || stopped == context.Canceled && (len(rejects) > 0 || res.reviewOutage || contextStop)
-		if !demo && t.Number == 0 && res.completedCheck && (res.reviewOutage || contextStop) {
+		res.completedCheck = stopped == nil || stopped == context.Canceled && (len(rejects) > 0 || outage || contextStop)
+		if !demo && t.Number == 0 && res.completedCheck && (outage || contextStop) {
 			// A one-shot review uses the same changes and original files
 			// without writer feedback or planning advice. Save only its size.
 			req.Feedback, req.Advice = "", ""

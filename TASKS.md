@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- [x] P0 [强制复核与费用拦截](docs/testing.md#审查故障重试)。已领取的任务因服务商拒绝、角色额度不足或路由超支而没有得到审查结论时，重试必须补齐原复核。
+
 - [x] P1 [按来源应用工作流模板](docs/testing.md#按来源应用工作流模板)。新增依赖维护，保留默认全局方式，重启后返修按来源调用并计费。
 
 - [x] P0 [审查故障重试](docs/testing.md#审查故障重试)。服务不可用时保留原意见和首轮复核要求。
@@ -610,7 +612,7 @@
 | 批量创建 | 多仓库并行维护 | 已有 | 表格与清单导入 | 原子准入、幂等重放 | 256 批回执 | tasks/bulk | 模拟、并发、浏览器 | 恢复较早备份后需人工核对 | P1 | 断网重试返回相同 ID 和计数 | TestBulkTasksPreviewCommitOrderAndRestart、scripts/test-ui.cjs |
 | 仓库策略 | 核心仓库需审批且审查规范不同 | 已有 | 策略、预览、导入及回滚 | 派发隔离、审批复核、反馈分流 | 设置及历史 | settings、两种 preview | 本地模型协议、Edge、恢复 | 不能替换自定义角色或覆盖测试命令 | P1 | 全局约束不放松，热更新不串仓，原审批仍可复核 | TestRepoPolicyRuntimePerRepoIsolation、TestRepoPolicyLegacyAdditionReview、test-repo-policies.cjs |
 | 规划建议来源 | 分析只接收所需建议，复审可独立判断 | 本地已验 | 接收模式、依赖提示、试算及任务计划 | 按完成批次过滤并核对输入上限 | 格式 10 保存来源，正文仅在本轮内存中使用 | settings、workflows/preview、tasks/{id} | Go、维护、Edge、离线新旧程序 | 其他输出仍可间接携带内容，未覆盖通用节点映射 | P1 | 遗留配置兼容，空数组重启不丢，主备使用相同范围，重审无建议 | TestAdviceSourcesPersistAndRollback、TestAdviceFromRuntime、test-advice-sources.cjs |
-| 审查故障重试 | 服务恢复后按原条件重试 | 开发分支 | 沿用任务历史与重试 | 区分退回与服务故障 | 保留原反馈，重启验证 | 现有任务重试 | 七种模拟场景、竞态 | 整单重试可能重复计费 | P0 | 不跳过首轮审查，已有 PR 不丢反馈，真退回走返修 | [审查故障重试](docs/testing.md#审查故障重试) |
+| 审查故障重试 | 服务恢复后按原条件重试 | 开发分支 | 沿用任务历史与重试 | 区分退回、服务故障和费用拦截 | 保留原反馈，重启验证 | 现有任务重试 | 13 种模拟场景、重启、竞态 | 整单重试可能重复计费 | P0 | 不跳过首轮审查，已有 PR 不丢反馈，真退回走返修 | [审查故障重试](docs/testing.md#审查故障重试) |
 | 角色预算边界 | 配置刚好覆盖主备的金额 | 开发分支 | 路由与重审试算 | 计价、派发、结算后复核 | 沿用角色日账本 | settings、workflows/preview | Go、Node、Edge | 未验证真实厂商结算 | P0 | 精确预算可用，少一微美元或余额耗尽时拒绝 | [边界回归](docs/testing.md#角色预算边界) |
 | 工作流试算 | 按来源增补分析、复核并对比费用 | 开发分支 | 范围、执行图、确认及草稿 | 10 个模板，复用来源筛选 | 沿用角色来源、版本与回滚 | workflows/templates、workflows/preview | 90 组合、HTTP、重启、Edge | 同一来源覆盖所有仓库，不能按测试仓库限定 | P1 | 不影响其他来源和固定指令，冲突时禁止覆盖，保留审批 | [按来源应用工作流模板](docs/testing.md#按来源应用工作流模板) |
 | 状态恢复 | 容器重建 | 已有 | 故障提示 | 单写锁与校验 | 旧格式分版备份 | state | 重启 | 整库快照写入 | P0 | 拒绝未知版本并保留原数据 | TestStateUpgradeAndRecovery、TestMigrationPreservesLegacyGlobalToken |

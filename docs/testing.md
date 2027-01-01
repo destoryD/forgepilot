@@ -70,6 +70,8 @@
 
 ## 审查故障重试
 
+`go test -count=2 -run '^TestReviewRetry(PhaseAfterAuthError|RoleBudgetAfterClaim|PhaseAfterRouteCap)$' ./internal/pilot`。模拟首轮 401、并行 401 与 503、返修 401 和次数耗尽后的手动重试。另让两个任务共同预留 0.14 美元角色额度，首个复核实报 0.08002 美元，第二个任务暂停派发。重启后仍不能省略仅首轮启用的 QA。调高至 0.20 美元后恢复完整复核。路由超支停止后，手动重试也必须经过 QA。
+
 `go test -count=5 -shuffle=on -run '^TestReviewRetry(PhaseAfterTransientFailure|OutageExistingPR)$' ./internal/pilot`。模拟直连模型和仓库，核对主备 503、仅首轮角色 429、返修后再失败、并行多故障、并行部分通过、并行明确退回和已有 PR 手动重试。重启后按原来源、首轮或返修状态核对实际调用序列和费用，故障阶段不得发布。
 
 
