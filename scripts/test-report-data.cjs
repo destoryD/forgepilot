@@ -22,6 +22,15 @@ assert.equal(date(day(at)),"2028-03-01");
 assert.equal(usd(.00000004),"＜$0.000001");
 assert.equal(usd(.125),"$0.125");
 assert.equal(usd(0),"$0.00");
+// The same three charges arrive in call order or in two daily subtotals.
+const detailSum=.0600005+.01+.01, groupedSum=.02+.0600005;
+assert.notEqual(detailSum,groupedSum);
+for(const amount of [detailSum,groupedSum,.08000050000001]) assert.equal(usd(amount),"$0.080001");
+assert.equal(usd(.08000049999999),"$0.08");
+assert.equal(usd(12345.1234564999),"$12,345.123456");
+assert.equal(usd(.0000009999999999),"＜$0.000001");
+assert.equal(usd(-0),"$0.00");
+for(const amount of [null,undefined,-1,NaN,Infinity]) assert.equal(usd(amount),"—");
 {
   const rejected={...call,stage:"review",review_rejected:true};
   const s=snapshotOf(withCalls(rejected,{...rejected,status:"failed"},{...rejected,stage:"code"},

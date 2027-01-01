@@ -4,8 +4,18 @@
   const DAY = 86400000;
   const day = t => typeof t==="string" ? Math.floor(Date.parse(t) / DAY) : NaN;
   const date = n => new Date(n * DAY).toISOString().slice(0,10);
-  const usd = n => n > 0 && n < .000001 ? "＜$0.000001" :
-    "$" + n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
+  const dollars = new Intl.NumberFormat("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
+  function usd(n) {
+    if (!Number.isFinite(n) || n<0) return "—";
+    if (n>0 && n<1e-6) return "＜$0.000001";
+    // Grouping the same receipts by day or source can put their sum just
+    // below a half-microdollar. Correct only display ties, never the ledger.
+    const micros=n*1e6;
+    const gap=Math.floor(micros)+.5-micros;
+    const tolerance=Math.min(2*Number.EPSILON*micros,1e-6);
+    if (micros<Number.MAX_SAFE_INTEGER && gap>=0 && gap<=tolerance) n=Math.ceil(micros)/1e6;
+    return "$"+dollars.format(n || 0);
+  }
   const stages = new Map([["code","编码"],["review","审查"],["plan","规划"],["goal","目标规划"]]);
   const pullKey = t => t.repo.toLowerCase()+"#"+t.pr_number;
   // A completed request and a positive review are independent outcomes.

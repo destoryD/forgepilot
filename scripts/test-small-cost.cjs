@@ -29,7 +29,7 @@ module.exports=async function smallCost(page,snap) {
   const open=id=>page.evaluate(id=>window.ForgeNavigation.open(id),id);
   const cases=[
     [.003,"$0.003"],[.000125,"$0.000125"],[.000001,"$0.000001"],
-    [5e-7,"＜$0.000001"],[0,"$0.00"],[undefined,"—"]
+    [5e-7,"＜$0.000001"],[0,"$0.00"],[.0600005+.01+.01,"$0.080001"],[undefined,"—"]
   ];
   const goals=cases.map(([cost_usd],i)=>({
     id:String(i+1).repeat(16),title:"金额核对 "+i,repo,base:"main",cost_usd,
@@ -49,9 +49,9 @@ module.exports=async function smallCost(page,snap) {
     });
     return route.fallback();
   };
-  const refresh=async (spent_usd,reserved_usd)=>{
+  const refresh=async (spent_usd,reserved_usd,events=base.inbox_events)=>{
     const budget_usd=.003126;
-    snapshot={...base,mode:"live",spent_usd,reserved_usd,budget_usd,attempt_usd:.000001,
+    snapshot={...base,mode:"live",spent_usd,reserved_usd,budget_usd,attempt_usd:.000001,inbox_events:events,
       repo_limits:{...base.repo_limits,[repo]:{...base.repo_limits?.[repo],
         daily_usd:budget_usd,spent_usd,reserved_usd}}};
     await page.evaluate(()=>window.refreshPilot());
@@ -82,6 +82,12 @@ module.exports=async function smallCost(page,snap) {
     assert.equal(await el("sys-cost").innerText(),"$0.00 / $0.00");
     assert.equal(await el("sys-available").innerText(),"$0.003126");
     assert.equal(await el("cost-progress").getAttribute("value"),"0");
+    const events=[{kind:"budget",id:"rounding-fixture"}];
+    await refresh(.0600005+.01+.01,5e-7,events);
+    await open("inbox");
+    const budget=page.locator('#inbox-list [data-kind="budget"] p');
+    assert.equal(await budget.innerText(),"今日已用 $0.080001，预留 ＜$0.000001，预算 $0.003126。");
+    await refresh(0,0);
     await open("goals");
     for(const [i,g] of goals.entries()) {
       await page.locator('[data-goal-id="'+g.id+'"]').click();

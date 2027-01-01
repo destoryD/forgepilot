@@ -106,9 +106,18 @@ module.exports=async ({page,url,snap})=>{
     await stat("cache-unreported",unreported);
     await stat("cache-unknown",unknown);
   };
-  const download=async ()=>{
+  // Pace the burst of real exports. A fast headless browser can otherwise
+  // throttle repeated downloads while the page is still accepting clicks.
+  let lastDownload=0;
+  const rawDownload=async ()=>{
+    const wait=lastDownload+160-Date.now();
+    if(wait>0) await new Promise(resolve=>setTimeout(resolve,wait));
     const [file]=await Promise.all([page.waitForEvent("download"),el("export").click()]);
-    const raw=fs.readFileSync(await file.path(),"utf8");
+    lastDownload=Date.now();
+    return fs.readFileSync(await file.path(),"utf8");
+  };
+  const download=async ()=>{
+    const raw=await rawDownload();
     assert.doesNotMatch(raw,/detail-only|detail-model|agent_calls|"(tasks|rows|groups)"/);
     const data=JSON.parse(raw);
     assert.equal(data.view,"token_history");
@@ -387,6 +396,40 @@ module.exports=async ({page,url,snap})=>{
     assert.equal(narrowed.repo,shop);
     assert.equal(narrowed.total.cost_usd,.0600005);
     assert.equal(narrowed.total.calls,1);
+    await h("reset").click();
+
+    // The same three unarchived calls are added individually in the report
+    // and by source in history. Only the displayed dollars should round.
+    const single=detail(),task=single.tasks[0],call=task.agent_calls[0];
+    task.cost_usd=call.cost_usd=.0600005;
+    call.usage={prompt_tokens:120001,completion_tokens:0};
+    single.spent_usd=.0600005+.01+.01;
+    single.planning_calls=[1,2].map(i=>({repo:task.repo,estimated:false,call:{
+      ...call,time:day+"T00:0"+i+":00Z",stage:"goal",name:"规划",model:"planner",
+      cost_usd:.01,usage:{prompt_tokens:20000,completion_tokens:0}
+    }}));
+    await load(single,{endpoint:report,action:"tab-detail"});
+    await el("period").selectOption("today");
+    assert.equal(await el("total").innerText(),"160,001");
+    assert.equal(await el("cost").innerText(),"时段费用 $0.080001");
+    const detailJSON=JSON.parse(await rawDownload());
+    assert.deepEqual([detailJSON.from,detailJSON.to,detailJSON.metrics.calls],[day,day,3]);
+    assert.equal(detailJSON.metrics.cost,.0600005+.01+.01);
+    assert.equal(detailJSON.trend[0].cost,detailJSON.metrics.cost);
+    await el("reset").click();
+    const bucket=(kind,calls,input,cost_usd)=>({...data.rows[0],day,repo:task.repo,kind,calls,input,
+      output:0,cost_usd,archived:0,cache_coverage:{known:calls,reported:0}});
+    await load({...data,rows:[bucket("planning",2,40000,.02),bucket("task",1,120001,.0600005)]},
+      {action:"tab-history"});
+    await choose("period","month",160001); // January 1 is the only day in this month so far.
+    await choose("metric","cost_usd",160001);
+    await trend("cost_usd","每日费用",/\$0\.080001.*2027-01-01/,1);
+    assert.equal(await h("cost").innerText(),"$0.080001");
+    assert.match(await rows.first().innerText(),/\$0\.080001/);
+    const historyJSON=await save();
+    assert.deepEqual([historyJSON.from,historyJSON.to,historyJSON.total.calls,historyJSON.total.archived],[day,day,3,0]);
+    assert.equal(historyJSON.total.cost_usd,.02+.0600005);
+    assert.notEqual(historyJSON.total.cost_usd,detailJSON.metrics.cost);
     await h("reset").click();
 
     // Only a valid split proves that a zero is measured. An older row with

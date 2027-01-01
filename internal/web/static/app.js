@@ -61,10 +61,7 @@ const timestamp = value => date.format(new Date(value)) + " " + time(value);
 const escapeMap = {"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"};
 const esc = s => String(s ?? "").replace(/[&<>"']/g, x => escapeMap[x]);
 const knownUSD = n => Number.isFinite(n) && n >= 0;
-// The first dashboard response can arrive before report-data.js loads.
-// Match its aggregate USD display while preserving finer per-call precision.
-const money = n => !knownUSD(n) ? "—" : n>0 && n<1e-6 ? "＜$0.000001" :
-  "$"+n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
+const money = window.ForgeReportData.usd;
 const preciseMoney = n => n>0 && n<1e-9 ? "< $0.000000001" :
   (n??0).toLocaleString("en-US",{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:9});
 const source = t => sources.get(t.source) || t.source || "其他";

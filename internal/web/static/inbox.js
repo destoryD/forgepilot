@@ -71,7 +71,7 @@
       detail.textContent = task.repo + (task.pr_number ? " · PR #"+task.pr_number : "") + " · "+task.id;
     } else if (event.kind==="budget") {
       const spent = dashboard.spent_usd, hold = dashboard.reserved_usd;
-      const amount = number=>"$"+number.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
+      const amount = window.ForgeReportData.usd;
       detail.textContent = "今日已用 "+amount(spent)+"，预留 "+amount(hold)+"，预算 "+amount(dashboard.budget_usd)+"。";
       stamp.textContent = dashboard.day+" UTC";
     } else detail.textContent = hint;
