@@ -105,6 +105,10 @@ gateway/.venv/bin/python -B gateway/loopback.py
 
 ## 发布登记前中断
 
+`TestUnpublishedReviewManualRetry` 验证首次、返修和已有 PR 三种任务分别遇到停服、进程退出和设置历史过期。在没有旧执行历史可查的情况下，核对重启不会自动派发、手动重试后计划与实际角色一致、原有意见和费用保留、已有 PR 不会另建。`TestUnpublishedReviewRetryScope` 和 `TestUnpublishedReviewRetryPrivacy` 检查普通测试失败、旧轮次回执及敏感意见。Go 测试使用本地模型和仓库替身。
+
+`scripts/test-review-volume.cjs` 在暂停的独立临时卷写入一次成功复核后中断的样例。浏览器通过实际的 `/api/batch` 确认重试，重启控制面后核对计划仍为「完整流程」，记录、费用和尝试数不变。桌面和手机均检查计划。没有启动执行器或调用外部服务。
+
 `TestStopAfterSuccessfulReview` 模拟在发布前最后一次 Issue 核对时停服、中断工作任务或手动取消。`TestReviewSuccessSnapshot` 从实际保存的字节重启，覆盖首轮、返修、备用模型、未完成复核和调用失败。`TestReviewSuccessSnapshotSettings` 在领取任务后修改角色，检查历史配置可用和过期时的区别。核对额外调用次数、费用和模拟发布次数。`TestShutdownAfterPublicationJournal` 检查有登记的发布重放原补丁，暂停期间不运行。命令行和维护脚本另行验证镜像回退能力。 `TestReviewSuccessSnapshotBeforeFailureSettlement` 在运行中收紧文件数限制，再由另一笔设置写入保存尚未结束的审查摘要，核对重启不会重复生成或发布。
 
 ## 首次升级中断验证

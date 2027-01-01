@@ -177,7 +177,17 @@ func (t *Task) retryingReview() bool {
 // summary. Match the persisted summary exactly, never a visible/redacted
 // projection or just a prefix. History can be evicted independently.
 func (e *Engine) retryFeedback(t *Task) string {
-	if t.Status != "failed" || t.Attempt == 0 || t.JournalDigest != "" || t.Feedback == "" {
+	if t.Status != "failed" || t.Attempt == 0 || t.JournalDigest != "" {
+		return t.Error
+	}
+	// An interruption after review supplies no new repair instructions.
+	// Match the persisted notice and a receipt from this attempt even
+	// when attempt history has expired. Empty feedback selects first-only roles.
+	if e.db.Mode == "live" && (t.Error == errUnpublishedReview.Error() || t.Error == unverifiedReviewStop) &&
+		t.hasSuccessfulReview(t.Calls) {
+		return publicText(e.redactCredential(t.Feedback))
+	}
+	if t.Feedback == "" {
 		return t.Error
 	}
 	// A local preflight error describes this attempt only. It cannot

@@ -6,6 +6,8 @@ import (
 	"slices"
 )
 
+const unverifiedReviewStop = "本轮已有复核调用，但无法核实派发时的设置或完整调用记录。已停止自动执行，请核对变更和费用后手动重试。"
+
 // CheckReviewCompletion detects snapshots an older controller might
 // requeue after a reviewer returned successfully. Only startup can resolve
 // the dispatch's actual role set. Keep in sync with has_review_completion.
@@ -43,7 +45,11 @@ func reviewCompletionCandidate(t *Task, a *AttemptRecord) bool {
 		a.Decision != "" || a.Calls <= 0 || a.Calls > len(t.Calls) || interruptedReviewRejected(t, a) {
 		return false
 	}
-	return slices.ContainsFunc(t.Calls[len(t.Calls)-a.Calls:], func(c CallRecord) bool {
+	return t.hasSuccessfulReview(t.Calls[len(t.Calls)-a.Calls:])
+}
+
+func (t *Task) hasSuccessfulReview(calls []CallRecord) bool {
+	return slices.ContainsFunc(calls, func(c CallRecord) bool {
 		return c.Attempt == t.Attempt && c.Stage == "review" && c.Status == "ok"
 	})
 }
@@ -59,7 +65,7 @@ func (e *Engine) stopAfterReviewCalls(t *Task, a *AttemptRecord) bool {
 	cfg, known := e.reviewDispatchConfig(a.SettingsAtClaim)
 	if len(calls) == 0 || !known {
 		a.Failure = "复核中断，无法核实原设置或调用明细"
-		t.fail("本轮已有复核调用，但无法核实派发时的设置或完整调用记录。已停止自动执行，请核对变更和费用后手动重试。")
+		t.fail(unverifiedReviewStop)
 		return true
 	}
 	job := *t

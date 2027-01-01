@@ -106,7 +106,7 @@
 - [x] P0 在设置变更前核对排队重审的影响，防止并发换入的新授权被无声撤销。
 - [ ] P1 追溯每次实仓派发使用的设置版本，覆盖重启、历史清理和同号配置切换。
 - [ ] P1 在执行历史中对比领取时和当前的在线设置，只列出已变化的设置项名称。
-- [ ] P0 修复等额费用被路由上限误拦的问题，核对试算、实际领取、计费和旧版批量回执。
+- [x] P0 修复等额费用被路由上限误拦的问题，核对试算、实际领取、计费和旧版批量回执。
 - [x] P0 保存演示首装端口，源码升级先核对已创建的容器、配置与数据卷再启动。
 - [ ] P0 从任务详情返回时保留列表筛选，原仓库消失后明确要求重新选择。
 - [ ] P0 任务名额用尽时允许管理员只读找回已生成的规划草稿。
@@ -122,11 +122,11 @@
 - [ ] P1 在工作流试算中标明额度核对时间，提示仓库与全局额度不足。
 - [x] P0 检查部署目录的环境文件是否会被跳过或替换，核对演示首装和换终端维护。
 - [ ] P1 在可用仓库变化后只读核对原批次，避免重新提交。
-- [ ] P0 核对并行审查意见、无调用预检失败、中断恢复和回退保护。
-- [ ] P0 验证 UTC 跨日时的任务保留、名额重置与浏览器预算试算。
+- [x] P0 核对并行审查意见、无调用预检失败、中断恢复和回退保护。
+- [x] P0 验证 UTC 跨日时的任务保留、名额重置与浏览器预算试算。
 - [ ] P1 复制角色时保留暂存的依赖和限流等待时间，恢复开关后重新校验。
 - [x] P0 保护首次升级中断后的回退清单，验证同格式回退和跨格式恢复。
-- [ ] P0 阻止复核通过后发布登记前的重复调用，核对正常停服、突然退出、配置变化、镜像回退和手动重试。
+- [x] P0 阻止复核通过后发布登记前的重复调用，核对正常停服、突然退出、配置变化、镜像回退和手动重试。
 - [ ] P1 从执行路线定位角色并返回，支持单次重审、条件分支和并行依赖。
 - [x] P0 防止审查等待名额超时导致重复编码，整单重试保留原审查条件。
 - [ ] P1 接入多种云端 Agent SDK，按角色选别名并沿用预算、权限和审批。
@@ -321,6 +321,8 @@
 
 1.93.0 的[部署向导验收](docs/testing.md#ghcr-部署向导)覆盖正式版输入、复制与降级、返回重验和手机布局。离线命令替身复查九种结果。部署回归见 `test-deploy.sh` 的 `reject_project`、`reject_override` 与 `test-maintenance.py` 的 `test_source_upgrade_rechecks_prepared_services_before_start`、`test_rollback_rechecks_prepared_services_before_start`、`test_first_prebuilt_upgrade_timeout_keeps_original_rollback_even_on_retry`、`test_first_upgrade_interrupted_after_migration_keeps_exact_legacy_restore`。文件持久化复查 `TestStateCommit` 与 `TestLegacyBackup` 系列。
 
+1.94.0 的[发布登记前中断](docs/testing.md#发布登记前中断)核对手动重试时的角色、原反馈、费用与目标 PR。三轮专项和 213 项维护测试覆盖重启与镜像回退检查。另复查 `TestParallelReviewFeedback`、`TestInterruptedRejectedReview`、`TestRouteCapPrecision`、`TestCallRecoveryUTCDayRollover`、`TestWorkflowRoleBudgetUTCHolds` 和 `test-workflow-role-budget.cjs`。跨日使用可控时间和过期的浏览器快照，不依赖实际午夜。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -334,17 +336,17 @@
 | 固定云端 Agent | 防止同一别名改绑后沿用旧价格和授权 | 验收中 | 主备目录、向导、路由、切换取消与核价提示 | 预检当前任务使用的主用绑定，网关派发前复核 | 使用完整模型标识，已有版本、报价与费用记录保留 | GET /models、POST /runs、离线解析 | Go、Python、Edge、回环模拟 | 无法感知厂商对同一型号的内部更新、账户或定价变化 | P0 | 旧部署不得执行，重启不重放，明确的拒绝结算零费用 | TestAgentSDKBindingDispatch、TestGoalPlanningSDKBindingRejection、TestAgentSDKBindingRecovery、TestAgentSDKReceiptKeepsReviewPhase、test-maintenance.py、test-agent-sdk.cjs |
 | SDK 预检与回执核对 | 接入前检查部署，接入后核实每次用量 | 验收中 | 复用目录与费用查看 | SDK 原始计数及终态校验 | 复用调用记录与核账流程 | 本地预检，沿用 /runs | 离线运行三个 SDK、模拟上游回环 | 云厂商实账待验，网关侧别名变更须人工协调 | P0 | 缺少映射可发现，用量矛盾不重发，明确失败保留用量 | GatewayConfigTests、ProviderTests、TestSDKGatewayLoopback |
 | 云端 Agent SDK | 不同角色接入不同的云端 Agent | 验收中 | 实仓接入向导、主备别名目录、模型路由 | Go 协议客户端与可选 Python 网关 | 沿用现有服务商、角色、调用和账本 | 网关目录与单次执行 | Go、Edge、Python、回环集成 | 未使用真实云凭据，暂不支持异步会话和远程工具 | P1 | 选择别名并完成审查，未知结果不重发、费用可追溯 | TestAgentSDK、gateway/loopback.py、test-agent-sdk.cjs |
-| 审查并发与反馈恢复 | 同批审查等待模型或角色名额超时 | 验收中 | 工作流和重审说明 | 区分等待超时、暂时故障与拒绝 | 格式 10 可选停止原因 | 原重试和重审接口 | Go、Edge、维护与命令行 | 旧版已覆盖的反馈无法恢复 | P0 | 保留原审查分支和指令，未经确认不重复付费 | TestReviewSeatTimeout、TestReviewRetryPhase、test-review-retry.cjs |
+| 审查并发与反馈恢复 | 同批审查等待模型或角色名额超时 | 本地已验 | 工作流和重审说明 | 区分等待超时、暂时故障与拒绝 | 格式 10 可选停止原因 | 原重试和重审接口 | Go、Edge、维护与命令行 | 旧版已覆盖的反馈无法恢复 | P0 | 保留原审查分支和指令，未经确认不重复付费 | TestReviewSeatTimeout、TestReviewRetryPhase、test-review-retry.cjs |
 | 执行路线编辑 | 核对首轮、返修和重审分别由谁执行 | 验收中 | 设置与向导共用角色卡片 | 沿用角色调度与复测逻辑 | 只保存角色配置 | 沿用设置检查与保存接口 | Edge、Go | 预览不能预测实时可用名额 | P1 | 切换预览不写入，点选后展开实际角色并能返回 | test-route-editor.cjs、test-ui.cjs |
-| 发布登记前中断 | 复核通过后停服或进程退出 | 验收中 | 任务状态与执行记录 | 按派发时角色集合核对回执 | 沿用当前设置引用、调用和发布登记 | 原任务与重试接口 | Go、命令行、Python | 未落盘的完整补丁不能从回执重建 | P0 | 无登记不重复付费，有登记只重放已审补丁 | TestStopAfterSuccessfulReview、TestReviewSuccessSnapshot、test-maintenance.py |
+| 发布登记前中断 | 复核通过后停服或进程退出 | 本地已验 | 执行记录与重试计划 | 重启核对派发设置，保留首轮或返修条件 | 沿用调用和发布登记，历史清理后仍可判断 | 原任务和批量重试 | Go、Edge、CLI、Python | 回执无法重建未保存的补丁 | P0 | 无登记不自动重发，手动重试保持阶段和意见，有登记只重放已审补丁 | TestUnpublishedReviewManualRetry、TestReviewSuccessSnapshot、test-review-volume.cjs、test-maintenance.py |
 | 首次升级中断 | 新服务已启动但等待命令失败 | 验收中 | 命令行操作提示 | 维护脚本启动前持久化切换状态 | 原回退清单与切换记录 | 沿用维护命令 | Python、Linux Docker | 无法补建旧脚本已覆盖的回退点 | P0 | 保留原卷快照和旧镜像，未确认前不能再次升级 | test-maintenance.py、部署手册 |
 | 角色草稿编辑 | 临时关闭并行和重试后复制子 Agent | 验收中 | 角色卡和模板 | 现有配置校验 | 只保留在当前编辑页面 | 既有设置提交 | Edge、角色导出 | 放弃、刷新或整组导入会清除暂存项 | P1 | 恢复原值、独立编辑、禁用值不提交 | test-role-drafts.cjs、test-inactive-agents.cjs |
-| 跨日部署和预算验证 | 防止长时间检查跨过午夜后误报 | 验收中 | 浏览器验收 | 运行逻辑不变 | 只用一次性卷 | 现有状态及试算接口 | Python、Edge、Docker | 要求测试主机和控制器 UTC 日一致 | P0 | 同日保留原任务和计数，次日只清零日配额，历史与补丁不变 | test-prebuilt.sh、test-review-volume.cjs、test-workflow-role-budget.cjs |
-| 审查意见与返修 | 多人拒绝后修复同一补丁 | 验收中 | 原任务详情和执行记录显示停止原因 | 客户端、模型调度、启动恢复 | 格式 10 反馈、调用和历史 | 任务、离线校验 | Go、模拟模型、CLI 和维护脚本 | 超过 16 KiB 无法自动交接，原先丢失的文本不能补回 | P0 | 保留修改要求，超限不续费，无法确认完整反馈时不自动返修 | TestParallelReviewFeedback、TestInterruptedRejectedReview、TestReviewFeedbackCLI |
+| 跨日部署和预算验证 | 防止长时间检查跨过午夜后误报 | 本地已验 | 浏览器验收 | 运行逻辑不变 | 只用一次性卷 | 现有状态及试算接口 | Python、Edge、Docker | 要求测试主机和控制器 UTC 日一致 | P0 | 同日保留原任务和计数，次日只清零日配额，历史与补丁不变 | test-prebuilt.sh、test-review-volume.cjs、test-workflow-role-budget.cjs |
+| 审查意见与返修 | 多人拒绝后修复同一补丁 | 本地已验 | 原任务详情和执行记录显示停止原因 | 客户端、模型调度、启动恢复 | 格式 10 反馈、调用和历史 | 任务、离线校验 | Go、模拟模型、CLI 和维护脚本 | 超过 16 KiB 无法自动交接，原先丢失的文本不能补回 | P0 | 保留修改要求，超限不续费，无法确认完整反馈时不自动返修 | TestParallelReviewFeedback、TestInterruptedRejectedReview、TestReviewFeedbackCLI |
 | 批量任务回执 | 响应丢失后仓库被停用 | 验收中 | 看板恢复入口和仅核对原批次 | 沿用批量预览与原回执匹配 | 只读，最近 256 个成功批次 | tasks/bulk/preview | Go、浏览器 | 需要保留本页和原身份 | P1 | 同一请求找回回执，缺失时不提交，撤销权限清空原结果 | TestBulkTasksReadOnlyRecovery、test-bulk-recovery.cjs |
 | 部署环境文件 | 首装、换终端与切换部署目录 | 验收中 | 命令行提示 | 首装使用生成的令牌，检查 Compose 环境 | 复用原文件和数据卷 | 不涉及 | 脚本、Compose | 不约束直接执行的 Docker 命令 | P0 | 配置来源冲突时不新建环境文件、不接触容器，明确提供的令牌不被替换 | test-deploy.sh、test-prebuilt.sh |
 | 工作流试算时点 | 用草稿核对当前可用额度 | 验收中 | 显示时点并按原轮次重算 | 仓库、全局、角色按预留判断 | 共用记账日，无写入 | workflows/preview | Go、浏览器 | 结果不保证新的调度名额 | P1 | 持有费用与派发一致，过期隐藏临时提示，保留固定限制 | TestWorkflowDailyBudget、test-workflow-role-budget.cjs |
-| 跨日核对发布回执 | 创建响应丢失后读取结果 | 验收中 | 任务详情使用统一名额判断 | 仅核实后的 create 可只读重查 | 沿用发布日志和检查点 | 任务详情与重试 | Go、模拟发布 | 远端身份冲突时仍需人工核实 | P0 | 请求只读，不再占用今日名额，写入仍受限 | TestPublicationQuotaCreateReceipt |
+| 跨日核对发布回执 | 创建响应丢失后读取结果 | 本地已验 | 任务详情使用统一名额判断 | 仅核实后的 create 可只读重查 | 沿用发布日志和检查点 | 任务详情与重试 | Go、模拟发布 | 远端身份冲突时仍需人工核实 | P0 | 请求只读，不再占用今日名额，写入仍受限 | TestPublicationQuotaCreateReceipt |
 | 记账日回拨 | 服务器校时后保留已用额度 | 验收中 | 用量和工作流沿用记账日 | 统一日期投影与中断恢复 | 格式 10 原字段 | allowance、metrics、试算与批量接口 | Go、模拟模型和 PR | 无法重建已丢弃的往日账本 | P0 | 回拨后不出现新的可用名额，正常换日仍重置 | TestAccountingDay |
 | 工作流角色额度 | 保存草稿前了解各阶段的额度限制 | 验收中 | 按轮次显示暂时受限的角色 | 按候选配置和当天账本判断 | 只读，不占用额度 | workflows/preview | Go、浏览器 | 派发时重新判断，试算不保证可执行 | P1 | 与实际角色和路由一致，报价与审批规则不变 | TestWorkflowRoleBudget、test-workflow-role-budget.cjs |
 | 模型错误响应与中断 | 收到计量后报错、响应过长或读取失败 | 本地已验 | 调用记录与核对提示 | 停止自动换钥、限流重发与备用调用 | 复用中断结算与规划记录 | 任务、目标、费用 | Go、回环 HTTP、重启 | 完整返回且无可识别用量的普通拒绝沿用状态规则，云端账单未验 | P0 | 未确认的结果不得再次派发或用于发布，保留可识别用量 | TestChargedRejection、TestIncompleteRejection、TestLostResponseStopsPaidRetries |
@@ -356,7 +358,7 @@
 | 只读找回规划草稿 | 当日名额用尽时查看已保存的规划结果 | 验收中 | 长期目标内找回与依赖列表 | 校验管理员与原输入 | 沿用规划记录 | 沿用 goals/plan/lookup | Go、HTTP、Edge | 仅可找回仍保留且范围有效的成功草稿 | P0 | 不调用模型、不扣费、不创建任务，恢复名额后能按原流程填入 | TestGoalLookupAfterTaskQuotaExhaustion、test-goal-recovery.cjs |
 | 任务列表往返 | 处理多页任务后继续核对同一批仓库 | 验收中 | 详情返回、列表和扫描确认 | 沿用扫描范围校验 | 仅限当前页面，不保存筛选内容 | 沿用任务和扫描接口 | 桌面、手机、浏览器历史、仓库变动 | 整页刷新后重新筛选 | P0 | 返回原列表保持筛选和有效页码，原仓库消失时要求重新选择 | test-task-scope.cjs、test-task-page.cjs |
 | 首装端口与源码升级 | 重启沿用指定项目名和演示端口，源码升级只启动核对过的服务 | 验收中 | 沿用部署指引 | 部署脚本与维护工具 | 本地环境文件、原卷与回退记录 | 命令行 | Shell、Python、Compose | 其他终端导出的变量可覆盖环境文件 | P0 | 项目名与端口写入一次且可复用，容器与预检不一致时阻止启动 | test-deploy.sh、test-prebuilt.sh、test-maintenance.py |
-| 路由等额判断 | 单轮上限恰好覆盖主模型和审查成本时仍可派发 | 验收中 | 模型路由、工作流 | 首选和回退报价、并行预留、重审授权、付费前复查 | 保留原始账本和已有回执 | 任务、批量、工作流试算 | Go、Node、Edge | 模型返回的实际用量仍可能超出预留 | P0 | 相同额度不被误拦，确实超限仍阻止后续调用 | TestRouteCapPrecision、test-report-data.cjs、test-review-budget.cjs |
+| 路由等额判断 | 单轮上限恰好覆盖主模型和审查成本时仍可派发 | 本地已验 | 模型路由、工作流 | 首选和回退报价、并行预留、重审授权、付费前复查 | 保留原始账本和已有回执 | 任务、批量、工作流试算 | Go、Node、Edge | 模型返回的实际用量仍可能超出预留 | P0 | 相同额度不被误拦，确实超限仍阻止后续调用 | TestRouteCapPrecision、test-report-data.cjs、test-review-budget.cjs |
 | 执行设置差异 | 识别领取时与当前不同的全局在线设置 | 验收中 | 执行历史内只读展开 | 复用预览的字段比较 | 只读投影，沿用格式 10 | attempts 的 settings_comparison | Go、HTTP、Edge | 全局变更不证明本任务使用过某字段 | P1 | 只返回字段名，空数组表示与当前一致，不可核对则省略 | TestAttemptComparison、TestAttemptSettingsHTTP、test-attempt-volume.cjs |
 | 执行设置追溯 | 管理员核对一次派发使用的配置 | 验收中 | 执行历史、变更历史 | 按版本号和指纹精确匹配 | 格式 10 可选的版本引用 | attempts 的 settings_snapshot | Go、HTTP、Edge、CLI、维护脚本 | 旧记录不补写，历史可能已清理 | P1 | 只展示可核对的版本及状态，不返回指纹或旧配置 | TestAttemptSettings、test-attempt-volume.cjs |
 | 设置变更影响 | 管理员在保存前核对会失效的单次重审 | 本地已验 | 设置、恢复与版本对比共用确认 | 按同一候选配置和授权集合核对 | 设置与任务同一次落盘 | settings/impact、settings | Go、HTTP、Edge | 已领取的任务继续使用原设置 | P0 | 授权变化须重新核对，撤销后保留补丁和费用 | TestSettingsImpact、test-review-volume.cjs |

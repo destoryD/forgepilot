@@ -75,6 +75,7 @@ The demo exercises scheduling, policy checks, Go parsing, type checking of non-t
 - [Configure agents](docs/agents.md) for planning, coding, repair, review and up to six custom roles. Select providers, fallbacks, execution order and parallel groups.
 - [Retry a review](docs/agents.md#单次重审) when the input exceeds a reviewer's context limit or the gateway declines the request. Adjust the configuration and confirm the cost to retest and review a retained patch without repeating the coding pass.
 - [Follow each PR](docs/github.md) and update its branch after an actionable check failure or review request.
+- If work [stops before publication](docs/call-recovery.md#发布前中断), check the branch and charges first. Manual retries preserve the first-pass or repair workflow and the original feedback. Running the task again may incur new charges.
 - [Track costs](docs/allowance.md) by repository, role and model. Check [interrupted calls](docs/call-recovery.md#非-200-响应报告用量) and [planning history](docs/goal-planning-ui.md#规划被网关拒绝) before retrying requests that may have incurred charges.
 - [Delegate access](docs/access.md) through local accounts or repository-scoped tokens.
 

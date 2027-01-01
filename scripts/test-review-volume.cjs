@@ -340,6 +340,64 @@ async function checkReviewVolume({page,url,repo,data,headers,snap,startControl,s
     assert.deepEqual(unchanged.review_candidates[id],retained);
     assert.equal(unchanged.access.audit.filter(e=>e.action==="tasks.review-retry").length,1);
     console.log("Review input overflow blocks consent across desktop and mobile reload without changing the saved patch");
+
+    // A separate fixture represents a settled first pass with no saved
+    // candidate, journal or surviving attempt history. Never start a runner.
+    await page.goto("about:blank");
+    await stopControl();
+    const stop="所有复核角色均已通过，执行在发布登记前中断。补丁尚未发布，请核对变更和费用后手动重试。";
+    const calls=["code","review"].map((stage,i)=>({
+      time:when,attempt:1,stage,name:i?"审查":"主 Agent",model:"fixture",provider:"default",
+      status:"ok",duration_ms:450,cost_usd:.125,usage:{prompt_tokens:500,completion_tokens:120}
+    }));
+    const interrupted={...task,error:stop,feedback:"",cost_usd:.25,agent_calls:calls};
+    const seed={mode:"live",schema_version:10,paused:true,day,spent_usd:.25,tasks:[interrupted]};
+    fs.writeFileSync(volume,JSON.stringify(seed));
+    await startControl(dir);
+    await page.goto(url+"/#/tasks/"+id);
+    const retryButton='#task-detail-page[open] #detail-actions [data-action="retry"]';
+    await page.waitForSelector(retryButton);
+    assert.ok((await page.innerText("#detail-body")).includes(stop));
+    assert.equal(await page.locator("#review-retry-submit").count(),0);
+    await page.click(retryButton);
+    assert.match(await page.innerText("#confirm-copy"),/模型费用/);
+    assert.equal((await get(detail)).status,"failed");
+    const retryResponse=page.waitForResponse(r=>r.url()===url+"/api/batch" && r.request().method()==="POST");
+    await page.click("#confirm-action");
+    assert.equal((await retryResponse).status(),200);
+    await page.waitForSelector("#dispatch-plan-summary");
+    const queuedPlan=(await get(detail)).dispatch_plan;
+    assert.equal(queuedPlan.repair,false);
+    assert.equal(queuedPlan.review_only,false);
+    assert.ok(queuedPlan.waves.some(w=>w.stage==="code") && queuedPlan.waves.some(w=>w.stage==="review"));
+    await page.goto("about:blank");
+    await stopControl();
+    await startControl(dir);
+    const restored=await get("/api/v1/tasks/"+id);
+    assert.equal(restored.status,"queued");
+    assert.equal(restored.attempt,1);
+    assert.equal(restored.cost_usd,.25);
+    assert.deepEqual(restored.dispatch_plan,queuedPlan);
+    const disk=JSON.parse(fs.readFileSync(volume,"utf8"));
+    assert.ok(disk.paused && !disk.pending && !disk.inflight_calls);
+    assert.equal(disk.tasks[0].feedback,"");
+    assert.equal(disk.tasks[0].agent_calls.length,2);
+    assert.equal((await get("/api/state?view=summary")).spent_usd,.25);
+    try {
+      for (const size of [viewport,{width:320,height:740}]) {
+        await page.setViewportSize(size);
+        await page.goto(url+"/#/tasks/"+id);
+        if (size!==viewport) await page.reload();
+        await page.waitForSelector("#task-detail-page[open] #dispatch-plan-summary");
+        assert.match(await page.innerText("#dispatch-plan-summary"),/完整流程/);
+        const panel=page.locator("#dispatch-plan");
+        if (!await panel.evaluate(el=>el.open)) await page.click("#dispatch-plan-summary");
+        assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        await panel.evaluate(el=>el.scrollIntoView({block:"start"}));
+        await snap((size===viewport?"":"mobile-")+"review-post-stop");
+      }
+    } finally { await page.setViewportSize(viewport); }
+    console.log("Manual retry after settled reviews kept first-pass dispatch and costs across restart");
   } finally {
     await page.goto("about:blank").catch(()=>{});
     await stopControl();

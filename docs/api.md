@@ -179,7 +179,7 @@
 | POST /api/schedules | `{"action":"create","repo":"demo/checkout","source":"duplicate","cron":"0 9 * * 1-5","enabled":true,"max_new_tasks":1}`，或 `{"action":"disable","id":"计划 ID"}`。支持 enable、disable、remove。修改[单次上限](schedules.md#管理-api)传 `action=limit`、id、revision 和 0–10000 的整数 max_new_tasks。实仓创建、启用及调整上限另传 confirm_live 为 true。返回 id |
 | POST /api/tasks/{id}/review-retry | 管理员或有仓库权限的操作员提交 `{"revision":"任务详情返回的64位摘要","confirmed":true}`。单次排队与审计同时保存，详见[重审约定](#单次重审) |
 | POST /api/tasks/{id}/cancel | `{}` |
-| POST /api/tasks/{id}/retry | `{}`，失败或取消后重试。无发布日志的已关联 PR 可提交一次手动返修。旧版锁定的发布拒绝重试，其他阶段参见[发布恢复](github.md#发布和故障恢复)。也支持 prioritize、archive 和 restore |
+| POST /api/tasks/{id}/retry | `{}`，失败或取消后重试。[复核后停机](call-recovery.md#发布前中断)的任务无发布登记时沿用首轮或返修阶段，批量重试同样适用。无发布日志的已关联 PR 可提交一次手动返修。旧版锁定的发布拒绝重试，其他阶段参见[发布恢复](github.md#发布和故障恢复)。也支持 prioritize、archive 和 restore |
 | POST /api/tasks/{id}/pause 或 resume | `{}`，只对 queued 生效，保留退避及审批记录，重复相同状态不改任务 |
 | POST /api/tasks/{id}/labels | `{"labels":["P1","结算"]}` 替换任务标签，空数组清空。详见 [任务控制](task-controls.md) |
 | POST /api/batch | `{"ids":["任务 ID"],"action":"archive"}`，支持 cancel、retry、prioritize、archive、restore、pause 和 resume，最多 200 项 |
