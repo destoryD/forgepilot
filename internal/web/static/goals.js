@@ -37,6 +37,22 @@
         <button type="button" id="goal-new" class="btn primary" hidden>${icon("plus")}新建目标</button>
       </div>
       <p id="goal-status" role="status" hidden></p>
+      <div id="goal-filters" role="search" aria-label="筛选长期目标" hidden>
+        <div class="goal-query">${icon("search")}<input id="goal-filter-query" type="search" autocomplete="off" aria-label="搜索目标、任务、里程碑或仓库" placeholder="搜索目标、任务、里程碑或仓库"></div>
+        <select id="goal-filter-repo" aria-label="按仓库筛选目标"></select>
+        <select id="goal-filter-state" aria-label="按进度筛选目标">
+          <option value="">全部进度</option>
+          <option value="active">未完成</option>
+          <option value="blocked">有受阻任务</option>
+          <option value="done">已完成</option>
+        </select>
+        <button id="goal-filter-reset" type="button" class="plain">清空筛选</button>
+        <div class="goal-results">
+          <span id="goal-filter-count" role="status"></span>
+          <button type="button" class="plain" id="goal-page-prev">上一页</button>
+          <button type="button" class="plain" id="goal-page-next">下一页</button>
+        </div>
+      </div>
       <div id="goal-content"></div>
     </div>
     <form id="goal-form" hidden>
@@ -116,7 +132,12 @@
   };
   let board, selected, timer, serial = 0, counter = 0, loading = false, saving = false, dirty = false;
   let taskChoice = 0, layered = false;
-  let lastRender;
+  let lastRender, boardCache;
+  const filters=byId("goal-filters"), query=byId("goal-filter-query"), repoFilter=byId("goal-filter-repo");
+  const stateFilter=byId("goal-filter-state"), clearFilter=byId("goal-filter-reset");
+  const goalCount=byId("goal-filter-count"), prevPage=byId("goal-page-prev"), nextPage=byId("goal-page-next");
+  const pageSize=20;
+  let pageStart=0;
   const ai = id => byId("goal-plan"+(id?"-"+id:""));
   const canPlan = () => state?.mode==="live" && board?.mode==="live" && window.pilotIsAdmin() && operate();
   // Keep lookup independent of the daily creation limit. This mode has
@@ -561,18 +582,16 @@
     dialog.close();
   }
   function reset() {
-    taskChoice++;
     layered = false;
     setLookupOnly(false);
     index.reset();
     clearPlan();
     ai().hidden=true;
-    closeHistory();
-    ai("history-toggle").hidden=true;
     clearPreview();
     clearInterval(timer);
     serial++;
-    board = lastRender = undefined;
+    clearBoard();
+    resetFilters();
     loading = saving = dirty = false;
     form.reset();
     form.hidden = true;
@@ -580,12 +599,10 @@
     byId("goal-submit").disabled = false;
     steps.replaceChildren();
     byId("goal-repo").replaceChildren();
-    content.replaceChildren();
     byId("goal-browser").hidden = false;
     byId("goal-heading").textContent = "长期目标";
     byId("goal-new").hidden = byId("goal-recover").hidden = true;
     byId("goal-close").disabled = byId("goal-back").disabled = byId("goal-refresh").disabled = false;
-    byId("goal-count").textContent = byId("goal-summary").textContent = "";
     explain("");
     status("");
   }
@@ -703,31 +720,110 @@
       <p class="goal-help">${demo ? "本地演示使用固定补丁，演示草稿就绪即解锁后续任务。" : "仅在前置 PR 均合并后解锁。打开任务可查看执行记录、处理审批和同步 PR。"}</p>
     </section>`;
   }
-  function render() {
+  function resetFilters() {
+    query.value=stateFilter.value=repoFilter.value="";
+    pageStart=0;
+  }
+  function clearBoard() {
+    board=lastRender=boardCache=undefined;
+    taskChoice++;
+    filters.hidden=true;
+    repoFilter.replaceChildren();
+    goalCount.textContent="";
+    content.replaceChildren();
+    byId("goal-count").textContent=byId("goal-summary").textContent="";
+    byId("goal-new").disabled=true;
+    byId("goal-recover").hidden=ai("history-toggle").hidden=true;
+    closeHistory();
+  }
+  function syncRepos(goals) {
+    // Visible historical goals can belong to a disabled repository. Never
+    // expose this list in the repository selector used for creation.
+    const repos=[...new Set(goals.map(g=>g.repo))].sort();
+    const original=repoFilter.value;
+    const missing=original && !repos.includes(original);
+    if (missing) repos.push("unavailable");
+    if (repoFilter.length===repos.length+1 && repos.every((r,i)=>repoFilter.options[i+1].value===r)) return;
+    repoFilter.replaceChildren(new Option("全部仓库",""),...repos.map(r=>
+      new Option(r==="unavailable"?"原仓库已不可用":r,r)));
+    repoFilter.value=missing?"unavailable":original;
+  }
+  function filteredPage(goals, move) {
+    const repo=repoFilter.value, phase=stateFilter.value;
+    const normalize=s=>s.normalize("NFC").toLowerCase();
+    const term=normalize(query.value.trim());
+    const rows=goals.filter(g=>{
+      if (repo && g.repo!==repo) return false;
+      const done=g.completed===g.steps.length;
+      if (phase==="active" && done || phase==="done" && !done || phase==="blocked" && !g.blocked) return false;
+      const matches=s=>s && normalize(s).includes(term);
+      return !term || matches(g.title) || matches(g.repo) || g.steps.some(s=>matches(s.title) || matches(s.milestone));
+    });
+    // Keep the selected goal visible when a refresh inserts a newer goal.
+    const index=rows.findIndex(g=>g.id===selected);
+    if (move) pageStart+=move*pageSize;
+    else if (index>=0) pageStart=Math.floor(index/pageSize)*pageSize;
+    const last=Math.max(0,Math.ceil(rows.length/pageSize)-1)*pageSize;
+    pageStart=Math.max(0,Math.min(last,pageStart));
+    const page=rows.slice(pageStart,pageStart+pageSize);
+    filters.hidden=!goals.length && !term && !repo && !phase;
+    clearFilter.disabled=!query.value && !repo && !phase;
+    const count=last ? `${pageStart+1}–${pageStart+page.length} / ${rows.length} 个目标` :
+      term || repo || phase ? `匹配 ${rows.length} 个目标` : `共 ${rows.length} 个目标`;
+    if (goalCount.textContent!==count) goalCount.textContent=count;
+    prevPage.hidden=nextPage.hidden=!last;
+    prevPage.disabled=!pageStart;
+    nextPage.disabled=pageStart===last;
+    return page;
+  }
+  function updateFilter() {
+    taskChoice++;
+    pageStart=0;
+    selected=undefined;
+    render();
+  }
+  query.oninput=repoFilter.onchange=stateFilter.onchange=updateFilter;
+  clearFilter.onclick=()=>{
+    resetFilters();
+    updateFilter();
+    query.focus({preventScroll:true});
+  };
+  for (const [button,move] of [[prevPage,-1],[nextPage,1]]) button.onclick=()=>{
+    taskChoice++;
+    render(move);
+    const first=content.querySelector("[data-goal-id]");
+    first?.focus({preventScroll:true});
+    first?.scrollIntoView({block:"nearest"});
+  };
+  function render(move=0) {
     if (!board || !form.hidden) return;
     ai("history-toggle").hidden=!canPlan();
     if (ai("history-toggle").hidden) closeHistory();
     const {goals,storage_fault,remaining,repositories,paused} = board;
     byId("goal-count").textContent = goals.length + " 个目标";
     byId("goal-new").hidden = !operate();
-    byId("goal-recover").hidden = !canRecover();
-    byId("goal-new").disabled = storage_fault || !remaining || !repositories.length;
+    byId("goal-recover").hidden = !boardCache || !canRecover();
+    byId("goal-new").disabled = !boardCache || storage_fault || !remaining || !repositories.length;
     byId("goal-summary").textContent = (board.mode === "demo" ? "本地演示" : "正式环境") + " · 今日还可创建 " + remaining + " 个任务";
     status(storage_fault ? "存储异常，暂时无法创建任务。" : !repositories.length ? "没有启用的仓库，请先检查系统设置。" :
       !remaining ? "今日任务额度已用完，UTC 零点重置。" : paused ? "调度已暂停，新建的任务会保留在队列中。" : "");
-    const active = goals.find(g => g.id === selected) || goals[0];
+    const page=filteredPage(goals,move);
+    const active = page.find(g => g.id === selected) || page[0];
     selected = active?.id;
-    const key = JSON.stringify([selected,layered,goals]);
+    const key = JSON.stringify([active,board.mode,layered,filters.hidden,page.map(g=>
+      [g.id,g.repo,g.title,g.steps.length,g.completed,g.blocked])]);
     if (key === lastRender) return;
     lastRender = key;
     if (!active) {
-      content.innerHTML = `<section class="goal-empty">${icon("tasks")}<h3>尚无长期目标</h3>
+      content.innerHTML = !filters.hidden ? `<section class="goal-empty">${icon("tasks")}<h3>没有符合条件的目标</h3>
+        <p>请更换关键词、选择其他仓库或清空筛选。</p></section>` :
+        `<section class="goal-empty">${icon("tasks")}<h3>尚无长期目标</h3>
         <p>把一项需求分成多个任务，为任务指定里程碑和依赖关系。<br>独立任务可以并行，依赖任务将按顺序执行。</p></section>`;
       return;
     }
     const focus = content.contains(document.activeElement) ? document.activeElement : null;
     const row = focus?.closest(".goal-node")?.querySelector("[data-goal-task]");
-    const list = goals.map(g=>`<button data-goal-id="${escape(g.id)}" aria-pressed="${selected===g.id}" type="button">
+    const list = page.map(g=>`<button data-goal-id="${escape(g.id)}" aria-pressed="${selected===g.id}" type="button">
       <strong>${escape(g.title)}</strong><small>${escape(g.repo)}</small>
       <progress max="${g.steps.length}" value="${g.completed}" aria-label="完成任务数"></progress>
       <small>${g.completed} / ${g.steps.length} 完成${g.blocked?" · "+g.blocked+" 受阻":""}</small></button>`).join("");
@@ -739,23 +835,26 @@
       (replacement || byId("goal-selected")).focus({preventScroll:true});
     }
   }
-  async function load() {
+  async function load(force=false) {
     if (!dialog.open || loading || saving || !form.hidden) return;
     const request = ++serial;
     loading = true;
     byId("goal-refresh").disabled = true;
     try {
-      const data = await window.pilotAPI("goals");
+      const next=await resource("goals",undefined,undefined,force ? undefined : boardCache);
       if (request !== serial || !dialog.open || !form.hidden) return;
-      board = data;
+      if (next.data===board && boardCache) return;
+      boardCache=next;
+      board=next.data;
+      syncRepos(board.goals);
       explain("");
       render();
     } catch (error) {
       if (request === serial && dialog.open && form.hidden) {
+        clearBoard();
+        resetFilters();
         status("");
         explain("目标同步失败，请刷新重试。" + error.message);
-        byId("goal-new").disabled = true;
-        byId("goal-recover").hidden = true;
       }
     } finally {
       if (request === serial) loading = byId("goal-refresh").disabled = false;
@@ -849,11 +948,18 @@
     byId("goal-refresh").disabled = false;
     explain("");
     if (nextID) {
+      clearBoard();
+      resetFilters();
       selected = nextID;
       byId("goal-new").disabled = true;
       status("目标已保存，正在同步进度…");
-    } else render();
-    load();
+    } else {
+      // Polling stopped while the draft was open. Keep the visible filters
+      // but recheck the full quota before offering creation or recovery.
+      boardCache=undefined;
+      render();
+    }
+    load(true);
   }
   form.oninput = event => {
     if (event.target.hasAttribute("data-goal-limit")) showLength(event.target);
@@ -897,23 +1003,25 @@
     if (new TextEncoder().encode(JSON.stringify(payload)).length>128*1024) return explain("计划总长度超过 128 KiB，请缩短说明或减少任务。");
     if (board.mode === "live" && !window.confirm("在 "+payload.repo+" 创建 "+nodes.length+" 个任务？执行可能产生费用并写入草稿 PR。")) return;
     const request = ++serial;
-    saving = true;
-    byId("goal-close").disabled = byId("goal-submit").disabled = byId("goal-back").disabled = true;
-    form.querySelector(".body").inert = true;
+    function setSaving(on) {
+      saving=on;
+      byId("goal-close").disabled=byId("goal-submit").disabled=byId("goal-back").disabled=on;
+      form.querySelector(".body").inert=on;
+    }
+    setSaving(true);
     explain("");
     try {
       const result = await window.pilotAPI("goals",payload);
       if (request!==serial || !dialog.open) return;
-      await window.refreshPilot();
-      if (request!==serial || !dialog.open) return;
-      saving = false;
+      // The POST already committed. A failed summary refresh cannot turn
+      // this draft into a second submission. back() starts a new request.
+      setSaving(false);
       back(result.id);
+      await window.refreshPilot();
     } catch (error) {
       if (dialog.open && !form.hidden && request===serial) explain(error.message);
     } finally {
-      saving = false;
-      byId("goal-close").disabled = byId("goal-submit").disabled = byId("goal-back").disabled = false;
-      form.querySelector(".body").inert = false;
+      if (request===serial) setSaving(false);
     }
   };
   content.onclick = async event => {
@@ -970,7 +1078,7 @@
   };
   byId("goal-new").onclick = () => start();
   byId("goal-recover").onclick = () => start(true);
-  byId("goal-refresh").onclick = load;
+  byId("goal-refresh").onclick = () => load(true);
   byId("goal-add").onclick = () => {
     const node = addStep();
     if (node) {dirty = true; fields(node).title.focus();}

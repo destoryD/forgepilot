@@ -11,6 +11,22 @@
 .goal-controls,.goal-caption {display:flex;align-items:center;gap:10px;justify-content:space-between}
 .goal-controls {padding:12px 22px;border-bottom:1px solid var(--line)}
 #goal-summary {margin-right:auto}
+#goal-filters {
+  display:grid;grid-template-columns:minmax(185px,1.5fr) minmax(120px,1fr) minmax(122px,.66fr) auto;
+  align-items:center;gap:8px 12px;padding:14px var(--page-pad,22px) 10px;border-bottom:1px solid var(--line)
+}
+#goal-filters :is(input,select) {
+  width:100%;min-width:0;height:38px;padding:0 10px;font-size:14px;text-overflow:ellipsis;
+  color:var(--ink);background:var(--goal-paper);border:1px solid var(--line);border-radius:8px;
+}
+#goal-filters :is(input,select):focus-visible {outline:0;box-shadow:var(--ring);border-color:#fd9b6b}
+#goal-filters .goal-query {position:relative;min-width:0}
+#goal-filters .goal-query .icon {position:absolute;top:50%;left:11px;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+#goal-filters #goal-filter-query {padding-left:35px}
+#goal-filter-query::placeholder {color:var(--muted)}
+#goal-filters button {font-size:13px;min-height:34px}
+#goal-filters .goal-results {grid-column:1/-1;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#goal-filter-count {font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;margin-right:auto}
 .goal-controls .btn {height:36px}
 #goal-error,#goal-status,.goal-warning {padding:10px 20px;font-size:13px}
 #goal-error {background:#fff1ef;color:#a83228}
@@ -183,6 +199,12 @@
 #goal-plan-history-list .goal-plan-rejection {grid-column:1/-1;line-height:1.5}
 #goal-plan-history-list small {grid-column:1/-1}
 @media (max-width:710px) {
+  #goal-filters {grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;padding:12px}
+  #goal-filters .goal-query {grid-column:1/-1}
+  #goal-filters :is(select,input) {font-size:14px;padding-inline:8px;height:42px}
+  #goal-filters .goal-results {grid-row:3;grid-column:1;gap:0 6px}
+  #goal-filter-reset {grid-row:3;grid-column:2;justify-self:end}
+  #goal-filters:has(#goal-page-next:not([hidden])) .goal-results {grid-row:4;grid-column:1/-1}
   #goals-dialog .dialog-title {gap:6px;padding:12px 14px;flex-wrap:wrap}
   #goal-plan-history {padding:10px 14px}
   #goal-plan-history-list li {grid-template-columns:minmax(0,1fr)}

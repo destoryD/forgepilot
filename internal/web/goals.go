@@ -64,8 +64,8 @@ func goalRoutes(mux *http.ServeMux, e *pilot.Engine) {
 		json.NewEncoder(w).Encode(result)
 	})
 	mux.HandleFunc("GET /api/goals", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		json.NewEncoder(w).Encode(e.GoalsFor(identity(r)))
+		view, err := e.GoalView(identity(r), r.Header.Get("If-None-Match"))
+		writeTaskView(w, view, err)
 	})
 	mux.HandleFunc("POST /api/goals", func(w http.ResponseWriter, r *http.Request) {
 		var plan pilot.GoalRequest

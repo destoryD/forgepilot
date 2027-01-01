@@ -1503,6 +1503,7 @@ async function main() {
     await page.setViewportSize({width:1360,height:880});
     await snap("knowledge");
     await click("#knowledge-close");
+    await require("./test-goal-stale.cjs")({page,url,snap});
     await click("#goals-open");
     assert.ok(await page.locator("#goal-plan-history-toggle").isHidden());
     await click("#goal-new");

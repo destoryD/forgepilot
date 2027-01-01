@@ -17,8 +17,14 @@ module.exports=async ({page,url,snap,plans,receipt,headers,liveState})=>{
   };
   const exhausted=async route=>{
     if (route.request().method()!=="GET") return route.fallback();
-    const response=await route.fetch();
-    return route.fulfill({response,json:{...await response.json(),remaining:0}});
+    const headers={...route.request().headers()};
+    delete headers["if-none-match"];
+    const response=await route.fetch({headers});
+    assert.equal(response.status(),200);
+    // The quota override is a different representation. Its validator
+    // must never make the unmodified service return 304 for this body.
+    return route.fulfill({response,headers:{...response.headers(),etag:'"zero-quota-test"'},
+      json:{...await response.json(),remaining:0}});
   };
   const narrow=async (name,selectors)=>{
     await page.setViewportSize({width:320,height:740});
@@ -114,7 +120,12 @@ module.exports=async ({page,url,snap,plans,receipt,headers,liveState})=>{
     await page.unroute(board,exhausted);
     await page.setViewportSize(desktop);
   }
+  const fresh=page.waitForResponse(r=>r.url()===board && r.request().method()==="GET");
   await page.click("#goal-back");
+  const result=await fresh;
+  assert.equal(result.request().headers()["if-none-match"],undefined);
+  assert.equal(result.status(),200);
+  assert.ok((await result.json()).remaining>0);
   await page.waitForSelector("#goal-new:enabled");
   assert.ok(await page.isHidden("#goal-recover"));
   console.log("Read-only draft recovery at zero task quota, unchanged charges and restored creation verified");

@@ -1,6 +1,8 @@
 package pilot
 
 import (
+	"bytes"
+	"encoding/json"
 	"slices"
 	"time"
 )
@@ -54,6 +56,38 @@ func (e *Engine) GoalsFor(actor AccessEntry) GoalBoard {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.day()
+	return e.goalsLocked(actor)
+}
+
+// GoalView checks the current grant and UTC quota before accepting a
+// validator. A matching poll must not traverse goals or their dependencies.
+func (e *Engine) GoalView(actor AccessEntry, prior string) (TaskView, error) {
+	e.mu.Lock()
+	actor, ok := e.currentActorLocked(actor)
+	if !ok {
+		e.mu.Unlock()
+		return TaskView{}, ErrAccountCredentials
+	}
+	e.day()
+	tag := actor.ViewTag(e.revisionPulse.tag)
+	// Global readers share a state signal, but not a browser validator.
+	binding := digest([]any{tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories})
+	out := TaskView{StateTag: tag, ETag: `"goals.` + binding + `"`}
+	if out.ETag == prior {
+		e.mu.Unlock()
+		return out, nil
+	}
+	board := e.goalsLocked(actor)
+	e.mu.Unlock()
+
+	// All mutable slices are detached. Preserve the original JSON encoding.
+	var buf bytes.Buffer
+	err := json.NewEncoder(&buf).Encode(board)
+	out.Body = buf.Bytes()
+	return out, err
+}
+
+func (e *Engine) goalsLocked(actor AccessEntry) GoalBoard {
 	b := GoalBoard{Mode: e.db.Mode, Paused: e.db.Paused, StorageFault: e.fault != nil, Remaining: max(0, e.cfg.Daily-e.db.Today), MaxTasks: maxGoalSteps, Repositories: []string{}, Goals: make([]GoalProgress, 0, len(e.db.Goals))}
 	for _, r := range e.cfg.Repos {
 		if !e.disabled(r.Name) && actor.AllowsRepo(r.Name) {
@@ -66,7 +100,8 @@ func (e *Engine) GoalsFor(actor AccessEntry) GoalBoard {
 		}
 		r, ok := e.cfg.repo(g.Repo)
 		hidden := e.hiddenGoal(g.ID, nil)
-		p := GoalProgress{ID: g.ID, Repo: g.Repo, Base: g.Base, Created: g.Created, Disabled: hidden || !ok || r.Base != g.Base || e.disabled(g.Repo)}
+		p := GoalProgress{ID: g.ID, Repo: g.Repo, Base: g.Base, Created: g.Created, Disabled: hidden || !ok || r.Base != g.Base || e.disabled(g.Repo),
+			Steps: make([]GoalStepProgress, 0, len(g.Steps))}
 		if hidden {
 			p.Title, p.Base = "旧目标 · 路径范围已变更", ""
 		} else {

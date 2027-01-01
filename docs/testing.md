@@ -1,5 +1,12 @@
 # 测试与验收
 
+## 长期目标查询与刷新
+
+`go test ./internal/pilot ./internal/web -run TestGoalView` 核对条件请求、权限变化、撤销凭据、会话切换、记账日、依赖变化、暂停、配置、还原确认和重启。`scripts/test-goal-filters.cjs` 在桌面和 320 像素下使用临时目标响应验证组合条件、无匹配、43 项翻页、仓库移除与恢复。`scripts/test-goal-stale.cjs` 拦截写请求，模拟先关闭目标页再提交新表单，使旧请求后返回，检查新表单仍锁定。摘要接口返回 503 和刷新函数异常分别验证。
+
+运行 `go test ./internal/pilot -run '^$' -bench '^BenchmarkGoalView$' -benchmem -benchtime=15x -count=2`。Windows AMD64、`GOMAXPROCS=3`，1,000 个模拟目标各有 10 个串行步骤，完整构造和编码平均每次约 110 至 131 毫秒。未变化时检查标识平均每次约 4.3 至 4.8 微秒。这是同一环境下两次本地测量的范围，不包含网络、浏览器与部署代理开销。持续有任务变动时仍会重新计算。
+
+
 ## 预算、设置差异与目标输入
 
 运行 `go test ./internal/jsoncheck ./internal/pilot ./internal/web -run 'TestBudgetJSON|TestDisabledRepos|TestAttemptComparison|TestAttemptSettings|TestSchema'`。核对部署、向导、在线设置、停用角色、当前及历史快照。非零金额下溢时拒绝写入，真正的零沿用原规则。重启和历史回滚后仍可按原 ID 对比设置。空列表不影响已有重审授权，明确清空部署停用列表仍生效。
