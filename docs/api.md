@@ -22,6 +22,8 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 
 1.100.1 为管理员 `GET /api/schedules` 和 `GET /api/v1/schedules` 增加顶层 `quota_day`（UTC 记账日，`YYYY-MM-DD`）和 `remaining`（共享剩余任务数，非负整数）。例如 `{"quota_day":"2027-01-01","remaining":0}` 表示该记账日已满。计划的 `effective_limit` 和 `next_group.effective_limit` 仍为单次上限，0 表示无单次限制。满额跳过与没有新候选都可返回 `last_status="ok"`、`last_added=0`，详见[每日任务名额](schedules.md#每日任务名额)。
 
+管理员读取上述计划列表时，`schedules[]` 可以包含 `last_added_known: true`。在 `last_status` 为 `running` 或 `interrupted` 时，只有带此标记且包含有效 `last_added` 才表示已核实的入队数。旧记录缺少标记时请显示「新增数未核实」。其他已结束状态保留原计数语义，合并项不重复计数。详见[中断后的新增数](schedules.md#中断后的新增数)。
+
 1.66 在管理员 `GET /api/schedules` 和 `GET /api/v1/schedules` 中为每个计划增加可选的 `next_group`。只有下次预计与其他计划合并时才返回。`plans` 是参与数，包含当前计划。`effective_limit` 为该次合并后的共同上限，0 表示无额外单次上限。计划本身的 `effective_limit` 仍只合并全局和本计划的限制。预测不会更新 `revision`。 服务器时间回拨时，`next_run` 跳过同一仓库、分支和来源已有领取记录的分钟。
 
 1.65 的长期目标页在 `remaining` 为 0 时仍可调用 `POST /api/goals/plan/lookup` 读取已保存的成功结果。该操作只查找现有记录，不要求剩余任务名额。管理员身份、输入匹配和仓库范围检查不变。 索引被清理后，可在找回请求中提供原来的 `context_paths`。原输入、仓库范围与当前许可仍须匹配。估价与生成继续要求当前索引中有对应文件。

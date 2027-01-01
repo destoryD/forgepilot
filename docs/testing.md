@@ -463,6 +463,19 @@ gateway/.venv/bin/python -B gateway/loopback.py
 
 `test-deploy.sh` 对比冲突、空导出、项目相同、未导出、带引号或注释的值及离线校验。`test-prebuilt.sh` 在演示副本中使用不同名称运行只读状态查询，检查冲突提示、环境文件和原容器。
 
+## 定时扫描中断计数
+
+`TestScheduleDailyCrashAfterLastSlot` 在最后一个名额提交后模拟崩溃。重启后核对任务、当日已用名额、执行计划新增 1 项、合并计划新增 0 项，当前分钟不补跑。`TestScheduleAdmissionRollback` 在第二次入队替换文件后令目录同步失败，核对内存和重启后都只保留第一项。`TestScheduleInterruptedZeroAndLegacyCount` 对照未标记的旧状态及其他来源的入队。`TestScheduleInterruptedCountsHTTP` 将三组快照各打开两次，比对两个 API 的新增数和字段是否出现。
+
+`scripts/test-schedule-limits.cjs` 使用暂停中的本机服务，对只读响应投影运行中、中断、合并和已结束的状态。核实真实 0、1、旧记录、错误类型和缺失数量，并检查 320 像素布局。`TestScheduleCountsCLI` 验证两种部署模式、还原封装、参数冲突和不完整计数。`scripts/test-maintenance.py` 核对备份、恢复、升级和回退在读写卷前的约束。
+
+### 从 1.105.0 升级的容器验证
+
+在断网的 QEMU Linux amd64 中以本地编译的控制面和执行器构建测试镜像，使用项目实仓 Compose 配置、一次性卷和本地模拟模型。1.105.0 完成 65 次独立规划，开发版接续 2 次。重建后仍有 67 次调用、64 条留存明细、3 条归档、1,675 个 Token 和 0.006030 美元模拟费用，34 次报告缓存拆分。找回草稿未增加请求。未授权与撤销的令牌均被拒绝。
+
+另在副本加入新增 0 和 1 的中断记录。旧镜像能通过通用状态检查，但新版维护脚本对旧镜像的专项探针都拒绝放行。新镜像可读取这两种快照，两版都接受无标记快照。Linux 维护脚本 247 项测试全部通过。上述结果未覆盖真实外部账单或正式数据卷。
+
+
 ## 定时扫描每日名额
 
 - 运行 `go test -count=3 -run '^Test(Schedule|AutomaticScan|Preview|Scan|Webhook|AccountingDay)' ./internal/pilot ./internal/web`。测试覆盖合并后剩一个或零个名额、与其他提交同时争用名额、预览交接、部分读取错误、存储异常、进程中断和恢复、时钟回拨与 UTC 换日。仓库读取使用本地替身计数。

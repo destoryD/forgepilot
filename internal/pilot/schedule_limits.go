@@ -96,6 +96,7 @@ func (e *Engine) claimMatchingSchedules(s Schedule, minute time.Time) int {
 	group, peers := scheduleGroup(e.db.Schedules, s, minute, int(e.cfg.Workflow.effective().ScanLimit))
 	for _, peer := range peers {
 		peer.LastMinute, peer.LastStatus, peer.LastError, peer.LastAdded = minute, "coalesced", "", 0
+		peer.LastAddedKnown = false
 	}
 	return group.EffectiveLimit
 }

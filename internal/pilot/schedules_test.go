@@ -185,7 +185,8 @@ func TestScheduleInterruptedClaimAndBusyScan(t *testing.T) {
 	tick(x, t.Context(), at)
 	x.scanning.Unlock()
 	tick(x, t.Context(), at)
-	if x.db.Schedules[0].LastStatus != "failed" || len(x.db.Tasks) != 0 || !strings.Contains(x.db.Schedules[0].LastError, "正在进行") {
+	if x.db.Schedules[0].LastStatus != "failed" || x.db.Schedules[0].LastAddedKnown ||
+		len(x.db.Tasks) != 0 || !strings.Contains(x.db.Schedules[0].LastError, "正在进行") {
 		t.Fatal("overlapping scan", x.db.Schedules)
 	}
 	tick(x, t.Context(), at.Add(time.Minute))
@@ -269,8 +270,93 @@ func TestScheduleDisableCancelsScan(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("scan did not stop")
 	}
-	if len(e.db.Tasks) != 1 || e.db.Schedules[0].LastStatus != "cancelled" {
+	if len(e.db.Tasks) != 1 || e.db.Schedules[0].LastStatus != "cancelled" || e.db.Schedules[0].LastAddedKnown {
 		t.Fatal("cancel did not reach scan", e.db.Schedules)
+	}
+}
+
+func TestScheduleCountMarkerValidation(t *testing.T) {
+	e := offline(t)
+	testSchedule(t, e, "todo", "* * * * *")
+	s := &e.db.Schedules[0]
+	for _, schema := range []int{9, 10} {
+		e.db.Schema = schema
+		for _, status := range []string{"", "running", "interrupted", "ok", "failed", "cancelled", "unavailable", "coalesced"} {
+			s.LastStatus = status
+			if status != "" {
+				s.LastMinute = scheduleMinute()
+			} else {
+				s.LastMinute = time.Time{}
+			}
+			raw := string(encodeCallState(t, e.db))
+			if err := CheckState("demo", strings.NewReader(raw)); err != nil || strings.Contains(raw, "last_added_known") {
+				t.Fatal("unmarked state lost compatibility", schema, status, err)
+			}
+			for _, token := range []string{"true", "false", "null", "1", `"true"`, "[]", "{}"} {
+				input := strings.Replace(raw, `"schedules":[{`, `"schedules":[{"last_added_known":`+token+",", 1)
+				want := token == "true" && schema == 10 && (status == "running" || status == "interrupted")
+				if (CheckState("demo", strings.NewReader(input)) == nil) != want {
+					t.Fatal("unexpected marker admission", schema, status, token)
+				}
+			}
+		}
+	}
+}
+
+func TestScheduleCountRequiresExplicitValue(t *testing.T) {
+	e := offline(t)
+	testSchedule(t, e, "todo", "* * * * *")
+	testSchedule(t, e, "duplicate", "* * * * *")
+	s := &e.db.Schedules[1]
+	s.LastMinute, s.LastStatus, s.LastAddedKnown = scheduleMinute(), "interrupted", true
+	raw := string(encodeCallState(t, e.db))
+	if err := CheckState("demo", strings.NewReader(raw)); err != nil {
+		t.Fatal("explicit zero should be accepted", err)
+	}
+	for _, replacement := range []string{"", `"last_added":null,`, `"last_added":-1,`, `"last_added":"0",`} {
+		input := strings.Replace(raw, `"last_added":0,"last_added_known":true`, replacement+`"last_added_known":true`, 1)
+		if input == raw || CheckState("demo", strings.NewReader(input)) == nil {
+			t.Fatal("verified count must be explicit and nonnegative", replacement)
+		}
+	}
+	s.LastMinute = time.Time{}
+	if CheckState("demo", bytes.NewReader(encodeCallState(t, e.db))) == nil {
+		t.Fatal("verified count cannot be detached from its minute")
+	}
+}
+
+func TestScheduleCountMarkerLifecycle(t *testing.T) {
+	for _, next := range []string{"ok", "unavailable", "coalesced", "already-claimed"} {
+		t.Run(next, func(t *testing.T) {
+			e, rec := liveHarness(t)
+			at := scheduleMinute().Add(time.Minute)
+			if next == "coalesced" || next == "already-claimed" {
+				testSchedule(t, e, "issue", fmt.Sprintf("%d * * * *", at.Minute()))
+			}
+			id := testSchedule(t, e, "issue", "* * * * *")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			e.forge = &scheduleDailyRace{recorder: rec, consume: cancel}
+			e.executeSchedule(ctx, id, at.Add(-time.Minute))
+			s := &e.db.Schedules[e.scheduleIndex(id)]
+			if s.LastStatus != "interrupted" || !s.LastAddedKnown || !bytes.Contains(callSnapshot(t, e), []byte(`"last_added_known":true`)) {
+				t.Fatal("interruption did not retain a verified count", s)
+			}
+			e.forge = rec
+			want := next
+			switch next {
+			case "unavailable":
+				e.cfg.Disabled = []string{s.Repo}
+			case "already-claimed":
+				e.db.Schedules[0].LastMinute, e.db.Schedules[0].LastStatus = at, "ok"
+				want = "coalesced"
+			}
+			tick(e, t.Context(), at)
+			s = &e.db.Schedules[e.scheduleIndex(id)]
+			if s.LastStatus != want || s.LastAddedKnown || bytes.Contains(callSnapshot(t, e), []byte("last_added_known")) {
+				t.Fatal("finished or skipped minute retained a marker", s)
+			}
+		})
 	}
 }
 

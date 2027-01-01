@@ -118,6 +118,15 @@ func run() (result error) {
 		tokenArchive = true
 		return nil
 	})
+	const scheduleFlag = "check-schedule-counts"
+	var scheduleMode string
+	flags.Func(scheduleFlag, "validate demo or live state from stdin and require a verified new-task count for a running or interrupted schedule", func(mode string) error {
+		if scheduleMode != "" || mode != "demo" && mode != "live" {
+			return errors.New("expected one mode: demo or live")
+		}
+		scheduleMode = mode
+		return nil
+	})
 	var attemptSettings bool
 	flags.Func("check-attempt-settings", "validate live state from stdin and require a dispatch settings reference", func(mode string) error {
 		if attemptSettings || mode != "live" {
@@ -130,11 +139,14 @@ func run() (result error) {
 	// from flag.Parse. Neither should bypass validation or start the server.
 	for i, arg := range os.Args[1:] {
 		name, _, inline := strings.Cut(arg, "=")
-		if name != "-"+archiveFlag && name != "--"+archiveFlag {
+		if i == 0 && (inline && len(os.Args) == 2 || !inline && len(os.Args) == 3) {
 			continue
 		}
-		if i != 0 || inline && len(os.Args) != 2 || !inline && len(os.Args) != 3 {
+		switch name {
+		case "-" + archiveFlag, "--" + archiveFlag:
 			return errors.New("use -check-token-archive live alone")
+		case "-" + scheduleFlag, "--" + scheduleFlag:
+			return errors.New("use -check-schedule-counts demo or live alone")
 		}
 	}
 	if done, err := observability.ParseFlagsWithVersion(flags, os.Args[1:], pilot.SoftwareVersion); done || err != nil {
@@ -143,6 +155,10 @@ func run() (result error) {
 	if tokenArchive {
 		failure = observability.StateInvalid
 		return pilot.CheckTokenArchive("live", os.Stdin)
+	}
+	if scheduleMode != "" {
+		failure = observability.StateInvalid
+		return pilot.CheckScheduleCounts(scheduleMode, os.Stdin)
 	}
 	if settingsBase != "" {
 		conflict := !*validate || configCount != 1 || config == "" || flags.NArg() != 0

@@ -298,7 +298,7 @@ scan:
 				problems = append(problems, ctx.Err())
 				break scan
 			}
-			err := e.enqueueContext(ctx, x)
+			err := e.enqueueContext(ctx, x, plan)
 			if plan != nil && err == quota {
 				// A concurrent writer took the last seat. Keep any independent
 				// read errors and all successfully admitted tasks.

@@ -28,8 +28,11 @@ type Schedule struct {
 	LastError   string        `json:"last_error,omitempty"`
 	LastAdded   int           `json:"last_added"`
 	MaxNewTasks scheduleLimit `json:"max_new_tasks,omitzero"`
-	cancel      context.CancelFunc
-	runLimit    int // only populated on the worker's private copy
+	// Only running and interrupted claims need a marker. Older ones could
+	// retain the initial zero. Finished runs already have a final count.
+	LastAddedKnown bool `json:"last_added_known,omitempty"`
+	cancel         context.CancelFunc
+	runLimit       int // only populated on the worker's private copy
 }
 
 type ScheduleCommand struct {
@@ -173,6 +176,7 @@ func (e *Engine) validateSchedules() error {
 		}
 		ids[s.ID], keys[key] = true, true
 		if s.LastMinute.IsZero() != (s.LastStatus == "") || s.LastAdded < 0 || len(s.LastError) > 512 ||
+			s.LastAddedKnown && (e.db.Schema != 10 || s.LastStatus != "running" && s.LastStatus != "interrupted") ||
 			!s.LastMinute.IsZero() && (!s.LastMinute.Equal(s.LastMinute.Truncate(time.Minute)) || !key.pattern.matches(s.LastMinute) || !s.LastMinute.After(s.Created)) {
 			return errors.New("invalid schedule run record")
 		}

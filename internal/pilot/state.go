@@ -580,10 +580,10 @@ var duplicate = errors.New("任务已存在")
 var quota = errors.New("今日任务已达上限")
 
 func (e *Engine) enqueue(x candidate) error {
-	return e.enqueueContext(context.Background(), x)
+	return e.enqueueContext(context.Background(), x, nil)
 }
 
-func (e *Engine) enqueueContext(ctx context.Context, x candidate) error {
+func (e *Engine) enqueueContext(ctx context.Context, x candidate, plan *Schedule) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	// Disabling a plan cancels its context while holding the same lock.
@@ -621,14 +621,34 @@ func (e *Engine) enqueueContext(ctx context.Context, x candidate) error {
 	if e.db.Today >= e.cfg.Daily {
 		return quota
 	}
+	// The worker owns a copy. Edits can replace the schedules slice during
+	// repository I/O, so locate the original minute again under the lock.
+	var run *Schedule
+	if plan != nil {
+		i := e.scheduleIndex(plan.ID)
+		if i < 0 {
+			return context.Canceled
+		}
+		run = &e.db.Schedules[i]
+		if run.LastStatus != "running" || !run.LastMinute.Equal(plan.LastMinute) ||
+			run.Repo != r.Name || run.Base != r.Base || run.Source != x.source {
+			return context.Canceled
+		}
+	}
 	ts := now()
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(key+ts.String())))[:16]
 	t := e.queuedCandidate(x, r, key, id, ts)
 	e.db.Tasks = append([]*Task{t}, e.db.Tasks...)
 	e.db.Today++
+	if run != nil {
+		run.LastAdded++
+	}
 	if err := e.save(); err != nil {
 		e.db.Tasks = e.db.Tasks[1:]
 		e.db.Today--
+		if run != nil {
+			run.LastAdded--
+		}
 		return errors.New("任务写入失败，调度已暂停")
 	}
 	return nil

@@ -41,7 +41,7 @@ module.exports=async function scheduleLimits({page,url,headers,snap=async()=>{}}
   };
   // A second administrator commits while the browser's first save is in flight.
   // This avoids depending on the timing of the board's background refresh.
-  let concurrent=false,projectRunning=false,offline=false;
+  let concurrent=false,projectedRun,offline=false;
   const intercept=async route=>{
     const req=route.request();
     if (offline && req.method()==="GET") return route.fulfill({status:503,json:{error:"同步失败"}});
@@ -50,10 +50,10 @@ module.exports=async function scheduleLimits({page,url,headers,snap=async()=>{}}
       const {id,revision}=req.postDataJSON();
       await api({action:"limit",id,revision,max_new_tasks:1,confirm_live:true});
     }
-    if (projectRunning && req.method()==="GET") {
+    if (projectedRun && req.method()==="GET") {
       const res=await route.fetch({maxRedirects:0}),json=await res.json();
       json.scan_limit=0;
-      Object.assign(json.schedules[0],{enabled:true,last_status:"running",last_minute:new Date().toISOString(),effective_limit:0});
+      Object.assign(json.schedules[0],{enabled:true,effective_limit:0,...projectedRun});
       return route.fulfill({response:res,json});
     }
     return route.continue();
@@ -143,17 +143,43 @@ module.exports=async function scheduleLimits({page,url,headers,snap=async()=>{}}
     assert.equal(saved.effective_limit,before.scan_limit);
     await page.setViewportSize({width:320,height:700});
     await layout("#schedules-dialog .body","#schedule-form","#schedule-list",".schedule-ops");
-    // Project the busy/unlimited presentation without actually starting a scan.
-    projectRunning=true;
-    await page.click("#schedule-refresh");
+    // Keep the plan and minute fixed. A change in the count evidence alone
+    // must update the row, without enabling the real plan or starting a scan.
+    const last=page.locator(".schedule-last-run"),last_minute=new Date().toISOString();
+    const showRun=async (last_status,last_added,last_added_known,expected)=>{
+      projectedRun={last_minute,last_status,last_added,last_added_known};
+      await page.click("#schedule-refresh");
+      await page.waitForSelector("#schedule-refresh:enabled");
+      assert.ok(await page.isHidden("#schedule-error"));
+      assert.equal((await last.innerText()).split(" UTC · ")[1],expected);
+    };
+    await showRun("running",0,undefined,"扫描中 · 新增数未核实");
     await page.waitForSelector(edit+":disabled");
-    await page.waitForSelector("#schedule-refresh:enabled");
     assert.ok(await page.isDisabled(edit));
     assert.match(await page.innerText(row),/无单次上限/);
     assert.equal(await page.locator(".schedule-next-group").count(),0);
-    projectRunning=false;
+    await showRun("running",1,true,"扫描中 · 新增 1 项");
+    assert.ok(await page.isDisabled(edit));
+    await showRun("interrupted",1,true,"服务中断 · 新增 1 项");
+    assert.ok(await page.isEnabled(edit));
+    await showRun("interrupted",0,true,"服务中断 · 新增 0 项");
+    await showRun("interrupted",0,undefined,"服务中断 · 新增数未核实");
+    await layout("#schedule-list",".schedule-last-run",".schedule-ops");
+    await last.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+    await snap("mobile-schedule-interrupted");
+    await showRun("interrupted",1,false,"服务中断 · 新增数未核实");
+    await showRun("interrupted",1,"true","服务中断 · 新增数未核实");
+    await showRun("interrupted",undefined,true,"服务中断 · 新增数未核实");
+    await showRun("interrupted",null,true,"服务中断 · 新增数未核实");
+    await showRun("interrupted",-1,true,"服务中断 · 新增数未核实");
+    await showRun("ok",0,undefined,"完成 · 新增 0 项");
+    await showRun("failed",1,undefined,"扫描失败 · 新增 1 项");
+    await showRun("coalesced",0,undefined,"已合并同一时段的扫描 · 新增 0 项");
+    projectedRun=undefined;
     await page.click("#schedule-refresh");
+    await page.waitForSelector("#schedule-refresh:enabled");
     await page.waitForSelector(edit+":enabled");
+    assert.equal(await last.innerText(),"尚未执行");
     await post('[data-schedule-action="remove"]');
     await page.click("#schedule-close");
     assert.deepEqual((await api()).schedules,[]);

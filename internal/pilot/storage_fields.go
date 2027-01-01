@@ -37,6 +37,8 @@ func validPolicyField(record, field string, token json.Token) bool {
 	switch record {
 	case "pilot.State":
 		return field != "token_archive" || token == json.Delim('{')
+	case "pilot.Schedule":
+		return field != "last_added_known" || token == true
 	case "pilot.tokenArchive":
 		if field == "incomplete_through" {
 			day, ok := token.(string)
@@ -184,8 +186,29 @@ func decodeStoredState(raw []byte, dst *State) bool {
 			nullAttemptFlag = nullAttemptFlag || field == "replay" || field == "simulated"
 		}
 	})
-	if !valid || json.Unmarshal(raw, dst) != nil || !dst.unwrapRestore() {
+	// A verified zero needs an explicit count. Preserve its presence in the
+	// same decode pass without changing ScheduleView's embedded JSON fields.
+	var stored struct {
+		*State
+		Schedules []struct {
+			Schedule
+			Added *int `json:"last_added"`
+		} `json:"schedules"`
+	}
+	stored.State = dst
+	if !valid || json.Unmarshal(raw, &stored) != nil || !dst.unwrapRestore() || len(stored.Schedules) > maxSchedules {
 		return false
+	}
+	if stored.Schedules != nil {
+		dst.Schedules = make([]Schedule, len(stored.Schedules))
+		for i, s := range stored.Schedules {
+			if s.Added != nil {
+				s.LastAdded = *s.Added
+			} else if s.LastAddedKnown {
+				return false
+			}
+			dst.Schedules[i] = s.Schedule
+		}
 	}
 	if (nullVersion || nullAttemptFlag) && !dst.validClaimNulls(raw, nullVersion) {
 		return false

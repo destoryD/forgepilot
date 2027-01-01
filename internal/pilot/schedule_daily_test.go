@@ -144,7 +144,7 @@ func TestScheduleDailyCrashAfterLastSlot(t *testing.T) {
 		t.Fatal("minute not claimed")
 	}
 	defer plan.cancel()
-	if err := e.enqueueContext(child, issueCandidate(plan.Repo, forge.Issue{Number: 23, Title: "new"})); err != nil {
+	if err := e.enqueueContext(child, issueCandidate(plan.Repo, forge.Issue{Number: 23, Title: "new"}), &plan); err != nil {
 		t.Fatal(err)
 	}
 	// Boot the saved task and both claims before executeSchedule can
@@ -154,12 +154,87 @@ func TestScheduleDailyCrashAfterLastSlot(t *testing.T) {
 	x.forge = f
 	tick(x, t.Context(), at)
 	if f.scans != 0 || x.db.Today != 2 || len(x.db.Tasks) != 2 ||
-		x.db.Schedules[0].LastStatus != "interrupted" || x.db.Schedules[1].LastStatus != "coalesced" {
+		x.db.Schedules[0].LastStatus != "interrupted" || x.db.Schedules[0].LastAdded != 1 || !x.db.Schedules[0].LastAddedKnown ||
+		x.db.Schedules[1].LastStatus != "coalesced" || x.db.Schedules[1].LastAdded != 0 {
 		t.Fatal("lost an admission or replayed an interrupted minute", x.db.Schedules)
 	}
 	tick(x, t.Context(), at.Add(time.Minute))
 	if f.scans != 0 || x.db.Schedules[0].LastStatus != "ok" || x.db.Schedules[0].LastAdded != 0 {
 		t.Fatal("restart lost the daily limit", x.db.Schedules)
+	}
+}
+
+func TestScheduleAdmissionRollback(t *testing.T) {
+	e, rec := liveHarness(t)
+	f := &limitedIssues{recorder: rec}
+	e.forge = f
+	at := scheduleMinute()
+	addCappedSchedule(t, e, "* * * * *", 3)
+	addCappedSchedule(t, e, fmt.Sprintf("%d * * * *", at.Minute()), 2)
+	// Fail the second admission after the replacement snapshot becomes
+	// visible. Duplicate issues from limitedIssues must never count.
+	sawSecond := false
+	e.syncStateDir = func(string) error {
+		db := readCallState(t, callSnapshot(t, e))
+		leader, peer := db.Schedules[0], db.Schedules[1]
+		if leader.LastAdded != len(db.Tasks)-1 || db.Today != len(db.Tasks) || peer.LastAdded != 0 {
+			t.Fatal("torn snapshot", len(db.Tasks), db.Today, leader, peer)
+		}
+		if len(db.Tasks) == 3 {
+			sawSecond = true
+			return errors.New("directory sync failed")
+		}
+		return nil
+	}
+	tick(e, t.Context(), at)
+	if !sawSecond || f.scans != 1 || e.fault == nil || !e.db.Paused ||
+		len(e.db.Tasks) != 2 || e.db.Today != 2 || e.db.Tasks[0].IssueNumber != 10 ||
+		e.db.Schedules[0].LastAdded != 1 || e.db.Schedules[0].LastStatus != "failed" {
+		t.Fatal("failed admission survived in memory", e.db.Schedules, e.db.Today)
+	}
+	x, _ := bootCallSnapshot(t, e, callSnapshot(t, e))
+	tick(x, t.Context(), at)
+	s, peer := x.ScheduleBoard().Schedules[0], x.db.Schedules[1]
+	if len(x.db.Tasks) != 2 || x.db.Today != 2 || x.db.Tasks[0].IssueNumber != 10 ||
+		s.LastAdded != 1 || !s.LastAddedKnown || s.LastStatus != "interrupted" ||
+		peer.LastAdded != 0 || peer.LastStatus != "coalesced" {
+		t.Fatal("restart lost the committed count or revived a failed admission", s, peer)
+	}
+}
+
+func TestScheduleInterruptedZeroAndLegacyCount(t *testing.T) {
+	e, _ := liveHarness(t)
+	at := scheduleMinute()
+	id := addCappedSchedule(t, e, "* * * * *", 1)
+	plan, _, ok := e.claimSchedule(t.Context(), id, at)
+	if !ok {
+		t.Fatal("minute not claimed")
+	}
+	defer plan.cancel()
+	// Same repository and source, but not admitted by this worker.
+	if err := e.enqueue(issueCandidate(plan.Repo, forge.Issue{Number: 23, Title: "unrelated"})); err != nil {
+		t.Fatal(err)
+	}
+	current := callSnapshot(t, e)
+	x, _ := bootCallSnapshot(t, e, current)
+	if s := x.ScheduleBoard().Schedules[0]; s.LastStatus != "interrupted" || !s.LastAddedKnown || s.LastAdded != 0 {
+		t.Fatal("lost a verified zero", s)
+	}
+	for _, status := range []string{"running", "interrupted"} {
+		db := readCallState(t, current)
+		db.Schedules[0].LastStatus = status
+		db.Schedules[0].LastAddedKnown = false
+		y, rec := bootCallSnapshot(t, e, encodeCallState(t, db))
+		f := &limitedIssues{recorder: rec}
+		y.forge = f
+		tick(y, t.Context(), at)
+		if s := y.ScheduleBoard().Schedules[0]; s.LastStatus != "interrupted" || s.LastAddedKnown || s.LastAdded != 0 || f.scans != 0 {
+			t.Fatal("legacy count inferred or old minute replayed", status, s)
+		}
+		tick(y, t.Context(), at.Add(time.Minute))
+		if s := y.ScheduleBoard().Schedules[0]; s.LastStatus != "ok" || s.LastAddedKnown || s.LastAdded != 1 || f.scans != 1 {
+			t.Fatal("next occurrence did not save a final count", s)
+		}
 	}
 }
 

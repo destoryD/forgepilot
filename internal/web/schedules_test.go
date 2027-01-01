@@ -3,11 +3,56 @@ package web
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"forgepilot/internal/pilot"
 )
+
+func TestScheduleInterruptedCountsHTTP(t *testing.T) {
+	const snapshot = `{"schema_version":10,"mode":"demo","paused":true,"tasks":[],
+		"schedules":[{"id":"1234567890abcdef","repo":"demo/checkout","base":"main","source":"todo",
+		"cron":"0 9 * * *","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z",
+		"last_minute":"2026-01-01T09:00:00Z","last_status":"running",`
+	for _, tc := range []struct {
+		fields string
+		added  float64
+		known  any
+	}{
+		{`"last_added":0`, 0, nil},
+		{`"last_added":0,"last_added_known":true`, 0, true},
+		{`"last_added":1,"last_added_known":true`, 1, true},
+	} {
+		cfg := pilot.Defaults()
+		cfg.Mode, cfg.Data = "demo", t.TempDir()
+		data := []byte(snapshot + tc.fields + `}]}`)
+		if err := os.WriteFile(filepath.Join(cfg.Data, "demo.json"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Reopen the recovered state to check both API versions and ensure
+		// that saving a legacy placeholder zero never upgrades it to known.
+		for _, path := range []string{"schedules", "v1/schedules"} {
+			e, err := pilot.Open(cfg, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := accountHTTP(t, Handler(e, fixtureRoot), fixtureRoot, path, "", 200)
+			e.Close()
+			var board struct{ Schedules []map[string]any }
+			if err := json.Unmarshal([]byte(body), &board); err != nil || len(board.Schedules) != 1 {
+				t.Fatal(path, body, err)
+			}
+			s := board.Schedules[0]
+			known, marked := s["last_added_known"]
+			if s["last_status"] != "interrupted" || known != tc.known || marked != (tc.known != nil) ||
+				s["last_added"] != tc.added || s["last_minute"] != "2026-01-01T09:00:00Z" {
+				t.Fatal(path, tc.fields, s)
+			}
+		}
+	}
+}
 
 func TestScheduleAPI(t *testing.T) {
 	cfg, _ := pilot.ReadConfig("")

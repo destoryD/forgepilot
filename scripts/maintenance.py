@@ -801,6 +801,17 @@ def check_schedule_limits(state, version):
             limit = plan["max_new_tasks"]
             require(version >= 10 and type(limit) is int and 0 <= limit <= 10000,
                     "Invalid schedule task limit")
+        if "last_added_known" in plan:
+            minute = plan.get("last_minute")
+            added = plan.get("last_added")
+            require(version == 10 and plan["last_added_known"] is True
+                    and plan.get("last_status") in ("running", "interrupted")
+                    and type(added) is int and added >= 0
+                    and isinstance(minute, str) and minute.strip(), "Invalid schedule count marker")
+
+
+def has_schedule_counts(state):
+    return any(plan.get("last_added_known") is True for plan in state.get("schedules") or [])
 
 
 def check_restore_review(state):
@@ -1104,6 +1115,13 @@ def validate_image(image, mode, raw, state, config):
     check_model_settings(base)
     check_state = "-check-restore-review" if "restore_review" in state else "-check-state"
     probe(image, f"exec forgepilot {check_state} {mode}", raw)
+    if has_schedule_counts(state):
+        # Older schema-10 readers silently lose the interrupted run's count
+        # marker on save, even after a successful generic state check.
+        try:
+            probe(image, f"exec forgepilot -check-schedule-counts {mode}", raw)
+        except ValueError as exc:
+            raise ValueError("Cannot verify schedule count support in the target image") from exc
     if "token_archive" in state:
         # Older schema-10 readers can silently discard archived usage on save.
         try:
@@ -1600,7 +1618,7 @@ class Deployment:
             validate_image(image, self.mode, source, state, config)
         else:
             image = self.recovery_image(source)
-            if ("scan_receipts" in state or any(policy_overrides(state))
+            if ("scan_receipts" in state or has_schedule_counts(state) or any(policy_overrides(state))
                     or any(retry_records(state)) or any(goal_context_records(state))
                     or has_specialist_filter(state, "sources") or has_specialist_filter(state, "advice_from")
                     or any(unexplained_ci_settings(values) for values in settings_overrides(state))):

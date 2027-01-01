@@ -85,6 +85,7 @@ func (e *Engine) claimSchedule(ctx context.Context, id string, minute time.Time)
 	} else if scheduleMinuteClaimed(e.db.Schedules, *s, minute) {
 		s.LastStatus = "coalesced"
 	}
+	s.LastAddedKnown = s.LastStatus == "running"
 	var child context.Context
 	var limit int
 	if s.LastStatus == "running" {
@@ -109,7 +110,7 @@ func (e *Engine) executeSchedule(ctx context.Context, id string, minute time.Tim
 		return
 	}
 	defer plan.cancel()
-	added, err := e.automaticScan(child, plan.Source, plan.Repo, &plan)
+	_, err := e.automaticScan(child, plan.Source, plan.Repo, &plan)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	i := e.scheduleIndex(id)
@@ -120,7 +121,6 @@ func (e *Engine) executeSchedule(ctx context.Context, id string, minute time.Tim
 	if !minute.Equal(s.LastMinute) {
 		return
 	}
-	s.LastAdded = added
 	s.cancel = nil
 	switch {
 	case ctx.Err() != nil:
@@ -132,6 +132,7 @@ func (e *Engine) executeSchedule(ctx context.Context, id string, minute time.Tim
 	default:
 		s.LastStatus = "ok"
 	}
+	s.LastAddedKnown = s.LastStatus == "interrupted"
 	// save sets the engine fault and pauses further work if persistence fails.
 	_ = e.save()
 }

@@ -52,12 +52,26 @@ def invalid_schedule_snapshots():
             yield schedule_snapshot(mode, max_new_tasks=bad)
         yield schedule_snapshot(mode, enabled=False, max_new_tasks=0, MAX_NEW_TASKS=1)
         yield schedule_snapshot(mode, **{"max_new_ta\u017fks": 2})
-    # Checking only the outer version would admit a cap on an old snapshot.
+        for bad in (None, False, 0, 1, 1.0, "true", {}, []):
+            yield schedule_snapshot(mode, last_status="running", last_added_known=bad)
+        for bad in (None, False, True, -1, 1.0, "0", [], {}):
+            yield schedule_snapshot(mode, last_status="interrupted", last_added_known=True, last_added=bad)
+        missing = schedule_snapshot(mode, last_status="interrupted", last_added_known=True)
+        del missing["schedules"][0]["last_added"]
+        yield missing
+        for status in ("ok", "failed", "coalesced", "cancelled", "unavailable", ""):
+            yield schedule_snapshot(mode, last_status=status, last_added_known=True)
+        for minute in (None, "", " ", 1):
+            yield schedule_snapshot(mode, last_status="interrupted", last_added_known=True, last_minute=minute)
+        yield schedule_snapshot(mode, 9, last_status="interrupted", last_added_known=True)
+        yield schedule_snapshot(mode, last_status="running", LAST_ADDED_KNOWN=True)
+    # Check the payload's version even inside a current restore envelope.
     for version in (0, 7, 8, 9):
         old = schedule_snapshot(version=version)
         wrapped = json.loads(ops.restore_bytes(old, json.dumps(old).encode()))
-        wrapped["schedules"][0]["max_new_tasks"] = 1
-        yield wrapped
+        plan, = wrapped["schedules"]
+        yield dict(wrapped, schedules=[dict(plan, max_new_tasks=1)])
+        yield dict(wrapped, schedules=[dict(plan, last_status="interrupted", last_added_known=True)])
 
 
 def invalid_scan_limit_snapshots():
@@ -1113,6 +1127,8 @@ class Snapshots(unittest.TestCase):
     def test_schedule_limits_survive_backup_and_restore_without_changing_prior_runs(self):
         for mode in ("demo", "live"):
             for version, fields in [(9, {}), (10, {}), (10, {"max_new_tasks": 0}),
+                                    (10, {"last_status": "running", "last_added_known": True, "last_added": 0}),
+                                    (10, {"last_status": "interrupted", "last_added_known": True}),
                                     (10, {"max_new_tasks": 1}), (10, {"max_new_tasks": 10000, "enabled": False})]:
                 state = schedule_snapshot(mode, version, **fields)
                 raw = json.dumps(state).encode()
@@ -2509,6 +2525,85 @@ class Compatibility(unittest.TestCase):
         self.probe.assert_called_once_with(self.d.helper, "exec forgepilot -check-state demo", raw)
         self.run.assert_not_called()
         self.d.offline.assert_not_called()
+
+    def reject_schedule_counts(self, image, command, data=None):
+        # 1.105.0 accepts this state in its generic check, but drops the
+        # marker at startup and cannot pass the dedicated capability check.
+        if "-check-schedule-counts" in command:
+            raise ValueError("unsupported command")
+        return self.inspect(image, command, data)
+
+    def test_schedule_counts_restore_checks_before_writable_mount(self):
+        self.live_mounts()
+        self.d.offline = Mock(return_value=["mock"])
+        for mode in ("demo", "live"):
+            state = schedule_snapshot(mode, last_status="running", last_added=0, last_added_known=True)
+            raw = json.dumps(state).encode()
+            path = ops.backup(raw, mode)
+            self.d.mode = mode
+            self.d.config_bytes = Mock(return_value=json.dumps({"mode": mode}).encode())
+            self.probe.side_effect = self.reject_schedule_counts
+            with self.assertRaisesRegex(ValueError, "schedule count support"):
+                self.d.restore(path)
+            self.probe.assert_called_with(self.new, "exec forgepilot -check-schedule-counts " + mode, raw)
+            self.run.assert_not_called()
+            self.d.offline.assert_not_called()
+            self.probe.side_effect = self.inspect
+            self.run.side_effect = lambda *args, data: setattr(self.d.read_offline, "return_value", data)
+            self.d.restore(path)
+            self.assertEqual(ops.snapshot(self.d.read_offline.return_value, mode)["schedules"], state["schedules"])
+            self.run.reset_mock()
+            self.d.offline.reset_mock()
+
+    def test_schedule_counts_upgrade_checks_before_and_after_stop(self):
+        self.prebuilt_fixture()
+        self.probe.side_effect = self.reject_schedule_counts
+        original = self.d.current.return_value
+        state = schedule_snapshot(last_status="interrupted", last_added_known=True)
+        raw = json.dumps(state).encode()
+        self.d.current.return_value = self.d.read_offline.return_value = raw
+        with self.assertRaisesRegex(ValueError, "schedule count support"):
+            self.d.prebuilt("upgrade")
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-schedule-counts live", raw)
+        self.assertFalse(any("stop" in c.args for c in self.run.call_args_list))
+        self.d.read_offline.assert_not_called()
+        self.d.current.return_value = original
+        with self.assertRaisesRegex(ValueError, "schedule count support"):
+            self.d.prebuilt("upgrade")
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-schedule-counts live", raw)
+        self.run.assert_any_call(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.assertEqual(self.d.upgrade_backup(self.d.read_release())[0], raw)
+
+    def test_schedule_counts_rollback_checks_before_and_after_stop(self):
+        state = schedule_snapshot(last_status="interrupted", last_added=0)
+        path, release = self.live_checkpoint(state)
+        original = path.read_bytes()
+        self.running = self.new
+        self.probe.side_effect = self.reject_schedule_counts
+        # An unmarked older run can precede a new, known count.
+        state["schedules"].append(dict(state["schedules"][0], id="2"*16, base="stable", last_added_known=True))
+        raw = json.dumps(state).encode()
+        self.d.current.return_value = self.d.read_offline.return_value = raw
+        with self.assertRaisesRegex(ValueError, "schedule count support"):
+            self.d.rollback()
+        target = ops.rollback_tag(self.old)
+        self.probe.assert_called_with(target, "exec forgepilot -check-schedule-counts live", raw)
+        self.run.assert_not_called()
+        self.d.read_offline.assert_not_called()
+        self.d.current.return_value = original
+        with self.assertRaisesRegex(ValueError, "schedule count support"):
+            self.d.rollback()
+        self.probe.assert_called_with(target, "exec forgepilot -check-schedule-counts live", raw)
+        self.run.assert_called_once_with(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.assertEqual(self.d.read_release(), release)
+        self.assertEqual(path.read_bytes(), original)
+        self.probe.reset_mock()
+        self.d.read_offline.return_value = original
+        self.d.rollback()
+        self.d.start.assert_called_once()
+        self.assertFalse(any("-check-schedule-counts" in c.args[1] for c in self.probe.call_args_list))
 
     def test_older_config_decoder_cannot_silently_clear_scan_limit(self):
         for bad in (None, False, True, 3.0, "4", -1, 10001):

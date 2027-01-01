@@ -200,7 +200,7 @@ func TestScheduleDisableBeforeAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := callSnapshot(t, e)
-	if err := e.enqueueContext(child, x); err != context.Canceled || e.db.Today != 1 ||
+	if err := e.enqueueContext(child, x, &plan); err != context.Canceled || e.db.Today != 1 ||
 		len(e.db.Tasks) != 1 || !bytes.Equal(before, callSnapshot(t, e)) {
 		t.Fatal("disabled scan consumed quota or changed the task queue", err)
 	}

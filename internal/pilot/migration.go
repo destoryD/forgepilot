@@ -25,24 +25,45 @@ const stateSchema = 10
 
 // CheckState shares startup validation with the offline volume restore path.
 func CheckState(mode string, input io.Reader) error {
-	return checkSnapshot(mode, input, false)
+	_, err := checkSnapshot(mode, input, false)
+	return err
 }
 
 // CheckRestoreReview is a distinct capability probe for deployment tools.
 // A legacy checker could accept a state file while ignoring the review.
 func CheckRestoreReview(mode string, input io.Reader) error {
-	return checkSnapshot(mode, input, true)
+	_, err := checkSnapshot(mode, input, true)
+	return err
 }
-func checkSnapshot(mode string, input io.Reader, requireReview bool) error {
+
+// CheckScheduleCounts requires proof that the reader preserves a verified
+// count even when a running schedule is recovered as interrupted.
+func CheckScheduleCounts(mode string, input io.Reader) error {
+	s, err := checkSnapshot(mode, input, false)
+	if err != nil {
+		return err
+	}
+	for _, plan := range s.Schedules {
+		if plan.LastAddedKnown {
+			return nil
+		}
+	}
+	return errors.New("no verified schedule count requiring preservation")
+}
+
+func checkSnapshot(mode string, input io.Reader, requireReview bool) (*State, error) {
 	var e Engine
 	raw, err := io.ReadAll(input)
 	if err != nil || mode != "live" && mode != "demo" || !decodeStoredState(raw, &e.db) || e.db.Mode != mode {
-		return errors.New("unreadable state or mode mismatch")
+		return nil, errors.New("unreadable state or mode mismatch")
 	}
 	if requireReview && !e.db.needsReview() {
-		return errRestoreInvalid
+		return nil, errRestoreInvalid
 	}
-	return e.validateState()
+	if err := e.validateState(); err != nil {
+		return nil, err
+	}
+	return &e.db, nil
 }
 
 // Refuse newer or internally inconsistent state before touching the source.

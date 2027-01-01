@@ -160,15 +160,19 @@
       const next = s.next_run ? "下次 " + utc(s.next_run) : !s.available ?
         "仓库、分支或扫描来源不可用" : "";
       const group = nextGroup(s);
+      // Older scans stored a placeholder zero at claim time. A completed
+      // run already had a final count, even before the flag was introduced.
+      const unverified = !Number.isSafeInteger(s.last_added) || s.last_added<0 ||
+        (pending || s.last_status==="interrupted") && s.last_added_known!==true;
       const previous = s.last_status ? "上次 " + utc(s.last_minute) + " · " + runStatus[s.last_status] +
-        (pending ? "" : " · 新增 " + s.last_added + " 项") : "尚未执行";
+        (unverified ? " · 新增数未核实" : " · 新增 " + s.last_added + " 项") : "尚未执行";
       return `<article data-schedule-id="${esc(s.id)}">
         <div><h4>${esc(s.repo)} · ${esc(s.base)}</h4>
           <small>${esc(sourceLabel(s.source))} <code>${esc(s.cron)}</code></small>
           <small class="schedule-limit-value">${esc(s.max_new_tasks ? "计划上限 " + s.max_new_tasks + " 项" : "继承全局上限")} · ${esc(actual(s.effective_limit))}</small>
           ${next?`<small>${esc(next)}</small>`:""}
           ${group?`<small class="schedule-next-group">${group.map(part=>`<span>${esc(part)}</span>`).join("")}</small>`:""}
-          <small>${esc(previous)}</small>
+          <small class="schedule-last-run">${esc(previous)}</small>
           ${s.last_error?`<p class="schedule-warning">${esc(s.last_error)}</p>`:""}
         </div>
         <div class="schedule-ops">
