@@ -390,7 +390,9 @@ Content-Type: application/json
 
 管理员读取 `GET /api/v1/goals/plan/history` 时，`plans[]` 可含 `rejection`。值为 `binding`（部署绑定失效）、`request`（请求不被接受）或 `unavailable`（网关暂不可用）。只有 `call.status` 为 `failed`、`estimated` 为 false、用量与结算金额全部为零时才返回。`estimate_usd` 保留原报价。旧记录可省略该字段，客户端应只展示已知枚举的说明。参见[未执行的规划](goal-planning-ui.md#规划被网关拒绝)。
 
-原始规划请求及其相同编号的重放仍返回 HTTP 409。读取历史或用同一编号核对不会重发保留的请求。不会向客户端传递网关错误正文或凭据。
+`POST /api/v1/goals/plan` 对该请求及同编号、同输入的再次提交仍返回 HTTP 409，保留 `code: "conflict"`、`error` 和 `request_id`。只有已保存的拒绝回执同时满足上述条件时，错误响应才附带同名 `rejection` 枚举。旧记录、估算、已计费、普通冲突和只读找回失败都不提供该标记。不得从错误文案推断可换编号。
+
+重新调用前应使用 `/goals/plan/preview` 读取最新报价，重新取得确认，在提交时生成新编号。重复提交已保留的编号只读取原结果。响应不含网关原文或凭据。
 
 ## 长期目标条件请求
 

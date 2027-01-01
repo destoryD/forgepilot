@@ -361,6 +361,22 @@ func (e *Engine) DecomposeGoal(ctx context.Context, req PlanRequest) (PlanResult
 	return e.planResult(*p, false)
 }
 
+// Only an explicit, durable pre-dispatch rejection can offer a fresh key.
+// Older receipts and unrelated conflicts can share an error message.
+type planNotStarted struct{ code planRejection }
+
+func (e planNotStarted) Unwrap() error { return e.code.reason() }
+func (e planNotStarted) Error() string {
+	return e.Unwrap().Error() + "。目标拆解未计费，未创建任务，原请求不会重复调用"
+}
+
+// PlanRejectionCode is intentionally limited to the result of the exact
+// submitted plan. An error cause from a provider or lookup is insufficient.
+func PlanRejectionCode(err error) string {
+	rejection, _ := err.(planNotStarted)
+	return string(rejection.code)
+}
+
 func (e *Engine) planResult(p planReceipt, replayed bool) (PlanResult, error) {
 	switch p.Call.Status {
 	case "running":
@@ -374,6 +390,9 @@ func (e *Engine) planResult(p planReceipt, replayed bool) (PlanResult, error) {
 	default:
 		if p.Call.Status == "failed" && !p.Estimated && p.Call.Cost == 0 && p.Call.Usage == (agent.Usage{}) {
 			reason := p.Rejection.reason()
+			if reason != nil && !p.Call.Estimated && p.Call.CacheReadUSD == 0 && p.Call.CacheWriteUSD == 0 {
+				return PlanResult{}, planNotStarted{p.Rejection}
+			}
 			if reason == nil {
 				// 1.87 saved a zero-usage, unestimated failure only for a
 				// binding rejection. Leave the original record unchanged.

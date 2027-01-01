@@ -208,10 +208,11 @@
 #goal-plan-lookup,#goal-plan-original {min-height:36px;text-decoration:underline;text-underline-offset:3px}
 #goal-plan-lookup-note {flex-basis:100%;line-height:1.6}
 #goal-plan-offer {display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
-#goal-plan-window {
+#goal-plan-window,#goal-plan-rejected,#goal-plan-new-note {
   display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin:0;
   line-height:1.6;overflow-wrap:anywhere;scroll-margin-block:80px 92px
 }
+#goal-plan-rejected {gap:10px}
 #goal-plan #goal-plan-window .gix-check {color:inherit;font-weight:600}
 #goal-plan-offer dl {
   background:var(--goal-soft);display:grid;grid-template-columns:minmax(0,2fr) 1fr 1fr;

@@ -84,7 +84,11 @@ func goalRoutes(mux *http.ServeMux, e *pilot.Engine) {
 		}
 		result, err := e.DecomposeGoal(r.Context(), req)
 		if err != nil {
-			reply(w, 409, "error", err.Error())
+			body := map[string]string{"error": err.Error()}
+			if code := pilot.PlanRejectionCode(err); code != "" {
+				body["rejection"] = code
+			}
+			replyFields(w, 409, body)
 			return
 		}
 		send(w, result)

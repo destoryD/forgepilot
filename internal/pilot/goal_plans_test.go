@@ -460,6 +460,37 @@ func TestGoalPlanningSDKBindingRejection(t *testing.T) {
 	}
 }
 
+func TestGoalPlanRejectionCode(t *testing.T) {
+	e := &Engine{}
+	var p planReceipt
+	p.Call.Status = "failed"
+	// Historical free failures share the message but have no durable proof.
+	_, err := e.planResult(p, true)
+	if !errors.Is(err, agent.ErrSDKBindingMismatch) || PlanRejectionCode(err) != "" ||
+		PlanRejectionCode(agent.ErrSDKUnavailable) != "" {
+		t.Fatal("legacy failure or gateway cause allowed a new request")
+	}
+	p.Rejection = planUnavailable
+	_, err = e.planResult(p, false)
+	if PlanRejectionCode(err) != "unavailable" || PlanRejectionCode(errors.Join(err, context.Canceled)) != "" {
+		t.Fatal("expected a single pre-dispatch rejection")
+	}
+	for _, invalidate := range []func(*planReceipt){
+		func(r *planReceipt) { r.Estimated = true },
+		func(r *planReceipt) { r.Call.Estimated = true },
+		func(r *planReceipt) { r.Call.Usage.Input = 1 },
+		func(r *planReceipt) { r.Call.Cost = .1 },
+		func(r *planReceipt) { r.Call.CacheReadUSD = .1 },
+		func(r *planReceipt) { r.Call.Status = "interrupted" },
+	} {
+		changed := p
+		invalidate(&changed)
+		if _, err := e.planResult(changed, true); PlanRejectionCode(err) != "" {
+			t.Fatal("conflicting evidence must not allow a new request")
+		}
+	}
+}
+
 func TestGoalPlanningSDKBindingErrorIdentity(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

@@ -31,10 +31,13 @@ func (mode *failedPRCheck) UnmarshalJSON(raw []byte) error {
 }
 
 func reply(w http.ResponseWriter, status int, key, msg string) {
+	replyFields(w, status, map[string]string{key: msg})
+}
+
+func replyFields(w http.ResponseWriter, status int, body map[string]string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	body := map[string]string{key: msg}
-	if key == "error" {
+	if _, failed := body["error"]; failed {
 		body["code"] = errorCode(status)
 		body["request_id"] = w.Header().Get("X-Request-ID")
 	}

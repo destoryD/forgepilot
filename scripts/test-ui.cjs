@@ -384,6 +384,7 @@ async function liveCatalog(page,config,data,token,snap) {
     if(await page.locator("#settings").isVisible()) await page.click("#pref-close");
     if(native) await require("./test-plan-index.cjs")({page,url,snap});
     if(native) await require("./test-plan-window.cjs")({page,url,snap});
+    if(native) await require("./test-plan-requote.cjs")({page,url,snap});
     await page.click("#goals-open");
     await page.click("#goal-new");
     await page.fill("#goal-title","整理历史任务");

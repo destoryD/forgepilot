@@ -88,6 +88,7 @@
                 <div><dt>今日可入队</dt><dd id="goal-plan-slots"></dd></div>
               </dl>
               <div id="goal-index-approval" hidden></div>
+              <div class="goal-warning" id="goal-plan-new-note" hidden>原请求未执行、未计费。确认后将使用新的请求编号调用模型，可能产生费用。</div>
               <p id="goal-plan-consent">确认后将调用模型生成任务草稿，不会自动排队。实际费用可能不同，超时仍可能计费，无法保证退款。系统不会自动重试。</p>
               <div class="goal-warning" id="goal-plan-window" hidden>
                 <strong>无法保证原请求仍在最近 64 次规划记录中</strong>
@@ -99,6 +100,10 @@
               <button type="button" class="btn primary" id="goal-plan-confirm" aria-describedby="goal-plan-consent">确认调用模型</button>
             </div>
             <p id="goal-plan-status" role="status" hidden></p>
+            <div id="goal-plan-rejected" hidden>
+              <span id="goal-plan-requote-note">原请求未执行、未计费。重新估价只查询报价。确认新请求后，调用模型可能产生费用。</span>
+              <button type="button" class="btn" id="goal-plan-requote" aria-describedby="goal-plan-requote-note">按新请求重新估价</button>
+            </div>
             <div id="goal-plan-results" hidden>
               <p id="goal-plan-selection">勾选要填入的任务。系统会一并选择前置任务，取消前置任务也会取消依赖它的任务。填入后可编辑，再手动创建目标。</p>
               <ol id="goal-plan-list"></ol>
@@ -166,7 +171,7 @@
     byId("goal-back").textContent=on?"返回目标列表":"取消";
   }
   const planningKeys = new Map();
-  let quote, suggestion, planning;
+  let quote, suggestion, planning, rejectedPlan;
   const index = window.ForgePlanIndex({
     repo:()=>byId("goal-repo").value,
     active:()=>dialog.open && !form.hidden && !saving && canPlan(),
@@ -179,10 +184,20 @@
   });
   // A manual recovery can list the original paths in a different order.
   const planSignature = input => JSON.stringify({...input,context_paths:input.context_paths?.slice().sort()});
+  const canReplace = refusal => refusal && refusal.session===sessionID && refusal.identity===accessIdentity &&
+    dialog.open && !form.hidden && canPlan() && !state?.restore_required && !lookupOnly && !index.recovering() &&
+    refusal.signature===planSignature(planInput()) && planningKeys.get(refusal.signature)===refusal.record;
   const canConfirm = () => quote && index.ready() && index.confirmed() && !state?.restore_required &&
+    (!quote.replacement || canReplace(quote.replacement)) &&
     (!quote.again || ai("again").checked);
+  function newRequestNotice(on) {
+    ai("new-note").hidden=!on;
+    ai("confirm").textContent=on?"确认新请求并调用模型":"确认调用模型";
+    ai("confirm").setAttribute("aria-describedby",on?"goal-plan-new-note goal-plan-consent":"goal-plan-consent");
+  }
   function clearPlanQuote() {
     quote=undefined;
+    newRequestNotice(false);
     index.clearQuote();
     ai("window").hidden=true;
     ai("again").checked=false;
@@ -296,21 +311,30 @@
     ai("original").hidden=ai("original-note").hidden=!planningKeys.has(planSignature(planInput()));
     ai("original").disabled=ai("lookup").disabled;
     const readOnly=lookupOnly || index.recovering();
+    ai("rejected").hidden=!canReplace(rejectedPlan);
+    ai("requote").disabled=ai("rejected").hidden || ai("lookup").disabled;
     ai().querySelector("summary").firstChild.textContent=readOnly?"找回规划草稿 ":"用 AI 拆分目标 ";
     ai("mode").textContent=readOnly?"不调用模型":"先估价，再确认";
     ai("intro").hidden=readOnly;
-    ai("preview").hidden=readOnly;
+    ai("preview").hidden=readOnly || !ai("rejected").hidden;
     ai("preview").disabled=readOnly || ai("lookup").disabled;
     ai("again").disabled=readOnly || active || !!state?.restore_required;
     ai("confirm").disabled=readOnly || active || !canConfirm();
     ai("restore").hidden=!state?.restore_required;
     byId("goal-submit").disabled=lookupOnly || saving || active;
   }
-  window.addEventListener("forgepilot:restore",()=>planBusy(!!planning));
+  function dropReplacement() {
+    if (rejectedPlan || quote?.replacement || planning?.replacement) clearPlan();
+  }
+  window.addEventListener("pagehide",dropReplacement);
+  window.addEventListener("forgepilot:restore",()=>{
+    if (state?.restore_required) dropReplacement();
+    planBusy(!!planning);
+  });
   ai("again").onchange=()=>planBusy(!!planning);
   function clearPlan() {
     planning?.controller.abort();
-    planning=suggestion=undefined;
+    planning=suggestion=rejectedPlan=undefined;
     clearPlanQuote();
     byId("goal-index-picker").hidden=false;
     ai("offer").hidden=ai("results").hidden=true;
@@ -430,30 +454,36 @@
     const input=planInput(),signature=planSignature(input);
     const previous=planningKeys.get(signature);
     if (original && !previous) return;
+    // Refreshing a replacement quote must not revert to the rejected key.
+    const replacement=action==="requote"?rejectedPlan:action==="preview"?quote?.replacement:undefined;
+    if ((action==="requote" || replacement) && !canReplace(replacement)) return;
     if (!input.title || !input.repo) return planStatus("请先填写目标名称并选择仓库。",true);
     const error=briefError(input);
     if (error) return planStatus(error,true);
     if (!index.ready() || (paid && (!canConfirm() || quote.signature!==signature))) return;
-    const request={controller:new AbortController(),paid};
+    const session=sessionID,identity=accessIdentity;
+    const request={controller:new AbortController(),paid,replacement:replacement || (paid && quote.replacement)};
+    rejectedPlan=undefined;
     planning=request;
     planBusy(true);
     const confirmed=quote;
     // Looking up an uncertain request must not invalidate the only
     // authorized retry if a fresh estimate is no longer available.
     const keepRetry=original && confirmed?.retry;
-    if (paid || keepRetry) quote=undefined;
-    else clearPlanQuote();
-    ai("confirm").textContent="确认调用模型";
+    if (paid || keepRetry) {
+      quote=undefined;
+      newRequestNotice(false);
+    } else clearPlanQuote();
     ai("offer").hidden=true;
-    const current=()=>planning===request && dialog.open && !form.hidden && !saving &&
-      canPlan() && planSignature(planInput())===signature;
-    let received=false;
+    const current=()=>planning===request && session===sessionID && identity===accessIdentity &&
+      dialog.open && !form.hidden && !saving && canPlan() && planSignature(planInput())===signature;
+    let received=false,record;
     try {
       if (paid) {
-        // Record the original window before sending. Abort, re-quote and
-        // failed recovery must never replace the first billing boundary.
-        const record=previous || {key:crypto.randomUUID(),window:confirmed.window};
-        if (!previous) planningKeys.set(signature,record);
+        // Only confirmation of the explicit replacement quote can retire a
+        // key. Save its successor before dispatch, including on a lost reply.
+        record=previous && !confirmed.replacement?previous:{key:crypto.randomUUID(),window:confirmed.window};
+        planningKeys.set(signature,record);
         Object.assign(input,{revision:confirmed.revision,idempotency_key:record.key,confirm:true,...index.approval()});
       } else if (original) input.idempotency_key=previous.key;
       planStatus(paid?"正在生成任务草稿，尚未入队…":lookup?"正在查找已保存的草稿，不调用模型…":"正在读取规划模型与报价，不调用模型…");
@@ -468,6 +498,7 @@
       } else {
         const windowID=result?.receipt_window;
         if (!validCost(result,"estimate_usd") || typeof result.revision!=="string" || !result.revision ||
+            replacement && (!canReplace(replacement) || !windowID) ||
             windowID!==undefined && (typeof windowID!=="string" || !/^[a-f0-9]{64}$/.test(windowID))) {
           throw new Error("报价信息不完整，请重试。");
         }
@@ -477,19 +508,24 @@
         if (!globalThis.crypto?.randomUUID) throw new Error("请使用 HTTPS 或本机地址访问控制台，确保能够安全地识别重复请求。");
         index.showQuote(result);
         // Legacy servers cannot establish whether an old receipt survived.
-        const again=!!previous && (!windowID || previous.window!==windowID);
-        quote={signature,revision:result.revision,window:windowID,again};
+        const again=!replacement && !!previous && (!windowID || previous.window!==windowID);
+        quote={signature,revision:result.revision,window:windowID,again,replacement};
+        newRequestNotice(!!replacement);
         ai("window").hidden=!again;
         ai("offer").hidden=false;
-        planStatus(previous && !again?"相同输入已请求过。建议先按原请求找回。再次确认会复用原请求编号。":"");
+        planStatus(previous && !replacement && !again?"相同输入已请求过。建议先按原请求找回。再次确认会复用原请求编号。":"");
         ai(again?"window":"confirm").scrollIntoView({block:"nearest"});
       }
     } catch(err) {
       if (!current()) return;
       const message=err.name==="TimeoutError"?"请求超时。":err.message;
-      const lost=paid && !received && !err.status;
+      // A status, message or history row cannot identify an unbilled
+      // request. Only the matching submission can supply this marker.
+      const rejected=paid && !received && record && planningKeys.get(signature)===record &&
+        !state?.restore_required && rejectionReasons.has(err.planRejection);
+      const lost=paid && record && !received && !rejected && !err.status;
       if (lost || keepRetry) {
-        quote={...confirmed,retry:true};
+        quote={...confirmed,retry:true,replacement:undefined};
         if (lost && !quote.window) {
           quote.again=true;
           ai("again").checked=false;
@@ -498,7 +534,13 @@
         ai("offer").hidden=false;
         ai("confirm").textContent="确认重试原请求";
       } else clearPlanQuote();
-      if (original && err.status===404) {
+      if (rejected) {
+        rejectedPlan={signature,record,session,identity};
+        planStatus(rejectionReasons.get(err.planRejection),true);
+      } else if (replacement && canReplace(replacement)) {
+        rejectedPlan=replacement;
+        planStatus(message+" 本次估价未调用模型，请重新估价。",true);
+      } else if (original && err.status===404) {
         planStatus("未找到原请求的成功草稿。原请求可能已计费，请核对规划调用记录和账单。本次查找未调用模型。",true);
       } else if (lookup && err.status===404) {
         planStatus("最近 64 次记录中没有匹配的成功草稿。请核对仓库、目标名称、说明和已选路径，或查看规划调用记录。本次查找未调用模型。",true);
@@ -511,10 +553,12 @@
       if (planning===request) {
         planning=undefined;
         planBusy(false);
+        if (!ai("rejected").hidden) ai("requote").scrollIntoView({block:"nearest"});
       }
     }
   }
   ai("preview").onclick=()=>plan("preview");
+  ai("requote").onclick=()=>plan("requote");
   ai("original").onclick=()=>plan("original");
   ai("lookup").onclick=()=>plan("lookup");
   ai("confirm").onclick=()=>plan("confirm");

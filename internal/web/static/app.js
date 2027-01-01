@@ -205,7 +205,9 @@ async function resource(path, body, signal, cache) {
   }
   if (session !== sessionID) throw new Error("会话已结束");
   if (!res.ok) throw Object.assign(new Error(data.error || "请求失败，状态码 " + res.status),{
-    status:res.status,scanScopeChanged:path==="scan" && res.headers.get("X-Scan-Scope")==="changed"
+    status:res.status,scanScopeChanged:path==="scan" && res.headers.get("X-Scan-Scope")==="changed",
+    planRejection:path==="goals/plan" && res.status===409 && data.code==="conflict" &&
+      ["binding","request","unavailable"].includes(data.rejection)?data.rejection:undefined
   });
   return {data,etag,tag};
 }
