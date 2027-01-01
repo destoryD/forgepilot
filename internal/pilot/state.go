@@ -132,6 +132,7 @@ type Engine struct {
 	allowance       allowanceState
 	repoLoad        map[string]repoLoad
 	goalTasks       map[string]*Task
+	goalSteps       map[string][]*Task // immutable plan order, independent of queue priority
 	providerKeys    map[string]string
 	providerPools   map[string]*agent.KeyPool
 	defaults        Config

@@ -132,7 +132,7 @@
   };
   let board, selected, timer, serial = 0, counter = 0, loading = false, saving = false, dirty = false;
   let taskChoice = 0, layered = false;
-  let lastRender, boardCache;
+  let lastRender, boardCache, boardRequest, focusTimer;
   const filters=byId("goal-filters"), query=byId("goal-filter-query"), repoFilter=byId("goal-filter-repo");
   const stateFilter=byId("goal-filter-state"), clearFilter=byId("goal-filter-reset");
   const goalCount=byId("goal-filter-count"), prevPage=byId("goal-page-prev"), nextPage=byId("goal-page-next");
@@ -589,7 +589,6 @@
     ai().hidden=true;
     clearPreview();
     clearInterval(timer);
-    serial++;
     clearBoard();
     resetFilters();
     loading = saving = dirty = false;
@@ -724,7 +723,15 @@
     query.value=stateFilter.value=repoFilter.value="";
     pageStart=0;
   }
+  function cancelBoardRequest() {
+    clearTimeout(focusTimer);
+    boardRequest?.abort();
+    boardRequest=undefined;
+    serial++;
+    loading=byId("goal-refresh").disabled=false;
+  }
   function clearBoard() {
+    cancelBoardRequest();
     board=lastRender=boardCache=undefined;
     taskChoice++;
     filters.hidden=true;
@@ -810,6 +817,13 @@
     const page=filteredPage(goals,move);
     const active = page.find(g => g.id === selected) || page[0];
     selected = active?.id;
+    // Large boards include one complete plan. Cancel earlier reads even
+    // when the user switches back to the already expanded goal.
+    if (boardRequest && boardRequest.goal!==selected) cancelBoardRequest();
+    clearTimeout(focusTimer);
+    if (active?.summary && !loading) {
+      focusTimer=setTimeout(()=>load(),120);
+    }
     const key = JSON.stringify([active,board.mode,layered,filters.hidden,page.map(g=>
       [g.id,g.repo,g.title,g.steps.length,g.completed,g.blocked])]);
     if (key === lastRender) return;
@@ -827,7 +841,11 @@
       <strong>${escape(g.title)}</strong><small>${escape(g.repo)}</small>
       <progress max="${g.steps.length}" value="${g.completed}" aria-label="完成任务数"></progress>
       <small>${g.completed} / ${g.steps.length} 完成${g.blocked?" · "+g.blocked+" 受阻":""}</small></button>`).join("");
-    content.innerHTML = `<nav aria-label="选择目标">${list}</nav>${detail(active)}`;
+    const panel=active.summary ?
+      `<section id="goal-selected" tabindex="-1" aria-busy="true" aria-labelledby="goal-selected-title">
+        <h3 id="goal-selected-title">${escape(active.title)}</h3>
+        <p class="goal-help" role="status">正在读取目标步骤…</p></section>` : detail(active);
+    content.innerHTML = `<nav aria-label="选择目标">${list}</nav>${panel}`;
     if (focus) {
       const replacement = focus.dataset.goalId ?
         [...content.querySelectorAll("[data-goal-id]")].find(b=>b.dataset.goalId===focus.dataset.goalId) :
@@ -837,17 +855,28 @@
   }
   async function load(force=false) {
     if (!dialog.open || loading || saving || !form.hidden) return;
+    clearTimeout(focusTimer);
     const request = ++serial;
+    const controller=new AbortController();
+    boardRequest={goal:selected,abort:()=>controller.abort()};
     loading = true;
     byId("goal-refresh").disabled = true;
     try {
-      const next=await resource("goals",undefined,undefined,force ? undefined : boardCache);
+      const focus=selected && (!board || board.goals.length>pageSize) ? selected : "";
+      const path="goals?view=summary"+(focus?"&focus="+encodeURIComponent(focus):"");
+      const cache=!force && boardCache?.path===path ? boardCache : undefined;
+      const next=await resource(path,undefined,controller.signal,cache);
       if (request !== serial || !dialog.open || !form.hidden) return;
       if (next.data===board && boardCache) return;
-      boardCache=next;
+      const rows=next.data.goals;
+      const chosen=rows.find(g=>g.id===focus) || rows[0];
+      if (chosen?.summary) throw new Error("未收到所选目标的完整步骤。");
+      boardCache={...next,path};
       board=next.data;
       syncRepos(board.goals);
       explain("");
+      boardRequest=undefined;
+      loading=false;
       render();
     } catch (error) {
       if (request === serial && dialog.open && form.hidden) {
@@ -857,7 +886,10 @@
         explain("目标同步失败，请刷新重试。" + error.message);
       }
     } finally {
-      if (request === serial) loading = byId("goal-refresh").disabled = false;
+      if (request === serial) {
+        boardRequest=undefined;
+        loading=byId("goal-refresh").disabled=false;
+      }
     }
   }
 
@@ -909,8 +941,7 @@
     setLookupOnly(recover);
     taskChoice++;
     closeHistory();
-    serial++;
-    loading = false;
+    cancelBoardRequest();
     form.reset();
     index.reset();
     clearPlan();

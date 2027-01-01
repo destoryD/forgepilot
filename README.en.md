@@ -31,7 +31,7 @@ Choose one of the following setups. The dashboard and detailed guides are in Chi
 
 Stable releases publish [GHCR images](docs/docker.md#从-ghcr-拉取镜像) for Linux AMD64 and ARM64. Use the server and runner from the same release. The `--prebuilt` installer checks the pair before starting either service. See [offline installation](docs/docker.md#使用预构建镜像) for isolated servers. To copy both pull commands, choose **从 GHCR 拉取** in the last step of the deployment wizard and enter a stable version or paste the full preview tag from Actions.
 
-When the version changes on `main`, [GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) uploads `X.Y.Z-preview-<12-character-commit>` to GitHub Packages. See a [verified preview](https://github.com/destoryD/forgepilot/actions/runs/53105398740) for package links and pull commands by tag or digest. Only [stable releases](docs/deployment.md#发布-docker-镜像) publish `X.Y.Z`. Only the release marked Latest updates `latest`.
+When the version changes on `main`, [GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) uploads `X.Y.Z-preview-<12-character-commit>` to GitHub Packages. See a [verified preview](https://github.com/destoryD/forgepilot/actions/runs/53125315421) for package links and pull commands by tag or digest. Only [stable releases](docs/deployment.md#发布-docker-镜像) publish `X.Y.Z`. Only the release marked Latest updates `latest`.
 
 To build from source, use a local Linux Docker Engine with BuildKit, the Compose plugin supporting `up --wait` and `--wait-timeout`, Git, and `flock` from util-linux. The first build needs network access.
 
@@ -74,7 +74,7 @@ The demo exercises scheduling, policy checks, Go parsing, type checking of non-t
 
 - [Discover work](docs/discovery.md) from labelled issues, failing CI, TODO and FIXME markers, and missing Go tests or docs. Preview candidates, [schedule scans](docs/schedules.md#每日任务名额) and check how many tasks you can still queue for the day.
 - [Filter and copy tasks](docs/navigation.md) without losing your place in the list. If a filter becomes unavailable, choose a replacement or clear the filters.
-- [Plan larger changes](docs/goals.md) as dependent tasks. Search goals, tasks and milestones, filter by repository or progress, and see which steps are blocked.
+- [Plan larger changes](docs/goals.md) as dependent tasks. Search goals, tasks and milestones, filter by repository or progress, and see which steps are blocked. Large boards load the selected plan in full and keep other step titles and milestones searchable.
 - [Configure agents](docs/agents.md) for planning, coding, repair, review and up to six custom roles. Select providers, fallbacks, execution order and parallel groups. [Limit a custom role to task sources](docs/orchestration.md#按来源选择角色) such as issues or failed CI runs and preview the cost for each source. Applying a workflow keeps temporarily disabled dependencies and retry delays on existing roles.
 - [Review requested changes](docs/task-controls.md#人工退回与重试) before retrying an existing PR. ForgePilot combines the current PR feedback with the operator’s note. A missing model verdict stops automated retries so you can check the charges and review team first.
 - [Retry a review](docs/agents.md#单次重审) when the input exceeds a reviewer's context limit or the gateway declines the request. Adjust the configuration and confirm the cost to retest and review a retained patch without repeating the coding pass.

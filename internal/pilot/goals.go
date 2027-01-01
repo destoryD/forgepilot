@@ -172,6 +172,7 @@ func (e *Engine) CreateGoal(input GoalRequest) (id string, created bool, err err
 		used[t.ID] = true
 	}
 	normal := make([]*Task, 0, len(e.db.Tasks)+len(plan.Steps))
+	steps := make([]*Task, len(plan.Steps))
 	var priority []*Task
 	// The worker claims from the tail. Preserve plan order within both queues.
 	for i, s := range slices.Backward(plan.Steps) {
@@ -186,6 +187,7 @@ func (e *Engine) CreateGoal(input GoalRequest) (id string, created bool, err err
 			Max: e.cfg.Retries + 1, Created: g.Created, Branch: e.cfg.Workflow.branch(taskID), Prioritized: s.Priority,
 		}
 		t.move("queued", fmt.Sprintf("长期目标 · 第 %d 项已加入队列", i+1))
+		steps[i] = t
 		if s.Priority {
 			priority = append(priority, t)
 		} else {
@@ -201,10 +203,8 @@ func (e *Engine) CreateGoal(input GoalRequest) (id string, created bool, err err
 		e.db.Today -= len(plan.Steps)
 		return "", false, errors.New("目标写入失败，调度已暂停，请检查存储后重新加载")
 	}
-	for _, t := range normal {
-		e.goalTasks[t.ID] = t
-	}
-	for _, t := range priority {
+	e.goalSteps[g.ID] = steps
+	for _, t := range steps {
 		e.goalTasks[t.ID] = t
 	}
 	return g.ID, true, nil
@@ -239,12 +239,14 @@ func (e *Engine) validateGoals() error {
 		}
 	}
 	e.goalTasks = index
+	ordered := make(map[string][]*Task, len(e.db.Goals))
 	expected := map[string]bool{}
 	for _, g := range e.db.Goals {
 		plan, err := normalizePlan(g.GoalRequest)
 		if err != nil || g.Created.IsZero() || g.Base == "" || g.Repo == "" || goalID(plan, g.Base) != g.ID || goalID(g.GoalRequest, g.Base) != g.ID {
 			return errors.New("invalid goal plan")
 		}
+		steps := make([]*Task, len(g.Steps))
 		for i, s := range g.Steps {
 			id := g.taskID(i)
 			t := index[id]
@@ -255,10 +257,13 @@ func (e *Engine) validateGoals() error {
 				return errors.New("goal task executed before dependencies")
 			}
 			expected[id] = true
+			steps[i] = t
 		}
+		ordered[g.ID] = steps
 	}
 	if len(expected) != len(index) {
 		return errors.New("unreferenced goal task")
 	}
+	e.goalSteps = ordered
 	return nil
 }

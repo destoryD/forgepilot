@@ -31,7 +31,7 @@
 
 正式版可从 [GHCR 拉取镜像](docs/docker.md#从-ghcr-拉取镜像)，支持 Linux AMD64 和 ARM64。实仓部署请使用同一正式版的控制面和执行器，`--prebuilt` 会先核对镜像。隔离网络可用[离线部署](docs/docker.md#使用预构建镜像)。在「部署与服务商 → 打开向导」最后一步选 **从 GHCR 拉取**，可输入正式版本号或粘贴 Actions 预览标签，复制配套的拉取命令。
 
-`main` 版本号变更时，[GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 会上传 `X.Y.Z-preview-提交前12位` 到 GitHub Packages。在[已验证的预览运行](https://github.com/destoryD/forgepilot/actions/runs/53105398740)中可查看包链接和拉取命令。只有[正式发版](docs/deployment.md#发布-docker-镜像)会写入 `X.Y.Z`，且仅当前正式版会更新 `latest`。
+`main` 版本号变更时，[GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 会上传 `X.Y.Z-preview-提交前12位` 到 GitHub Packages。在[已验证的预览运行](https://github.com/destoryD/forgepilot/actions/runs/53125315421)中可查看包链接和拉取命令。只有[正式发版](docs/deployment.md#发布-docker-镜像)会写入 `X.Y.Z`，且仅当前正式版会更新 `latest`。
 
 以下命令从源码构建，首次需要联网。准备 Git、Docker Engine、BuildKit、支持 `up --wait` 和 `--wait-timeout` 的 Docker Compose 插件，以及 util-linux 的 `flock`。
 
@@ -76,7 +76,7 @@ go run ./cmd/forgepilot
 | --- | --- |
 | [批量维护多个仓库](docs/discovery.md) | 从 Issue、失败的 CI、TODO、FIXME 或缺少测试与文档的代码发现候选。预览、去重、批量创建，按仓库[定时扫描并核对每日名额](docs/schedules.md#每日任务名额) |
 | [筛选和复制任务](docs/navigation.md) | 从速览复制任务后保留原列表位置。筛选项消失时可重新选择或清除，避免误看其他仓库的任务 |
-| [拆分长期目标](docs/goals.md) | 按里程碑和任务依赖拆分需求。按[仓库和进度筛选](docs/goals.md#查找长期目标)，搜索步骤并查看受阻原因 |
+| [拆分长期目标](docs/goals.md) | 按里程碑和任务依赖拆分需求。按[仓库和进度筛选](docs/goals.md#查找长期目标)，跨页搜索步骤、查看受阻原因，按需展开目标详情 |
 | [安排 Agent 分工](docs/agents.md) | 分别配置规划、编码、返修、审查和最多 6 个自定义角色。按阶段选择模型、备用服务和并行依赖。按[任务来源](docs/orchestration.md#按来源选择角色)指定哪些角色参与，试算首次、返修和重审的费用。套用工作流时保留原角色暂存的依赖和重试等待时间 |
 | [核对退回意见](docs/task-controls.md#人工退回与重试) | 已有 PR 的返修会合并最新 PR 反馈与人工意见。审查模型未给出有效结论时停止自动重发，人工可先核对费用和原审查角色 |
 | [复用已测试的补丁](docs/agents.md#单次重审) | 审查输入超限或网关明确拒绝时，可保留符合条件的补丁。调整配置、核对角色和费用后，单独复测和重审，省去重新编码 |

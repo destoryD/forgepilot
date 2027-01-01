@@ -10,7 +10,7 @@ module.exports=async ({page,url,snap,plans,receipt,headers,liveState})=>{
   assert.equal(plans.length,1);
   await page.waitForSelector("#goal-new:enabled");
   assert.ok(await page.isHidden("#goal-recover"));
-  const desktop=page.viewportSize(), board=url+"/api/goals", lookup=board+"/plan/lookup";
+  const desktop=page.viewportSize(), board=url+"/api/goals?view=summary", lookup=url+"/api/goals/plan/lookup";
   const posts=[];
   const record=req=>{
     if (req.method()==="POST" && req.url().startsWith(url+"/api/")) posts.push(req.url().slice(url.length));

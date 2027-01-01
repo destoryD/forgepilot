@@ -171,7 +171,7 @@ func TestGoalValidationAndAtomicity(t *testing.T) {
 	if _, _, err := e.CreateGoal(goalPlan()); err == nil || !e.db.Paused {
 		t.Fatal("ignored write failure")
 	}
-	if len(e.db.Goals)+len(e.db.Tasks)+len(e.goalTasks)+e.db.Today != 0 {
+	if len(e.db.Goals)+len(e.db.Tasks)+len(e.goalTasks)+len(e.goalSteps)+e.db.Today != 0 {
 		t.Fatal("partial goal persisted")
 	}
 }

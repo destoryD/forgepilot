@@ -26,21 +26,31 @@ module.exports = async ({page,url,snap})=>{
   const goals=[checkout,blocked,done,retired];
   const many=Array.from({length:43},(_,i)=>goal(i+7,shop,"验收任务 "+(i+1),[step(i+15,"步骤 "+(i+1),"queued")]));
   let hidden=false, failed=false, source=goals;
-  const fixtures=route=>{
+  const boardURL=url+"/api/goals?view=summary";
+  let hold;
+  const fixtures=async route=>{
     const request=route.request(), path=new URL(request.url()).pathname;
     if (!["GET","HEAD"].includes(request.method())) {
       writes.push(request.method()+" "+path);
       return route.fulfill({status:409,json:{error:"Unexpected write during goal filtering"}});
     }
     if (!/^\/api\/(?:v1\/)?goals$/.test(path)) return route.fallback();
+    const focus=new URL(request.url()).searchParams.get("focus");
+    assert.equal(request.url(),boardURL+(focus?"&focus="+focus:""));
     if (failed) return route.fulfill({status:503,json:{error:"正在恢复"}});
-    const etag='"board-'+(source===goals?"basic":source.length)+"-"+hidden+'"';
+    const etag='"board-'+(source===goals?"basic":source.length)+"-"+hidden+"-"+focus+'"';
     const headers={"ETag":etag,"X-State-Tag":"goal-filter-fixture"};
     if (request.headers()["if-none-match"]===etag) return route.fulfill({status:304,headers});
     const projected=source.map(g=>hidden && g===blocked ? {...g,disabled:true,base:"",
       title:"旧目标 · 路径范围已变更",steps:[step(3,"历史任务已隐藏","failed")]} : g);
+    const current=projected.find(g=>g.id===focus) || projected[0];
+    const cards=projected.map(g=>projected.length<=20 || g===current ? g : {
+      id:g.id,repo:g.repo,title:g.title,completed:g.completed,blocked:g.blocked,summary:true,
+      steps:g.steps.map(({title,milestone})=>({title,milestone}))
+    });
+    if (hold?.id===focus) await hold.ready;
     return route.fulfill({headers,json:{mode:"demo",remaining:7,max_tasks:24,paused:false,storage_fault:false,
-      repositories:[shop,ledger],goals:projected}});
+      repositories:[shop,ledger],goals:cards}});
   };
   const query=page.locator("#goal-filter-query"), repo=page.locator("#goal-filter-repo");
   const status=page.locator("#goal-filter-state"), count=page.locator("#goal-filter-count");
@@ -92,7 +102,7 @@ module.exports = async ({page,url,snap})=>{
     await query.fill("联调 📦");
     await results(blocked,done);
     const selected=await page.locator("#goal-selected").elementHandle();
-    await page.waitForResponse(r=>r.url()===url+"/api/goals" && r.status()===304,{timeout:10000});
+    await page.waitForResponse(r=>r.url()===boardURL && r.status()===304,{timeout:10000});
     await page.locator("#goal-refresh:enabled").waitFor();
     assert.ok(await selected.evaluate(el=>el.isConnected),"unchanged poll replaced the goal");
     await selected.dispose();
@@ -136,7 +146,7 @@ module.exports = async ({page,url,snap})=>{
     await results(blocked);
     assert.equal(await repo.inputValue(),ledger);
     const refresh=async()=>{
-      const response=page.waitForResponse(r=>r.url()===url+"/api/goals" && !r.request().headers()["if-none-match"]);
+      const response=page.waitForResponse(r=>r.url().startsWith(boardURL) && !r.request().headers()["if-none-match"]);
       await page.click("#goal-refresh");
       await response;
       await page.locator("#goal-refresh:enabled").waitFor();
@@ -150,6 +160,23 @@ module.exports = async ({page,url,snap})=>{
     const ids=()=>page.locator("[data-goal-id]").evaluateAll(rows=>rows.map(b=>b.dataset.goalId));
     assert.deepEqual(await ids(),many.slice(0,20).map(g=>g.id));
     await layout();
+    // Hold the first detail request, then choose a different goal. Neither
+    // its stale response nor its error may replace the later selection.
+    hold={id:many[1].id};
+    const started=page.waitForRequest(r=>r.url()===boardURL+"&focus="+hold.id);
+    hold.ready=new Promise(done=>hold.release=done);
+    const choose=g=>page.locator('[data-goal-id="'+g.id+'"]').click();
+    await choose(many[1]);
+    await page.locator('#goal-selected[aria-busy="true"]').waitFor();
+    await started;
+    assert.equal(await page.locator("[data-goal-task]").count(),0);
+    await choose(many[2]);
+    const chosen=page.locator('[data-goal-task="'+many[2].steps[0].id+'"]');
+    await chosen.waitFor();
+    hold.release();
+    await refresh();
+    assert.ok(await chosen.isVisible());
+    assert.equal(await page.innerText("#goal-selected-title"),many[2].title);
     await page.click("#goal-page-next");
     assert.deepEqual(await ids(),many.slice(20,40).map(g=>g.id));
     assert.ok(await page.locator("[data-goal-id]").first().evaluate(el=>el===document.activeElement));
@@ -178,6 +205,7 @@ module.exports = async ({page,url,snap})=>{
     await page.click("#goal-close");
     assert.deepEqual(writes,[]);
   } finally {
+    hold?.release();
     await page.unroute(api,fixtures);
     await page.setViewportSize(viewport);
   }

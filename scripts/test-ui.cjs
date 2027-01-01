@@ -1776,6 +1776,7 @@ async function main() {
     assert.equal(await page.locator("body > #toast").textContent(),"");
     assert.equal(await page.locator("#rows tr").count(),0);
     console.log("Mobile layout, reset and logout verified");
+    await require("./test-goal-summary.cjs")({page,data,localAddress,snap,stop});
     await require("./test-discovery-queue.cjs")({page,data,localAddress,snap,stop});
     await require("./test-discovery-selection.cjs")({page,data,localAddress,snap,stop});
     await liveCatalog(page,structuredClone(config),data,token,name=>snap("native-"+name));

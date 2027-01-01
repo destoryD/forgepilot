@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -59,9 +60,21 @@ func (e *Engine) GoalsFor(actor AccessEntry) GoalBoard {
 	return e.goalsLocked(actor)
 }
 
-// GoalView checks the current grant and UTC quota before accepting a
-// validator. A matching poll must not traverse goals or their dependencies.
+// GoalView preserves the original full response for existing clients.
 func (e *Engine) GoalView(actor AccessEntry, prior string) (TaskView, error) {
+	return e.goalView(actor, false, "", prior)
+}
+
+func (e *Engine) GoalSummaryView(actor AccessEntry, focus, prior string) (TaskView, error) {
+	if focus != "" && (len(focus) != 16 || strings.Trim(focus, "0123456789abcdef") != "") {
+		return TaskView{}, ErrInvalidTaskQuery
+	}
+	return e.goalView(actor, true, focus, prior)
+}
+
+// Check the current grant and UTC quota before accepting a validator.
+// Do not resolve even an absent or inaccessible focus on a matching poll.
+func (e *Engine) goalView(actor AccessEntry, summary bool, focus, prior string) (TaskView, error) {
 	e.mu.Lock()
 	actor, ok := e.currentActorLocked(actor)
 	if !ok {
@@ -70,107 +83,140 @@ func (e *Engine) GoalView(actor AccessEntry, prior string) (TaskView, error) {
 	}
 	e.day()
 	tag := actor.ViewTag(e.revisionPulse.tag)
-	// Global readers share a state signal, but not a browser validator.
-	binding := digest([]any{tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories})
+	binding := digest([]any{tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day, summary, focus})
 	out := TaskView{StateTag: tag, ETag: `"goals.` + binding + `"`}
 	if out.ETag == prior {
 		e.mu.Unlock()
 		return out, nil
 	}
-	board := e.goalsLocked(actor)
+	var board any
+	var short *goalSummaryBoard
+	if summary {
+		short = e.goalSummaryLocked(actor, focus)
+	}
+	if short != nil {
+		board = short
+	} else {
+		board = e.goalsLocked(actor)
+	}
 	e.mu.Unlock()
 
-	// All mutable slices are detached. Preserve the original JSON encoding.
+	// Only detached strings and slices cross the lock boundary.
+	if short != nil {
+		short.redactText()
+	}
 	var buf bytes.Buffer
 	err := json.NewEncoder(&buf).Encode(board)
 	out.Body = buf.Bytes()
 	return out, err
 }
 
-func (e *Engine) goalsLocked(actor AccessEntry) GoalBoard {
-	b := GoalBoard{Mode: e.db.Mode, Paused: e.db.Paused, StorageFault: e.fault != nil, Remaining: max(0, e.cfg.Daily-e.db.Today), MaxTasks: maxGoalSteps, Repositories: []string{}, Goals: make([]GoalProgress, 0, len(e.db.Goals))}
+func (e *Engine) goalHeaderLocked(actor AccessEntry) GoalBoard {
+	b := GoalBoard{Mode: e.db.Mode, Paused: e.db.Paused, StorageFault: e.fault != nil, Remaining: max(0, e.cfg.Daily-e.db.Today), MaxTasks: maxGoalSteps, Repositories: []string{}}
 	for _, r := range e.cfg.Repos {
 		if !e.disabled(r.Name) && actor.AllowsRepo(r.Name) {
 			b.Repositories = append(b.Repositories, r.Name)
 		}
 	}
+	return b
+}
+
+func (e *Engine) goalsLocked(actor AccessEntry) GoalBoard {
+	b := e.goalHeaderLocked(actor)
+	b.Goals = make([]GoalProgress, 0, len(e.db.Goals))
 	for _, g := range e.db.Goals {
-		if !actor.AllowsRepo(g.Repo) {
-			continue
+		if actor.AllowsRepo(g.Repo) {
+			b.Goals = append(b.Goals, e.goalProgressLocked(g))
 		}
-		r, ok := e.cfg.repo(g.Repo)
-		hidden := e.hiddenGoal(g.ID, nil)
-		p := GoalProgress{ID: g.ID, Repo: g.Repo, Base: g.Base, Created: g.Created, Disabled: hidden || !ok || r.Base != g.Base || e.disabled(g.Repo),
-			Steps: make([]GoalStepProgress, 0, len(g.Steps))}
-		if hidden {
-			p.Title, p.Base = "旧目标 · 路径范围已变更", ""
-		} else {
-			p.Title, p.Description = publicText(g.Title), publicText(g.Description)
-		}
-		for i, s := range g.Steps {
-			t := e.goalTasks[g.taskID(i)]
-			if hidden {
-				s.Title, s.Description, s.Milestone = hiddenTaskTitle, "", ""
-			} else {
-				s.Title, s.Description, s.Milestone = publicText(s.Title), publicText(s.Description), publicText(s.Milestone)
-			}
-			s.DependsOn = slices.Clone(s.DependsOn)
-			item := GoalStepProgress{GoalStep: s, ID: t.ID, Status: t.Status, Archived: t.Archived, Paused: t.Paused, StatusPriority: t.Prioritized}
-			item.Completed = e.goalDone(t)
-			if item.Completed {
-				p.Completed++
-			}
-			item.Waiting = t.Status == "queued" && !e.dependenciesMet(t)
-			item.Blocked = t.Status == "failed" || t.Status == "closed" || t.Status == "cancelled"
-			p.Cost += t.Cost
-			p.Steps = append(p.Steps, item)
-		}
-		p.resolveDependencies()
-		b.Goals = append(b.Goals, p)
 	}
 	return b
 }
 
-// Plans are validated DAGs with one-based, sorted edges. WaitingOn keeps
-// unfinished direct dependencies even when a queued step is blocked. Only
-// failed, closed and cancelled steps contribute their own number to BlockedBy.
-func (p *GoalProgress) resolveDependencies() {
+const hiddenGoalTitle = "旧目标 · 路径范围已变更"
+
+func (e *Engine) goalProgressLocked(g Goal) GoalProgress {
+	r, ok := e.cfg.repo(g.Repo)
+	tasks := e.goalSteps[g.ID]
+	hidden := slices.ContainsFunc(tasks, e.outsideTaskScope)
+	p := GoalProgress{ID: g.ID, Repo: g.Repo, Base: g.Base, Created: g.Created, Disabled: hidden || !ok || r.Base != g.Base || e.disabled(g.Repo),
+		Steps: make([]GoalStepProgress, 0, len(g.Steps))}
+	if hidden {
+		p.Title, p.Base = hiddenGoalTitle, ""
+	} else {
+		p.Title, p.Description = publicText(g.Title), publicText(g.Description)
+	}
+	for i, s := range g.Steps {
+		t := tasks[i]
+		if hidden {
+			s.Title, s.Description, s.Milestone = hiddenTaskTitle, "", ""
+		} else {
+			s.Title, s.Description, s.Milestone = publicText(s.Title), publicText(s.Description), publicText(s.Milestone)
+		}
+		s.DependsOn = slices.Clone(s.DependsOn)
+		p.Steps = append(p.Steps, GoalStepProgress{GoalStep: s, ID: t.ID, Status: t.Status, Archived: t.Archived, Paused: t.Paused, StatusPriority: t.Prioritized})
+		p.Cost += t.Cost
+	}
+	p.Completed, p.Blocked, p.Waiting = e.goalCounts(g, tasks, p.Steps)
+	return p
+}
+
+// Both projections count the same validated DAG. One bit per step (at most
+// 24) deduplicates shared blockers. Only expanded goals allocate edge lists.
+func (e *Engine) goalCounts(g Goal, tasks []*Task, details []GoalStepProgress) (completed, blocked, waiting int) {
 	var visited [maxGoalSteps]bool
-	var blockers func(int) []int
-	blockers = func(i int) []int {
-		step := &p.Steps[i]
-		if visited[i] || !step.Waiting && !step.Blocked {
-			return step.BlockedBy
+	var roots [maxGoalSteps]uint32
+	var visit func(int) uint32
+	visit = func(i int) uint32 {
+		if visited[i] {
+			return roots[i]
 		}
 		visited[i] = true
-		var causes [maxGoalSteps]bool
-		causes[i] = step.Blocked
-		for _, dep := range step.DependsOn {
-			if p.Steps[dep-1].Completed {
+		t := tasks[i]
+		if e.goalDone(t) {
+			completed++
+			if details != nil {
+				details[i].Completed = true
+			}
+			return 0
+		}
+		switch t.Status {
+		case "failed", "closed", "cancelled":
+			roots[i] = 1 << i
+		case "queued":
+		default:
+			return 0
+		}
+		pending := false
+		for _, dep := range g.Steps[i].DependsOn {
+			if e.goalDone(tasks[dep-1]) {
 				continue
 			}
-			if step.Waiting {
-				step.WaitingOn = append(step.WaitingOn, dep)
+			pending = true
+			if details != nil && t.Status == "queued" {
+				details[i].WaitingOn = append(details[i].WaitingOn, dep)
 			}
-			for _, root := range blockers(dep - 1) {
-				causes[root-1] = true
+			roots[i] |= visit(dep - 1)
+		}
+		if roots[i] != 0 {
+			blocked++
+			if details != nil {
+				details[i].Blocked = true
+				for j := range tasks {
+					if roots[i]&(1<<j) != 0 {
+						details[i].BlockedBy = append(details[i].BlockedBy, j+1)
+					}
+				}
+			}
+		} else if pending {
+			waiting++
+			if details != nil {
+				details[i].Waiting = true
 			}
 		}
-		for j, blocked := range causes[:len(p.Steps)] {
-			if blocked {
-				step.BlockedBy = append(step.BlockedBy, j+1)
-			}
-		}
-		if len(step.BlockedBy) > 0 {
-			step.Blocked, step.Waiting = true, false
-		}
-		return step.BlockedBy
+		return roots[i]
 	}
-	for i := range p.Steps {
-		if len(blockers(i)) > 0 {
-			p.Blocked++
-		} else if p.Steps[i].Waiting {
-			p.Waiting++
-		}
+	for i := range tasks {
+		visit(i)
 	}
+	return
 }

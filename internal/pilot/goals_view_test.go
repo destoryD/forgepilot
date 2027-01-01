@@ -114,41 +114,69 @@ func TestGoalViewSessionAndRepositoryChanges(t *testing.T) {
 }
 
 func BenchmarkGoalView(b *testing.B) {
+	benchmarkGoalBoards(b, false)
+}
+
+func BenchmarkGoalUniqueTitles(b *testing.B) {
+	benchmarkGoalBoards(b, true)
+}
+
+func benchmarkGoalBoards(b *testing.B, unique bool) {
 	for _, n := range []int{100, 1000} {
 		cfg, _ := ReadConfig("")
-		e := &Engine{cfg: cfg, db: State{Mode: "demo"}, goalTasks: map[string]*Task{}}
+		e := &Engine{cfg: cfg, db: State{Mode: "demo"}, goalTasks: map[string]*Task{}, goalSteps: map[string][]*Task{}}
 		e.day()
 		for i := range n {
 			g := Goal{ID: fmt.Sprintf("%016x", i+1), Base: "main", Created: now(), GoalRequest: GoalRequest{Repo: "demo/checkout", Title: "Checkout"}}
+			if unique {
+				g.Title = fmt.Sprintf("Checkout %d", i+1)
+			}
 			for j := range 10 {
 				s := GoalStep{Title: fmt.Sprintf("Update module %d", j), Description: "Add regression tests."}
+				if unique {
+					s.Title = fmt.Sprintf("Update module %d in project %d", j+1, i+1)
+				}
 				if j > 0 {
 					s.DependsOn = []int{j}
 				}
 				g.Steps = append(g.Steps, s)
 				id := g.taskID(j)
 				e.goalTasks[id] = &Task{ID: id, Repo: g.Repo, Base: g.Base, Source: "goal", GoalID: g.ID, Title: s.Title, Status: "queued", DependsOn: g.dependencies(j)}
+				e.goalSteps[g.ID] = append(e.goalSteps[g.ID], e.goalTasks[id])
 			}
 			e.db.Goals = append(e.db.Goals, g)
 		}
-		initial, err := e.GoalView(AdminEntry(), "")
-		if err != nil {
-			b.Fatal(err)
-		}
-		for _, prior := range []string{"", initial.ETag} {
+		for _, summary := range []bool{false, true} {
+			get := e.GoalView
 			mode := "full"
-			if prior != "" {
-				mode = "unchanged"
-			}
-			b.Run(fmt.Sprintf("%s-%d", mode, n), func(b *testing.B) {
-				b.ReportAllocs()
-				for b.Loop() {
-					view, err := e.GoalView(AdminEntry(), prior)
-					if err != nil || (view.Body == nil) != (prior != "") {
-						b.Fatal("invalid view", err)
-					}
+			if summary {
+				mode = "summary"
+				get = func(actor AccessEntry, prior string) (TaskView, error) {
+					return e.GoalSummaryView(actor, e.db.Goals[n-1].ID, prior)
 				}
-			})
+			}
+			initial, err := get(AdminEntry(), "")
+			if err != nil {
+				b.Fatal(err)
+			}
+			for _, prior := range []string{"", initial.ETag} {
+				name := mode
+				if prior != "" {
+					name += "-unchanged"
+				}
+				b.Run(fmt.Sprintf("%s-%d", name, n), func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						view, err := get(AdminEntry(), prior)
+						if err != nil || (view.Body == nil) != (prior != "") {
+							b.Fatal("invalid view", err)
+						}
+					}
+					if prior == "" {
+						b.ReportMetric(float64(len(initial.Body)), "body-B/op")
+					}
+				})
+			}
 		}
 	}
 }

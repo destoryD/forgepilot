@@ -60,7 +60,7 @@ module.exports=async ({page,url,data,headers,plans,receipt,input,startControl,st
     await page.setViewportSize(size);
     await page.goto("about:blank");
     console.log("Real exhausted daily schedule quota after restart at 1360px and 320px verified");
-    const board=page.waitForResponse(r=>r.url()===url+"/api/goals" && r.request().method()==="GET");
+    const board=page.waitForResponse(r=>r.url()===url+"/api/goals?view=summary" && r.request().method()==="GET");
     await page.goto(url+"/#/goals");
     const goals=await (await board).json();
     assert.ok(goals.paused && goals.remaining===0);
