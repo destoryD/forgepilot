@@ -40,13 +40,14 @@ type GoalProgress struct {
 	Disabled      bool               `json:"disabled"`
 }
 type GoalBoard struct {
-	Mode         string         `json:"mode"`
-	Paused       bool           `json:"paused"`
-	StorageFault bool           `json:"storage_fault"`
-	Remaining    int            `json:"remaining"`
-	MaxTasks     int            `json:"max_tasks"`
-	Repositories []string       `json:"repositories"`
-	Goals        []GoalProgress `json:"goals"`
+	Mode            string            `json:"mode"`
+	Paused          bool              `json:"paused"`
+	StorageFault    bool              `json:"storage_fault"`
+	Remaining       int               `json:"remaining"`
+	MaxTasks        int               `json:"max_tasks"`
+	Repositories    []string          `json:"repositories"`
+	RepositoryBases map[string]string `json:"repository_bases"`
+	Goals           []GoalProgress    `json:"goals"`
 }
 
 // Derive progress from current tasks, including archived ones. A failed,
@@ -104,7 +105,7 @@ func (e *Engine) goalView(actor AccessEntry, summary bool, focus, prior string) 
 	}
 	e.mu.Unlock()
 
-	// Only detached strings and slices cross the lock boundary.
+	// The board owns its base map and slices after releasing the lock.
 	if short != nil {
 		short.redactText()
 	}
@@ -116,9 +117,11 @@ func (e *Engine) goalView(actor AccessEntry, summary bool, focus, prior string) 
 
 func (e *Engine) goalHeaderLocked(actor AccessEntry) GoalBoard {
 	b := GoalBoard{Mode: e.db.Mode, Paused: e.db.Paused, StorageFault: e.fault != nil, Remaining: max(0, e.cfg.Daily-e.db.Today), MaxTasks: maxGoalSteps, Repositories: []string{}}
+	b.RepositoryBases = make(map[string]string)
 	for _, r := range e.cfg.Repos {
 		if !e.disabled(r.Name) && actor.AllowsRepo(r.Name) {
 			b.Repositories = append(b.Repositories, r.Name)
+			b.RepositoryBases[r.Name] = r.Base
 		}
 	}
 	return b

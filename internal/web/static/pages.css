@@ -165,7 +165,8 @@
 #page-workspace #pref-editor .pf-versions li {flex-wrap:wrap}
 #page-workspace #pref-editor .pf-versions li > div {flex:1 1 220px}
 #page-workspace #pref-editor :is(input,textarea,select,button,summary),
-#page-workspace #goal-form :is(input,textarea,select,button,summary) {
+#page-workspace #goal-form :is(input,textarea,select,button,summary,#goal-plan-status,#goal-plan-window,#goal-preview-box),
+#page-workspace #goal-error {
   scroll-margin-block:calc(var(--page-top) + 18px) 110px;
 }
 #page-workspace :is(#goal-form,#pref-form) > footer {

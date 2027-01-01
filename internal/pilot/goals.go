@@ -131,9 +131,14 @@ func (g Goal) instruction(i int) string {
 	return strings.Join(lines, "\n")
 }
 
-// CreateGoal validates and commits the plan and its tasks in one replacement
-// under the same lock as claim. Retrying a lost response consumes no quota.
+// CreateGoal uses the repository's current base for legacy submissions.
 func (e *Engine) CreateGoal(input GoalRequest) (id string, created bool, err error) {
+	return e.CreateGoalAtBase(input, "")
+}
+
+// CreateGoalAtBase checks the optional branch confirmation before replay or
+// admission, under the same lock as claim. The confirmation is not plan data.
+func (e *Engine) CreateGoalAtBase(input GoalRequest, expectedBase string) (id string, created bool, err error) {
 	plan, err := normalizePlan(input)
 	if err != nil {
 		return "", false, err
@@ -146,6 +151,9 @@ func (e *Engine) CreateGoal(input GoalRequest) (id string, created bool, err err
 	r, ok := e.cfg.repo(plan.Repo)
 	if !ok || e.disabled(plan.Repo) {
 		return "", false, errors.New("请选择已启用的仓库")
+	}
+	if expectedBase != "" && expectedBase != r.Base {
+		return "", false, errors.New("仓库的基准分支已变更，请重新核对后再创建目标")
 	}
 	g := Goal{GoalRequest: plan, Base: r.Base, ID: goalID(plan, r.Base), Created: now()}
 	if len(r.ExcludePaths) > 0 {

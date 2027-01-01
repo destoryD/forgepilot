@@ -59,7 +59,13 @@
       <div class="body">
         <div class="goal-fields">
           ${textField("title","目标名称","例如，完善结算流程")}
-          <label>仓库<select required id="goal-repo"></select></label>
+          <div>
+            <label>仓库<select required id="goal-repo" aria-describedby="goal-base"></select></label>
+            <div id="goal-base-row">
+              <small id="goal-base" role="status"></small>
+              <button type="button" class="plain" id="goal-base-refresh">核对分支</button>
+            </div>
+          </div>
         </div>
         ${textField("description","目标说明（可选）","所有任务共享的背景、约束和验收标准")}
         <div id="goal-split" class="goal-caption"><h3>拆分任务</h3><span id="goal-count-steps"></span></div>
@@ -139,7 +145,7 @@
   };
   let board, selected, timer, serial = 0, counter = 0, loading = false, saving = false, dirty = false;
   let taskChoice = 0, layered = false;
-  let lastRender, boardCache, boardRequest, focusTimer;
+  let lastRender, boardCache, boardRequest, focusTimer, baseRequest;
   const filters=byId("goal-filters"), query=byId("goal-filter-query"), repoFilter=byId("goal-filter-repo");
   const stateFilter=byId("goal-filter-state"), clearFilter=byId("goal-filter-reset");
   const goalCount=byId("goal-filter-count"), prevPage=byId("goal-page-prev"), nextPage=byId("goal-page-next");
@@ -153,7 +159,7 @@
   let lookupOnly=false;
   function setLookupOnly(on) {
     lookupOnly=on;
-    for (const id of ["goal-split","goal-import","goal-steps","goal-add","goal-guidance","goal-submit",
+    for (const id of ["goal-split","goal-import","goal-steps","goal-add","goal-guidance","goal-submit","goal-base-row",
       "goal-plan-selection","goal-plan-apply"]) byId(id).hidden=on;
     byId("goal-recover-note").hidden=!on;
     ai("apply").disabled=on;
@@ -284,6 +290,7 @@
   }
   function planBusy(active) {
     ai().setAttribute("aria-busy",String(active));
+    byId("goal-base-refresh").disabled=active || !!baseRequest;
     index.setBusy(active);
     ai("lookup").disabled=active || !index.ready();
     ai("original").hidden=ai("original-note").hidden=!planningKeys.has(planSignature(planInput()));
@@ -639,6 +646,9 @@
     byId("goal-submit").disabled = false;
     steps.replaceChildren();
     byId("goal-repo").replaceChildren();
+    byId("goal-base").textContent="";
+    baseRequest?.abort();
+    baseRequest=undefined;
     byId("goal-browser").hidden = false;
     byId("goal-heading").textContent = "长期目标";
     byId("goal-new").hidden = byId("goal-recover").hidden = true;
@@ -1213,6 +1223,48 @@
     if(update) dependencies();
     return node;
   }
+  // Keep each base with the option the user opened. A refresh of the
+  // dashboard or a retry must never silently retarget the draft.
+  const repoSelect=byId("goal-repo"), checkBase=byId("goal-base-refresh");
+  const draftBase=()=>repoSelect.selectedOptions[0]?.dataset.base;
+  function showBase(checked=false) {
+    const base=draftBase();
+    byId("goal-base").textContent=base ? "基准分支 "+base+(checked?" · 已核对":"") : "未获取基准分支";
+  }
+  repoSelect.addEventListener("input",()=>showBase());
+  checkBase.onclick=async()=>{
+    if (!dialog.open || lookupOnly || saving || planning || form.hidden || !operate() || checkBase.disabled) return;
+    const option=repoSelect.selectedOptions[0], ticket=serial;
+    const current=()=>ticket===serial && dialog.open && !form.hidden && !saving && !planning &&
+      operate() && option===repoSelect.selectedOptions[0];
+    const request=new AbortController();
+    baseRequest=request;
+    checkBase.disabled=true;
+    try {
+      const {data}=await resource("goals?view=summary",undefined,request.signal);
+      if (!current()) return;
+      const fresh=data.repository_bases?.[option.value];
+      if (typeof fresh!=="string" || !fresh || !data.repositories.includes(option.value) || data.mode!==board.mode) {
+        return explain("暂时无法核对基准分支，请检查仓库权限、部署版本和运行模式。");
+      }
+      if (fresh!==draftBase()) {
+        if (!window.confirm("将 "+option.value+" 的基准分支从 "+(draftBase() || "未知")+" 改为 "+fresh+"？\n请先确认原分支没有重复任务。将保留已编辑的任务，清除未填入的建议与预览。此操作不会提交。")) return;
+        option.dataset.base=fresh;
+        index.reset();
+        clearPlan();
+        clearPreview();
+      }
+      showBase(true);
+      explain("");
+    } catch(error) {
+      if (current()) explain(error.message);
+    } finally {
+      if(baseRequest===request) {
+        baseRequest=undefined;
+        checkBase.disabled=!!planning;
+      }
+    }
+  };
   function start(recover=false) {
     if (!board || !operate() || saving || !form.hidden) return;
     if (recover ? !canRecover() || byId("goal-recover").hidden : byId("goal-new").disabled) return;
@@ -1228,7 +1280,12 @@
     ai().hidden=!canPlan();
     clearPreview();
     byId("goal-import").open=false;
-    byId("goal-repo").replaceChildren(...board.repositories.map(r => new Option(r,r)));
+    repoSelect.replaceChildren(...board.repositories.map(r=>{
+      const option=new Option(r,r), base=board.repository_bases?.[r];
+      if (typeof base==="string") option.dataset.base=base;
+      return option;
+    }));
+    showBase();
     byId("goal-browser").hidden = true;
     byId("goal-heading").textContent = recover?"找回规划草稿":"新建长期目标";
     byId("goal-count").textContent = "";
@@ -1245,6 +1302,8 @@
     byId("goal-title").focus();
   }
   function back(nextID) {
+    baseRequest?.abort();
+    baseRequest=undefined;
     setLookupOnly(false);
     index.reset();
     clearPlan();
@@ -1301,7 +1360,10 @@
     if (suggestion && !window.confirm("AI 建议尚未填入。仅提交下方已编辑的任务？")) return;
     if(byId("goal-outline").value.trim() && !window.confirm("清单尚未填入任务列表。忽略清单，仅提交下方已编辑的任务？"))return;
     const nodes = [...steps.children];
+    const base=draftBase();
+    if (!base) return explain("无法确定基准分支，请先核对分支或更新控制面后重新加载。");
     const payload = {
+      expected_base:base,
       title:byId("goal-title").value.trim(), repo:byId("goal-repo").value,description:byId("goal-description").value.trim(),
       steps:nodes.map(node=>{
         const f = fields(node);
@@ -1311,7 +1373,7 @@
     };
     if (!payload.title || payload.steps.some(s=>!s.title)) return explain("请填写目标和每项任务的名称。");
     if (new TextEncoder().encode(JSON.stringify(payload)).length>128*1024) return explain("计划总长度超过 128 KiB，请缩短说明或减少任务。");
-    if (board.mode === "live" && !window.confirm("在 "+payload.repo+" 创建 "+nodes.length+" 个任务？执行可能产生费用并写入草稿 PR。")) return;
+    if (board.mode === "live" && !window.confirm("在 "+payload.repo+" 的 "+base+" 分支创建 "+nodes.length+" 个任务？执行可能产生费用并写入草稿 PR。")) return;
     const request = ++serial;
     function setSaving(on) {
       saving=on;
@@ -1329,7 +1391,10 @@
       back(result.id);
       await window.refreshPilot();
     } catch (error) {
-      if (dialog.open && !form.hidden && request===serial) explain(error.message);
+      if (dialog.open && !form.hidden && request===serial) {
+        explain(error.message);
+        byId("goal-error").scrollIntoView({block:"nearest"});
+      }
     } finally {
       if (request===serial) setSaving(false);
     }

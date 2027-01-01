@@ -74,7 +74,7 @@ module.exports = async ({page,url,snap})=>{
       await page.click("#goal-submit");
       await page.locator("#goal-form").waitFor({state:"hidden"});
       assert.equal(posts.length,start+1);
-      assert.deepEqual(posts.at(-1),{repo,title:values[0],description:values[1],steps:[
+      assert.deepEqual(posts.at(-1),{repo,expected_base:"main",title:values[0],description:values[1],steps:[
         {title:values[2],milestone:values[3],description:values[4],priority:false,depends_on:[]},
         {title:"集成验收",milestone:"",description:"",priority:false,depends_on:[1]}
       ]});

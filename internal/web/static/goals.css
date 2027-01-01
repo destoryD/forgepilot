@@ -162,7 +162,10 @@
 #goal-form label:has([aria-invalid=true]) .goal-field-head span {color:#a83228}
 [data-theme=dark] #goal-form [data-goal-limit][aria-invalid=true] {border-color:#ffaba3}
 [data-theme=dark] #goal-form label:has([aria-invalid=true]) .goal-field-head span {color:#ffaba3}
-.goal-fields {display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:14px}
+.goal-fields {display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:14px;align-items:start}
+#goal-base-row {display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 10px;margin-top:5px}
+#goal-base {min-width:0;overflow-wrap:anywhere}
+#goal-base-refresh {font-size:12px}
 #goal-steps {display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
 #goal-steps fieldset {
   background:var(--goal-paper);border:1px solid var(--line);border-radius:12px;

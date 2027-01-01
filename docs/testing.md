@@ -1,5 +1,11 @@
 # 测试与验收
 
+## 目标基准分支
+
+- `go test -count=2 -run 'Test(CreateGoalAtBase|GoalRepositoryBasesHTTP|GoalExpectedBaseHTTP)' ./internal/pilot ./internal/web`。覆盖同分支恢复、大小写、切换与切回、权限、摘要与完整视图、条件请求、格式校验和旧客户端。变更分支后旧请求应返回 409，任务数、配额和既有目标不变。
+- `scripts/test-goal-base.cjs` 在 Edge 切换仓库、保留长分支名、处理冲突，检查取消和确认两条路径、优先级与依赖、320 像素布局及再次打开。`test-goal-unicode.cjs` 对实际提交的分支和全部文本逐字段断言。
+- `scripts/test-goal-base-volume.cjs` 使用独立的暂停调度卷、实仓模式控制面、回环模型和空执行器。在原目标已创建但表单仍打开时切换配置并重启，核对旧提交、人工切换、再次提交和重启后的两个目标。不得产生模型费用或发出 GitHub 写入。
+
 ## 规划回执逐出与找回
 
 - `go test -count=1 -run 'Test(GoalPlan|PlanQuote|PlanExact|GoalLookup)' ./internal/pilot ./internal/web`。1.102.0 在同一进程内完成 65 次模拟调用后，重发首条确认会触发第 66 次调用。开发版使用 130 次独立授权跨越两轮保留上限，核对真实请求计数、三层账本、审计、预留和回执。两个 API 前缀的过期确认均返回 409。按原键找回检查相同输入的多份草稿、错误键、权限、失败、逐出和重启。

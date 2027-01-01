@@ -124,14 +124,22 @@ func goalRoutes(mux *http.ServeMux, e *pilot.Engine) {
 		writeTaskView(w, view, err)
 	})
 	mux.HandleFunc("POST /api/goals", func(w http.ResponseWriter, r *http.Request) {
-		var plan pilot.GoalRequest
+		var plan struct {
+			pilot.GoalRequest
+			ExpectedBase json.RawMessage `json:"expected_base"`
+		}
 		if !decode(w, r, &plan) {
 			return
 		}
 		if !allowTarget(w, r, e, identity(r).AllowsRepo(plan.Repo)) {
 			return
 		}
-		id, created, err := e.CreateGoal(plan)
+		var expected string
+		if len(plan.ExpectedBase) > 0 && (json.Unmarshal(plan.ExpectedBase, &expected) != nil || strings.TrimSpace(expected) == "") {
+			reply(w, http.StatusBadRequest, "error", "expected_base 必须为非空的基准分支名称")
+			return
+		}
+		id, created, err := e.CreateGoalAtBase(plan.GoalRequest, expected)
 		if err != nil {
 			reply(w, 409, "error", err.Error())
 			return

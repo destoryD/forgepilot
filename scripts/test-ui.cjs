@@ -337,8 +337,8 @@ async function liveCatalog(page,config,data,token,snap) {
     const file=path.join(data,"live-config.json");
     fs.writeFileSync(file,JSON.stringify(config));
     const addr=await localAddress(),url="http://"+addr;
-    const startControl=async(volumeDir=data)=>{
-      live=spawn(path.resolve(env.PILOT_BIN),["-config",file,"-listen",addr,"-data",volumeDir,"-runner-socket",path.join(volumeDir,"absent.sock")],{
+    const startControl=async(volumeDir=data,configFile=file)=>{
+      live=spawn(path.resolve(env.PILOT_BIN),["-config",configFile,"-listen",addr,"-data",volumeDir,"-runner-socket",path.join(volumeDir,"absent.sock")],{
         env:{...env,FORGEPILOT_TOKEN:token,FORGEPILOT_TOKEN_FILE:"",FORGEPILOT_GITHUB_TOKEN:"fake-github",
           FORGEPILOT_GITHUB_TOKEN_FILE:"",FORGEPILOT_MODEL_KEY:"fake-model",FORGEPILOT_MODEL_KEY_FILE:"",
           FORGEPILOT_PROVIDER_SECONDARY_KEY:providerKey,FORGEPILOT_PROVIDER_SECONDARY_KEY_FILE:"",
@@ -578,6 +578,10 @@ async function liveCatalog(page,config,data,token,snap) {
       const beforeRotation=plans.length;
       rotationStart=requests.length;
       await require("./test-provider-conditions.cjs")({page,url,headers,snap,repo:config.repositories[0].name});
+      assert.deepEqual(requests.slice(rotationStart),Array(5).fill(catalogPath));
+      assert.equal(plans.length,beforeRotation);
+      await stop(live);
+      await require("./test-goal-base-volume.cjs")({page,url,headers,data,config,startControl,stopControl:()=>stop(live),snap});
       assert.deepEqual(requests.slice(rotationStart),Array(5).fill(catalogPath));
       assert.equal(plans.length,beforeRotation);
     }
@@ -1530,6 +1534,7 @@ async function main() {
     await page.setViewportSize({width:1360,height:880});
     await snap("knowledge");
     await click("#knowledge-close");
+    await require("./test-goal-base.cjs")({page,url,snap});
     await require("./test-goal-stale.cjs")({page,url,snap});
     await click("#goals-open");
     assert.ok(await page.locator("#goal-plan-history-toggle").isHidden());
