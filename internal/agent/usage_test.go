@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 )
@@ -48,6 +49,59 @@ func TestCacheUsageByProtocol(t *testing.T) {
 				t.Fatalf("usage=%+v, error=%v", u, err)
 			}
 		})
+	}
+}
+
+func TestCacheZeroProvenance(t *testing.T) {
+	const chat = `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":20,"completion_tokens":5,`
+	const sdk = `{"status":"failed","usage":{"input_tokens":20,"output_tokens":5,`
+	for _, tc := range []struct {
+		name        string
+		wire        protocolAdapter
+		reply       string
+		read, write bool
+	}{
+		{"read", openAI{}, chat + `"prompt_tokens_details":{"cached_tokens":0}}}`, true, false},
+		{"write", openAI{}, chat + `"prompt_tokens_details":{"cache_write_tokens":0}}}`, false, true},
+		{"deepseek", openAI{}, chat + `"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":20}}`, true, false},
+		{"no detail", openAI{}, chat + `"prompt_tokens_details":{}}}`, false, false},
+		{"miss alone", openAI{}, chat + `"prompt_cache_miss_tokens":20}}`, false, false},
+		{"null", openAI{}, chat + `"prompt_tokens_details":{"cached_tokens":null}}}`, false, false},
+		{"malformed", openAI{}, chat + `"prompt_tokens_details":{"cached_tokens":"0"}}}`, false, false},
+		{"invalid pair", openAI{}, chat + `"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":21}}}`, false, false},
+		{"messages", anthropic{}, `{"stop_reason":"end_turn","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":20,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}`, true, true},
+		{"generateContent", gemini{}, `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":5,"cachedContentTokenCount":0}}`, true, false},
+		{"sdk failed", agentSDK{}, sdk + `"cache_read_tokens":0}}`, true, false},
+		{"sdk success", agentSDK{}, `{"status":"completed","output":"{}","usage":{"input_tokens":20,"output_tokens":5,"cache_write_tokens":0}}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, got, err := tc.wire.answer([]byte(tc.reply))
+			if tc.name == "sdk failed" && err != ErrSDKRunFailed || tc.name != "sdk failed" && err != nil {
+				t.Fatal(err)
+			}
+			if got.Input != 20 || got.Output != 5 || got.CacheRead != 0 || got.CacheWrite != 0 {
+				t.Fatal("changed billing", got)
+			}
+			raw, err := json.Marshal(got.Normalized())
+			var fields map[string]int
+			var restored Usage
+			if err != nil || json.Unmarshal(raw, &fields) != nil || json.Unmarshal(raw, &restored) != nil || restored != got {
+				t.Fatal("lost usage on restart", string(raw), err)
+			}
+			_, read := fields["cache_read_tokens"]
+			_, write := fields["cache_write_tokens"]
+			if read != tc.read || write != tc.write || fields["cache_read_tokens"] != 0 || fields["cache_write_tokens"] != 0 {
+				t.Fatal("wrong split coverage", string(raw))
+			}
+		})
+	}
+	var unknown Usage
+	if json.Unmarshal([]byte(`{"prompt_tokens":0,"completion_tokens":0,"cache_read_tokens":0}`), &unknown) != nil || unknown != (Usage{}) {
+		t.Fatal("empty receipt gained usage")
+	}
+	_, conflicted, err := (promptSpec{userBytes: 100}).meteredAnswer(openAI{}, []byte(chat+`"prompt_tokens":30,"prompt_tokens_details":{"cached_tokens":0}}}`))
+	if err == nil || !conflicted.Estimated || conflicted.zeroRead || conflicted.zeroWrite {
+		t.Fatal("ambiguous input must not count as reported cache", conflicted)
 	}
 }
 

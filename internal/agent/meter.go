@@ -53,6 +53,7 @@ func (s promptSpec) meteredAnswer(wire protocolAdapter, b []byte) (string, Usage
 	if conflict.input {
 		u.Input = max(u.Input, s.userBytes+len(s.system)+2656)
 		u.CacheRead, u.CacheWrite = 0, 0
+		u.zeroRead, u.zeroWrite = false, false
 	}
 	if conflict.output {
 		u.Output = max(u.Output, s.maxTokens)

@@ -121,7 +121,7 @@
         const files=detailCache?.data && hasGoalParents(detailCache.data) && callContextFiles(call);
         if (files) facts.push(files);
         row.append(node("p",facts.join(" · "),"muted"));
-        if (usage.cache_read_tokens || usage.cache_write_tokens) {
+        if (usage.cache_read_tokens!=null || usage.cache_write_tokens!=null) {
           row.append(node("p","其中缓存读取 "+(usage.cache_read_tokens||0)+"、写入 "+(usage.cache_write_tokens||0)+
             " · "+preciseMoney((call.cache_read_usd||0)+(call.cache_write_usd||0)),"muted"));
         }

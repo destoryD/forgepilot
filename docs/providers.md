@@ -244,6 +244,8 @@ writer=$(docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/ven
 | [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) | 将 `usage.input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens` 相加 | 后两项分别是读取和写入。嵌套的时长细分不再重复相加 |
 | [Gemini generateContent](https://ai.google.dev/api/generate-content) | `usageMetadata.promptTokenCount` | `cachedContentTokenCount` 是输入中已缓存的部分。此接口未提供可单列的写入量，因此不接受缓存写入单价 |
 
+开发版按原始响应判断本次是否提供缓存拆分。直连模型和配套 SDK 网关都保留明确上报的零值。未返回任一拆分字段时，SDK 内部默认的零不会作为命中数据写入明细。请到[Token 用量](reports.md#token-用量)按服务商或角色查看有拆分的调用占比。
+
 普通输入量等于输入总量减去缓存读取和写入。读取和写入可以分别设置每百万 Token 的美元价格。某一项留空或填 0，按该路线的普通输入价计费。缓存细分缺失、不符合格式、彼此冲突或合计超过输入总量时，不使用未经确认的折扣。没有细分的兼容网关可继续使用普通输入单价。
 
 例子采用假设单价。输入总量 100，其中读取 40、写入 20、普通输入 40，输出 10。若普通输入、读取、写入和输出的单价依次为 10、2、30 和 10 美元，则本次费用为 `(40 × 10 + 40 × 2 + 20 × 30 + 10 × 10) ÷ 1,000,000 = 0.00118` 美元。读取与写入合计 0.00068 美元，已包含在总额中。

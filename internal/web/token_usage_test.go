@@ -17,6 +17,30 @@ import (
 	"forgepilot/internal/pilot"
 )
 
+func tokenReportFixture(t *testing.T, model *httptest.Server) (*planIndexForge, func() (*pilot.Engine, http.Handler)) {
+	t.Helper()
+	cfg := pilot.Defaults()
+	cfg.Data, cfg.Mode, cfg.Endpoint = t.TempDir(), "live", model.URL+"/v1"
+	cfg.Model, cfg.Reviewer, cfg.Retries = "writer", "critic", 0
+	cfg.InputPrice, cfg.OutputPrice = 1, 1
+	cfg.Workflow = &pilot.Workflow{PauseReviewFailure: true}
+	cfg.Team = &pilot.AgentTeam{Planner: pilot.OptionalAgent{Enabled: true, Profile: agent.Profile{Model: "planner"}}}
+	for _, name := range []string{"demo/checkout", "demo/other"} {
+		cfg.Repos = append(cfg.Repos, pilot.Repo{Name: name, Base: "main", Paths: []string{"src/"}, Image: "fixture", Command: []string{"check"}})
+	}
+	forge := &planIndexForge{files: map[string]string{"src/x": "old"}}
+	client := &agent.Client{APIKey: "local-model-key", HTTPClient: model.Client()}
+	open := func() (*pilot.Engine, http.Handler) {
+		t.Helper()
+		e, err := pilot.Open(cfg, forge, client, func(context.Context, string, []string, map[string]string) (string, error) { return "", nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e, Handler(e, fixtureRoot)
+	}
+	return forge, open
+}
+
 // Use the real client on loopback, a temporary ledger and the authenticated
 // report handler. The rejected review ends the task without publishing a PR.
 func TestTokenUsageReportAfterRestart(t *testing.T) {
@@ -51,25 +75,7 @@ func TestTokenUsageReportAfterRestart(t *testing.T) {
 		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"prompt_tokens_details":{"cached_tokens":%d,"cache_write_tokens":%d}}}`, replies[i].answer, u.Input, u.Output, u.Read, u.Write)
 	}))
 	defer model.Close()
-	cfg := pilot.Defaults()
-	cfg.Data, cfg.Mode, cfg.Endpoint = t.TempDir(), "live", model.URL+"/v1"
-	cfg.Model, cfg.Reviewer, cfg.Retries = "writer", "critic", 0
-	cfg.InputPrice, cfg.OutputPrice = 1, 1
-	cfg.Workflow = &pilot.Workflow{PauseReviewFailure: true}
-	cfg.Team = &pilot.AgentTeam{Planner: pilot.OptionalAgent{Enabled: true, Profile: agent.Profile{Model: "planner"}}}
-	for _, name := range []string{repo, other} {
-		cfg.Repos = append(cfg.Repos, pilot.Repo{Name: name, Base: "main", Paths: []string{"src/"}, Image: "fixture", Command: []string{"check"}})
-	}
-	forge := &planIndexForge{files: map[string]string{"src/x": "old"}}
-	client := &agent.Client{APIKey: "local-model-key", HTTPClient: model.Client()}
-	open := func() (*pilot.Engine, http.Handler) {
-		t.Helper()
-		e, err := pilot.Open(cfg, forge, client, func(context.Context, string, []string, map[string]string) (string, error) { return "", nil })
-		if err != nil {
-			t.Fatal(err)
-		}
-		return e, Handler(e, fixtureRoot)
-	}
+	forge, open := tokenReportFixture(t, model)
 	e, h := open()
 	defer func() { e.Close() }()
 	mint := func(name string) string {
@@ -177,6 +183,69 @@ func TestTokenUsageReportAfterRestart(t *testing.T) {
 	}
 	if int(requests.Load()) != len(replies) || forge.snapshots != 1 {
 		t.Fatal("reading reports or restarting repeated work")
+	}
+}
+
+func TestTokenCacheCoverageAfterRestart(t *testing.T) {
+	const repo = "demo/checkout"
+	replies := []struct{ answer, split string }{
+		{`{"advice":"describe"}`, `,"prompt_tokens_details":{"cached_tokens":0}`},
+		{`{"summary":"fix","edits":[{"path":"src/x","before":"old","after":"new"}]}`, ""},
+		{`{"approved":false,"feedback":"review"}`, `,"prompt_tokens_details":{"cached_tokens":10}`},
+	}
+	var requests atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i := int(requests.Add(1)) - 1
+		if i >= len(replies) || r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" {
+			t.Error("unexpected loopback request")
+			w.WriteHeader(400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":5%s}}`, replies[i].answer, replies[i].split)
+	}))
+	defer model.Close()
+	_, open := tokenReportFixture(t, model)
+	var outside string
+	for pass := range 2 {
+		e, h := open()
+		if pass == 0 {
+			var err error
+			outside, _, err = e.MintForRepos("viewer", "viewer", 1, []string{"demo/other"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runReviewDecision(t, e, h, queueGateTask(t, h))
+		}
+		const route = "v1/state?view=report"
+		if raw := accountHTTP(t, h, outside, route, "", 200); strings.Contains(raw, repo) || strings.Contains(raw, "cache_read_tokens") {
+			t.Fatal("unrelated repository included")
+		}
+		var report struct {
+			Tasks []struct {
+				Calls []struct {
+					Usage map[string]int `json:"usage"`
+					Cost  float64        `json:"cost_usd"`
+				} `json:"agent_calls"`
+			}
+		}
+		if json.Unmarshal([]byte(accountHTTP(t, h, fixtureRoot, route, "", 200)), &report) != nil || len(report.Tasks) != 1 || len(report.Tasks[0].Calls) != 3 {
+			t.Fatal("missing task usage")
+		}
+		for i, c := range report.Tasks[0].Calls {
+			read, seen := c.Usage["cache_read_tokens"]
+			_, wrote := c.Usage["cache_write_tokens"]
+			if seen != (i != 1) || read != []int{0, 0, 10}[i] || wrote || c.Usage["prompt_tokens"] != 20 ||
+				c.Usage["completion_tokens"] != 5 || math.Abs(c.Cost-.000025) > 1e-12 {
+				t.Fatal("cache coverage or billing changed", pass, i, c)
+			}
+		}
+		if err := e.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if requests.Load() != 3 {
+		t.Fatal("unexpected model request count", requests.Load())
 	}
 }
 

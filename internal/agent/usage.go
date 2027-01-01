@@ -12,8 +12,53 @@ func (u Usage) Normalized() Usage {
 	u.Output = max(u.Output, 0)
 	if u.CacheRead < 0 || u.CacheWrite < 0 || u.CacheRead > u.Input || u.CacheWrite > u.Input-u.CacheRead {
 		u.CacheRead, u.CacheWrite = 0, 0
+		u.zeroRead, u.zeroWrite = false, false
 	}
 	return u
+}
+
+// Keep the provider's zero only alongside a real, positive input. In
+// particular, an otherwise empty response still compares equal to Usage{}.
+func (u Usage) reportedCache(read, write bool) Usage {
+	empty := u.Input > 0 && u.CacheRead == 0 && u.CacheWrite == 0
+	u.zeroRead, u.zeroWrite = empty && read, empty && write
+	return u
+}
+
+// Reuse the existing optional counters on disk and in public receipts.
+// Never synthesize coverage on an older receipt with both members omitted.
+type usageReceipt struct {
+	Input  int  `json:"prompt_tokens"`
+	Output int  `json:"completion_tokens"`
+	Read   *int `json:"cache_read_tokens,omitempty"`
+	Write  *int `json:"cache_write_tokens,omitempty"`
+}
+
+func (u Usage) MarshalJSON() ([]byte, error) {
+	r := usageReceipt{Input: u.Input, Output: u.Output}
+	if u.CacheRead != 0 || u.zeroRead {
+		r.Read = &u.CacheRead
+	}
+	if u.CacheWrite != 0 || u.zeroWrite {
+		r.Write = &u.CacheWrite
+	}
+	return json.Marshal(r)
+}
+
+func (u *Usage) UnmarshalJSON(raw []byte) error {
+	var r usageReceipt
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return err
+	}
+	v := Usage{Input: r.Input, Output: r.Output}
+	if r.Read != nil {
+		v.CacheRead = *r.Read
+	}
+	if r.Write != nil {
+		v.CacheWrite = *r.Write
+	}
+	*u = v.reportedCache(r.Read != nil, r.Write != nil)
+	return nil
 }
 
 // A malformed optional counter must not erase ordinary billable tokens.
@@ -72,7 +117,7 @@ func (m chatUsage) tokens() Usage {
 		return u
 	}
 	u.CacheRead, u.CacheWrite = d.Read.value, d.Write.value
-	return u.Normalized()
+	return u.reportedCache(d.Read.set, d.Write.set).Normalized()
 }
 
 func tokenSum(a, b int) int {
@@ -90,6 +135,7 @@ func messageTokens(input, output, read, created meterCount) Usage {
 		u.Input = tokenSum(u.Input, input.value)
 		if input.value >= 0 && !read.malformed && !created.malformed {
 			u.CacheRead, u.CacheWrite = read.value, created.value
+			u = u.reportedCache(read.present, created.present)
 		}
 	}
 	return u.Normalized()

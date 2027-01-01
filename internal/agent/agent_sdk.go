@@ -136,6 +136,7 @@ func (agentSDK) answer(raw []byte) (string, Usage, error) {
 		return "", u, &uncertainResultError{errIncomplete}
 	}
 	u.CacheRead, u.CacheWrite = m.Read.value, m.Write.value
+	u = u.reportedCache(m.Read.present, m.Write.present)
 	if run.Status == "failed" && run.Output == nil {
 		return "", u, ErrSDKRunFailed
 	}

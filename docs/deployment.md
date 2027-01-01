@@ -17,6 +17,8 @@
 
 ## Token 用量页面
 
+开发版请同步升级控制面与 SDK 网关，以便区分上游明确报告的缓存零值和缺失的缓存字段。旧网关可能补零，旧控制面保存时可能省略零值。无需变更 Compose 参数或数据卷。
+
 控制面内嵌 `token-data.js`、`token-history.js`、`tokens.js` 与 `tokens.css`。升级后刷新 `#/tokens`，核对「调用明细」和「长期趋势」。反向代理需保留 `view=report` 参数，允许访问 `/api/tokens/history` 和 `/api/v1/tokens/history`，禁止跨用户缓存。无需新增服务或挂载。
 
 **回退前先备份**　升级、还原和回退请使用配套的 `scripts/maintenance.py` 及 `scripts/state-fields.json`。含 [Token 归档](database.md#token-日汇总11030)的卷会额外验证目标控制面能否执行 `forgepilot -check-token-archive live`。仅通过 `-check-state live` 不足以证明兼容。已用临时卷验证 1.102.0 会在启动保存时丢失此字段，请勿直接用旧镜像挂载新卷。

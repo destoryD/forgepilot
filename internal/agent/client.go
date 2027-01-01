@@ -63,6 +63,10 @@ type Usage struct {
 	Output           int        `json:"completion_tokens"`
 	CacheRead        int        `json:"cache_read_tokens,omitempty"`
 	CacheWrite       int        `json:"cache_write_tokens,omitempty"`
+
+	// Only needed for an explicitly empty split. Positive counters already
+	// establish coverage, and a missing split must remain unknown.
+	zeroRead, zeroWrite bool
 }
 
 const (

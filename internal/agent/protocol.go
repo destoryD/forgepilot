@@ -255,7 +255,7 @@ func (gemini) answer(b []byte) (string, Usage, error) {
 	u := Usage{Input: m.PromptTokenCount.value, Output: tokenSum(m.CandidatesTokenCount.value, m.ThoughtsTokenCount.value)}
 	if !m.CachedContentTokenCount.invalid {
 		u.CacheRead = m.CachedContentTokenCount.value
-		u = u.Normalized()
+		u = u.reportedCache(m.CachedContentTokenCount.set, false).Normalized()
 	}
 	m.CandidatesTokenCount.repeated = m.CandidatesTokenCount.repeated || m.ThoughtsTokenCount.repeated
 	m.CandidatesTokenCount.malformed = m.CandidatesTokenCount.malformed || m.ThoughtsTokenCount.malformed

@@ -71,12 +71,14 @@ def wire_usage(sdk, body):
         details = u.get("prompt_tokens_details", {})
         read = count(details, "cached_tokens", 0)
         write = count(details, "cache_write_tokens", 0)
+        has_cache = "cached_tokens" in details or "cache_write_tokens" in details
         if count(u, "total_tokens") != prompt + output:
             raise ValueError("inconsistent token total")
     elif sdk == "pydantic-anthropic":
         u = body["usage"]
         read = count(u, "cache_read_input_tokens", 0)
         write = count(u, "cache_creation_input_tokens", 0)
+        has_cache = "cache_read_input_tokens" in u or "cache_creation_input_tokens" in u
         prompt = count(u, "input_tokens") + read + write
         output = count(u, "output_tokens")
         split = u.get("cache_creation")
@@ -94,14 +96,17 @@ def wire_usage(sdk, body):
         prompt = count(u, "promptTokenCount")
         output = count(u, "candidatesTokenCount") + count(u, "thoughtsTokenCount", 0)
         read, write = count(u, "cachedContentTokenCount", 0), 0
+        has_cache = "cachedContentTokenCount" in u
         if count(u, "toolUsePromptTokenCount", 0) or count(u, "totalTokenCount") != prompt + output:
             raise ValueError("inconsistent token total")
     else:
         raise ValueError("unsupported SDK")
     if prompt < 1 or read + write > prompt or max(prompt, output) > 2**63 - 1:
         raise ValueError("inconsistent token counters")
-    return {"input_tokens": prompt, "output_tokens": output,
-            "cache_read_tokens": read, "cache_write_tokens": write}
+    receipt = {"input_tokens": prompt, "output_tokens": output}
+    if has_cache:
+        receipt.update(cache_read_tokens=read, cache_write_tokens=write)
+    return receipt
 
 
 def terminal_failure(sdk, body):
@@ -244,10 +249,12 @@ async def _run(target, job, guard):
             raise ValueError("unconfirmed request count")
         usage = {"input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
                  "cache_read_tokens": read, "cache_write_tokens": write}
-        if (any(type(n) is not int or n < 0 for n in usage.values()) or
-                usage != guard.receipt):
+        # SDKs fill absent counters with zeros. Compare all four counts
+        # but keep the provider's distinction between absent and zero.
+        if (guard.receipt is None or any(type(n) is not int or n < 0 for n in usage.values()) or
+                usage != {"cache_read_tokens": 0, "cache_write_tokens": 0, **guard.receipt}):
             raise ValueError("unconfirmed usage")
         if (not guard.complete or u.output_tokens < 1 or not isinstance(output, str)
                 or not output.strip() or len(output.encode()) > 1024 * 1024):
-            return {"status": "failed", "usage": usage}
-        return {"status": "completed", "output": output, "usage": usage}
+            return {"status": "failed", "usage": guard.receipt}
+        return {"status": "completed", "output": output, "usage": guard.receipt}

@@ -2,6 +2,7 @@
 import json
 import sys
 import unittest
+from unittest.mock import patch
 
 
 def offline(event, args):
@@ -29,6 +30,35 @@ def answer(sdk, model, val='{"approved":true,"feedback":"ok"}'):
     if sdk=="openai-agents": data=dict(id="chatcmpl-1",object="chat.completion",created=1000000,model=model,choices=[dict(index=0,message=dict(role="assistant",content=val),finish_reason="stop")],usage=dict(prompt_tokens=43,completion_tokens=10,total_tokens=53,prompt_tokens_details=dict(cached_tokens=2)))
     if sdk=="pydantic-anthropic": data=dict(type="message",id="msg_1",role="assistant",model=model,content=[dict(type="text",text=val)],stop_reason="end_turn",usage=dict(input_tokens=38,output_tokens=10,cache_read_input_tokens=2,cache_creation_input_tokens=3))
     if sdk=="pydantic-google": data=dict(candidates=[dict(index=0,content=dict(role="model",parts=[dict(text=val)]),finishReason="STOP")],usageMetadata=dict(promptTokenCount=43,candidatesTokenCount=8,thoughtsTokenCount=2,cachedContentTokenCount=2,totalTokenCount=53),modelVersion=model)
+    return data
+
+
+def cache_answer(sdk, read, write, stopped):
+    """None omits the counter. Keep normalized input at 43 for every case."""
+    data = answer(sdk, MODELS[sdk])
+    if sdk == "openai-agents":
+        usage = data["usage"]
+        del usage["prompt_tokens_details"]
+        if read is not None or write is not None:
+            usage["prompt_tokens_details"] = {k: v for k, v in (
+                ("cached_tokens", read), ("cache_write_tokens", write)) if v is not None}
+        if stopped:
+            data["choices"][0]["finish_reason"] = "length"
+    elif sdk == "pydantic-anthropic":
+        data["usage"] = {"input_tokens": 43 - (read or 0) - (write or 0), "output_tokens": 10}
+        if read is not None:
+            data["usage"]["cache_read_input_tokens"] = read
+        if write is not None:
+            data["usage"]["cache_creation_input_tokens"] = write
+        if stopped:
+            data["stop_reason"] = "max_tokens"
+    else:
+        if read is None:
+            del data["usageMetadata"]["cachedContentTokenCount"]
+        else:
+            data["usageMetadata"]["cachedContentTokenCount"] = read
+        if stopped:
+            data["candidates"][0]["finishReason"] = "MAX_TOKENS"
     return data
 
 
@@ -149,6 +179,41 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         result = await self.run_wire(sdk, json.dumps(data))
         self.assertEqual(result["usage"], {"input_tokens": 43, "output_tokens": 10,
                                            "cache_read_tokens": 2, "cache_write_tokens": 3})
+
+    async def test_cache_split_presence_on_completion_and_stop(self):
+        for sdk in MODELS:
+            cases = [(None, None), (0, None)]
+            if sdk != "pydantic-google":
+                cases += [(None, 0), (None, 3), (0, 0)]
+            for read, write in cases:
+                for stopped in (False, True):
+                    with self.subTest(sdk=sdk, read=read, write=write, stopped=stopped):
+                        data = cache_answer(sdk, read, write, stopped)
+                        result = await self.run_wire(sdk, json.dumps(data))
+                        expected = {"input_tokens": 43, "output_tokens": 10}
+                        if read is not None or write is not None:
+                            expected.update(cache_read_tokens=read or 0, cache_write_tokens=write or 0)
+                        self.assertEqual(result["usage"], expected)
+                        self.assertEqual(result["status"], "failed" if stopped else "completed")
+
+    async def test_absent_cache_cannot_confirm_nonzero_sdk_counts(self):
+        # Simulate an SDK that inferred cache hits missing from the raw receipt.
+        with patch("providers.wire_usage", return_value={"input_tokens": 43, "output_tokens": 10}):
+            for sdk in MODELS:
+                with self.subTest(sdk=sdk), self.assertRaisesRegex(ValueError, "unconfirmed usage"):
+                    await self.run_wire(sdk, json.dumps(answer(sdk, MODELS[sdk])))
+
+    async def test_metered_failure_after_sdk_result_preserves_cache_presence(self):
+        sdk = "openai-agents"
+        for details in ({}, {"cached_tokens": 0}):
+            with self.subTest(details=details):
+                data = answer(sdk, MODELS[sdk])
+                data["usage"].update(completion_tokens=0, total_tokens=43, prompt_tokens_details=details)
+                result = await self.run_wire(sdk, json.dumps(data))
+                expected = {"input_tokens": 43, "output_tokens": 0}
+                if details:
+                    expected.update(cache_read_tokens=0, cache_write_tokens=0)
+                self.assertEqual(result, {"status": "failed", "usage": expected})
 
     async def test_continuation_is_terminal(self):
         sdk = "pydantic-google"

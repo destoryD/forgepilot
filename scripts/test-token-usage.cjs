@@ -346,6 +346,44 @@ module.exports = async ({page,url,snap}) => {
     assert.match(await el("warning").innerText(),/部分历史记录可能缺失/);
     assert.equal(reads,12);
     assert.ok(!await el("error").isVisible());
+
+    // An explicit zero describes a measured cache miss. An omitted split
+    // must not count towards coverage or turn into a measured zero.
+    await el("reset").click();
+    const cache=usageReport(), sample=cache.tasks[0], seed=sample.agent_calls.at(-1);
+    const agent_calls=[
+      ["明确零",{cache_read_tokens:0,cache_write_tokens:0}],
+      ["未提供",{}],
+      ["命中",{cache_read_tokens:10}]
+    ].map(([name,split],i)=>({...seed,name,time:cache.day+"T12:3"+i+":00Z",
+      usage:{prompt_tokens:20,completion_tokens:5,...split}}));
+    cache.repositories=[sample.repo];
+    cache.planning_calls=[];
+    cache.spent_usd=agent_calls.reduce((sum,c)=>sum+c.cost_usd,0);
+    cache.tasks=[{...sample,agent_calls,cost_usd:cache.spent_usd,updated_at:agent_calls.at(-1).time}];
+    await load(cache);
+    await total(75);
+    await stat("input",60);
+    await stat("output",15);
+    await stat("read",10);
+    await stat("write",0);
+    assert.equal(await el("share").innerText(),"16.7%");
+    assert.match(await el("cache-note").innerText(),/2\s*\/\s*3/);
+    await choose("agent",{label:"编码 / 明确零"},25);
+    await stat("read",0);
+    await stat("write",0);
+    assert.match(await el("share").innerText(),/^0(?:\.0)?%$/);
+    assert.match(await el("cache-note").innerText(),/1\s*\/\s*1/);
+    assert.match(await calls.first().innerText(),/缓存读\s*\/\s*写\s*0\s*\/\s*0/);
+    await choose("agent",{label:"编码 / 未提供"},25);
+    for(const id of ["read","write","share"]) await stat(id,null);
+    assert.match(await el("cache-note").innerText(),/没有可用的缓存拆分/);
+    assert.doesNotMatch(await calls.first().innerText(),/缓存读\s*\/\s*写\s*0/);
+    await choose("agent",{label:"编码 / 命中"},25);
+    await stat("read",10);
+    assert.equal(await el("share").innerText(),"50.0%");
+    assert.equal(reads,13);
+
     await el("close").click();
     await page.locator("#task-workspace").waitFor();
     assert.equal(new URL(page.url()).hash,"#/tasks");

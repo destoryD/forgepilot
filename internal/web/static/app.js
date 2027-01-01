@@ -831,7 +831,7 @@ function agentHistory(task) {
     const context=!demo && hasGoalParents(task) && callContextFiles(item);
     const files=context ? `<span class="gc-packed">${context}</span>` : "";
     const usage=item.usage||{};
-    const cache=usage.cache_read_tokens||usage.cache_write_tokens ?
+    const cache=usage.cache_read_tokens!=null || usage.cache_write_tokens!=null ?
       `（含缓存读取 ${usage.cache_read_tokens||0}、写入 ${usage.cache_write_tokens||0}，合计 ${preciseMoney((item.cache_read_usd||0)+(item.cache_write_usd||0))}）`:"";
     const cost=demo?"离线演示":item.estimated && !usage.prompt_tokens && !usage.completion_tokens ?
       `用量未知 · 按预留额估算 ${preciseMoney(item.cost_usd)}，请核对账单` :
