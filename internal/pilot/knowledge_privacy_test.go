@@ -196,8 +196,9 @@ func TestPrivacyTaskCallCredentialsAcrossProjections(t *testing.T) {
 	}
 	e.models.(*agent.Client).APIKey = key
 	e.SetProviderKeys(map[string]string{"extra": provider, "another": role})
+	viewer := reportDelegate(t, e, "viewer")
 	original := digest(e.db)
-	for _, actor := range []AccessEntry{AdminEntry(), {ID: "delegate", Role: "viewer", Scope: "all"}} {
+	for _, actor := range []AccessEntry{AdminEntry(), viewer} {
 		for _, view := range []string{"full", "report", "detail"} {
 			var response TaskView
 			var err error

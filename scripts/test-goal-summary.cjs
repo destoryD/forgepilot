@@ -166,6 +166,32 @@ module.exports=async ({page,data,localAddress,snap,stop})=>{
     assert.notEqual(changed.headers()["x-state-tag"],previous["x-state-tag"]);
     assert.equal((await changed.json()).tasks.length,87);
     await page.waitForFunction(()=>state?.tasks.length===87 && state.paused);
+    const report=status=>page.waitForResponse(r=>r.url()===url+"/api/state?view=report" && r.status()===status);
+    for(const [route,prefix,content] of [
+      ["tokens","tokens","#tokens-content"],["costs","costs","#costs-content"],["reports","report","#report-filters"]
+    ]) {
+      const [firstReport]=await Promise.all([report(200),page.evaluate(id=>window.ForgeNavigation.open(id),route)]);
+      assert.equal(firstReport.request().headers()["if-none-match"],undefined);
+      assert.equal(firstReport.headers()["content-encoding"],"gzip");
+      assert.match(firstReport.headers().vary,/accept-encoding/i);
+      assert.equal((await firstReport.json()).tasks.length,87);
+      await page.locator(content).waitFor();
+      const refresh="#"+prefix+"-refresh";
+      const [reused]=await Promise.all([report(304),page.click(refresh)]);
+      assert.equal(reused.request().headers()["if-none-match"],firstReport.headers().etag);
+      assert.equal(reused.headers().etag,firstReport.headers().etag);
+      await page.locator(refresh+":enabled").waitFor();
+      assert.ok(await page.isVisible(content));
+      if(route==="tokens") assert.ok(await page.isDisabled("#tokens-export"));
+    }
+    // A new task changes the state while the same report remains open.
+    await api("tasks",{repo:"demo/checkout",title:"确认报表重新获取新增任务"});
+    const [changedReport]=await Promise.all([report(200),page.click("#report-refresh")]);
+    assert.ok(changedReport.request().headers()["if-none-match"]);
+    assert.notEqual(changedReport.headers().etag,changedReport.request().headers()["if-none-match"]);
+    assert.equal((await changedReport.json()).tasks.length,88);
+    await page.locator('#pilot-report[data-phase="ready"]').waitFor();
+    console.log("Compressed reports and conditional refresh verified on Token, cost and report pages");
     console.log("Compressed dashboard and conditional refresh verified before and after a task change");
     console.log("Paused demo goal summaries, three pages, milestone search, detail selection and 304 verified");
   } finally {

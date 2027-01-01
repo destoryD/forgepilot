@@ -145,6 +145,7 @@ module.exports = async ({page,url,snap}) => {
     assert.equal(await el("kind").inputValue(),"all");
     assert.equal(await el("group").inputValue(),"model");
     await total(59600);
+    await require("./test-token-filter.cjs")(page);
     await stat("input",49900);
     await stat("output",9700);
     await stat("read",21000);

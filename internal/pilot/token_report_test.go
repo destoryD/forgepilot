@@ -3,12 +3,71 @@ package pilot
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"testing"
 )
 
+func reportDelegate(t *testing.T, e *Engine, role string, repositories ...string) AccessEntry {
+	t.Helper()
+	_, actor, err := e.MintForRepos("report reader", role, 1, repositories)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return actor
+}
+
+func TestReportCurrentGrant(t *testing.T) {
+	e := offline(t)
+	activateFixture(t, e)
+	_, session := loginFixture(t, e, testPhrase)
+	_, second := loginFixture(t, e, testPhrase)
+	reader := reportDelegate(t, e, "viewer", "demo/checkout")
+	check := func(actor AccessEntry, valid bool) {
+		t.Helper()
+		for _, read := range []func(AccessEntry, string) (TaskView, error){
+			e.TokenHistoryView,
+			func(a AccessEntry, prior string) (TaskView, error) { return e.StateView(a, "report", prior) },
+		} {
+			if valid {
+				out, err := read(actor, "")
+				if err != nil || out.ETag == "" || out.Body == nil {
+					t.Fatal("missing authorized report", err)
+				}
+				same, err := read(actor, out.ETag)
+				if err != nil || same.ETag != out.ETag || same.Body != nil {
+					t.Fatal("missing conditional response", err)
+				}
+				continue
+			}
+			current, err := read(second, "")
+			if err != nil || current.ETag == "" {
+				t.Fatal("independent session lost access", err)
+			}
+			for _, prior := range []string{"", current.ETag} {
+				out, err := read(actor, prior)
+				if !errors.Is(err, ErrAccountCredentials) || out.ETag != "" || out.StateTag != "" || out.Body != nil {
+					t.Fatal("report must recheck access before resolving a validator", err)
+				}
+			}
+		}
+	}
+	check(session, true)
+	check(reader, true)
+	if err := e.LogoutAccount(session, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.RevokeToken(reader.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(session, false)
+	check(reader, false)
+	check(second, true)
+}
+
 func TestTokenReportPlanningRetention(t *testing.T) {
 	root := AdminEntry()
-	viewer := AccessEntry{ID: "viewer", Role: "viewer", Scope: "all"}
+	deployment := offline(t)
+	viewer := reportDelegate(t, deployment, "viewer")
 	scoped := AccessEntry{ID: "scoped", Role: "admin", Scope: "selected", Repositories: []string{"test/project"}}
 	// The first two cases return the same number of settled calls. Only
 	// the second has filled the retention window, including the active slot.
@@ -38,8 +97,16 @@ func TestTokenReportPlanningRetention(t *testing.T) {
 				plans[0].Call.Status, plans[0].Call.Model = "running", "active-model"
 				settled--
 			}
-			e := &Engine{db: State{Mode: tc.mode, Plans: plans}}
+			e := &Engine{db: State{Mode: tc.mode, Plans: plans, Access: deployment.db.Access}}
 			view, err := e.StateView(tc.actor, "report", "")
+			if tc.actor.ID == scoped.ID {
+				// Even the underlying projection must exclude planning from
+				// a scoped admin. Such an identity cannot be authenticated.
+				if !errors.Is(err, ErrAccountCredentials) || view.Body != nil || view.ETag != "" {
+					t.Fatal("unexpected scoped admin grant", err)
+				}
+				view.Body, err = json.Marshal(e.reportLocked(scoped))
+			}
 			var fields map[string]json.RawMessage
 			if err != nil || json.Unmarshal(view.Body, &fields) != nil {
 				t.Fatal("invalid report", err)

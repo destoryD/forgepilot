@@ -139,7 +139,7 @@
 
 1.38 保持 `GET /api/v1/state?view=summary` 的字段和条件请求不变。服务在同一状态快照上完成授权和路径筛选，随后处理本次响应的文本脱敏。一个响应不会混入随后更新的标题、标签或 PR。导航的折叠和查找没有写操作。
 
-看板摘要可按 `Accept-Encoding` 使用 gzip。压缩协商使用独立的 `ETag`，`X-State-Tag` 仍标识同一权限范围内的状态。详情见[缓存和权限](task-queries.md#缓存和权限)。
+看板摘要、`GET /api/state?view=report`、`GET /api/tokens/history` 及相应的 `/api/v1/` 别名可按 `Accept-Encoding` 使用 gzip。响应包含 `Vary: Accept-Encoding`。压缩协商使用独立的 `ETag`，`X-State-Tag` 仍标识同一权限范围内的状态。两个用量端点在读取快照和判断 304 前再次核对身份与授权，凭据已撤销或过期返回 401。详情见[缓存和权限](task-queries.md#缓存和权限)。
 
 1.37 保持路由与响应字段兼容。原 PR 核对通过后，当前任务的 `files` 反映已知发布路径，未发布的返修详情按执行历史授权访问。任务和日志接口会过滤不可证明路径权限的旧文本，检索总数相应变化。预构建镜像选择仅由 Linux 维护命令控制，无远程部署 API。
 

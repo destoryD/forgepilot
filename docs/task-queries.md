@@ -129,10 +129,11 @@ GET /api/v1/tasks?repo=demo%2Fcheckout&status=queued&paused=true&archived=false&
 
 ## 缓存和权限
 
-仅看板摘要 `GET /api/state?view=summary` 及其 `/api/v1/` 别名启用传输压缩。客户端显式接受 gzip 且未优先指定 identity 时，达到 16 KiB 的 JSON 会带 `Content-Encoding: gzip`。服务端先按当前权限筛选、脱敏，再压缩。浏览器自动解压，命令行可使用 `curl --compressed`。
+看板摘要 `GET /api/state?view=summary`、调用报告 `GET /api/state?view=report`、Token 趋势 `GET /api/tokens/history` 和相应的 `/api/v1/` 别名支持传输压缩。客户端显式接受 gzip 且未优先指定 identity 时，达到 16 KiB 的 JSON 会带 `Content-Encoding: gzip`。服务端先按当前权限筛选、脱敏，再压缩。浏览器自动解压，命令行可使用 `curl --compressed`。
 
-保留 `Vary: Accept-Encoding`。参与压缩协商和直接返回原文的请求使用不同的 `ETag`，包括不足 16 KiB 的响应。对同一协商方式下的未变更数据，返回 304 时不重新生成正文。完整状态、任务详情和报告不经过该压缩路径。
+保留 `Vary: Accept-Encoding`。参与压缩协商和直接返回原文的请求使用不同的 `ETag`，包括不足 16 KiB 的响应。对同一协商方式下的未变更数据，返回 304 时不重新生成正文。完整状态、任务列表和任务详情不经过该压缩路径。
 
+- 读取报告与长期趋势时，服务端在选取数据和检查 `ETag` 前，用同一把锁复核当前凭据。已撤销的凭据不能命中 304。管理员和全局查看者的实仓报告分别验证，即使两者的 `X-State-Tag` 一致。
 - 每个成功响应包含 `ETag` 和 `X-State-Tag`。按当前账号和完整请求路径在内存中保留结果，重查时把原 `ETag` 原样放进 `If-None-Match`。304 没有正文，仍携带这两个响应头。反向代理应透传这些头并遵守 `Cache-Control: no-store`。
 - `X-State-Tag` 与同一身份的 `/api/events` 状态通知一致，用来判断摘要和详情是否属于同一代状态。不同视图使用不同的 `ETag`。任务详情内容未变时，其他任务的变更可使详情返回 304 和新的 `X-State-Tag`。单凭 `updated_at` 不能可靠发现标签或调用记录变化。
 - 切换账号、退出或令牌失效时清除内存缓存。详情的状态代号与摘要不一致时先重新同步。导致审批的操作必须携带实际审阅详情中的 `approval_id`。

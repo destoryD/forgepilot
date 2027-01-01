@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const {snapshotOf,date,usd,malformed}=window.ForgeReportData;
+  const {readReport,modelOptions,date,usd,malformed}=window.ForgeReportData;
   const {analyze,bounds,dimensions}=window.ForgeTokenData;
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const number=n=>n.toLocaleString("zh-CN");
@@ -124,7 +124,7 @@
     const el=id=>page.querySelector("#tokens-"+id);
     const set=(id,text)=>{el(id).textContent=text;};
     const size=6;
-    let s,active,result,selected,groupStart,callStart,back;
+    let s,active,result,selected,groupStart,callStart,back,validated;
     let longTerm=false;
     const history=window.ForgeTokenHistory(el("history"),(error,canExport)=>{
       set("error",error);
@@ -133,10 +133,12 @@
     });
     const choices=new Map();
     const filters=()=>Object.fromEntries(dimensions.filter(k=>el(k).value.startsWith(":")).map(k=>[k,el(k).value.slice(1)]));
-    function options(key,items) {
-      const select=el(key),prior=choices.get(key)||"";
+    function options(key,items,prior=choices.get(key)||"") {
+      const select=el(key),provider=el("provider").value;
+      const candidates=key!=="model"?Array.from(items):provider==="!"?[]:
+        modelOptions(items,provider?provider.slice(1):undefined);
       select.replaceChildren(new Option("全部"+labels[key],""),
-        ...Array.from(items).sort((a,b)=>a[1].localeCompare(b[1],"zh-CN")).map(([k,v])=>new Option(v,":"+k)));
+        ...candidates.sort((a,b)=>a[1].localeCompare(b[1],"zh-CN")).map(([k,v])=>new Option(v,":"+k)));
       select.value=prior;
       if(prior && !select.value) {
         const missing=new Option("原筛选不可用，请重新选择","!");
@@ -281,10 +283,13 @@
       el("error").hidden=true;
       el("dates").hidden=el("period").value!=="custom";
       toggleFilters();
-      const missing=dimensions.some(key=>el(key).value==="!");
+      const missing=dimensions.find(key=>el(key).value==="!");
       const range=bounds(s,el("period").value,el("from").value,el("to").value);
       if(missing || !range) {
-        set("error",missing?"原筛选条件已不可用，请重新选择或重置。":"请填写有效的起止日期，最晚可选 "+date(s.end)+"。");
+        set("error",missing==="model" && el("provider").value?
+          "原模型在当前服务商下不可用，请重新选择模型或重置筛选。":
+          missing?"原"+labels[missing]+"筛选已不可用，请重新选择或重置。":
+          "请填写有效的起止日期，最晚可选 "+date(s.end)+"。");
         el("error").hidden=false;
         return;
       }
@@ -331,6 +336,7 @@
       el("export").disabled=!m.calls;
     }
     function clear() {
+      validated=undefined;
       s=undefined;
       el("content").hidden=true;
       clearResults();
@@ -344,16 +350,25 @@
     async function load() {
       active?.abort();
       const controller=active=new AbortController();
+      const path=longTerm?"tokens/history":"state?view=report";
+      // Clear the page immediately. Only the same tab's in-flight request
+      // may reuse its prior data, after a matching, authenticated 304.
+      const prior=validated?.path===path?validated:undefined;
       clear();
       el("refresh").disabled=true;
       set("loading",longTerm?"正在读取授权范围内的长期用量…":"正在读取授权范围内的调用记录…");
       el("loading").hidden=false;
       el("error").hidden=true;
       try {
-        const raw=await window.pilotAPI(longTerm?"tokens/history":"state?view=report",undefined,controller.signal);
+        const {data,etag}=longTerm ? await resource(path,undefined,controller.signal,prior) :
+          await readReport(controller.signal,prior);
         if(!page.open || active!==controller) return;
-        if(longTerm) return history.show(raw);
-        s=snapshotOf(raw);
+        if(etag) validated={path,etag,data};
+        if(longTerm) {
+          history.show(data);
+          return;
+        }
+        s=data;
         options("repo",new Map([...s.repos.values()].map(name=>[name,name])));
         for(const key of dimensions.slice(1)) options(key,s[key+"s"]);
         el("to").max=el("from").max=date(s.end);
@@ -395,10 +410,12 @@
     };
     for(const id of [...dimensions,"group","kind","meter","sort","period","from","to"]) el(id).onchange=()=>{
       if(["period","from","to"].includes(id)) back=undefined;
+      if(id==="provider") options("model",s.models,el("model").value);
       render();
     };
     el("reset").onclick=()=>{
       for(const id of [...dimensions,"period","kind","meter","group","sort"]) el(id).selectedIndex=0;
+      options("model",s.models,"");
       el("extra").hidden=true;
       back=undefined;
       render();

@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const {snapshotOf,malformed,usd,date}=window.ForgeReportData;
+  const {readReport,modelOptions,malformed,usd,date}=window.ForgeReportData;
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const states={ok:"成功",failed:"失败",interrupted:"中断",simulated:"模拟"};
   const failed=c=>c.status==="failed" || c.status==="interrupted";
@@ -107,11 +107,15 @@
     const fields=Object.keys(labels);
     const period=el("period"),group=el("group"),kind=el("kind");
     const all="", pageSize=8;
-    let s,active,ranking=[],totals,chosen,rankPage=0,callPage=0;
+    let s,active,validated,ranking=[],totals,chosen,rankPage=0,callPage=0;
     const choices=new Map();
     const display=(dim,key)=>dim==="repo"?key:s[dim+"s"].get(key);
     function setOptions(id,options,previous) {
       const select=el(id);
+      if(id==="model") {
+        const provider=el("provider").value;
+        options=provider==="!"?[]:modelOptions(options,provider?provider.slice(2):undefined);
+      }
       const entries=Array.from(options,([k,v])=>[id==="provider"?"p:"+k:k,v]);
       entries.sort((a,b)=>a[1].localeCompare(b[1],"zh-CN"));
       select.replaceChildren(new Option("全部"+labels[id],all),...entries.map(([k,v])=>new Option(v,k)));
@@ -250,7 +254,12 @@
       const coverage=s.issues.some(i=>!repo || i.repo===repo);
       const missing=!s.demo && !s.planning;
       const warnings=[];
-      if(unavailable) warnings.push("原筛选条件已不可用，请重新选择或重置。");
+      if(unavailable) {
+        warnings.push(el("model").value==="!" && el("provider").value.startsWith("p:")?
+          "原模型在当前服务商下不可用，请重新选择模型或重置筛选。":"原筛选条件已不可用，请重新选择或重置。");
+        el("extra").hidden=false;
+        updateAdvanced();
+      }
       if(coverage || s.planningAtCap) warnings.push("部分任务或规划记录可能缺失。金额仅包含可见且可归入日期的调用。");
       if(missing) warnings.push("当前范围不含独立目标规划明细。");
       el("warning").hidden=!warnings.length;
@@ -287,7 +296,7 @@
       ranks();
     }
     function clearSnapshot() {
-      s=totals=undefined;
+      s=totals=validated=undefined;
       ranking=[];
       available.clear();
       for(const id of [...fields,"groups","list","summary","name","info","ledger","warning","total","estimated","unmarked","fallback","failed","rank-pager","call-pager","note","empty"]) el(id).replaceChildren();
@@ -296,15 +305,17 @@
     async function load() {
       if(active || !page.open) return;
       if (s) for(const id of fields) choices.set(id,el(id).value);
+      const prior=validated;
       clearSnapshot();
       el("error").hidden=true;
       el("refresh").disabled=true;
       el("loading").hidden=false;
       const controller=active=new AbortController();
       try {
-        const data=await window.pilotAPI("state?view=report",undefined,controller.signal);
+        const next=await readReport(controller.signal,prior);
         if(!page.open || controller!==active) return;
-        s=snapshotOf(data);
+        if(next.etag) validated=next;
+        s=next.data;
         available=new Set(state?.tasks?.map(t=>t.id));
         setOptions("repo",new Map([...s.repos.values()].map(name=>[name,name])),choices.get("repo"));
         for (const key of ["provider","agent","model"]) setOptions(key,s[key+"s"],choices.get(key));
@@ -325,7 +336,10 @@
         }
       }
     }
-    for(const id of [...fields,"period","group","kind"]) el(id).onchange=render;
+    for(const id of [...fields,"period","group","kind"]) el(id).onchange=()=>{
+      if(id==="provider") setOptions("model",s.models,el("model").value);
+      render();
+    };
     el("refresh").onclick=load;
     el("close").onclick=()=>page.close();
     el("advanced").onclick=()=>{
@@ -334,6 +348,7 @@
     };
     el("reset").onclick=()=>{
       for(const id of fields) el(id).value="";
+      setOptions("model",s.models,"");
       period.value="month";
       group.value="provider";
       kind.value="all";

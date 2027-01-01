@@ -144,5 +144,17 @@
       repos,providers,models,agents,latest,ledger};
   }
 
-  window.ForgeReportData = Object.freeze({snapshotOf,malformed,usd,date,day,pullKey,reviewRejected});
+  // Each open page owns its own validated snapshot. resource only returns
+  // the previous object after checking the session and a matching 304.
+  async function readReport(signal,prior) {
+    const {etag,data}=await resource("state?view=report",undefined,signal,prior);
+    return {etag,data:prior && data===prior.data ? data : snapshotOf(data)};
+  }
+  // A model's display name alone does not identify its provider. Preserve
+  // the distinct unknown provider ("") when no filter is set (undefined).
+  function modelOptions(models,provider) {
+    const entries=Array.from(models);
+    return provider===undefined?entries:entries.filter(([key])=>JSON.parse(key)[0]===provider);
+  }
+  window.ForgeReportData = Object.freeze({snapshotOf,readReport,modelOptions,malformed,usd,date,day,pullKey,reviewRejected});
 })();

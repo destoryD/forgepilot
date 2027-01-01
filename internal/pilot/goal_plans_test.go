@@ -103,11 +103,12 @@ func TestGoalPlanningReceiptRestartAndScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored := openPlanning(t, dir, f)
+	viewer := reportDelegate(t, restored, "viewer")
 	full, err := restored.StateView(AdminEntry(), "report", "")
 	if err != nil || !bytes.Contains(full.Body, []byte("planning_calls")) || bytes.Contains(full.Body, []byte("Implement")) {
 		t.Fatal("root report")
 	}
-	delegated, err := restored.StateView(AccessEntry{ID: "viewer", Role: "viewer", Scope: "all"}, "report", full.ETag)
+	delegated, err := restored.StateView(viewer, "report", full.ETag)
 	if err != nil || delegated.Body == nil || full.ETag == delegated.ETag || bytes.Contains(delegated.Body, []byte("planning_calls")) {
 		t.Fatal("delegated report leaked plan")
 	}

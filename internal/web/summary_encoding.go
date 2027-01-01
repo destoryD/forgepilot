@@ -67,22 +67,27 @@ func compressSummary(body []byte) []byte {
 
 // Use separate validators for requests with and without gzip negotiation,
 // including small bodies. A matching offer can take the engine's 304 path
-// without serializing the summary just to learn its size.
-func writeSummary(w http.ResponseWriter, r *http.Request, e *pilot.Engine) {
+// without serializing a potentially large report just to learn its size.
+// Preserve the summary's existing tag format. For reports, prefix the
+// entire validator so the admin-only planning scope stays intact.
+func writeEncodedView(w http.ResponseWriter, r *http.Request, summary bool, read func(string) (pilot.TaskView, error)) {
 	w.Header().Add("Vary", "Accept-Encoding")
 	enabled := acceptsSummaryGzip(r.Header)
 	prior := r.Header.Get("If-None-Match")
-	const prefix = `"summary.auto.`
+	plain, auto := `"`, `"auto.`
+	if summary {
+		plain, auto = `"summary.`, `"summary.auto.`
+	}
 	if enabled {
-		if suffix, ok := strings.CutPrefix(prior, prefix); ok {
-			prior = `"summary.` + suffix
+		if suffix, ok := strings.CutPrefix(prior, auto); ok {
+			prior = plain + suffix
 		} else {
 			prior = ""
 		}
 	}
-	v, err := e.StateView(identity(r), "summary", prior)
+	v, err := read(prior)
 	if err == nil && enabled {
-		v.ETag = prefix + strings.TrimPrefix(v.ETag, `"summary.`)
+		v.ETag = auto + strings.TrimPrefix(v.ETag, plain)
 		if encoded := compressSummary(v.Body); encoded != nil {
 			v.Body = encoded
 			w.Header().Set("Content-Encoding", "gzip")

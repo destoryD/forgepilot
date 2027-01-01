@@ -75,8 +75,8 @@ func TestPrivacyGoalScopeAndApproval(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	who := reportDelegate(t, x, "operator", first.Repo)
 	original := digest(x.db)
-	who := AccessEntry{Scope: "selected", Repositories: []string{first.Repo}, Role: "operator", ID: "fixture"}
 	private := []string{"parent-marker", "description-marker", "first-marker", "second-marker", "third-marker", "fourth-marker", "phase-marker", "step-marker", "worker-marker", "log-marker", "label-marker", "src/old.go", "src/y"}
 	for _, actor := range []AccessEntry{AdminEntry(), who} {
 		board := x.GoalsFor(actor)
@@ -260,6 +260,7 @@ func TestPrivacyGoalExplicitExclusionAndUnrelatedTasks(t *testing.T) {
 
 func TestPrivacyPlanningCallSummaries(t *testing.T) {
 	e, _ := liveHarness(t)
+	viewer := reportDelegate(t, e, "viewer")
 	call := CallRecord{Name: "规划", Stage: "goal", Provider: "default", Model: "fp1_planningmarker-demo", Status: "ok", Cost: .42, Attempt: 1, Time: now()}
 	e.db.Plans = []planReceipt{{PlanRecord: PlanRecord{Repo: e.cfg.Repos[0].Name, Estimate: .5, Call: call}}}
 	original := digest(e.db)
@@ -272,7 +273,6 @@ func TestPrivacyPlanningCallSummaries(t *testing.T) {
 		t.Fatal("missing admin summary", err)
 	}
 	requirePrivate(t, json.RawMessage(admin.Body), "planningmarker")
-	viewer := AccessEntry{ID: "delegate", Role: "viewer", Scope: "all"}
 	public, err := e.StateView(viewer, "report", admin.ETag)
 	if err != nil || public.Body == nil {
 		t.Fatal("incorrect delegated report validator", err)

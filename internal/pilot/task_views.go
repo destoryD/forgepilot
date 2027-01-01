@@ -226,6 +226,16 @@ func (e *Engine) StateView(actor AccessEntry, view, prior string) (TaskView, err
 		return TaskView{}, ErrInvalidTaskQuery
 	}
 	e.mu.Lock()
+	if view == "report" {
+		// Match TokenHistoryView. A grant can change between request
+		// authentication and this snapshot, including on a conditional GET.
+		current, ok := e.currentActorLocked(actor)
+		if !ok {
+			e.mu.Unlock()
+			return TaskView{}, ErrAccountCredentials
+		}
+		actor = current
+	}
 	e.day()
 	tag := actor.ViewTag(e.revisionPulse.tag)
 	out := TaskView{StateTag: tag, ETag: `"` + view + "." + strings.Trim(tag, `"`) + `"`}

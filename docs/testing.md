@@ -13,6 +13,20 @@
 - 本地兼容性实测使用同一临时卷，按 1.102.0 → 开发版 → 1.102.0 → 开发版交替启动。第一次调用记录 0.0015 美元，升级后按原键找回、重送已保留确认和拒绝未匹配的旧报价均未新增费用。显式用新报价和新编号授权第二次调用后，两版均读到 0.003 美元和两条记录。最后按两个编号分别取回对应草稿，无任务入队。仅使用本地模拟模型。
 
 
+## 分析页筛选与条件读取
+
+- `go test -count=3 -race -run 'Test(Report|TaskViews|AccountSession|Privacy|Token|DashboardSummaryGzip|SummaryGzip)' ./internal/pilot ./internal/web`。`TestReportCurrentGrant` 复现初次认证后、取得报表锁前撤销授权的情况。退出其中一个会话、撤销仓库令牌后，有无验证标识都必须拒绝旧身份，同一账户的独立会话仍能读取和复核。`TestReportEncoding` 覆盖两个接口前缀、两个用量视图、不同角色、错误、明文与 gzip、空正文 304 和任务更新。
+- `scripts/test-token-filter.cjs` 和 `test-costs.cjs` 让两家服务商使用同名模型。切换后须清空旧排行、详情和金额，直到明确选择，不能静默套用同名型号。在各自的模拟数据中，重选后分别为 21,200 Token 和 3.50 美元。`test-token-revalidate.cjs` 覆盖等待中、304、403、缩小授权、旧服务没有验证标识，以及两个页签的隔离。
+- `scripts/test-goal-summary.cjs` 通过 Edge 连接临时控制面。在 87 项任务的暂停调度卷上分别打开 Token 用量、费用分析和运行报告，核对压缩的 200、同页刷新 304 和切页后的重新读取。新增任务后，原页面必须收到新的 200 和 88 项任务。`test-ui.cjs` 另核对 503 后重试与过滤条件保留。
+- `go test -run '^$' -bench '^BenchmarkReportEncoding$' -benchtime=20x -benchmem -count=2 ./internal/web`。本机 Windows amd64、Go 1.27.5、i5-12600KF、`GOMAXPROCS=3`。临时卷含 1000 项任务、8000 次合成模型调用，半数任务已归档。下表统计 HTTP 处理和响应记录器开销，不含请求头、网络延迟与浏览器解析。正文缩减 95.2% 是这组数据的结果，首次生成仍随明细数量增长。
+
+| 明细报表请求 | 正文字节 | 两轮每次用时 |
+| --- | ---: | ---: |
+| 原文 | 2,169,695 | 12.09、11.21 ms |
+| gzip | 103,427 | 12.81、12.31 ms |
+| gzip 协商且未变更 | 0 | 4.59、4.83 µs |
+
+
 ## 服务商用量分组
 
 - `go test -count=3 -race -run 'Test(Provider|Token|Cache|AgentSDK)' ./internal/agent ./internal/pilot ./internal/web`。核对管理员权限、两个接口前缀、并发快照、归档任务与独立规划去重、敏感名称过滤和重启。`TestProviderModelUsageBoundAndHidden` 将一万个旧型号合并到单个历史组。`TestProviderModelLatencyTransitions` 在九个边界改变分组，以独立排序结果核对每组和总体的 P50、P95。

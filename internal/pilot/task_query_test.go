@@ -35,7 +35,7 @@ func queryPage(t *testing.T, e *Engine, a AccessEntry, q TaskQuery) taskPage {
 
 func TestTaskViewsContentAndScope(t *testing.T) {
 	e := offline(t)
-	a := AccessEntry{ID: "viewer", Scope: "selected", Repositories: []string{"demo/checkout"}}
+	a := reportDelegate(t, e, "viewer", "demo/checkout")
 	task := queryFixture(1, now())
 	task.GoalID, task.DependsOn, task.Labels, task.Prioritized = "goal", []string{"prior"}, []string{"Urgent"}, true
 	task.Key, task.Description, task.Summary, task.Diff, task.Error, task.Feedback = "secret-key", "private description", "private summary", "private diff", "private failure", "private feedback"

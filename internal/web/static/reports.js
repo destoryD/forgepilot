@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const {snapshotOf,malformed,usd,date,pullKey} = window.ForgeReportData;
+  const {readReport,malformed,usd,date,pullKey} = window.ForgeReportData;
   const pct = (n,total) => total ? (100*n/total).toFixed(1)+"%" : "—";
   const count = n => n.toLocaleString("en-US");
   const latency = ms => ms == null ? "—" : ms < 1000 ? Math.round(ms)+" ms" : (ms/1000).toFixed(2)+" s";
@@ -317,7 +317,7 @@
     const range = el("range"), repo = el("repo"), body = el("body");
     const model = el("model"), agent = el("agent"), save = el("export");
     const pages=new Map(), selection=new Map();
-    let usage=false, s, generation=0, active, disposed=false;
+    let usage=false, s, validated, generation=0, active, disposed=false;
 
     function populate(field,index) {
       const selected=selection.get(field);
@@ -403,7 +403,7 @@
       save.onclick = () => download(data,"forgepilot-"+(usage?"usage-":"report-")+date(end));
     }
     function resetSnapshot() {
-      s=undefined;
+      s=validated=undefined;
       save.disabled=true;
       save.title="";
       save.onclick=null;
@@ -420,15 +420,17 @@
       const current=()=>id===generation && modal.open && modal.isConnected;
       active=new AbortController();
       if (s) for (const field of [repo,model,agent]) selection.set(field,field.value);
+      const prior=validated;
       resetSnapshot();
       modal.dataset.phase="loading";
       el("refresh").disabled=true;
       body.setAttribute("aria-busy","true");
       body.innerHTML='<section class="rp-empty" id="report-loading" role="status">正在读取获授权仓库的任务与调用记录…</section>';
       try {
-        const data=await window.pilotAPI("/api/state?view=report",undefined,active.signal);
+        const next=await readReport(active.signal,prior);
         if (!current()) return;
-        s=snapshotOf(data);
+        if(next.etag) validated=next;
+        s=next.data;
         populate(repo,new Map([...s.repos.values()].map(name=>[name,name])));
         populate(model,s.models);
         populate(agent,s.agents);

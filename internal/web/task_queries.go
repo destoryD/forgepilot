@@ -104,8 +104,9 @@ func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
 			reply(w, 400, "error", pilot.ErrInvalidTaskQuery.Error())
 			return
 		}
-		view, err := e.TokenHistoryView(identity(r), r.Header.Get("If-None-Match"))
-		writeTaskView(w, view, err)
+		writeEncodedView(w, r, false, func(prior string) (pilot.TaskView, error) {
+			return e.TokenHistoryView(identity(r), prior)
+		})
 	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := queryParams(r, "view")
@@ -113,11 +114,14 @@ func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
 			reply(w, 400, "error", pilot.ErrInvalidTaskQuery.Error())
 			return
 		}
-		if q.Get("view") == "summary" {
-			writeSummary(w, r, e)
+		view := q.Get("view")
+		if view == "summary" || view == "report" {
+			writeEncodedView(w, r, view == "summary", func(prior string) (pilot.TaskView, error) {
+				return e.StateView(identity(r), view, prior)
+			})
 			return
 		}
-		v, err := e.StateView(identity(r), q.Get("view"), r.Header.Get("If-None-Match"))
+		v, err := e.StateView(identity(r), view, r.Header.Get("If-None-Match"))
 		writeTaskView(w, v, err)
 	})
 	mux.HandleFunc("GET /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {

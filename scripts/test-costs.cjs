@@ -158,6 +158,37 @@ module.exports = async ({page,url,snap}) => {
     await screenshot();
     await select("provider","p:aurora",6);
     await select("model",JSON.stringify(["aurora","atlas"]),6);
+    // Both providers offer atlas. A provider change must invalidate the old
+    // selection and clear its charges until a new model is explicitly chosen.
+    const modelChoices=()=>el("model").locator("option").evaluateAll(options=>
+      options.filter(o=>o.value && !o.disabled).map(o=>o.value));
+    const aurora=JSON.stringify(["aurora","atlas"]),harbor=JSON.stringify(["harbor","atlas"]);
+    assert.deepEqual(await modelChoices(),[aurora]);
+    await el("provider").selectOption("p:harbor");
+    assert.deepEqual(await modelChoices(),[harbor]);
+    assert.equal(await el("model").inputValue(),"!");
+    assert.equal(await el("model").locator('option[value="!"]:disabled').count(),1);
+    assert.match(await el("warning").innerText(),/模型.*服务商.*重新选择/);
+    for(const id of ["total","unmarked","estimated","fallback","failed"]) {
+      assert.equal(await el(id).innerText(),"—",id);
+    }
+    assert.equal(await groups.count(),0);
+    assert.equal(await calls.count(),0);
+    assert.ok(await el("detail").isHidden());
+    assert.equal(await el("summary").textContent(),"");
+    await select("model",harbor,3.5);
+    assert.ok(await el("warning").isHidden());
+    assert.equal(await el("name").innerText(),"harbor");
+    assert.equal(await calls.count(),4);
+    await el("reset").click();
+    await total(10);
+    assert.equal(await el("provider").inputValue(),"");
+    assert.equal(await el("model").inputValue(),"");
+    assert.equal((await modelChoices()).length,3);
+    assert.equal(await el("model").locator('option[value="!"]').count(),0);
+    await el("advanced").click();
+    await select("provider","p:aurora",6);
+    await select("model",aurora,6);
     await select("agent",JSON.stringify(["goal","规划"]),.5);
     await el("advanced").click();
     await el("extra").waitFor({state:"hidden"});

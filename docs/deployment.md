@@ -25,6 +25,8 @@
 
 控制面内嵌 `token-data.js`、`token-history.js`、`tokens.js` 与 `tokens.css`。升级后刷新 `#/tokens`，核对「调用明细」和「长期趋势」。反向代理需保留 `view=report` 参数，允许访问 `/api/tokens/history` 和 `/api/v1/tokens/history`，禁止跨用户缓存。无需新增服务或挂载。
 
+通过代理访问时保留 `Accept-Encoding`、`Content-Encoding`、`Vary`、`If-None-Match`、`ETag` 和 `X-State-Tag` 的语义。检查开发者工具中的 `state?view=report`，显式接受 gzip 的浏览器首次读取达到 16 KiB 的报表应收到压缩响应。未发生状态变更时，在同一页面刷新应收到无正文的 304。切换页面后重新读取，禁止共享缓存。详见[缓存和权限](task-queries.md#缓存和权限)。
+
 **回退前先备份**　升级、还原和回退请使用配套的 `scripts/maintenance.py` 及 `scripts/state-fields.json`。含 [Token 归档](database.md#token-日汇总11030)的卷会额外验证目标控制面能否执行 `forgepilot -check-token-archive live`。仅通过 `-check-state live` 不足以证明兼容。已用临时卷验证 1.102.0 会在启动保存时丢失此字段，请勿直接用旧镜像挂载新卷。
 
 检查失败时保留当前数据和备份，选择兼容镜像。必须退回旧版本时，先在隔离环境验证升级前的匹配备份，核对备份后的费用、任务和远端 PR 变化，再决定如何恢复。恢复旧备份会失去备份之后的本地记录。

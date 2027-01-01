@@ -154,7 +154,15 @@ func TestDashboardSummaryGzip(t *testing.T) {
 	if body := decode(get(root, path, "gzip", tag, 200)); !bytes.Contains(body, []byte("hidden-row")) {
 		t.Fatal("admin missing its own rows")
 	}
-	for _, other := range []string{"state", "state?view=full", "state?view=report", "tasks?limit=75"} {
+	// Reports now support gzip, but a summary tag must never satisfy a
+	// report read or turn a request for identity into a compressed reply.
+	const report = "state?view=report"
+	uncompressed := get(root, report, "identity", tag, 200)
+	if uncompressed.Header().Get("Content-Encoding") != "" || uncompressed.Body.Len() < minSummaryGzip ||
+		!bytes.Equal(decode(get(root, report, "gzip", tag, 200)), uncompressed.Body.Bytes()) {
+		t.Fatal("invalid report encoding or cross-view response", uncompressed.Body.Len())
+	}
+	for _, other := range []string{"state", "state?view=full", "tasks?limit=75"} {
 		if get(root, other, "gzip", tag, 200).Header().Get("Content-Encoding") != "" {
 			t.Fatal("unexpected encoding", other)
 		}
@@ -178,14 +186,21 @@ func BenchmarkDashboardEncoding(b *testing.B) {
 	}
 	defer e.Close()
 	addSummaryTasks(b, e, 1000)
-	h := Handler(e, "root-fixture")
+	benchmarkViewEncoding(b, Handler(e, fixtureRoot), "state?view=summary")
+}
+
+func benchmarkViewEncoding(b *testing.B, h http.Handler, path string) {
 	for _, mode := range []string{"identity", "gzip", "gzip-304"} {
 		b.Run(mode, func(b *testing.B) {
-			r := httptest.NewRequest("GET", "http://localhost/api/state?view=summary", nil)
-			r.Header.Set("Authorization", "Bearer root-fixture")
+			r := httptest.NewRequest("GET", "http://localhost/api/"+path, nil)
+			r.Header.Set("Authorization", "Bearer "+fixtureRoot)
 			r.Header.Set("Accept-Encoding", strings.TrimSuffix(mode, "-304"))
 			initial := httptest.NewRecorder()
 			h.ServeHTTP(initial, r)
+			if initial.Code != 200 || initial.Header().Get("ETag") == "" ||
+				(initial.Header().Get("Content-Encoding") == "gzip") != (mode != "identity") {
+				b.Fatal("unexpected encoding", initial.Code, initial.Header())
+			}
 			expected := 200
 			if mode == "gzip-304" {
 				r.Header.Set("If-None-Match", initial.Header().Get("ETag"))
