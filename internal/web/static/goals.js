@@ -979,7 +979,7 @@
       <small>${escape(g.repo)} · ${escape(g.base)} · ${new Date(g.created_at).toLocaleDateString("zh-CN")}</small>
       ${g.description ? `<p class="goal-description">${escape(g.description)}</p>` : ""}
       <progress max="${count}" value="${g.completed}" aria-label="目标进度"></progress>
-      <div class="goal-caption"><small>${g.completed}/${count} 完成 · ${g.blocked} 受阻 · ${g.waiting} 等待依赖</small><small>费用 $${g.cost_usd.toFixed(2)}</small></div>
+      <div class="goal-caption"><small>${g.completed}/${count} 完成 · ${g.blocked} 受阻 · ${g.waiting} 等待依赖</small><small>费用 ${escape(money(g.cost_usd))}</small></div>
       ${milestones ? `<div class="goal-milestones">${milestones}</div>` : ""}
       ${g.disabled && !done ? '<p class="goal-warning">仓库已停用、已移除或目标分支已变更，请检查设置。</p>' : ""}
       ${guide(plan)}

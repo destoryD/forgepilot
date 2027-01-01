@@ -60,7 +60,11 @@ const time = value => clock.format(new Date(value));
 const timestamp = value => date.format(new Date(value)) + " " + time(value);
 const escapeMap = {"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"};
 const esc = s => String(s ?? "").replace(/[&<>"']/g, x => escapeMap[x]);
-const money = n => "$" + (n ?? 0).toFixed(2);
+const knownUSD = n => Number.isFinite(n) && n >= 0;
+// The first dashboard response can arrive before report-data.js loads.
+// Match its aggregate USD display while preserving finer per-call precision.
+const money = n => !knownUSD(n) ? "—" : n>0 && n<1e-6 ? "＜$0.000001" :
+  "$"+n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
 const preciseMoney = n => n>0 && n<1e-9 ? "< $0.000000001" :
   (n??0).toLocaleString("en-US",{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:9});
 const source = t => sources.get(t.source) || t.source || "其他";
@@ -152,6 +156,7 @@ function lock(message="",bad=false,keepCredential=false) {
   $("confirm-copy").textContent = "";
   $("confirm-action").onclick = null;
   $("scope").textContent = "等待登录";
+  renderBudget();
   accounts.reset(message,bad);
   renderSystem();
   if (!$("login").open) $("login").showModal();
@@ -431,6 +436,20 @@ function waitsForPRSlot(t) {
     validPRQuota() && state.today_prs>=state.pr_limit;
 }
 
+function renderBudget() {
+  const used=state?.spent_usd, limit=state?.budget_usd, progress=$("cost-progress");
+  $("spent_usd").textContent=money(used);
+  $("budget_usd").textContent=state ? "/ "+money(limit) : "";
+  progress.hidden=!knownUSD(used) || !knownUSD(limit) || !limit;
+  if (progress.hidden) {
+    progress.removeAttribute("max");
+    progress.removeAttribute("value");
+  } else {
+    progress.max=limit;
+    progress.value=used;
+  }
+}
+
 function render() {
   const {repositories, paused, mode, running, tasks} = state;
   const demo = mode === "demo";
@@ -456,10 +475,10 @@ function render() {
   document.querySelector(".workers").classList.toggle("busy", running > 0);
   $("running").textContent = running;
   $("workers").textContent = "/ " + state.workers;
-  for (const [used, limit, id, format] of [
-    ["today_tasks","daily_limit","tasks-progress",String],
-    ["today_prs","pr_limit","pr-progress",String],
-    ["spent_usd","budget_usd","cost-progress",money]
+  renderBudget();
+  for (const [used, limit, id] of [
+    ["today_tasks","daily_limit","tasks-progress"],
+    ["today_prs","pr_limit","pr-progress"]
   ]) {
     if (used==="today_prs") {
       $(id).hidden=!validPRQuota();
@@ -471,8 +490,8 @@ function render() {
         continue;
       }
     }
-    $(used).textContent = format(state[used]);
-    $(limit).textContent = "/ " + format(state[limit]);
+    $(used).textContent = String(state[used]);
+    $(limit).textContent = "/ " + String(state[limit]);
     $(id).max = state[limit];
     $(id).value = state[used];
   }
@@ -1267,9 +1286,10 @@ function renderSystem() {
   $("sys-scan").textContent = state?.last_scan || "暂无记录";
   $("sys-usage").textContent = state ?
     `${state.today_tasks} / ${state.daily_limit} 个任务`+(validPRQuota()?` · ${state.today_prs} / ${state.pr_limit} 个 PR`:"") : "—";
-  const reserved = state?.reserved_usd ?? 0;
-  const available = state ? Math.max(0, state.budget_usd - state.spent_usd - reserved) : 0;
-  const limited = state && (available <= 0 || available < state.attempt_usd);
+  const reserved = state?.reserved_usd;
+  const available = state && [state.budget_usd,state.spent_usd,reserved].every(knownUSD) ?
+    Math.max(0, state.budget_usd - (state.spent_usd + reserved)) : undefined;
+  const limited = available !== undefined && (available <= 0 || available < state.attempt_usd);
   $("sys-budget").textContent = state ? money(state.budget_usd) : "—";
   $("sys-cost").textContent = state ? money(state.spent_usd) + " / " + money(reserved) : "—";
   $("sys-available").textContent = state ? money(available) + (limited ? " · 可能不足以启动高费用任务" : "") : "—";
@@ -1280,7 +1300,7 @@ function renderSystem() {
     repos.innerHTML = (state?.repositories || []).map(r => {
       const limits=state.repo_limits?.[r];
       return `<div class="file-link">${icon("repo")}${esc(r)}</div>` +
-        (limits ? `<p class="muted">并发 ${limits.running} / ${limits.workers} · 已用 ${money(limits.spent_usd)} · 预留 ${money(limits.reserved_usd)} · 上限 ${money(limits.daily_usd)}</p>` : "");
+        (limits ? `<p class="muted">并发 ${limits.running} / ${limits.workers} · 已用 ${esc(money(limits.spent_usd))} · 预留 ${esc(money(limits.reserved_usd))} · 上限 ${esc(money(limits.daily_usd))}</p>` : "");
     }).join("");
     repos.dataset.repos = key;
   }

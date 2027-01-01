@@ -1,5 +1,9 @@
 # 测试与验收
 
+## 小额费用显示
+
+`scripts/test-small-cost.cjs` 随 `scripts/test-ui.cjs` 运行。Edge 在本机演示会话临时替换只读响应，检查任务看板、运行环境、仓库和 6 个目标的费用。测试中预算 0.003126 美元、已用 0.003、预留 0.000001，可用应为 0.000125。再核对极小值、明确零、字段缺失、进度清理和读数恢复。在 1360 与 320 像素宽度检查金额和横向布局，退出后移除模拟数据。
+
 ## 错误响应与部分计量
 
 - `go test -count=1 -run 'Test(ChargedSignal|PartialMeter|PartialCachePrice|AgentSDKDispatch)' ./internal/agent ./internal/pilot`。模拟拒绝、限流和上游故障，检查同钥退避、轮换、备用与任务重试均不会重复发送可能已计费的请求。对照明确零值、其他协议、嵌套错误与目录查询。重启后核对单次费用、尝试、任务、仓库、角色及全局预算。
