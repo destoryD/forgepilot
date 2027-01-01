@@ -17,7 +17,11 @@
 
 ## Token 用量页面
 
-控制面内嵌 `token-data.js`、`tokens.js` 与 `tokens.css`。更新镜像后刷新浏览器，反向代理需保留 `view=report` 查询参数且禁止跨用户缓存。用 `#/tokens` 核对页面和登录权限。演示模式应提示模拟调用不产生实际用量。部署参数、密钥文件和数据卷不变。
+控制面内嵌 `token-data.js`、`token-history.js`、`tokens.js` 与 `tokens.css`。升级后刷新 `#/tokens`，核对「调用明细」和「长期趋势」。反向代理需保留 `view=report` 参数，允许访问 `/api/tokens/history` 和 `/api/v1/tokens/history`，禁止跨用户缓存。无需新增服务或挂载。
+
+**回退前先备份**　升级、还原和回退请使用配套的 `scripts/maintenance.py` 及 `scripts/state-fields.json`。含 [Token 归档](database.md#token-日汇总未发布)的卷会额外验证目标控制面能否执行 `forgepilot -check-token-archive live`。仅通过 `-check-state live` 不足以证明兼容。已用临时卷验证 1.102.0 会在启动保存时丢失此字段，请勿直接用旧镜像挂载新卷。
+
+检查失败时保留当前数据和备份，选择兼容镜像。必须退回旧版本时，先在隔离环境验证升级前的匹配备份，核对备份后的费用、任务和远端 PR 变化，再决定如何恢复。恢复旧备份会失去备份之后的本地记录。
 
 ## 目标队列兼容性
 

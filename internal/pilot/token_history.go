@@ -1,0 +1,126 @@
+package pilot
+
+import (
+	"encoding/json"
+	"slices"
+	"time"
+)
+
+type tokenHistoryRow struct {
+	tokenBucket
+	Archived int64 `json:"archived"`
+}
+type tokenHistory struct {
+	View     string            `json:"view"`
+	Mode     string            `json:"mode"`
+	Day      string            `json:"day"`
+	From     string            `json:"from"`
+	Planning bool              `json:"planning"`
+	Partial  bool              `json:"partial"`
+	Rows     []tokenHistoryRow `json:"rows"`
+}
+type taskUsageTail struct {
+	repo  string
+	calls []CallRecord
+}
+
+// Read the same scoped, settled sources as the detailed report. Snapshot
+// immutable call tails under the scheduler lock, then group outside it.
+func (e *Engine) TokenHistoryView(actor AccessEntry, prior string) (TaskView, error) {
+	e.mu.Lock()
+	actor, ok := e.currentActorLocked(actor)
+	if !ok {
+		e.mu.Unlock()
+		return TaskView{}, ErrAccountCredentials
+	}
+	e.day()
+	tag := actor.ViewTag(e.revisionPulse.tag)
+	etag := digest([]any{"token-history", tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day})
+	view := TaskView{StateTag: tag, ETag: `"tokens.` + etag + `"`}
+	if view.ETag == prior {
+		e.mu.Unlock()
+		return view, nil
+	}
+	h := tokenHistory{View: "token_history", Mode: e.db.Mode, Planning: e.showPlanning(actor), Day: e.db.Day, From: tokenStart(e.db.Day), Rows: []tokenHistoryRow{}}
+	var tasks []taskUsageTail
+	var plans []PlanRecord
+	if h.Mode == "live" {
+		h.Partial = e.fault != nil
+		if a := e.db.TokenArchive; a != nil {
+			for _, r := range a.Rows {
+				if actor.AllowsRepo(r.Repo) && (r.Kind == "task" || h.Planning) && r.Day >= h.From && r.Day <= h.Day {
+					h.Rows = append(h.Rows, tokenHistoryRow{tokenBucket: r, Archived: r.Calls})
+				}
+			}
+		}
+		// A planning-only gap or a full tail in a different repository
+		// cannot truncate an account's short, unarchived task histories.
+		couldHaveLost := h.Planning || len(h.Rows) != 0
+		for _, t := range e.db.Tasks {
+			if len(t.Calls) > 0 && actor.AllowsRepo(t.Repo) {
+				couldHaveLost = couldHaveLost || len(t.Calls) >= taskCallLimit
+				tasks = append(tasks, taskUsageTail{repo: t.Repo, calls: t.Calls})
+			}
+		}
+		if a := e.db.TokenArchive; a != nil && couldHaveLost && a.IncompleteThrough >= h.From {
+			h.Partial = true
+		}
+		if h.Planning {
+			for _, p := range e.db.Plans {
+				if p.Call.Status != "running" {
+					plans = append(plans, p.PlanRecord)
+				}
+			}
+		}
+	}
+	e.mu.Unlock()
+	h.merge(tasks, plans)
+	var err error
+	view.Body, err = json.Marshal(h)
+	return view, err
+}
+
+func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) {
+	type key struct{ day, repo, kind string }
+	rows := make(map[key]int, len(h.Rows))
+	for i, r := range h.Rows {
+		rows[key{r.Day, r.Repo, r.Kind}] = i
+	}
+	add := func(repo, kind string, c CallRecord, estimated bool) {
+		if c.Status == "simulated" {
+			return
+		}
+		date := c.Time.UTC().Format(time.DateOnly)
+		if c.Time.IsZero() || date > h.Day {
+			h.Partial = true
+			return
+		}
+		if date < h.From {
+			return
+		}
+		k := key{date, repo, kind}
+		i, exists := rows[k]
+		if exists {
+			if !h.Rows[i].add(c, estimated) {
+				h.Partial = true
+			}
+			return
+		}
+		r := tokenHistoryRow{tokenBucket: tokenBucket{Day: date, Repo: repo, Kind: kind}}
+		if !r.add(c, estimated) {
+			h.Partial = true
+			return
+		}
+		rows[k] = len(h.Rows)
+		h.Rows = append(h.Rows, r)
+	}
+	for _, t := range tasks {
+		for _, c := range t.calls {
+			add(t.repo, "task", c, false)
+		}
+	}
+	for _, p := range plans {
+		add(p.Repo, "planning", p.Call, p.Estimated)
+	}
+	slices.SortFunc(h.Rows, func(a, b tokenHistoryRow) int { return compareTokenBucket(a.tokenBucket, b.tokenBucket) })
+}

@@ -376,8 +376,14 @@ func (e *Engine) recordCall(id string, rec CallRecord, estimate float64) error {
 func (e *Engine) appendCall(t *Task, rec CallRecord) {
 	e.recordAttemptCall(t, rec)
 	t.Calls = append(t.Calls, rec)
-	if len(t.Calls) > 100 {
-		t.Calls = t.Calls[len(t.Calls)-100:]
+	if n := len(t.Calls) - taskCallLimit; n > 0 {
+		for _, retired := range t.Calls[:n] {
+			e.db.archiveCall(t.Repo, "task", retired, false)
+		}
+		t.Calls = t.Calls[n:]
+	}
+	if len(t.Calls) == taskCallLimit {
+		e.db.markFullTail()
 	}
 	t.Cost += rec.Cost
 }

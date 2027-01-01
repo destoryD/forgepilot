@@ -358,6 +358,7 @@
     "tasks": "[]pilot.Task",
     "today_prs": "",
     "today_tasks": "",
+    "token_archive": "pilot.tokenArchive",
     "webhooks": "[]pilot.WebhookDelivery"
   },
   "pilot.Symbol": {
@@ -574,5 +575,23 @@
     "origin": "[]",
     "published": "[]",
     "scope": ""
+  },
+  "pilot.tokenArchive": {
+    "incomplete_through": "",
+    "rows": "[]pilot.tokenBucket"
+  },
+  "pilot.tokenBucket": {
+    "calls": "",
+    "cost_usd": "",
+    "day": "",
+    "estimated": "",
+    "failed": "",
+    "input": "",
+    "kind": "",
+    "missing": "",
+    "output": "",
+    "read": "",
+    "repo": "",
+    "write": ""
   }
 }

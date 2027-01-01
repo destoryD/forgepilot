@@ -109,6 +109,15 @@ func run() (result error) {
 		planRejections = true
 		return nil
 	})
+	const archiveFlag = "check-token-archive"
+	var tokenArchive bool
+	flags.Func(archiveFlag, "validate live state from stdin and require archived token usage", func(mode string) error {
+		if tokenArchive || mode != "live" {
+			return errors.New("expected one mode: live")
+		}
+		tokenArchive = true
+		return nil
+	})
 	var attemptSettings bool
 	flags.Func("check-attempt-settings", "validate live state from stdin and require a dispatch settings reference", func(mode string) error {
 		if attemptSettings || mode != "live" {
@@ -117,8 +126,23 @@ func run() (result error) {
 		attemptSettings = true
 		return nil
 	})
+	// Help may exit successfully and positional arguments can hide a probe
+	// from flag.Parse. Neither should bypass validation or start the server.
+	for i, arg := range os.Args[1:] {
+		name, _, inline := strings.Cut(arg, "=")
+		if name != "-"+archiveFlag && name != "--"+archiveFlag {
+			continue
+		}
+		if i != 0 || inline && len(os.Args) != 2 || !inline && len(os.Args) != 3 {
+			return errors.New("use -check-token-archive live alone")
+		}
+	}
 	if done, err := observability.ParseFlagsWithVersion(flags, os.Args[1:], pilot.SoftwareVersion); done || err != nil {
 		return err
+	}
+	if tokenArchive {
+		failure = observability.StateInvalid
+		return pilot.CheckTokenArchive("live", os.Stdin)
 	}
 	if settingsBase != "" {
 		conflict := !*validate || configCount != 1 || config == "" || flags.NArg() != 0

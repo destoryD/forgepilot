@@ -76,6 +76,7 @@ for path in ("/healthz", "/readyz"):
     assert request(path)["status"] == "ok", path
 request("/api/state", expected=401)
 request("/api/v1/state?view=report", expected=401)
+request("/api/tokens/history", expected=401)
 request("/api/v1/schedules", expected=401)
 request("/api/settings", expected=401)
 request("/api/v1/providers", expected=401)
@@ -85,7 +86,11 @@ mode = sys.argv[1]
 report = request("/api/v1/state?view=report", auth=True)
 assert report["view"] == "report" and report["mode"] == mode and isinstance(report["tasks"], list)
 assert ("planning_calls" in report) == (mode == "live")
-for asset in ("token-data.js", "tokens.js", "tokens.css"):
+long_term = request("/api/v1/tokens/history", auth=True)
+assert long_term["view"] == "token_history" and long_term["mode"] == mode
+assert long_term["planning"] == (mode == "live") and isinstance(long_term["rows"], list)
+assert not long_term["rows"] or mode == "live"
+for asset in ("token-data.js", "token-history.js", "tokens.js", "tokens.css"):
     conn = http.client.HTTPConnection("127.0.0.1", int(os.environ["FORGEPILOT_PORT"]), timeout=10)
     conn.request("GET", "/" + asset)
     response = conn.getresponse()
@@ -568,6 +573,15 @@ check(dispatch, 1, "missing dispatch settings", claim_flag)
 for index, data in enumerate(fixtures["invalid_attempt_settings_snapshots"]()):
     check(data, 1, ("invalid dispatch settings", index))
 print("Offline checker validated dispatch settings references and older history")
+
+archive = fixtures["token_archive_snapshot"]()
+check(archive, 0, "archived token totals")
+check(archive, 0, "token archive support", "-check-token-archive")
+del archive["token_archive"]
+check(archive, 1, "missing token archive", "-check-token-archive")
+for index, data in enumerate(fixtures["invalid_token_archives"]()):
+    check(data, 1, ("invalid token archive", index))
+print("Offline checker validated token archive compatibility")
 
 decision_flag = "-check-review-decisions"
 decision = fixtures["review_decision_snapshot"]()

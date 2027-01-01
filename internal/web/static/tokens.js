@@ -34,8 +34,13 @@
         <button id="tokens-export" class="btn" type="button" disabled>导出 JSON</button>
         <button id="tokens-close" type="button">返回</button>
       </header>
-      <p id="tokens-loading" role="status">正在读取授权范围内的调用记录…</p>
+      <div class="tu-switch" role="group" aria-label="用量视图">
+        <button id="tokens-tab-detail" type="button" aria-pressed="true" aria-controls="tokens-content">调用明细</button>
+        <button id="tokens-tab-history" type="button" aria-pressed="false" aria-controls="tokens-history">长期趋势</button>
+      </div>
+      <p id="tokens-loading" role="status"></p>
       <p id="tokens-error" role="alert" hidden></p>
+      <section id="tokens-history" aria-labelledby="tokens-tab-history" hidden></section>
       <div id="tokens-content" hidden>
         <section class="tu-filters" aria-label="筛选调用">
           <label>统计时段<select id="tokens-period">
@@ -120,6 +125,12 @@
     const set=(id,text)=>{el(id).textContent=text;};
     const size=6;
     let s,active,result,selected,groupStart,callStart,back;
+    let longTerm=false;
+    const history=window.ForgeTokenHistory(el("history"),(error,canExport)=>{
+      set("error",error);
+      el("error").hidden=!error;
+      el("export").disabled=!canExport;
+    });
     const choices=new Map();
     const filters=()=>Object.fromEntries(dimensions.filter(k=>el(k).value.startsWith(":")).map(k=>[k,el(k).value.slice(1)]));
     function options(key,items) {
@@ -323,6 +334,8 @@
       s=undefined;
       el("content").hidden=true;
       clearResults();
+      history.clear();
+      set("error","");
       for(const key of dimensions) {
         if(el(key).options.length) choices.set(key,el(key).value);
         el(key).replaceChildren();
@@ -333,11 +346,13 @@
       const controller=active=new AbortController();
       clear();
       el("refresh").disabled=true;
+      set("loading",longTerm?"正在读取授权范围内的长期用量…":"正在读取授权范围内的调用记录…");
       el("loading").hidden=false;
       el("error").hidden=true;
       try {
-        const raw=await window.pilotAPI("state?view=report",undefined,controller.signal);
+        const raw=await window.pilotAPI(longTerm?"tokens/history":"state?view=report",undefined,controller.signal);
         if(!page.open || active!==controller) return;
+        if(longTerm) return history.show(raw);
         s=snapshotOf(raw);
         options("repo",new Map([...s.repos.values()].map(name=>[name,name])));
         for(const key of dimensions.slice(1)) options(key,s[key+"s"]);
@@ -362,15 +377,19 @@
         }
       }
     }
-    el("export").onclick=()=>{
+    function details() {
       if(!result || !result.total.calls) return;
-      const data={from:date(result.start),to:date(result.end),timezone:"UTC",snapshot:s.snapshot,
+      return {from:date(result.start),to:date(result.end),timezone:"UTC",snapshot:s.snapshot,
         group:el("group").value,kind:el("kind").value,meter:el("meter").value,filters:filters(),warnings:el("warning").textContent,
         metrics:result.total,trend:result.bins.map(({start,end,...m})=>({from:date(start),to:date(end),...m})),
         groups:result.ranked.map(({key,rows,...entry})=>entry)};
+    }
+    el("export").onclick=()=>{
+      const data=longTerm?history.exportData():details();
+      if(!data) return;
       const a=node("a");
       a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)+"\n"],{type:"application/json"}));
-      a.download="forgepilot-tokens-"+data.from+"-"+data.to+".json";
+      a.download="forgepilot-tokens-"+(longTerm?"history-":"")+data.from+"-"+data.to+".json";
       a.click();
       setTimeout(()=>URL.revokeObjectURL(a.href),1000);
     };
@@ -397,6 +416,13 @@
     };
     el("close").onclick=()=>page.close();
     el("refresh").onclick=load;
+    for(const view of ["detail","history"]) el("tab-"+view).onclick=()=>{
+      if(longTerm===(view==="history")) return;
+      longTerm=view==="history";
+      el("tab-detail").setAttribute("aria-pressed",String(!longTerm));
+      el("tab-history").setAttribute("aria-pressed",String(longTerm));
+      load();
+    };
     page.addEventListener("close",()=>{
       active?.abort();
       active=undefined;

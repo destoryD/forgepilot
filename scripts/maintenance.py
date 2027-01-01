@@ -170,6 +170,56 @@ def check_plan_rejections(plans, version):
                 "Invalid goal planning rejection")
 
 
+def check_token_archive(state, version):
+    if "token_archive" not in state:
+        return
+    archive = state["token_archive"]
+    require(version == 10 and state["mode"] == "live" and isinstance(archive, dict)
+            and archive.keys() <= {"rows", "incomplete_through"} and isinstance(archive.get("rows"), list)
+            and len(archive["rows"]) <= 16384,
+            "Invalid token archive")
+    if not archive["rows"] and "incomplete_through" not in archive:
+        # At exact capacity the marker distinguishes a complete tail from
+        # legacy data whose oldest receipts may already have been lost.
+        plans = state.get("goal_plans")
+        tasks = state.get("tasks")
+        require((isinstance(plans, list) and len(plans) >= 64) or isinstance(tasks, list) and any(
+            isinstance(task, dict) and isinstance(task.get("agent_calls"), list) and len(task["agent_calls"]) >= 100
+            for task in tasks), "Invalid empty token archive")
+
+    def check_day(day):
+        require(isinstance(day, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day)
+                and day <= state["day"], "Invalid token archive date")
+        try:
+            datetime.fromisoformat(day)
+        except ValueError as exc:
+            raise ValueError("Invalid token archive date") from exc
+
+    # The controller, not the maintenance host's clock, expires older rows.
+    check_day(state.get("day"))
+    if "incomplete_through" in archive:
+        check_day(archive["incomplete_through"])
+    counters = {"calls", "missing", "estimated", "failed", "input", "output", "read", "write"}
+    fields = counters | {"day", "repo", "kind", "cost_usd"}
+    limit = 2**53 - 1
+    seen = set()
+    for row in archive["rows"]:
+        require(isinstance(row, dict) and row.keys() == fields and valid_repo(row["repo"])
+                and row["kind"] in ("task", "planning"), "Invalid token archive row")
+        check_day(row["day"])
+        key = row["day"], row["repo"], row["kind"]
+        require(key not in seen, "Duplicate token archive row")
+        seen.add(key)
+        require(all(type(row[k]) is int and 0 <= row[k] <= limit for k in counters)
+                and type(row["cost_usd"]) in (int, float) and 0 <= row["cost_usd"] <= sys.float_info.max,
+                "Invalid token archive amount")
+        calls, missing = row["calls"], row["missing"]
+        total = row["input"] + row["output"]
+        require(calls > 0 and max(missing, row["estimated"], row["failed"]) <= calls
+                and calls - missing <= total <= limit and (missing == calls) == (total == 0)
+                and row["read"] + row["write"] <= row["input"], "Invalid token archive counts")
+
+
 def review_decisions(state):
     # Goal planning uses the same stored call type but cannot reject a patch.
     for task, call in model_calls(state):
@@ -788,6 +838,7 @@ def snapshot(raw, mode):
     # Enforce all versioned constraints on the original payload, not the
     # envelope. Retain the wire version for rollback and compatibility checks.
     version = source_schema(state)
+    check_token_archive(state, version)
     check_schedule_limits(state, version)
     for values in settings_overrides(state):
         check_model_settings(values, version)
@@ -1043,6 +1094,12 @@ def validate_image(image, mode, raw, state, config):
     check_model_settings(base)
     check_state = "-check-restore-review" if "restore_review" in state else "-check-state"
     probe(image, f"exec forgepilot {check_state} {mode}", raw)
+    if "token_archive" in state:
+        # Older schema-10 readers can silently discard archived usage on save.
+        try:
+            probe(image, "exec forgepilot -check-token-archive live", raw)
+        except ValueError as exc:
+            raise ValueError("Cannot verify token archive support in the target image") from exc
     if mode == "live" and any("rejection" in plan for plan in state.get("goal_plans", [])):
         # Older schema-10 readers accept these receipts but lose the reason
         # on save, changing the result of an idempotent planning request.

@@ -37,7 +37,7 @@ func allowTarget(w http.ResponseWriter, r *http.Request, e *pilot.Engine, allowe
 // Only explicitly reviewed paths can be used with a restricted credential.
 func scopedPath(path, action string) bool {
 	switch path {
-	case "/api/access/me", "/api/events", "/api/state", "/api/inbox", "/api/auth/logout", "/api/auth/password",
+	case "/api/access/me", "/api/events", "/api/state", "/api/tokens/history", "/api/inbox", "/api/auth/logout", "/api/auth/password",
 		"/api/goals", "/api/goals/preview", "/api/goals/queue", "/api/attempts", "/api/knowledge", "/api/logs", "/api/pulls", "/api/issues",
 		"/api/scan", "/api/scan/preview", "/api/scan/selected", "/api/sync", "/api/tasks", "/api/tasks/bulk", "/api/tasks/bulk/preview", "/api/decide", "/api/batch":
 		return true
@@ -59,7 +59,7 @@ func accessPolicy(r *http.Request) (scope, action string) {
 			return "read", ""
 		}
 		switch r.URL.Path {
-		case "/api/access/me", "/api/state", "/api/events", "/api/goals", "/api/metrics":
+		case "/api/access/me", "/api/state", "/api/tokens/history", "/api/events", "/api/goals", "/api/metrics":
 			return "read", ""
 		case "/api/knowledge", "/api/attempts", "/api/logs":
 			return "operator", ""

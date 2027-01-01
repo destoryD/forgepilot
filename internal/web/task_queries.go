@@ -99,6 +99,14 @@ func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
 		}, r.Header.Get("If-None-Match"))
 		writeTaskView(w, view, err)
 	})
+	mux.HandleFunc("GET /api/tokens/history", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			reply(w, 400, "error", pilot.ErrInvalidTaskQuery.Error())
+			return
+		}
+		view, err := e.TokenHistoryView(identity(r), r.Header.Get("If-None-Match"))
+		writeTaskView(w, view, err)
+	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		q, ok := queryParams(r, "view")
 		if !ok {

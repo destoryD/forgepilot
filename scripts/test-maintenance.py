@@ -174,6 +174,45 @@ def plan_rejection_snapshot(reason="request"):
     return dict(STATE, mode="live", schema_version=10, tasks=[], goal_plans=[plan])
 
 
+def token_archive_snapshot():
+    row = {"day": "2026-12-01", "repo": "demo/checkout", "kind": "task", "calls": 1,
+           "missing": 0, "estimated": 0, "failed": 0, "input": 3, "output": 2,
+           "read": 1, "write": 0, "cost_usd": 0.005}
+    return dict(STATE, mode="live", schema_version=10, tasks=[], day=row["day"], token_archive={"rows": [row]})
+
+
+def invalid_token_archives():
+    state = token_archive_snapshot()
+    archive = state["token_archive"]
+    row, = archive["rows"]
+    yield dict(state, mode="demo")
+    yield dict(state, schema_version=9)
+    yield dict(json.loads(ops.restore_bytes(state, b"wrapped")), restore_source_schema=9)
+    yield {k: v for k, v in state.items() if k != "day"}
+    for bad in (None, [], {}, {"incomplete_through": state["day"]}, {"rows": None}, {"rows": {}},
+                {"rows": []}, {"rows": [None]}, {"rows": [row, dict(row, cost_usd=0)]}, dict(archive, extra=0)):
+        yield dict(state, token_archive=bad)
+    for day in (None, True, [], "", "0000-01-01", "2025-02-29", "2026-12-1", "20261201", "2026-12-01T00:00:00Z"):
+        yield dict(state, day=day)
+        yield dict(state, token_archive=dict(archive, incomplete_through=day))
+        yield dict(state, token_archive={"rows": [dict(row, day=day)]})
+    yield dict(state, day="2026-11-30")
+    yield dict(state, token_archive=dict(archive, incomplete_through="2026-12-02"))
+    for field in row:
+        yield dict(state, token_archive={"rows": [{k: v for k, v in row.items() if k != field}]})
+        for value in (None, False, -1, "1"):
+            yield dict(state, token_archive={"rows": [dict(row, **{field: value})]})
+        if field not in ("day", "repo", "kind", "cost_usd"):
+            for value in (float(row[field]), 2**53):
+                yield dict(state, token_archive={"rows": [dict(row, **{field: value})]})
+    for change in ({"extra": 0}, {"repo": "demo/.."}, {"repo": "missing"}, {"repo": []},
+                   {"kind": "Task"}, {"kind": "goal"}, {"kind": []}, {"calls": 0}, {"missing": 2},
+                   {"estimated": 2}, {"failed": 2}, {"calls": 6}, {"missing": 1},
+                   {"input": 0, "output": 0, "read": 0}, {"input": 2**53-2}, {"write": 3},
+                   {"cost_usd": 10**400}, {"cost_usd": float("inf")}):
+        yield dict(state, token_archive={"rows": [dict(row, **change)]})
+
+
 def invalid_plan_rejections():
     state = plan_rejection_snapshot()
     plan, = state["goal_plans"]
@@ -1622,6 +1661,50 @@ class Snapshots(unittest.TestCase):
         self.assertFalse(self.path.exists())
         d.offline.assert_not_called()
 
+    def test_token_archive_preserved_on_backup_and_restore(self):
+        state = token_archive_snapshot()
+        row, = state["token_archive"]["rows"]
+        limit = 2**53-1
+        for archive in ({"rows": [], "incomplete_through": state["day"]},
+                        {"rows": [row, dict(row, kind="planning", calls=6, missing=1, failed=6, write=2),
+                                  dict(row, day="2024-02-29", calls=limit, missing=limit, estimated=limit,
+                                       input=0, output=0, read=0, cost_usd=0),
+                                  dict(row, repo="demo/Checkout", input=limit-2)],
+                         "incomplete_through": "0001-01-01"}):
+            state["token_archive"] = archive
+            raw = json.dumps(state).encode()
+            path = ops.backup(raw, "live")
+            self.assertEqual(ops.verify(path, "live"), state)
+            restored = ops.snapshot(ops.restore_bytes(state, raw), "live")
+            self.assertEqual(restored["token_archive"], archive)
+            ops.idle(restored)
+
+    def test_token_archive_row_limit(self):
+        state = token_archive_snapshot()
+        row, = state["token_archive"]["rows"]
+        rows = [dict(row, repo=f"demo/checkout-{i}") for i in range(16384)]
+        state["token_archive"]["rows"] = rows
+        self.assertEqual(ops.snapshot(json.dumps(state).encode(), "live"), state)
+        rows.append(row)
+        with self.assertRaises(ValueError):
+            ops.snapshot(json.dumps(state).encode(), "live")
+
+    def test_invalid_token_archive_rejected_before_backup_or_restore(self):
+        d = object.__new__(ops.Deployment)
+        d.offline = Mock()
+        for index, state in enumerate(invalid_token_archives()):
+            d.mode = state["mode"]
+            raw = json.dumps(state).encode()
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                ops.backup(raw, d.mode)
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                d.restore(self.external_snapshot(raw))
+        self.assertFalse(self.path.exists())
+        d.offline.assert_not_called()
+        raw = json.dumps(token_archive_snapshot()).encode()
+        with self.assertRaises(ValueError):
+            ops.snapshot(raw.replace(b"0.005", b"1e-800"), "live")
+
     def test_wait_for_planning_calls_on_all_supported_live_schemas(self):
         for version in range(3, ops.CURRENT_SCHEMA + 1):
             state = dict(STATE, schema_version=version, mode="live", goal_plans=[{"call": {"status": "running"}}])
@@ -2621,6 +2704,77 @@ class Compatibility(unittest.TestCase):
         self.d.rollback()
         self.d.start.assert_called_once()
         self.assertFalse(any("-check-plan-rejections" in c.args[1] for c in self.probe.call_args_list))
+
+    def test_token_archive_full_tail_marker(self):
+        state = dict(token_archive_snapshot(), token_archive={"rows": []})
+        for key, size in (("goal_plans", 64), ("agent_calls", 100)):
+            for length in (size, size - 1):
+                data = dict(state, goal_plans=[{}]*length) if key == "goal_plans" else dict(
+                    state, tasks=[{"agent_calls": [{}]*length}])
+                if length == size:
+                    ops.check_token_archive(data, 10)
+                else:
+                    with self.assertRaises(ValueError):
+                        ops.check_token_archive(data, 10)
+        for tasks in (None, {}, 42):
+            with self.assertRaises(ValueError):
+                ops.check_token_archive(dict(state, tasks=tasks), 10)
+
+    def reject_token_archive(self, image, command, data=None):
+        if "-check-token-archive" in command:
+            raise ValueError("unsupported command")
+        return self.inspect(image, command, data)
+
+    def test_token_archive_restore_checks_before_writable_mount(self):
+        state = token_archive_snapshot()
+        path, _ = self.live_checkpoint(state)
+        self.probe.side_effect = self.reject_token_archive
+        with self.assertRaisesRegex(ValueError, "token archive support"):
+            self.d.restore(path)
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-token-archive live", path.read_bytes())
+        self.d.offline.assert_not_called()
+        self.run.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.d.restore(path)
+        restored = ops.snapshot(self.d.read_offline.return_value, "live")
+        self.assertEqual(restored["token_archive"], state["token_archive"])
+
+    def test_token_archive_upgrade_rechecks_stopped_snapshot(self):
+        self.prebuilt_fixture()
+        self.probe.side_effect = self.reject_token_archive
+        state = token_archive_snapshot()
+        state["token_archive"] = {"rows": [], "incomplete_through": state["day"]}
+        raw = json.dumps(state).encode()
+        self.d.read_offline.return_value = raw
+        with self.assertRaisesRegex(ValueError, "token archive support"):
+            self.d.prebuilt("upgrade")
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-token-archive live", raw)
+        self.run.assert_any_call(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.assertEqual(self.d.upgrade_backup(self.d.read_release())[0], raw)
+
+    def test_token_archive_rollback_probes_only_archived_snapshots(self):
+        state = token_archive_snapshot()
+        raw = json.dumps(state).encode()
+        del state["token_archive"]
+        path, _ = self.live_checkpoint(state)
+        self.running = self.new
+        self.probe.side_effect = self.reject_token_archive
+        self.d.current.return_value = self.d.read_offline.return_value = raw
+        with self.assertRaisesRegex(ValueError, "token archive support"):
+            self.d.rollback()
+        self.probe.assert_called_with(ops.rollback_tag(self.old), "exec forgepilot -check-token-archive live", raw)
+        self.run.assert_not_called()
+        self.d.current.return_value = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "token archive support"):
+            self.d.rollback()
+        self.run.assert_called_once_with(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.probe.reset_mock()
+        self.d.read_offline.return_value = path.read_bytes()
+        self.d.rollback()
+        self.d.start.assert_called_once()
+        self.assertFalse(any("-check-token-archive" in c.args[1] for c in self.probe.call_args_list))
 
     def reject_attempt_settings(self, image, command, data=None):
         if "-check-attempt-settings" in command:

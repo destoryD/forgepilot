@@ -251,10 +251,20 @@ func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req P
 	call := CallRecord{Time: e.chargeTime(now()), Name: "规划", Stage: "goal", Model: offer.Model, Provider: offer.Provider, Attempt: 1, Status: "running"}
 	receipt := planReceipt{Key: key, Request: request, PlanRecord: PlanRecord{Repo: req.Repo, Estimate: offer.Estimate, Call: call}}
 	prior := e.db.Plans
+	archive := e.db.TokenArchive
+	if len(prior) == planHistoryLimit {
+		retired := prior[len(prior)-1]
+		e.db.TokenArchive = archive.clone()
+		e.db.archiveCall(retired.Repo, "planning", retired.Call, retired.Estimated)
+	}
 	e.db.Plans = append([]planReceipt{receipt}, prior[:min(len(prior), planHistoryLimit-1)]...)
+	if len(e.db.Plans) == planHistoryLimit {
+		e.db.markFullTail()
+	}
 	// Persist the commitment and the authorization together *before* send.
 	if e.saveAccess(e.accessCopy(), AdminEntry(), "goal.plan", key[:24]) != nil {
 		e.db.Plans = prior
+		e.db.TokenArchive = archive
 		return offer, result, errors.New("无法保存规划授权，未发起模型调用")
 	}
 	if len(prior) == planHistoryLimit {

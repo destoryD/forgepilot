@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -108,7 +109,14 @@ func TestTokenUsageReportAfterRestart(t *testing.T) {
 			}
 			e, h = open()
 		}
+		history := strings.Replace(endpoint, "state?view=report", "tokens/history", 1)
+		get := goalReader(t, h)
+		tag := ""
 		for _, token := range []string{fixtureRoot, viewer, outside} {
+			summary := get(token, history, tag, 200)
+			tag = summary.Header().Get("ETag")
+			get(token, history, tag, 304)
+			checkTokenHistoryScope(t, summary.Body.String(), token == fixtureRoot, token != outside, repo)
 			raw := accountHTTP(t, h, token, endpoint, "", 200)
 			var report struct {
 				View  string
@@ -164,8 +172,56 @@ func TestTokenUsageReportAfterRestart(t *testing.T) {
 			}
 			saved = all
 		}
+		get(fixtureRoot, history+"?repo=demo/checkout", "", 400)
+		accountHTTP(t, h, "", history, "", 401)
 	}
 	if int(requests.Load()) != len(replies) || forge.snapshots != 1 {
 		t.Fatal("reading reports or restarting repeated work")
+	}
+}
+
+func checkTokenHistoryScope(t *testing.T, raw string, admin, allowed bool, repo string) {
+	t.Helper()
+	var h struct {
+		View, Day, From, Mode string
+		Planning, Partial     bool
+		Rows                  []struct {
+			Repo, Day, Kind                                                 string
+			Input, Output, Read, Write, Calls, Estimated, Missing, Archived int
+			Cost                                                            float64 `json:"cost_usd"`
+		}
+	}
+	if json.Unmarshal([]byte(raw), &h) != nil || h.Rows == nil || h.View != "token_history" || h.Mode != "live" ||
+		h.Partial || h.Planning != admin || h.From >= h.Day {
+		t.Fatal("invalid token history", raw)
+	}
+	for _, str := range []string{"private", "token_archive", "local-model-key", "agent_calls", "model", "provider", "planner", "critic", "writer", "goal_plans", "task_id", "idempotency_key"} {
+		if strings.Contains(raw, str) {
+			t.Fatal("unexpected detail in token history", str)
+		}
+	}
+	if !allowed {
+		if len(h.Rows) > 0 || strings.Contains(raw, repo) {
+			t.Fatal("cross-repository token history")
+		}
+		return
+	}
+	type sums struct{ input, output, read, write, calls int }
+	want := map[string]sums{"task": {1089, 132, 186, 12, 3}}
+	if admin {
+		want["planning"] = sums{121, 22, 41, 2, 1}
+	}
+	for _, row := range h.Rows {
+		v, ok := want[row.Kind]
+		if !ok || row.Repo != repo || row.Day < h.From || row.Day > h.Day || row.Estimated+row.Missing+row.Archived != 0 ||
+			math.Abs(row.Cost-float64(row.Input+row.Output)/1e6) > 1e-12 {
+			t.Fatal("wrong coverage", row)
+		}
+		want[row.Kind] = sums{v.input - row.Input, v.output - row.Output, v.read - row.Read, v.write - row.Write, v.calls - row.Calls}
+	}
+	for _, v := range want {
+		if v != (sums{}) {
+			t.Fatal("unexpected totals", v)
+		}
 	}
 }

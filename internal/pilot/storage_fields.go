@@ -35,6 +35,18 @@ func storedPolicySchema() *jsoncheck.Schema {
 // before a tiny unit price can turn into an instruction to inherit.
 func validPolicyField(record, field string, token json.Token) bool {
 	switch record {
+	case "pilot.State":
+		return field != "token_archive" || token == json.Delim('{')
+	case "pilot.tokenArchive":
+		if field == "incomplete_through" {
+			day, ok := token.(string)
+			return ok && validTokenDay(day)
+		}
+		return field == "rows" && token == json.Delim('[')
+	case "pilot.tokenBucket":
+		if field != "cost_usd" {
+			return token != nil
+		}
 	case "pilot.Config", "pilot.fields":
 		if field != "daily_usd" && field != "input_per_million_usd" && field != "output_per_million_usd" {
 			return true

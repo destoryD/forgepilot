@@ -78,6 +78,7 @@ type Task struct {
 	ReservedPR    bool      `json:"reserved_pr"`
 }
 type State struct {
+	TokenArchive     *tokenArchive                `json:"token_archive,omitempty"`
 	ReviewCandidates reviewCandidates             `json:"review_candidates,omitempty"`
 	Bindings         pullBindings                 `json:"pr_bindings,omitempty"`
 	RestoreSource    restoreSchema                `json:"restore_source_schema,omitempty"`
@@ -224,6 +225,7 @@ func OpenWithProviderKeys(c Config, f Forge, m Models, test Tester, keys map[str
 	waitingForPR := e.interruptedQuotaWaits()
 	// Settle uncertain model calls before ordinary restart requeueing.
 	e.day()
+	e.db.openTokenArchive()
 	e.recoverCalls()
 	for _, t := range e.db.Tasks {
 		// In-flight accounting has precedence. If a sibling returned an
@@ -337,6 +339,7 @@ func (e *Engine) day() {
 	if e.db.Day != d {
 		e.invalidateView()
 		e.db.Day = d
+		e.db.trimTokenArchive()
 		e.db.Today = 0
 		e.db.PRs = 0
 		e.db.Spent = 0
@@ -417,6 +420,7 @@ func (e *Engine) dashboardLocked(actor AccessEntry) dashboardView {
 		repos = append(repos, r.Name)
 	}
 	public := e.db
+	public.TokenArchive = nil
 	public.ReviewCandidates = nil
 	public.Bindings = nil
 	public.RestoreReview = RestoreReview{}

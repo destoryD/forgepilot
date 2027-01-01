@@ -177,6 +177,9 @@ func (e *Engine) validateState() error {
 	if err := s.validateScanReceipts(); err != nil {
 		return err
 	}
+	if err := s.validateTokenArchive(); err != nil {
+		return err
+	}
 	if err := s.validatePlans(); err != nil {
 		return err
 	}

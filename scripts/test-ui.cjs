@@ -584,6 +584,8 @@ async function liveCatalog(page,config,data,token,snap) {
       await require("./test-goal-base-volume.cjs")({page,url,headers,data,config,startControl,stopControl:()=>stop(live),snap});
       assert.deepEqual(requests.slice(rotationStart),Array(5).fill(catalogPath));
       assert.equal(plans.length,beforeRotation);
+      await require("./test-token-history-volume.cjs")({page,url,headers,data,config,plans,startControl,stopControl:()=>stop(live),snap});
+      assert.deepEqual(requests.slice(rotationStart),Array(5).fill(catalogPath));
     }
     if (!native) {
       const read=async()=> (await fetch(url+"/api/state",{headers})).json();
@@ -741,6 +743,7 @@ async function main() {
     await require("./test-pages.cjs")({page,url,snap});
     await require("./test-costs.cjs")({page,url,snap});
     await require("./test-token-usage.cjs")({page,url,snap});
+    await require("./test-token-history.cjs")({page,url,snap});
     await click("#nav-toggle");
     await layout("body");
     await click("#nav-toggle");

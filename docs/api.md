@@ -172,6 +172,7 @@
 | GET /api/goals/plan/history | 仅管理员。返回 plans 数组，包含 repo、estimate_usd、estimated、call 和可选 [rejection](#规划拒绝原因)，不返回输入、草稿或幂等键 |
 | GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |
 | GET /api/state?view=report | 运行报告、[Token 用量](reports.md#token-用量)与[费用分析](reports.md#费用分析)共用的只读快照，按授权仓库返回 `tasks[].agent_calls`。仅未限制仓库的实仓管理员可读 `planning_calls[].call`。独立规划已占满 64 个保留位置时，这些管理员可见 `planning_at_cap: true`，运行中的回执仍不返回。读取 `usage.prompt_tokens` 和 `usage.completion_tokens`，可选的 `cache_read_tokens`、`cache_write_tokens` 已含在输入中 |
+| GET /api/tokens/history | [Token 长期趋势](#token-长期趋势)，返回授权仓库最近 366 天内的每日用量、费用和覆盖情况 |
 | GET /api/issues | [本地 Issue 关联任务](task-queries.md#issue-查询)，支持 repo、status、q、archived、limit、cursor。默认不含归档，只读 |
 | GET /api/pulls | [关联 PR 分页与统计](task-queries.md#合并请求查询)，支持 repo、status、q、archived、limit、cursor。读取本地记录，不请求 GitHub |
 | GET /api/tasks | [分页查询](task-queries.md)，支持 repo、source、status、q、label、archived、paused、sort、limit 和 cursor。快照变化返回 409 |
@@ -328,6 +329,18 @@ Content-Type: application/json
 - 每项含 `task_id`、`kind`（`approval` 待审、`publishing` 已授权或待核对、`pull` 原 PR 尚未确认结束）、`shared`（当前受影响路径数）、`paths`（按文件名排序的前 5 条）。可选 `pr_number`、`same_patch`（两份待发布内容相同）、`tree_conflict`（文件与目录冲突）。
 - `blocked:true` 时不能批准。未阻止时，具有审批权限的身份可读取 `revision`，它绑定该身份、服务启动、配置、当前审批和全部相关路径与发布证据。存储故障时不提供确认版本。
 - `POST /api/decide` 批准时，在原字段上加 `"overlap_confirmed":true` 和 `"overlap_revision":"当前 revision"`。服务端在同一把锁内重新核验，缺少确认、清单失效或禁止批准返回 409。应重新获取详情并由审批人核对。无重叠及退回均省略两项。成功仅授权排队，审计动作 `publication.overlap` 与排队记录一起保存。
+
+## Token 长期趋势
+
+`GET /api/tokens/history` 和 `GET /api/v1/tokens/history` 需要读取权限，不接受查询参数。额外参数返回 400。认证和仓库授权在条件请求命中前核对，传回相同视图的 `If-None-Match` 可获得 304。请勿跨用户复用缓存。
+
+`view` 固定为 `token_history`。`day` 和 `from` 是包含两端的 UTC 记账日期。`mode` 为 `live` 或 `demo`，演示模式返回空数组。`planning` 表示是否包含已结算的独立目标规划，只有全仓实仓管理员可见此来源。`partial` 是报告级提示，表示旧版历史、容量、异常记录或存储故障可能影响完整性。缺失 Token 的次数另记。
+
+`rows` 按 `day`、`repo` 和 `kind` 升序。每行都是一天内一个仓库和一种来源（`task` 或 `planning`）的合计，包含仍可查到的调用及已移出明细的用量。`calls` 含 `archived` 次归档。`missing`、`estimated`、`failed` 分别记录无用量、带估算、失败或中断的次数，三者可重叠。Token 总数为 `input + output`，缓存读写 `read`、`write` 均已计入输入。`cost_usd` 为账本记录的美元费用。下例中的归档次数和缓存无需再相加。
+
+```json
+{"view":"token_history","mode":"live","day":"2027-01-01","from":"2026-01-01","planning":true,"partial":false,"rows":[{"day":"2027-01-01","repo":"demo/checkout","kind":"planning","calls":65,"missing":0,"estimated":0,"failed":0,"input":22100,"output":5330,"read":0,"write":0,"cost_usd":0.03276,"archived":1}]}
+```
 
 ## 按原请求找回规划（未发布）
 
