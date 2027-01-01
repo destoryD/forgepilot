@@ -69,7 +69,7 @@ func accessPolicy(r *http.Request) (scope, action string) {
 		switch r.URL.Path {
 		case "/api/auth/logout", "/api/auth/password":
 			return "read", ""
-		case "/api/goals/plan/preview", "/api/goals/plan", "/api/goals/plan/lookup":
+		case "/api/goals/plan/preview", "/api/goals/plan", "/api/goals/plan/lookup", "/api/goals/plan/replay":
 			// The engine saves the paid call and its audit event together.
 			return "admin", ""
 		// Bulk commits audit once inside the same state transaction as

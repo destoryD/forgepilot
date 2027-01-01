@@ -380,6 +380,7 @@ async function liveCatalog(page,config,data,token,snap) {
     console.log("Live configuration round trip, provider isolation and catalog switching verified");
     if(await page.locator("#settings").isVisible()) await page.click("#pref-close");
     if(native) await require("./test-plan-index.cjs")({page,url,snap});
+    if(native) await require("./test-plan-window.cjs")({page,url,snap});
     await page.click("#goals-open");
     await page.click("#goal-new");
     await page.fill("#goal-title","整理历史任务");
@@ -394,6 +395,7 @@ async function liveCatalog(page,config,data,token,snap) {
     await page.click("#goal-plan-preview");
     const quote=await (await quoted).json();
     assert.equal(quote.model,"planner-v1",JSON.stringify(quote));
+    assert.match(quote.receipt_window,/^[a-f0-9]{64}$/);
     assert.ok(quote.estimate_usd>0);
     await page.waitForSelector("#goal-plan-offer");
     assert.equal(plans.length,0);
@@ -425,10 +427,11 @@ async function liveCatalog(page,config,data,token,snap) {
     const liveState=await (await fetch(url+"/api/v1/state",{headers})).json();
     assert.equal(liveState.tasks?.length||0,0);
     assert.ok(!liveState.goal_plans && Math.abs(liveState.spent_usd-receipt.cost_usd)<1e-10);
-    // Lose all page-scoped request keys, then find the draft with a pure read.
     page.once("dialog",dialog=>dialog.accept());
     await page.click("#goal-close");
     await page.setViewportSize({width:1360,height:880});
+    await require("./test-plan-receipt.cjs")({page,url,plans,receipt,generated});
+    // Lose all page-scoped request keys, then find the draft with a pure read.
     await page.reload();
     await page.click("#goals-open");
     await require("./test-goal-recovery.cjs")({page,url,snap,plans,receipt,headers,liveState});
@@ -438,6 +441,7 @@ async function liveCatalog(page,config,data,token,snap) {
     await page.fill("#goal-title","整理历史任务");
     await page.fill("#goal-description","识别过期任务，分阶段核对归档与恢复。");
     await page.click("#goal-plan summary");
+    assert.ok(await page.isHidden("#goal-plan-original"));
     const lookup=page.waitForResponse(r=>r.url()===url+"/api/goals/plan/lookup");
     await page.click("#goal-plan-lookup");
     assert.equal((await (await lookup).json()).replayed,true);
@@ -522,6 +526,7 @@ async function liveCatalog(page,config,data,token,snap) {
       assert.deepEqual(requests,[catalogPath,catalogPath]);
       console.log("Two controller restarts preserved one estimated charge without automatic model replay");
       await page.click("#report-close");
+      await require("./test-plan-receipt.cjs")({page,url,plans,receipt,afterRecovery:true});
       await adaptiveCosts(page,url,headers,repo.name,snap);
       const templates=await promptLibrary(page,url,headers,snap);
       const policies=await require("./test-repo-policies.cjs")({page,url,headers,templates,snap});

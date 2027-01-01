@@ -165,9 +165,10 @@
 | POST /api/tasks/{id}/identity | 仅部署管理员。传 `{"revision":"预览返回的64位摘要","confirmed":true}`。再次读取 GitHub，校验通过后保存并审计。返回 message。未核对、记录变化或已绑定返回 409，委派身份返回 403 |
 | GET /api/logs | 管理员和操作员。按 repo、task、agent、kind、q 过滤，使用 limit 和 cursor 翻页。返回 events、total、limit、next_cursor，支持 ETag，游标失效返回 409。[完整参数](execution-logs.md) |
 | GET /api/state | 模式、已启用仓库、并发、UTC 配额、任务、日志、补丁、各任务可用操作和最近扫描 |
-| POST /api/goals/plan/preview | 仅管理员。传 repo、title、description。只读返回 revision、provider、model、estimate_usd 和 remaining。可选 context_paths 为 1–8 个不同的当前索引路径。附带时额外返回按 UTF-8 字节排序的 context_paths、indexed_at、truncated 和 prompt_bytes。详见[规划调用](goal-planning-ui.md) |
+| POST /api/goals/plan/preview | 仅管理员。传 repo、title、description。开发版只读返回 revision、receipt_window、provider、model、estimate_usd 和 remaining。可选 context_paths 为 1–8 个不同的当前索引路径。附带时额外返回按 UTF-8 字节排序的 context_paths、indexed_at、truncated 和 prompt_bytes。详见[规划调用](goal-planning-ui.md) |
 | POST /api/goals/plan | 仅管理员。携带预览输入、revision、confirm 为 true 和 idempotency_key。包含 context_paths 时还要传 context_confirmed 为 true。选择变化、权限收紧或报价失效时请求被拒绝。可能产生费用，返回 steps、provider、model、cost_usd、estimated、remaining 及 replayed，不创建任务 |
 | POST /api/goals/plan/lookup | 仅管理员。使用完全相同的预览输入查找近期最近一条成功草稿，响应同上。无匹配时返回 404，不调用模型 |
+| POST /api/goals/plan/replay | 开发版，仅管理员。原预览输入加 idempotency_key，精确找回原请求。仅返回仍可读取的成功草稿，replayed 为 true。无匹配时返回 404，不改查其他请求，不调用模型 |
 | GET /api/goals/plan/history | 仅管理员。返回 plans 数组，包含 repo、estimate_usd、estimated、call 和可选 [rejection](#规划拒绝原因)，不返回输入、草稿或幂等键 |
 | GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |
 | GET /api/state?view=report | 运行报告、[Token 用量](reports.md#token-用量)与[费用分析](reports.md#费用分析)共用的只读快照，按授权仓库返回 `tasks[].agent_calls`。仅未限制仓库的实仓管理员可读 `planning_calls[].call`。独立规划已占满 64 个保留位置时，这些管理员可见 `planning_at_cap: true`，运行中的回执仍不返回。读取 `usage.prompt_tokens` 和 `usage.completion_tokens`，可选的 `cache_read_tokens`、`cache_write_tokens` 已含在输入中 |
@@ -327,6 +328,17 @@ Content-Type: application/json
 - 每项含 `task_id`、`kind`（`approval` 待审、`publishing` 已授权或待核对、`pull` 原 PR 尚未确认结束）、`shared`（当前受影响路径数）、`paths`（按文件名排序的前 5 条）。可选 `pr_number`、`same_patch`（两份待发布内容相同）、`tree_conflict`（文件与目录冲突）。
 - `blocked:true` 时不能批准。未阻止时，具有审批权限的身份可读取 `revision`，它绑定该身份、服务启动、配置、当前审批和全部相关路径与发布证据。存储故障时不提供确认版本。
 - `POST /api/decide` 批准时，在原字段上加 `"overlap_confirmed":true` 和 `"overlap_revision":"当前 revision"`。服务端在同一把锁内重新核验，缺少确认、清单失效或禁止批准返回 409。应重新获取详情并由审批人核对。无重叠及退回均省略两项。成功仅授权排队，审计动作 `publication.overlap` 与排队记录一起保存。
+
+## 按原请求找回规划（未发布）
+
+带版本前缀的 `/api/v1/goals/plan/replay` 和无前缀路径语义一致。正文只允许 `repo`、`title`、可选的 `description`、`context_paths` 和必填的 `idempotency_key`。键限 16–80 个 ASCII 字母、数字、横线或下划线。缺键、非法键或额外的确认、报价字段返回 400。用原键和原输入找不到符合当前权限的成功结果时返回 404，包括处理中、失败和已被逐出的记录。**404 无法证明之前没有发生费用。**
+
+```json
+{"repo":"team/service","title":"拆分归档任务","idempotency_key":"example-request-0001"}
+```
+
+报价新增 `receipt_window`，为不透明的 64 位小写十六进制字符串。仅供比较，任何请求都无需回传。最近 64 条记录淘汰旧条目或进程重启后，先前的 `revision` 无法再授权新调用。`POST /api/goals/plan` 仍优先处理匹配的保留回执。旧确认未命中且报价过期时返回 409。禁止自动刷新报价并重试。新报价可能产生新费用，须重新确认。见[断网恢复](goal-planning-ui.md#按原请求找回)。
+
 
 ## 规划拒绝原因
 

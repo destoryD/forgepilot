@@ -71,8 +71,9 @@
             <div id="goal-index-picker"></div>
             <div id="goal-plan-tools">
               <button type="button" class="btn" id="goal-plan-preview">查看模型与费用</button>
+              <button type="button" class="plain" id="goal-plan-original" aria-describedby="goal-plan-lookup-note" hidden>按原请求找回</button>
               <button type="button" class="plain" id="goal-plan-lookup" aria-describedby="goal-plan-lookup-note">找回最近草稿</button>
-              <small id="goal-plan-lookup-note">刷新后请先找回草稿。仓库、目标名称、说明和已选路径须与原输入一致。查找只读，不调用模型或扣费。</small>
+              <small id="goal-plan-lookup-note"><span id="goal-plan-original-note" hidden>按原请求找回只查本页保留的请求编号。</span>刷新后请找回最近草稿，查看相同仓库、目标名称、说明和已选路径的最新成功结果。查找不调用模型或扣费。</small>
             </div>
             <div id="goal-plan-offer" hidden>
               <dl>
@@ -82,6 +83,12 @@
               </dl>
               <div id="goal-index-approval" hidden></div>
               <p id="goal-plan-consent">确认后将调用模型生成任务草稿，不会自动排队。实际费用可能不同，超时仍可能计费，无法保证退款。系统不会自动重试。</p>
+              <div class="goal-warning" id="goal-plan-window" hidden>
+                <strong>无法保证原请求仍在最近 64 次规划记录中</strong>
+                <span>请先按原请求找回并核对账单。再次确认会复用原请求编号，若记录已失效，将按新报价调用模型。</span>
+                <label class="gix-check"><input type="checkbox" id="goal-plan-again" autocomplete="off">
+                  <span>我已核对规划记录和费用，了解原请求可能已计费，允许再次调用模型并计费。</span></label>
+              </div>
               <p class="goal-warning" id="goal-plan-restore" hidden>请先由管理员核对还原记录，再调用模型。估价和找回草稿仍可使用。</p>
               <button type="button" class="btn primary" id="goal-plan-confirm" aria-describedby="goal-plan-consent">确认调用模型</button>
             </div>
@@ -164,6 +171,16 @@
     repo:byId("goal-repo").value, title:byId("goal-title").value.trim(),
     description:byId("goal-description").value.trim(), ...index.fields()
   });
+  // A manual recovery can list the original paths in a different order.
+  const planSignature = input => JSON.stringify({...input,context_paths:input.context_paths?.slice().sort()});
+  const canConfirm = () => quote && index.ready() && index.confirmed() && !state?.restore_required &&
+    (!quote.again || ai("again").checked);
+  function clearPlanQuote() {
+    quote=undefined;
+    index.clearQuote();
+    ai("window").hidden=true;
+    ai("again").checked=false;
+  }
   // HTML maxlength can silently truncate pasted text and counts UTF-16 units.
   // Count Unicode code points in the trimmed payload, as normalizePlan does.
   function textLength(value) {
@@ -269,21 +286,25 @@
     ai().setAttribute("aria-busy",String(active));
     index.setBusy(active);
     ai("lookup").disabled=active || !index.ready();
+    ai("original").hidden=ai("original-note").hidden=!planningKeys.has(planSignature(planInput()));
+    ai("original").disabled=ai("lookup").disabled;
     const readOnly=lookupOnly || index.recovering();
     ai().querySelector("summary").firstChild.textContent=readOnly?"找回规划草稿 ":"用 AI 拆分目标 ";
     ai("mode").textContent=readOnly?"不调用模型":"先估价，再确认";
     ai("intro").hidden=readOnly;
     ai("preview").hidden=readOnly;
     ai("preview").disabled=readOnly || ai("lookup").disabled;
-    ai("confirm").disabled=readOnly || active || !quote || !index.ready() || !index.confirmed() || !!state?.restore_required;
+    ai("again").disabled=readOnly || active || !!state?.restore_required;
+    ai("confirm").disabled=readOnly || active || !canConfirm();
     ai("restore").hidden=!state?.restore_required;
     byId("goal-submit").disabled=lookupOnly || saving || active;
   }
   window.addEventListener("forgepilot:restore",()=>planBusy(!!planning));
+  ai("again").onchange=()=>planBusy(!!planning);
   function clearPlan() {
     planning?.controller.abort();
-    planning=quote=suggestion=undefined;
-    index.clearQuote();
+    planning=suggestion=undefined;
+    clearPlanQuote();
     byId("goal-index-picker").hidden=false;
     ai("offer").hidden=ai("results").hidden=true;
     ai("model").textContent=ai("price").textContent=ai("slots").textContent=ai("count").textContent="";
@@ -297,7 +318,7 @@
       const charged=planning?.paid;
       if (id==="goal-repo") index.reset();
       clearPlan();
-      if (charged) planStatus("输入已更改，先前请求可能仍会计费。恢复原输入并重新确认可查询原请求。",true);
+      if (charged) planStatus("输入已更改，先前请求可能仍会计费。恢复原输入后，请先按原请求找回。",true);
     });
   }
   function validCost(data,field) {
@@ -397,33 +418,39 @@
   async function plan(action) {
     if (saving || planning || suggestion || form.hidden || !dialog.open || !canPlan()) return;
     if (lookupOnly && !canRecover()) return;
-    if ((lookupOnly || index.recovering()) && action!=="lookup") return;
-    const paid=action==="confirm", lookup=action==="lookup";
-    const input=planInput(),signature=JSON.stringify(input);
+    const paid=action==="confirm", original=action==="original", lookup=original || action==="lookup";
+    if ((lookupOnly || index.recovering()) && !lookup) return;
+    const input=planInput(),signature=planSignature(input);
+    const previous=planningKeys.get(signature);
+    if (original && !previous) return;
     if (!input.title || !input.repo) return planStatus("请先填写目标名称并选择仓库。",true);
     const error=briefError(input);
     if (error) return planStatus(error,true);
-    if (!index.ready() || (paid && (!quote || quote.signature!==signature || !index.confirmed() || state?.restore_required))) return;
+    if (!index.ready() || (paid && (!canConfirm() || quote.signature!==signature))) return;
     const request={controller:new AbortController(),paid};
     planning=request;
     planBusy(true);
     const confirmed=quote;
-    if (!paid) index.clearQuote();
-    quote=undefined;
+    // Looking up an uncertain request must not invalidate the only
+    // authorized retry if a fresh estimate is no longer available.
+    const keepRetry=original && confirmed?.retry;
+    if (paid || keepRetry) quote=undefined;
+    else clearPlanQuote();
     ai("confirm").textContent="确认调用模型";
     ai("offer").hidden=true;
     const current=()=>planning===request && dialog.open && !form.hidden && !saving &&
-      canPlan() && JSON.stringify(planInput())===signature;
+      canPlan() && planSignature(planInput())===signature;
     let received=false;
     try {
       if (paid) {
-        // Scope keys to this login and the user input, never to the price
-        // revision. A lost response must not turn a retry into a second bill.
-        if (!planningKeys.has(signature)) planningKeys.set(signature,crypto.randomUUID());
-        Object.assign(input,{revision:confirmed.revision,idempotency_key:planningKeys.get(signature),confirm:true,...index.approval()});
-      }
+        // Record the original window before sending. Abort, re-quote and
+        // failed recovery must never replace the first billing boundary.
+        const record=previous || {key:crypto.randomUUID(),window:confirmed.window};
+        if (!previous) planningKeys.set(signature,record);
+        Object.assign(input,{revision:confirmed.revision,idempotency_key:record.key,confirm:true,...index.approval()});
+      } else if (original) input.idempotency_key=previous.key;
       planStatus(paid?"正在生成任务草稿，尚未入队…":lookup?"正在查找已保存的草稿，不调用模型…":"正在读取规划模型与报价，不调用模型…");
-      const path=paid?"goals/plan":lookup?"goals/plan/lookup":"goals/plan/preview";
+      const path=paid?"goals/plan":original?"goals/plan/replay":lookup?"goals/plan/lookup":"goals/plan/preview";
       const result=await window.pilotAPI(path,input,request.controller.signal);
       if (!current()) return;
       received=true;
@@ -432,7 +459,9 @@
         showSuggestions(result,signature);
         if (paid) void window.refreshPilot();
       } else {
-        if (!validCost(result,"estimate_usd") || typeof result.revision!=="string" || !result.revision) {
+        const windowID=result?.receipt_window;
+        if (!validCost(result,"estimate_usd") || typeof result.revision!=="string" || !result.revision ||
+            windowID!==undefined && (typeof windowID!=="string" || !/^[a-f0-9]{64}$/.test(windowID))) {
           throw new Error("报价信息不完整，请重试。");
         }
         ai("model").textContent=result.provider+" / "+result.model;
@@ -440,26 +469,36 @@
         ai("slots").textContent=result.remaining+" 项";
         if (!globalThis.crypto?.randomUUID) throw new Error("请使用 HTTPS 或本机地址访问控制台，确保能够安全地识别重复请求。");
         index.showQuote(result);
-        quote={signature,revision:result.revision};
+        // Legacy servers cannot establish whether an old receipt survived.
+        const again=!!previous && (!windowID || previous.window!==windowID);
+        quote={signature,revision:result.revision,window:windowID,again};
+        ai("window").hidden=!again;
         ai("offer").hidden=false;
-        planStatus(planningKeys.has(signature)?"相同输入已请求过。再次确认会复用原请求编号。":"");
-        ai("confirm").scrollIntoView({block:"nearest"});
+        planStatus(previous && !again?"相同输入已请求过。建议先按原请求找回。再次确认会复用原请求编号。":"");
+        ai(again?"window":"confirm").scrollIntoView({block:"nearest"});
       }
     } catch(err) {
       if (!current()) return;
       const message=err.name==="TimeoutError"?"请求超时。":err.message;
-      if (lookup && err.status===404) {
-        planStatus("最近 64 次记录中没有匹配的成功草稿。请核对仓库、目标名称、说明和已选路径，或查看规划调用记录。本次查找未调用模型。",true);
-      } else if (paid && !received && !err.status) {
-        // A completed request can exhaust the budget for a new quote. Keep
-        // its original quote available for an explicitly authorized replay.
-        quote=confirmed;
+      const lost=paid && !received && !err.status;
+      if (lost || keepRetry) {
+        quote={...confirmed,retry:true};
+        if (lost && !quote.window) {
+          quote.again=true;
+          ai("again").checked=false;
+          ai("window").hidden=false;
+        }
         ai("offer").hidden=false;
         ai("confirm").textContent="确认重试原请求";
-        planStatus(message+" 原请求可能已计费，系统不会自动重试。若服务器先前未受理，确认重试可能触发一次计费调用。",true);
+      } else clearPlanQuote();
+      if (original && err.status===404) {
+        planStatus("未找到原请求的成功草稿。原请求可能已计费，请核对规划调用记录和账单。本次查找未调用模型。",true);
+      } else if (lookup && err.status===404) {
+        planStatus("最近 64 次记录中没有匹配的成功草稿。请核对仓库、目标名称、说明和已选路径，或查看规划调用记录。本次查找未调用模型。",true);
+      } else if (lost) {
+        planStatus(message+" 原请求可能已计费，请先按原请求找回。系统不会自动重试。若服务器先前未受理，确认重试可能触发一次计费调用。",true);
       } else {
-        index.clearQuote();
-        planStatus(message+(paid?" 请核对规划调用记录。保留原输入重新估价并确认时，会复用原请求编号。":""),true);
+        planStatus(message+(paid?" 请先按原请求找回并核对规划调用记录和费用。":""),true);
       }
     } finally {
       if (planning===request) {
@@ -469,10 +508,11 @@
     }
   }
   ai("preview").onclick=()=>plan("preview");
+  ai("original").onclick=()=>plan("original");
   ai("lookup").onclick=()=>plan("lookup");
   ai("confirm").onclick=()=>plan("confirm");
   ai("apply").onclick=()=>{
-    if (lookupOnly || saving || !canPlan() || !suggestion || suggestion.signature!==JSON.stringify(planInput())) return;
+    if (lookupOnly || saving || !canPlan() || !suggestion || suggestion.signature!==planSignature(planInput())) return;
     planSelection();
     if (ai("apply").disabled) return;
     const indexes=new Map(), append=draftSize();

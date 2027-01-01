@@ -2,6 +2,7 @@ package pilot
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"slices"
@@ -23,11 +24,12 @@ type PlanRequest struct {
 	ContextConfirmed planContextConfirm `json:"context_confirmed,omitempty"`
 }
 type PlanQuote struct {
-	Revision  string  `json:"revision"`
-	Provider  string  `json:"provider"`
-	Model     string  `json:"model"`
-	Estimate  float64 `json:"estimate_usd"`
-	Remaining int     `json:"remaining"`
+	ReceiptWindow string  `json:"receipt_window"`
+	Revision      string  `json:"revision"`
+	Provider      string  `json:"provider"`
+	Model         string  `json:"model"`
+	Estimate      float64 `json:"estimate_usd"`
+	Remaining     int     `json:"remaining"`
 	*PlanIndexPreview
 }
 type PlanResult struct {
@@ -114,7 +116,14 @@ func (e *Engine) offerLocked(input planSelection) (planOffer, error) {
 		provider = "default"
 	}
 	offer.PlanQuote = PlanQuote{Provider: provider, Model: p.Model, Estimate: cost, Remaining: max(0, e.cfg.Daily-e.db.Today)}
-	revision := []any{"goal-plan-v1", input.PlanInput, offer.PlanQuote.Provider, p.Model, cost, e.started, e.db.Day, e.revision()}
+	// A price and brief can be identical after the history loses the only
+	// evidence that a confirmation was already charged. Bind quotes to the
+	// current retention window, independently of the idempotency key.
+	if e.planWindow == "" {
+		e.planWindow = digest(rand.Text())
+	}
+	offer.ReceiptWindow = e.planWindow
+	revision := []any{"goal-plan-v2", input.PlanInput, offer.PlanQuote.Provider, p.Model, cost, e.started, e.db.Day, e.revision(), e.planWindow}
 	if preview != nil {
 		offer.PlanIndexPreview = preview
 		revision = append(revision, input.scope, sha, preview)
@@ -141,6 +150,25 @@ func (e *Engine) PreviewPlan(input PlanInput) (PlanQuote, error) {
 // A refresh, lost key or depleted budget must never force the administrator
 // to authorize a second payment to recover an existing successful draft.
 func (e *Engine) LookupPlan(input PlanInput) (PlanResult, error) {
+	return e.lookupPlan(input, "")
+}
+
+var ErrPlanLookupKey = errors.New("请提供原规划请求的有效幂等键")
+
+// LookupPlanByKey never falls back to another draft for the same brief.
+// In particular, a miss is not authorization to invoke a model.
+func (e *Engine) LookupPlanByKey(input PlanInput, key string) (PlanResult, error) {
+	if !bulkKey.MatchString(key) {
+		return PlanResult{}, ErrPlanLookupKey
+	}
+	return e.lookupPlan(input, planKeyDigest(key))
+}
+
+func planKeyDigest(key string) string {
+	return digest([]string{planClaim, key})
+}
+
+func (e *Engine) lookupPlan(input PlanInput, key string) (PlanResult, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.day()
@@ -149,10 +177,16 @@ func (e *Engine) LookupPlan(input PlanInput) (PlanResult, error) {
 	if err == nil && configured && e.cfg.Mode == "live" && !e.disabled(input.Repo) && e.fault == nil {
 		want := selected.requestDigest()
 		for _, p := range e.db.Plans {
+			if key != "" && p.Key != key {
+				continue
+			}
 			if p.Repo == input.Repo && p.Request == want && p.Call.Status == "ok" && e.planStepsAllowedLocked(p, selected.scope, p.Steps) {
 				return e.planResult(p, true)
 			}
 		}
+	}
+	if key != "" {
+		return PlanResult{}, errors.New("未找到原请求的可用成功草稿，请核对规划记录和账单。本次查询未调用模型")
 	}
 	return PlanResult{}, errors.New("近期没有可用的成功草稿，请核对仓库、目标名称及说明")
 }
@@ -186,7 +220,7 @@ func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req P
 	if err != nil {
 		return offer, result, err
 	}
-	key, request := digest([]string{planClaim, req.Key}), selected.requestDigest()
+	key, request := planKeyDigest(req.Key), selected.requestDigest()
 	for _, p := range e.db.Plans {
 		if p.Key != key {
 			continue
@@ -205,7 +239,7 @@ func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req P
 		return offer, result, err
 	}
 	if offer.Revision != req.Revision {
-		return offer, result, errors.New("需求、进程、日期或配置已变化，请重新预览估价")
+		return offer, result, errors.New("需求、进程、日期、配置或规划记录范围已变化，请先核对原请求和费用，再重新预览估价")
 	}
 	load := e.currentRepoLoad()[req.Repo]
 	if e.planCancel != nil || e.runningCount() >= e.cfg.Workers || load.Running >= load.Workers || !e.allowance.available(offer.seat) {
@@ -222,6 +256,11 @@ func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req P
 	if e.saveAccess(e.accessCopy(), AdminEntry(), "goal.plan", key[:24]) != nil {
 		e.db.Plans = prior
 		return offer, result, errors.New("无法保存规划授权，未发起模型调用")
+	}
+	if len(prior) == planHistoryLimit {
+		// Retained keys still replay before quote validation. Invalidate
+		// outstanding quotes only once the eviction is durable, before send.
+		e.planWindow = ""
 	}
 	if e.allowance.claims == nil {
 		e.allowance.claims = make(map[string]map[string]*roleHold)

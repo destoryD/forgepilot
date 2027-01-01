@@ -157,6 +157,12 @@ module.exports = async ({page,url,snap=async()=>{}}) => {
       assert.equal(await page.isChecked(consent),false);
       assert.ok(await page.isDisabled(send));
       await page.check(consent);
+      if(status===200) {
+        // This fixture has no window identifier, even on the new quote.
+        assert.ok(await page.isDisabled(send));
+        assert.equal(await page.isChecked("#goal-plan-again"),false);
+        await page.check("#goal-plan-again");
+      }
       await submit(send,"",status);
       const {idempotency_key,revision:sent,context_confirmed,confirm,...actual}=paid.at(-1);
       assert.match(idempotency_key,/^[0-9a-f-]{36}$/);

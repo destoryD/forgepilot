@@ -34,6 +34,25 @@ func goalRoutes(mux *http.ServeMux, e *pilot.Engine) {
 			send(w, map[string]any{"updated": updated, "message": fmt.Sprintf("已更新 %d 个排队步骤", updated)})
 		}
 	})
+	mux.HandleFunc("POST /api/goals/plan/replay", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			pilot.PlanInput
+			Key string `json:"idempotency_key"`
+		}
+		if !decode(w, r, &input) {
+			return
+		}
+		result, err := e.LookupPlanByKey(input.PlanInput, input.Key)
+		if errors.Is(err, pilot.ErrPlanLookupKey) {
+			reply(w, http.StatusBadRequest, "error", err.Error())
+			return
+		}
+		if err != nil {
+			reply(w, http.StatusNotFound, "error", err.Error())
+			return
+		}
+		send(w, result)
+	})
 	mux.HandleFunc("POST /api/goals/plan/lookup", func(w http.ResponseWriter, r *http.Request) {
 		var input pilot.PlanInput
 		if !decode(w, r, &input) {

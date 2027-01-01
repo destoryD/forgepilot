@@ -2,6 +2,11 @@
 
 上次基线为 `544fcfc`。原始扫描、审批和执行器可工作，状态为无版本 JSON，权限为单管理员。此后已实施下列改动。证据列按具体测试和版本记录，未验部分保持开放。
 
+## 未发布
+
+- [x] P0 [规划回执逐出与找回](docs/testing.md#规划回执逐出与找回)。连续 130 次模拟授权验证回执滚动，旧确认无法再次发起调用。已在 1.102.0 与开发版之间核对同卷回执和费用。未对接真实服务商账单。
+
+
 ## 1.102.0 批次验收
 
 - [x] P1 [规划建议来源](docs/testing.md#规划建议来源)。角色可按需接收建议，容量校验、主备调用、工作流试算和任务计划按同一规则选择。维护脚本和服务端均拒绝放错位置的字段，历史配置保留显式空列表。已对照 1.101.1 和本批次程序的恢复兼容性。
@@ -10,6 +15,7 @@
 - [x] P1 [看板摘要传输](docs/testing.md#看板摘要传输)。按客户端能力压缩大摘要，浏览器核对首次请求、未变更与任务新增。全量状态、报告、任务详情保持原协议。看板仍需在浏览器中处理全部可见行。
 - [x] P1 [管理目标排队步骤](docs/testing.md#目标排队步骤验收)。Edge 验证里程碑加选、操作切换、冲突处理、权限、审计和重启。已检查 1.101.1 的回退限制。
 - [x] P1 [Token 用量分析](docs/testing.md#token-用量验收)。已核对调用协议、权限、重启、缓存拆分、环比、分页与汇总导出。真实第三方账单仍待授权。
+- [x] 1.102.0 的 [CI](https://github.com/destoryD/forgepilot/actions/runs/53152610296)、[Compose](https://github.com/destoryD/forgepilot/actions/runs/53152610575) 和 [GHCR 预览](https://github.com/destoryD/forgepilot/actions/runs/53152610310/job/164597244550) 通过。三种镜像均已核对 `1.102.0-preview-14726bf56579` 的 AMD64、ARM64 摘要。未更新 `latest`。
 
 ## 交付记录
 
@@ -439,6 +445,7 @@
 | 部署项目与回退核对 | 维护多套环境及切回上一组镜像 | 验收中 | 命令行诊断 | 先创建后启动并复核 | 复用 switching、active 与升级备份 | 部署命令，HTTP 不变 | Python、Shell、Compose | 无显式项目名或插值交由 Compose | P0 | 冲突不调用 Docker，容器未核对不启动，失败后原记录可查 | test_rollback_rechecks_prepared_services_before_start、test-deploy.sh、test-prebuilt.sh |
 | 定时扫描合并预告 | 解释下次扫描可新增的任务数 | 本地已验 | 定时扫描列表 | 预览与实际领取共用匹配规则 | 按需计算，不入卷 | schedules 的 next_group | Go、HTTP、Edge | 预估不保证届时必有任务或额度 | P1 | 覆盖不同频率与最小正上限，单独执行或停用不显示 | TestScheduleNextGroupMatchesAdmission、TestScheduleNextGroupHTTP、test-schedule-limits.cjs |
 | 只读找回规划草稿 | 当日名额用尽时查看已保存的规划结果 | 本地已验 | 长期目标内找回与依赖列表 | 校验管理员与原输入 | 沿用规划记录 | 沿用 goals/plan/lookup | Go、HTTP、Edge | 仅可找回仍保留且范围有效的成功草稿 | P0 | 不调用模型、不扣费、不创建任务，恢复名额后能按原流程填入 | TestGoalLookupAfterTaskQuotaExhaustion、test-goal-recovery.cjs、test-goal-quota-volume.cjs |
+| 规划确认防重 | 响应丢失后找回指定草稿 | 本地已验 | 原请求找回、重新授权 | 核对摘要、权限和报价 | 复用最近 64 条回执 | plan/preview、plan/replay、plan | Go、HTTP、Edge、跨版同卷 | 历史已逐出时须另核账单 | P0 | 旧确认不重复调用，相同输入的另一请求不被误取 | [回执验收](docs/testing.md#规划回执逐出与找回) |
 | 任务列表往返 | 处理多页任务后继续核对同一批仓库 | 本地已验 | 详情返回、速览复制、失效提示与扫描确认 | 沿用扫描范围校验 | 仅限当前页面，不保存筛选内容 | 沿用任务和扫描接口 | 桌面、手机、浏览器历史、仓库变动 | 整页刷新后重新筛选 | P0 | 返回原列表保持筛选和有效页码，原仓库消失时要求重新选择 | test-task-scope.cjs、test-task-page.cjs |
 | 首装端口与源码升级 | 重启沿用指定项目名和演示端口，源码升级只启动核对过的服务 | 验收中 | 沿用部署指引 | 部署脚本与维护工具 | 本地环境文件、原卷与回退记录 | 命令行 | Shell、Python、Compose | 其他终端导出的变量可覆盖环境文件 | P0 | 项目名与端口写入一次且可复用，容器与预检不一致时阻止启动 | test-deploy.sh、test-prebuilt.sh、test-maintenance.py |
 | 路由等额判断 | 单轮上限恰好覆盖主模型和审查成本时仍可派发 | 本地已验 | 模型路由、工作流 | 首选和回退报价、并行预留、重审授权、付费前复查 | 保留原始账本和已有回执 | 任务、批量、工作流试算 | Go、Node、Edge | 模型返回的实际用量仍可能超出预留 | P0 | 相同额度不被误拦，确实超限仍阻止后续调用 | TestRouteCapPrecision、test-report-data.cjs、test-review-budget.cjs |

@@ -57,10 +57,16 @@ func TestGoalPlanIndexCompatibility(t *testing.T) {
 	plain := planningRequest(t, e)
 	q, err := e.PreviewPlan(plain.PlanInput)
 	legacy := json.RawMessage(`{"repo":"test/project","title":"private request title","description":"do not put the brief into history"}`)
-	want := digest([]any{"goal-plan-v1", legacy, q.Provider, q.Model, q.Estimate, e.started, e.db.Day, e.revision()})
+	oldQuote := digest([]any{"goal-plan-v1", legacy, q.Provider, q.Model, q.Estimate, e.started, e.db.Day, e.revision()})
+	want := digest([]any{"goal-plan-v2", legacy, q.Provider, q.Model, q.Estimate, e.started, e.db.Day, e.revision(), q.ReceiptWindow})
 	raw, _ := json.Marshal(plain.PlanInput)
-	if err != nil || q.PlanIndexPreview != nil || q.Revision != want || !bytes.Equal(raw, legacy) {
+	if err != nil || q.PlanIndexPreview != nil || !accessDigest.MatchString(q.ReceiptWindow) || q.Revision != want || !bytes.Equal(raw, legacy) {
 		t.Fatal("text-only quote changed", q, err)
+	}
+	legacyReq := plain
+	legacyReq.Revision = oldQuote
+	if _, err := e.DecomposeGoal(t.Context(), legacyReq); err == nil || f.requests.Load() != 0 {
+		t.Fatal("old quote authorized a new charge")
 	}
 	invalid := plain
 	invalid.ContextConfirmed = true
@@ -77,6 +83,9 @@ func TestGoalPlanIndexCompatibility(t *testing.T) {
 	}
 	if _, err := e.DecomposeGoal(t.Context(), plain); err != nil || e.db.Plans[0].Request != digest(legacy) {
 		t.Fatal("legacy receipt changed", err)
+	}
+	if got, err := e.DecomposeGoal(t.Context(), legacyReq); err != nil || !got.Replayed || f.requests.Load() != 1 {
+		t.Fatal("retained receipt not recovered by original key", err)
 	}
 	req := indexedPlanningRequest(t, e)
 	indexed, err := e.PreviewPlan(req.PlanInput)

@@ -128,6 +128,7 @@ type Engine struct {
 	accountKDF      chan struct{}
 	logReaders      int
 	planCancel      context.CancelFunc
+	planWindow      string // in-memory quote scope, rotated when a receipt is evicted
 	revisionPulse   revisionPulse
 	webhookEnabled  bool
 	allowance       allowanceState
