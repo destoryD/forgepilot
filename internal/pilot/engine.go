@@ -330,6 +330,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 type result struct {
 	review          *reviewCandidate
 	reviewWait      bool
+	reviewOutage    bool
 	completedCheck  bool
 	unsent          *unsentCorrection
 	observed        string
@@ -359,7 +360,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	err := e.execute(sub, t, &res)
 	bindingStop := errors.Is(err, agent.ErrSDKBindingMismatch) || errors.Is(err, errSDKCatalog) || errors.Is(err, errSDKLimit)
 	modelStop := terminalModelFailure(err) || bindingStop
-	sdkUnavailable := errors.Is(err, agent.ErrSDKUnavailable)
+	// A service outage says nothing about the patch, even when no review
+	// candidate can be retained. Local seat timeouts keep their own stop.
+	unavailable := errors.Is(err, agent.ErrSDKUnavailable) || res.reviewOutage && !res.reviewWait
 	if modelStop {
 		// Permanent rejections and billed failures require operator attention.
 		// Replaying the whole task could charge earlier roles twice.
@@ -487,7 +490,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		} else {
 			current.fail(reason + "，已保留通过测试的补丁。可确认费用后重新测试并审查")
 		}
-	case contextStop || refusal == nil && (modelStop || sdkUnavailable && !stopping && (res.permanent || current.Attempt >= current.Max)):
+	case contextStop || refusal == nil && (modelStop || unavailable && !stopping && (res.permanent || current.Attempt >= current.Max)):
 		// Local input limits and model diagnostics are not patch
 		// feedback. Even an existing PR with no candidate must keep
 		// its original repair instructions on an explicit retry.
@@ -554,7 +557,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	case res.permanent || current.Attempt >= current.Max:
 		current.fail(err.Error())
 	default:
-		if sdkUnavailable && refusal == nil {
+		if unavailable && refusal == nil {
 			// Keep first-only reviewers active. No code verdict was issued.
 			e.scheduleRetry(current, err.Error())
 		} else {
@@ -819,11 +822,12 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		}
 		// Cancellation during accounting cannot invalidate an explicit
 		// refusal or an outage already classified by every failing reviewer.
-		rejects, outage := rejectingRoles(err), temporaryReviewFailure(err)
+		rejects := rejectingRoles(err)
+		res.reviewOutage = temporaryReviewFailure(err)
 		_, contextStop := err.(reviewContextFailure)
 		stopped := ctx.Err()
-		res.completedCheck = stopped == nil || stopped == context.Canceled && (len(rejects) > 0 || outage || contextStop)
-		if !demo && t.Number == 0 && res.completedCheck && (outage || contextStop) {
+		res.completedCheck = stopped == nil || stopped == context.Canceled && (len(rejects) > 0 || res.reviewOutage || contextStop)
+		if !demo && t.Number == 0 && res.completedCheck && (res.reviewOutage || contextStop) {
 			// A one-shot review uses the same changes and original files
 			// without writer feedback or planning advice. Save only its size.
 			req.Feedback, req.Advice = "", ""
