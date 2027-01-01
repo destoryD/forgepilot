@@ -2,7 +2,7 @@
   "use strict";
 
   const schema = "forgepilot.model_routes.v1", maxBytes = 96*1024;
-  const {projected,budget,losesAmount,reviewLimit,routeSources:sources,complexities,previewComplexity,routeEstimate,describeRoute} = window.ForgeAgents;
+  const {projected,budget,losesAmount,reviewLimit,exceedsCostCeiling,routeSources:sources,complexities,previewComplexity,routeEstimate,describeRoute} = window.ForgeAgents;
   const roles = {main:"主 Agent",reviewer:"审查 Agent"};
   const prices = {input_per_million_usd:"输入",output_per_million_usd:"输出",
     cache_read_per_million_usd:"缓存读取", cache_write_per_million_usd:"缓存写入"};
@@ -77,7 +77,7 @@
       check(!p.fallback || (p.fallback.provider||"")!==(p.provider||"") ||
         normalize(p.fallback.model)!==normalize(p.model),"不能与角色的备用模型重复。");
       if (cfg.mode==="live")
-        check(!(p.attempt_usd && p.attempt_usd<result.cost || p.daily_usd && p.daily_usd<result.cost),
+        check(!exceedsCostCeiling(result.cost,p.attempt_usd) && !exceedsCostCeiling(result.cost,p.daily_usd),
           "角色单次及每日预算需覆盖 "+money(result.cost)+" 的主备预留。");
     }
   }

@@ -108,7 +108,8 @@ func (c Config) validateRoleBudgets() error {
 	roles := append([]role{path.writer, c.route(true).writer}, path.before...)
 	for _, r := range append(roles, path.after...) {
 		required := r.estimate()
-		if r.profile.AttemptUSD > 0 && required > r.profile.AttemptUSD || r.profile.DailyUSD > 0 && required > r.profile.DailyUSD {
+		if r.profile.AttemptUSD > 0 && exceedsCostCeiling(required, r.profile.AttemptUSD) ||
+			r.profile.DailyUSD > 0 && exceedsCostCeiling(required, r.profile.DailyUSD) {
 			return fmt.Errorf("%s 的单次或每日预算不足以覆盖主备模型预留额，至少需要 $%g", r.name, required)
 		}
 	}
@@ -268,7 +269,7 @@ func (e *Engine) roleReservation(t *Task, cfg Config) (map[string]*roleHold, str
 		if cap := r.profile.DailyUSD; cap > 0 && !canReserveDaily(e.dailyCommitted(hold.slot), hold.remaining, cap) {
 			return nil, hold.slot
 		}
-		if cap := r.profile.AttemptUSD; cap > 0 && hold.remaining > cap {
+		if cap := r.profile.AttemptUSD; cap > 0 && exceedsCostCeiling(hold.remaining, cap) {
 			return nil, ""
 		}
 		claim[r.name] = hold
@@ -421,9 +422,17 @@ func (e *Engine) checkCallBudgetLocked(t Task, r role) error {
 	}
 	// The primary can report more than its estimate. In that case a
 	// backup request must still fit the role's daily and attempt caps.
-	if r.profile.AttemptUSD > 0 && hold.charged+estimate > r.profile.AttemptUSD ||
-		r.profile.DailyUSD > 0 && exceedsCostCeiling(e.dailyCommitted(hold.slot), r.profile.DailyUSD) {
+	if limit := r.profile.AttemptUSD; limit > 0 && (hold.charged >= limit || exceedsCostCeiling(hold.charged+estimate, limit)) {
 		return fmt.Errorf("%s 的费用已超出单次或每日预算", r.name)
+	}
+	if limit := r.profile.DailyUSD; limit > 0 {
+		// A very small fallback estimate can round away when added to a
+		// fully spent cap. Check paid costs separately from active holds.
+		paid := e.db.RoleSpend[hold.slot] + e.unattributedSpend()
+		reserved, _ := e.roleReserved(hold.slot)
+		if !canReserveDaily(paid, max(reserved, estimate), limit) {
+			return fmt.Errorf("%s 的费用已超出单次或每日预算", r.name)
+		}
 	}
 	return nil
 }

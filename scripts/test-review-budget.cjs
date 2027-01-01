@@ -24,11 +24,12 @@ module.exports=async function reviewBudget({page,url,id,snap=async()=>{}}) {
     model_routes:[rule("simple",10,.72),rule("complex",50,3.52)]};
   const quote={base_sha:"a".repeat(40),source_attempt:1,estimate_usd:.69728,queued:false};
   const reason=scope=>"重审预留超过"+scope+"每日预算，请调整预算或审查模型配置后重新确认";
-  let offer={...quote,blocked_reason:reason("全局")},role="admin",reads=0;
+  let offer={...quote,blocked_reason:reason("全局")},role="admin",reads=0,previewRequests=0;
   const unexpected=[];
   const inject=async route=>{
     const req=route.request(),path=req.url().slice(url.length);
     if (req.method()==="POST" && path==="/api/workflows/preview") {
+      previewRequests++;
       const body=req.postDataJSON();
       return route.continue({postData:JSON.stringify({...body,values:{...draft,...body.values}})});
     }
@@ -295,6 +296,72 @@ module.exports=async function reviewBudget({page,url,id,snap=async()=>{}}) {
     if (await page.isVisible("#pref-accept")) await page.click("#pref-accept");
     await page.waitForSelector("#task-workspace");
     console.log("Legacy daily fallback preserved in both route and workflow previews");
+
+    // Only the routed reviewer needs $0.06 + $0.055904. The default
+    // reviewer's lower output rate fits even the one-microdollar short cap.
+    Object.assign(draft,{daily_usd:.5,input_per_million_usd:1,output_per_million_usd:1,
+      agents:{main:{model:"base-code"},reviewer:{model:"base-review",context_kib:48,max_tokens:4096,
+        fallback:{model:"backup-review",input_per_million_usd:1,output_per_million_usd:1}}},
+      model_routes:[{repo,source:"manual",reviewer:{model:"routed-review",output_per_million_usd:2}}]});
+    await page.setViewportSize(desktop);
+    await reload();
+    await page.click("#settings-open");
+    await page.click("#pref-tab-agents");
+    const card=page.locator('#pref-agents [data-role="reviewer"]');
+    const limits=["attempt_usd","daily_usd"].map(key=>card.locator('[data-key="'+key+'"]'));
+    if (await card.locator(".ag-advanced summary").isHidden()) await card.locator(".ag-fold").click();
+    if (await limits[0].isHidden()) await card.locator(".ag-advanced summary").click();
+    for (const field of limits) {
+      await field.fill("0.115904");
+      assert.ok(await field.evaluate(el=>el.validity.valid && el.valueAsNumber===.115904));
+    }
+    await page.click("#pref-tab-routes");
+    await page.selectOption("#route-test-repo",repo);
+    await page.selectOption("#route-test-source","manual");
+    const reviewPhases=["review_first","review_repair"];
+    for (const name of reviewPhases) {
+      assert.match(await phase(name).innerText(),/预留 \$0\.115904[\s\S]*routed-review/);
+      assert.equal(await phase(name).locator(".mr-error").count(),0);
+    }
+    await page.click("#pref-tab-workflow");
+    await page.waitForSelector("#wt-preview:enabled");
+    await page.selectOption("#wt-repo",repo);
+    await page.selectOption("#wt-source","manual");
+    const funded=await preview();
+    assert.equal(funded.agents.reviewer.attempt_usd,.115904);
+    assert.equal(funded.agents.reviewer.daily_usd,.115904);
+    for (const name of reviewPhases) {
+      const result=funded[name],button="#wt-"+name.replace("_","-");
+      assert.equal(result.route,1);
+      assert.ok(!result.blocked && !result.blocked_reason && !result.role_budget_slot);
+      assert.ok(Math.abs(result.reserved_usd-.115904)<1e-15);
+      assert.equal(result.waves[0].roles[0].fallback.reserved_usd,.055904);
+      await page.click(button);
+      assert.match(await page.innerText(button),/\$0\.115904/);
+      assert.match(await page.innerText("#wt-graph"),/routed-review[\s\S]*backup-review/);
+    }
+    const beforeShort=previewRequests;
+    for (const field of limits) {
+      await page.click("#pref-tab-agents");
+      await field.fill("0.115903");
+      assert.ok(await field.evaluate(el=>el.validity.valid && el.valueAsNumber===.115903));
+      await page.click("#pref-tab-routes");
+      assert.match(await page.innerText("#route-result.mr-error"),/角色单次及每日预算需覆盖 \$0\.115904/);
+      await page.click("#pref-tab-workflow");
+      assert.ok(await page.isHidden("#wt-result"));
+      await page.click("#wt-preview");
+      assert.match(await page.innerText("#wt-status.wt-warn"),/角色单次及每日预算需覆盖 \$0\.115904/);
+      assert.ok(await page.isHidden("#wt-result"));
+      assert.equal(previewRequests,beforeShort);
+      await page.click("#pref-tab-agents");
+      await field.fill("0.115904");
+    }
+    await page.click("#pref-tab-workflow");
+    assert.deepEqual((await preview()).review_first,funded.review_first);
+    await page.click("#pref-close");
+    await page.click("#pref-accept");
+    await page.waitForSelector("#task-workspace");
+    console.log("Exact role caps and one-microdollar shortfalls verified in route and workflow previews");
     assert.deepEqual(unexpected,[]);
     console.log("Review-only route caps, global and repository budgets, quotes and temporary balance verified");
   } finally {

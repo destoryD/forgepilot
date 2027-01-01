@@ -151,6 +151,24 @@ console.log("Report and cost snapshots, UTC dates, coverage, planning, labels an
 // Exercise the same quote function used by the route editor, including its
 // cached default team. A price override makes the preferred team too costly.
 require("../internal/web/static/agents.js");
+require("../internal/web/static/routes.js");
+{
+  const cap=.115904, main={context_kib:48,max_tokens:4096,attempt_usd:cap,daily_usd:cap,
+    fallback:{model:"backup",input_per_million_usd:1,output_per_million_usd:1}};
+  const cfg={mode:"live",model:"base",input_per_million_usd:1,output_per_million_usd:2,agents:{main}};
+  const rules=[{source:"issue",main:{model:"routed"}}];
+  const {projected,exceedsCostCeiling}=window.ForgeAgents;
+  const validate=()=>window.ForgeRoutes.validateValue(rules,cfg);
+  assert.ok(projected({...cfg,model_routes:rules},1).main.cost>cap);
+  assert.equal(validate(),"");
+  for (const key of ["attempt_usd","daily_usd"]) {
+    main[key]=.115903;
+    assert.match(validate(),/主备预留/);
+    main[key]=cap;
+  }
+  assert.equal(exceedsCostCeiling(1+2*Number.EPSILON,1),false);
+  assert.equal(exceedsCostCeiling(1+3*Number.EPSILON,1),true);
+}
 {
   const {routeEstimate}=window.ForgeAgents;
   // Pin these terms so changing the deployment example cannot change this boundary.

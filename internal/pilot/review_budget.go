@@ -25,7 +25,7 @@ func (c Config) reviewBudgetBlock(repo, source string, repair bool, choice TaskE
 		if limit := role.profile.DailyUSD; limit > 0 && !canReserveDaily(0, amount, limit) {
 			return "重审预留超过角色每日预算" + advice
 		}
-		if limit := role.profile.AttemptUSD; limit > 0 && amount > limit {
+		if limit := role.profile.AttemptUSD; limit > 0 && exceedsCostCeiling(amount, limit) {
 			return "重审预留超过角色单次预算" + advice
 		}
 	}

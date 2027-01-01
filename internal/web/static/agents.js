@@ -221,12 +221,12 @@
     }
     return details.join(" · ");
   }
-  // Match the scheduler's two-ULP allowance at a fixed daily ceiling.
-  function exceedsDaily(amount,limit) {
+  // Match the scheduler's two-ULP allowance at a fixed cost ceiling.
+  function exceedsCostCeiling(amount,limit) {
     return limit>0 && amount>limit && amount>roundedCeiling(limit);
   }
   function reviewLimit(amount,global,repo) {
-    const scope=exceedsDaily(amount,global)?"全局":exceedsDaily(amount,repo)?"仓库":"";
+    const scope=exceedsCostCeiling(amount,global)?"全局":exceedsCostCeiling(amount,repo)?"仓库":"";
     return scope ? "重审预留超过"+scope+"每日预算，请调整预算或审查模型配置后重新确认。" : "";
   }
 
@@ -995,5 +995,5 @@
     setValue(initial || {});
     return {getValue, setValue, applyWorkflow, validate, refresh, focusError,setPromptTemplate};
   }
-  window.ForgeAgents = {mount,validationModel,protocol,agentSDK,reservation,budget,losesAmount,isPrice,reviewLimit,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
+  window.ForgeAgents = {mount,validationModel,protocol,agentSDK,reservation,budget,losesAmount,isPrice,reviewLimit,exceedsCostCeiling,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
 })();
