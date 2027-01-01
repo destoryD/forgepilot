@@ -24,7 +24,9 @@
 - `go test -count=1 -run 'Test(TokenArchive|TokenHistory)' ./internal/pilot ./internal/web`。验证同日新旧记录混合、明细滚动、并发结算、写失败回滚、重复读取、条件请求、权限撤销与重启。7 次调用中有 2 次缺用量，3 次旧归档无法核对，另 2 次中 1 次保留拆分，结果为 50%。
 - `node scripts/test-report-data.cjs` 核对输入为零且只有输出时的计数。`node scripts/test-ui.cjs` 在桌面与 320 像素下验证筛选、分期、数据缺口和 JSON。隔离控制面实测 65 次回环规划合计 27,430 Token，拆分覆盖为 0/65，重启后结果一致。
 - `python3 scripts/test-token-coverage-upgrade.py /path/to/forgepilot-1.104.0 /path/to/forgepilot-candidate` 需要两份可在本机执行的控制面。脚本仅使用一次性目录和回环模型。先让 1.104.0 写入 65 次调用，再以候选版本读取并重放。覆盖为 32/64，1 次旧归档未知，此时旧版仍能读取。新增两次后共 1,675 Token，费用 0.00603 美元，覆盖为 33/66，重启后不变。旧版的 `-check-state live` 和 `-check-token-archive live` 均拒绝新卷。已在 Windows 上实测。
-- 用候选程序的两种检查逐一验证 7 个有效样本和 `scripts/test-maintenance.py` 的 159 个非法样本。维护测试还覆盖备份、恢复和停机前后复检。`scripts/test-linux.sh` 已在离线 QEMU 的 AMD64、ARM64 上核对两种检查，旧行和混合行通过，越界行被拒，`/data` 保持空目录。`scripts/test-compose.sh` 包含相应镜像检查，本轮未运行 Docker 守护进程。
+- 用候选程序的两种检查逐一验证 7 个有效样本和 `scripts/test-maintenance.py` 的 159 个非法样本。维护测试还覆盖备份、恢复和停机前后复检。`scripts/test-linux.sh` 已在离线 QEMU 的 AMD64、ARM64 上核对两种检查，旧行和混合行通过，越界行被拒，`/data` 保持空目录。`scripts/test-compose.sh` 另在 CI 中检查项目 Dockerfile 构建的镜像。
+- Linux AMD64 离线回归使用 1.104.0（`eebad66`）和开发提交 `7d18363` 的控制面与执行器。在 QEMU 内运行 Docker 29.10.2 和 Compose 5.8.1，沿用 `compose.yaml` 和 `compose.live.yaml`。用本地 Alpine 与两组二进制装配镜像，未拉取 GHCR 镜像。两服务均以 UID 10001 和只读根目录启动，只有执行器挂载 Docker 套接字。
+- 在一次性实仓卷执行 65 次回环规划，保留卷更换两个容器，再执行 2 次并再次重建。每一步都核对模型实际接收的请求数（65、67、67）。最终 64 条明细与 3 条归档合计 1,675 Token，含 8 个缓存读取 Token。模拟费用 0.00603 美元，拆分覆盖 33/66，1 次旧归档未知。受限查看者看不到规划明细，撤销后读取返回 401。维护工具用两版镜像核对快照，旧卷两版均通过，新统计落盘后仅新镜像通过。
 
 ## 缓存读取排行
 
