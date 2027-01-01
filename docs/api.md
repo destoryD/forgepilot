@@ -349,6 +349,8 @@ Content-Type: application/json
 
 1.105.0 长期趋势导出的 `metric` 表示当前图表，取值为 `tokens`、`cost_usd`，无可绘制数值时为 `null`。切换图表不会改变 `total` 和按时间升序排列的 `series`。所有费用都取自已记录的 `cost_usd`，无须追加估算或归档金额。此字段仅存在于下载文件中。
 
+从趋势进入留存明细后，浏览器下载的汇总 JSON 增加 `trace`。其中 `from`、`to` 是原分期内含首尾的 UTC 日期，`repo` 是原筛选的仓库名（沿用当前授权明细中的大小写，空串表示全部可见仓库），`kind` 为 `all`、`task` 或 `planning`。外层日期、`kind` 和 `filters` 表示当前进一步筛选后的范围。例如 `trace.kind` 为 `task`、外层 `kind` 为 `failed` 时，只汇总研发任务中留存的失败及中断调用。普通明细、趋势导出和服务端响应不增加该字段。
+
 ```json
 {"view":"token_history","mode":"live","day":"2027-01-01","from":"2026-01-01","planning":true,"partial":false,"rows":[{"day":"2027-01-01","repo":"demo/checkout","kind":"planning","calls":65,"missing":0,"estimated":0,"failed":0,"input":22100,"output":5330,"read":0,"write":0,"cost_usd":0.03276,"cache_coverage":{"known":65,"reported":0},"archived":1}]}
 ```

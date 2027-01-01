@@ -94,13 +94,20 @@
       clipped:requested<first,total,series};
   }
 
-  // Keep only the current selection across reloads. Do not merge the
-  // long-term aggregate with the separately authorized detailed report.
-  window.ForgeTokenHistory=(root,status)=>{
+  // Keep only view preferences and a return position across reloads. Do
+  // not merge the aggregate with the separately authorized detail report.
+  window.ForgeTokenHistory=(root,status,onTrace)=>{
     const el=id=>root.querySelector("#tokens-history-"+id);
     const set=(id,text)=>{el(id).textContent=text;};
     const choice={...defaults};
-    let source,report,preferredMetric="tokens";
+    let source,report,returnTo,preferredMetric="tokens";
+    // A refresh, page change or metric switch can detach a control before
+    // its event runs. Only the controls in the current view can act.
+    function bind(node,event,action) {
+      node[event]=()=>{
+        if(!root.hidden && node.isConnected && root.contains(node)) action();
+      };
+    }
     function clear() {
       source=report=undefined;
       root.hidden=true;
@@ -117,7 +124,11 @@
       }
       select.value=choice[id];
     }
-    function show(raw) {
+    function show(raw,restore=false) {
+      // Carry only the entry point across the separate detail request.
+      // Recompute its availability and page from the newly authorized data.
+      const target=restore?returnTo:undefined;
+      clear();
       source=snapshot(raw);
       root.innerHTML=`
         <section class="tu-filters" aria-label="筛选长期用量">
@@ -141,18 +152,19 @@
       options("kind",kinds);
       for(const id of Object.keys(defaults)) {
         el(id).value=choice[id];
-        el(id).onchange=()=>{choice[id]=el(id).value;render();};
+        bind(el(id),"onchange",()=>{choice[id]=el(id).value;render();});
       }
-      el("reset").onclick=()=>{
+      bind(el("reset"),"onclick",()=>{
         preferredMetric="tokens";
         for(const [id,value] of Object.entries(defaults)) choice[id]=el(id).value=value;
         render();
-      };
+      });
       root.hidden=false;
-      render();
+      render(target);
+      returnTo=undefined;
     }
 
-    function render() {
+    function render(target) {
       report=undefined;
       const box=el("results");
       box.hidden=true;
@@ -203,7 +215,10 @@
           </div>
           <div id="tokens-history-chart" role="img"></div>
           <div id="tokens-history-axis" class="tu-line tu-context" aria-hidden="true"></div>
-          <p id="tokens-history-peak" role="status"></p>
+          <div class="tu-line tu-history-peak">
+            <p id="tokens-history-peak" role="status"></p>
+            <span id="tokens-history-peak-action"></span>
+          </div>
         </section>
         <div id="tokens-history-notes">
           <p>已归档 <strong id="tokens-history-archived"></strong> 次，指已移出调用明细、仍计入长期汇总的调用。失败或中断 <strong id="tokens-history-failed"></strong> 次。</p>
@@ -252,17 +267,46 @@
       report.metric=null;
       if(!el("trend").hidden) {
         select.value=!m.total?"cost_usd":!m.cost_usd?"tokens":preferredMetric;
-        select.onchange=()=>{
+        bind(select,"onchange",()=>{
           preferredMetric=select.value;
           chart();
-        };
+        });
         chart();
       }
-      if(m.calls) rows(0);
+      if(m.calls) rows(0,target);
       box.hidden=false;
       status("",!!m.calls);
+      if(target) {
+        const button=target.peak?el("peak-detail"):root.querySelector(`[data-history-detail="${target.from}"]`);
+        button?.focus();
+      }
     }
     const label=b=>b.from===b.to?b.from:b.from+" 至 "+b.to;
+    function traceAction(parent,b,peak=false) {
+      if(typeof onTrace!=="function") return;
+      if(b.archived===b.calls) {
+        const note=document.createElement("small");
+        note.textContent="已全部归档";
+        parent.append(note);
+        return;
+      }
+      const button=document.createElement("button");
+      button.type="button";
+      button.className="plain tu-history-detail";
+      button.textContent="查看留存明细";
+      button.setAttribute("aria-label","查看留存明细 · "+(peak?"峰值 ":"")+label(b));
+      if(peak) button.id="tokens-history-peak-detail";
+      else button.dataset.historyDetail=b.from;
+      bind(button,"onclick",()=>{
+        if(!report?.series.includes(b)) return;
+        const {repo,kind,planning}=report;
+        const {from,to,archived,calls}=b;
+        // The chart need not peak on the currently visible list page.
+        returnTo={peak,from:peak?el("rows").firstElementChild?.dataset.historyFrom:from};
+        onTrace({from,to,repo,kind,archived,calls,planning});
+      });
+      parent.append(button);
+    }
     function chart() {
       const {series,unit}=report;
       report.metric=el("metric").value;
@@ -277,6 +321,8 @@
       el("legend").hidden=cost;
       set("title",title);
       set("peak",caption);
+      el("peak-action").replaceChildren();
+      traceAction(el("peak-action"),peak,true);
       const graph=el("chart");
       graph.classList.toggle("tu-short",series.length<4);
       graph.setAttribute("aria-label",title+"，"+caption+"。各期数据见下方分期用量。");
@@ -313,8 +359,12 @@
         el("axis").append(tick);
       }
     }
-    function rows(start) {
+    function rows(start,target) {
       const size=8,list=report.series.filter(b=>b.calls).reverse();
+      if(target) {
+        const index=list.findIndex(b=>b.from===target.from && (target.peak || b.calls>b.archived));
+        if(index>=0) start=Math.floor(index/size)*size;
+      }
       el("rows").replaceChildren(...list.slice(start,start+size).map(b=>{
         const row=document.createElement("li");
         row.dataset.historyFrom=b.from;
@@ -326,6 +376,7 @@
           row.append(column);
         };
         item(label(b),number(b.calls)+" 次调用 · 已归档 "+number(b.archived)+" 次");
+        traceAction(row.firstElementChild,b);
         item(b.calls>b.missing?number(b.total)+" Token":"用量未记录","输入 "+amount(b,"input")+" · 输出 "+amount(b,"output"));
         const c=b.cache_coverage;
         item("缓存读 / 写 "+cacheAmount(b),"拆分覆盖 "+coverage(c)+
@@ -337,8 +388,8 @@
       el("prev").parentElement.hidden=list.length<=size;
       el("prev").disabled=start===0;
       el("next").disabled=start+size>=list.length;
-      el("prev").onclick=()=>rows(start-size);
-      el("next").onclick=()=>rows(start+size);
+      bind(el("prev"),"onclick",()=>rows(start-size));
+      bind(el("next"),"onclick",()=>rows(start+size));
       set("page",(1+start/size)+" / "+Math.ceil(list.length/size));
     }
     return {clear,show,exportData:()=>report?.total.calls?report:undefined};

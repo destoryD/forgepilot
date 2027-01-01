@@ -6,7 +6,7 @@ global.window ??= {};
 require("../internal/web/static/report-data.js");
 require("../internal/web/static/token-data.js");
 const {snapshotOf,day,date,malformed}=window.ForgeReportData;
-const {analyze,bounds,dimensions}=window.ForgeTokenData;
+const {analyze,bounds,dimensions,retained}=window.ForgeTokenData;
 
 const shop="Shop/App",lib="Sample/Lib",end="2028-03-02";
 const report={view:"report",mode:"live",day:end,spent_usd:47,repositories:[shop,lib],tasks:[]};
@@ -159,6 +159,33 @@ assert.equal(select(limited,{kind:"planning"}).total.calls,0);
 assert.equal(select(limited).total.total,290);
 assert.ok(snapshotOf({...report,planning_calls:[]}).planning);
 const demo=snapshotOf({...raw,mode:"demo"});
+// A reauthorized trend drill-down can only narrow the retained snapshot.
+// March 2 includes two failed task calls and one interrupted plan here.
+const scope={from:end,to:end,repo:"shop/APP",kind:"task",planning:true};
+const traced=retained(s,scope);
+assert.deepEqual([...traced.repos.values()],[shop]);
+assert.deepEqual([...traced.models.values()],[northModel]);
+assert.deepEqual([...traced.providers.keys()],["north"]);
+assert.equal(traced.calls.length,2);
+assert.equal(select(traced,{kind:"failed"}).total.calls,2);
+assert.equal(select(traced,{kind:"missing"}).total.calls,1);
+assert.equal(select(traced,{kind:"planning"}).total.calls,0);
+assert.equal(select(traced).previous.calls,0);
+const justPlans=retained(s,{...scope,kind:"planning"});
+assert.equal(select(justPlans,{kind:"failed"}).total.cost,.125);
+assert.equal(select(justPlans,{kind:"task"}).total.calls,0);
+assert.equal(retained(s,{...scope,kind:"all",repo:""}).calls.length,5);
+assert.equal(retained(s,{...scope,from:first,to:first}).calls.length,1);
+assert.equal(retained(s,{...scope,from:"2028-02-29",to:"2028-02-29"}).calls.length,1);
+assert.equal(retained(limited,scope).calls.length,2);
+for(const bad of [{repo:"other/repo"},{kind:"unknown"},{to:"2028-03-03"},{from:"2028-02-31"},{to:first}])
+  assert.equal(retained(s,{...scope,...bad}),null);
+assert.equal(retained(demo,scope),null);
+assert.equal(retained(limited,{...scope,kind:"planning"}),null);
+assert.equal(retained(limited,{...scope,kind:"all"}),null);
+assert.equal(retained(s,{...scope,kind:"all",planning:false}),null);
+assert.equal(query({kind:"failed"}).total.calls,3);
+assert.equal(JSON.stringify(raw),before);
 assert.equal(demo.planning,false);
 assert.deepEqual([select(demo).simulated,select(demo).total.calls,select(demo).previous.calls],[7,0,0]);
 assert.equal(select(demo).ranked.length,0);

@@ -128,6 +128,19 @@ module.exports=async function(page) {
     await total(50);
     await read(history,{action:"tab-history",etag:annual,json:trend});
     await total(105,"history-total");
+    // Never send the trend validator to the details endpoint. While a
+    // conditional read is pending, the trace label must clear as well.
+    await read(detail,{action:"history-peak-detail",etag:updated,json:report(100),pending:true});
+    await total(105);
+    assert.match(await el("trace-title").innerText(),/market\/checkout/);
+    await read(detail,{status:304,prior:updated,etag:updated,pending:true});
+    await total(105);
+    assert.equal(await el("repo").inputValue(),":"+shop);
+    await read(detail,{status:403,prior:updated,json:{error:"无权读取"},pending:true});
+    await cleared();
+    await read(history,{action:"trace-back",etag:annual,json:trend,pending:true});
+    await total(105,"history-total");
+    assert.equal(await el("history-repo").inputValue(),shop);
   } finally {
     try {
       await open("tasks");

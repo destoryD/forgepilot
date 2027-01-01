@@ -157,8 +157,8 @@
   // Each open page owns its own validated snapshot. resource only returns
   // the previous object after checking the session and a matching 304.
   async function readReport(signal,prior) {
-    const {etag,data}=await resource("state?view=report",undefined,signal,prior);
-    return {etag,data:prior && data===prior.data ? data : snapshotOf(data)};
+    const {etag,data,tag}=await resource("state?view=report",undefined,signal,prior);
+    return {etag,tag,data:prior && data===prior.data ? data : snapshotOf(data)};
   }
   // A model's display name alone does not identify its provider. Preserve
   // the distinct unknown provider ("") when no filter is set (undefined).

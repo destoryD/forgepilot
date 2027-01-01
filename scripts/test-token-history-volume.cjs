@@ -118,6 +118,89 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
     for(const [i,height] of heights.entries()) assert.ok(Math.abs(height-amounts[i].cost_usd/peak.cost_usd*100)<1e-8);
     const [fees]=await Promise.all([page.waitForEvent("download"),page.click("#tokens-export")]);
     assert.deepEqual(JSON.parse(fs.readFileSync(await fees.path(),"utf8")),{...exported,metric:"cost_usd"});
+
+    // Follow the fee peak through a fresh, independently authorized report.
+    // If midnight isolated the evicted call, select a period with retained calls.
+    const period=peak.calls>peak.archived?peak:exported.series.findLast(b=>b.calls>b.archived);
+    assert.ok(period);
+    const {from,to}=period,retained=period.calls-period.archived;
+    const trace={from,to,kind:"planning",repo:brief.repo};
+    const link=period===peak?"#tokens-history-peak-detail":
+      '#tokens-history-rows li[data-history-from="'+from+'"] button[data-history-detail]';
+    const reportURL=url+"/api/state?view=report",historyURL=url+"/api/tokens/history";
+    const reads=[],viewport=page.viewportSize();
+    const observe=req=>{
+      if([reportURL,historyURL].includes(req.url()) || req.url().startsWith(url+"/api/goals/plan")) {
+        reads.push(req.method()+" "+req.url());
+      }
+    };
+    const follow=async (selector,endpoint)=>{
+      const [res]=await Promise.all([page.waitForResponse(endpoint),page.click(selector)]);
+      assert.equal(res.status(),200);
+      await page.waitForSelector("#tokens-refresh:enabled");
+      return res.json();
+    };
+    const checkHistory=async ()=>{
+      for(const [id,value] of Object.entries({kind:trace.kind,repo:trace.repo,metric:"cost_usd",unit:"day",period:"30"})) {
+        assert.equal(await page.inputValue("#tokens-history-"+id),value,id);
+      }
+      assert.equal(await page.innerText("#tokens-history-calls"),"65");
+      assert.equal(await page.innerText("#tokens-history-archived"),"1");
+      assert.equal(await page.innerText("#tokens-history-peak"),caption);
+    };
+    page.on("request",observe);
+    try {
+      await page.selectOption("#tokens-history-kind",trace.kind);
+      await page.selectOption("#tokens-history-repo",trace.repo);
+      await checkHistory();
+      const report=await follow(link,reportURL);
+      await page.waitForSelector("#tokens-trace");
+      assert.ok(report.planning_at_cap && report.planning_calls.length===64);
+      const receipts=report.planning_calls.filter(p=>{
+        const date=new Date(p.call.time).toISOString().slice(0,10);
+        return p.repo===trace.repo && from<=date && date<=to;
+      });
+      assert.equal(receipts.length,retained);
+      for(const [id,value] of Object.entries({period:"custom",from,to,repo:":"+trace.repo,kind:trace.kind})) {
+        assert.equal(await page.inputValue("#tokens-"+id),value,id);
+      }
+      assert.equal(await page.innerText("#tokens-total"),(retained*422).toLocaleString("zh-CN"));
+      const [download]=await Promise.all([page.waitForEvent("download"),page.click("#tokens-export")]);
+      const detail=JSON.parse(fs.readFileSync(await download.path(),"utf8"));
+      assert.deepEqual(detail.trace,trace);
+      assert.deepEqual([detail.from,detail.to,detail.kind,detail.filters.repo],[from,to,trace.kind,trace.repo]);
+      assert.equal(detail.metrics.calls,retained);
+      assert.equal(detail.metrics.total,retained*422);
+      assert.ok(Math.abs(detail.metrics.cost-receipts.reduce((sum,p)=>sum+p.call.cost_usd,0))<1e-9);
+      for(const [width,height,name] of [[1360,880,"token-history-volume-trace"],[320,760,"mobile-token-history-volume-trace"]]) {
+        await page.setViewportSize({width,height});
+        await page.locator("#tokens-trace").evaluate(async node=>{
+          await document.fonts.ready;
+          node.scrollIntoView({block:"center",behavior:"instant"});
+          await new Promise(resolve=>requestAnimationFrame(resolve));
+        });
+        for(const id of ["page","content","trace","trace-back"]) {
+          assert.ok(await page.locator("#tokens-"+id).evaluate(node=>{
+            const r=node.getBoundingClientRect();
+            return r.width>0 && r.left>=-1 && r.right<=innerWidth+1 && node.scrollWidth<=node.clientWidth+1;
+          }),name+" overflow "+id);
+        }
+        assert.ok(await page.locator("#tokens-trace-back").evaluate(node=>{
+          const r=node.getBoundingClientRect();
+          return r.top>=0 && r.bottom<=innerHeight+1;
+        }),name+" back button outside viewport");
+        await snap(name);
+      }
+      const fresh=await follow("#tokens-trace-back",historyURL);
+      assert.deepEqual(fresh.rows,history.rows);
+      await page.waitForSelector("#tokens-history-rows li");
+      await checkHistory();
+      assert.ok(await page.isHidden("#tokens-trace"));
+      assert.deepEqual(reads,["GET "+reportURL,"GET "+historyURL]);
+    } finally {
+      page.off("request",observe);
+      await page.setViewportSize(viewport);
+    }
     assert.equal(plans.length-before,65);
     console.log("Live history preserved 65 plans, 27,430 tokens, retained window and billed cost across restart");
   } finally {

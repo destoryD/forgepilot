@@ -24,6 +24,30 @@
     if (!Number.isInteger(start)) return null;
     return {start,end:s.end};
   }
+  // A trend can outlive its receipts. Never synthesize missing calls, reuse
+  // old labels, or let the "failed"/"missing" filters widen the source.
+  function retained(s,{from,to,repo,kind,planning}) {
+    const range=bounds(s,"custom",from,to);
+    if (!range || s.demo || typeof repo!=="string" || !["all","task","planning"].includes(kind) ||
+        (kind==="planning" && !s.planning) || (kind==="all" && planning!==s.planning)) return null;
+    const name=repo && s.repos.get(repo.toLowerCase());
+    if (repo && !name) return null;
+    const matches=r=>!name || r.repo===name;
+    const calls=[],repos=new Map(),models=new Map(),agents=new Map(),providers=new Map();
+    if (name) repos.set(name.toLowerCase(),name);
+    for (const c of s.calls) {
+      if (c.day<range.start || c.day>range.end || c.status==="simulated" || !matches(c) || !kinds[kind](c)) continue;
+      calls.push(c);
+      repos.set(c.repo.toLowerCase(),c.repo);
+      models.set(c.model,s.models.get(c.model));
+      agents.set(c.agent,s.agents.get(c.agent));
+      providers.set(c.provider,s.providers.get(c.provider));
+    }
+    return {snapshot:s.snapshot,end:s.end,month:s.month,demo:s.demo,planning:s.planning,
+      planningAtCap:kind!=="task" && s.planningAtCap,
+      issues:s.issues.filter(r=>matches(r) && (r.planning?kind!=="task":kind!=="planning")),
+      calls,repos,models,agents,providers};
+  }
   function empty() {
     return {calls:0,reported:0,missing:0,input:0,output:0,total:0,read:0,write:0,
       cacheReported:0,invalidCache:0,estimated:0,estimatedCallTokens:0,fallback:0,failed:0,cost:0};
@@ -92,5 +116,5 @@
       (r.capped || r.omitted || r.mismatch)) || (includePlanning && s.planningAtCap);
     return {start,end,span,width,total,previous,bins,ranked,simulated,incomplete};
   }
-  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions,hasMetric});
+  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions,hasMetric,retained});
 })();

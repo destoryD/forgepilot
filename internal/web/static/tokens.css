@@ -16,6 +16,20 @@
 #tokens-page .tu-switch [aria-pressed=true] {
   color:var(--nav-active);background:var(--nav-paper);box-shadow:0 1px 4px #0e1a3014;font-weight:640
 }
+#tokens-page #tokens-trace {
+  margin-bottom:var(--page-gap);border-inline-start:3px solid var(--tu-in);
+  scroll-margin-block:calc(var(--page-top) + 18px);gap:10px 18px
+}
+#tokens-trace>div:first-child {flex:1 1 350px;min-width:0}
+#tokens-page #tokens-trace-title {text-wrap:balance}
+#tokens-page #tokens-trace-note {margin-top:4px}
+#tokens-page #tokens-trace-clear {min-height:36px}
+#tokens-page #tokens-trace:focus-visible {outline:2px solid var(--tu-in);outline-offset:2px}
+#tokens-page #tokens-error:has(~ #tokens-trace:not([hidden])) {margin-bottom:var(--page-gap)}
+#tokens-trace:not([hidden]) ~ #tokens-content .tu-filters {display:flex;align-items:end;flex-wrap:wrap}
+#tokens-trace:not([hidden]) ~ #tokens-content .tu-filters > label {flex:1 1 180px}
+#tokens-trace:not([hidden]) ~ #tokens-content .tu-filters > label:has(select:disabled) {display:none}
+#tokens-trace:not([hidden]) ~ #tokens-content #tokens-extra {flex-basis:100%}
 #tokens-page #tokens-error:has(~ #tokens-history:not([hidden])) {margin-bottom:var(--page-gap)}
 #tokens-content,#tokens-results,.tu-filters,.tu-stats,.tu-cache,#tokens-breakdown,#tokens-history,#tokens-history-results {
   display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:var(--page-gap)
@@ -127,7 +141,12 @@
   max-width:270px;margin-inline:auto
 }
 #tokens-history-axis span:only-child {margin-inline:auto}
-#tokens-page #tokens-history-peak {margin-top:10px}
+#tokens-history .tu-history-peak {margin-top:10px}
+#tokens-history .tu-history-detail {
+  min-height:30px;width:fit-content;max-width:100%;white-space:normal;
+  scroll-margin-block:calc(var(--page-top) + 18px)
+}
+#tokens-history .tu-history-detail:is(:hover,:focus-visible) {text-decoration:underline;text-underline-offset:3px}
 #tokens-history-rows {padding:0;list-style:none}
 #tokens-history-rows li {
   display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) minmax(0,1.4fr) minmax(0,1fr);gap:10px 18px;
@@ -159,7 +178,10 @@
   #tokens-breakdown {grid-template-columns:minmax(0,1fr)}
 }
 @media(max-width:600px) {
+  #tokens-trace:not([hidden]) ~ #tokens-content .tu-filters > label {flex-basis:100%}
+  #tokens-trace:not([hidden]) ~ #tokens-content #tokens-reset {margin-left:auto}
   #tokens-page .tu-history-controls {display:contents}
+  #tokens-history .tu-history-detail {min-height:38px}
   #tokens-history-legend {order:1;flex-basis:100%;justify-content:start}
   #tokens-page .tu-switch {width:100%}
   #tokens-page .tu-switch button {min-height:40px}

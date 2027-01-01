@@ -1,7 +1,7 @@
 "use strict";
 (() => {
   const {readReport,modelOptions,date,usd,malformed}=window.ForgeReportData;
-  const {analyze,bounds,dimensions,hasMetric}=window.ForgeTokenData;
+  const {analyze,bounds,dimensions,hasMetric,retained}=window.ForgeTokenData;
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const number=n=>n.toLocaleString("zh-CN");
   const percent=(a,b)=>b?(100*a/b).toFixed(1)+"%":"—";
@@ -40,6 +40,16 @@
       </div>
       <p id="tokens-loading" role="status"></p>
       <p id="tokens-error" role="alert" hidden></p>
+      <section id="tokens-trace" class="tu-panel tu-line" aria-labelledby="tokens-trace-title" tabindex="-1" hidden>
+        <div>
+          <h3 id="tokens-trace-title"></h3>
+          <p id="tokens-trace-note"></p>
+        </div>
+        <div class="tu-line">
+          <button id="tokens-trace-back" type="button" class="btn">返回长期趋势</button>
+          <button id="tokens-trace-clear" type="button" class="plain">退出追溯</button>
+        </div>
+      </section>
       <section id="tokens-history" aria-labelledby="tokens-tab-history" hidden></section>
       <div id="tokens-content" hidden>
         <section class="tu-filters" aria-label="筛选调用">
@@ -125,11 +135,13 @@
     const set=(id,text)=>{el(id).textContent=text;};
     const size=6;
     let s,active,result,selected,groupStart,callStart,back,validated;
-    let longTerm=false;
+    let longTerm=false,returning=false,trace,historyTag;
     const history=window.ForgeTokenHistory(el("history"),(error,canExport)=>{
       set("error",error);
       el("error").hidden=!error;
       el("export").disabled=!canExport;
+    },target=>{
+      if(page.open && longTerm && !active) switchView(false,{...target,tag:historyTag});
     });
     const choices=new Map();
     const filters=()=>Object.fromEntries(dimensions.filter(k=>el(k).value.startsWith(":")).map(k=>[k,el(k).value.slice(1)]));
@@ -233,7 +245,7 @@
         const label=rangeLabel(b);
         const item=button("tu-day","",()=>{
           if(span===1) return;
-          back??=[el("period").value,el("from").value,el("to").value];
+          back??=[el("period").value,el("from").value,el("to").value,i];
           el("period").value="custom";
           el("from").value=date(b.start);
           el("to").value=date(b.end);
@@ -278,11 +290,25 @@
         "group-pager","call-pager","period-label","total","input","output","average","compare","input-share",
         "output-share","cost","read","write","share","cache-note","empty","notes","trend-title"]) el(id).replaceChildren();
     }
+    function showTrace(tag) {
+      const scope=trace.kind==="task"?"研发任务":trace.kind==="planning"?"独立目标规划":"全部来源";
+      const period=trace.from===trace.to?trace.from:trace.from+" 至 "+trace.to;
+      const repo=trace.repo?s.repos.get(trace.repo.toLowerCase()):"全部仓库";
+      set("trace-title",period+" UTC · "+repo+" · "+scope);
+      // Report and history are authorized separately. Only cite archive
+      // counts from the same scope and state generation as the new report.
+      const matches=tag && tag===trace.tag && trace.planning===s.planning &&
+        trace.calls-trace.archived===s.calls.length;
+      set("trace-note","时段内留存 "+number(s.calls.length)+" 次调用。"+
+        (matches?(trace.archived?"另有 "+number(trace.archived)+" 次已归档，仅计入长期趋势。":""):
+          "以本次读取为准，归档数量请返回趋势核对。"));
+      el("trace").hidden=false;
+    }
     function render() {
       if(!s) return;
       clearResults();
       el("error").hidden=true;
-      el("dates").hidden=el("period").value!=="custom";
+      el("dates").hidden=!!trace || el("period").value!=="custom";
       toggleFilters();
       const missing=dimensions.find(key=>el(key).value==="!");
       const range=bounds(s,el("period").value,el("from").value,el("to").value);
@@ -326,7 +352,8 @@
       set("cache-note",m.cacheReported?number(m.cacheReported)+" / "+number(m.reported)+
         " 次有拆分，读写均已含在输入中。":"没有可用的缓存拆分记录。");
       el("empty").hidden=!!m.calls;
-      set("empty",s.demo?"演示环境的模拟调用不产生实际 Token 用量。":
+      set("empty",trace && !s.calls.length?"此时段已无可见的留存明细，请返回长期趋势核对归档情况。":
+        s.demo?"演示环境的模拟调用不产生实际 Token 用量。":
         "当前范围没有匹配的实仓调用，请调整时段或筛选条件。");
       el("breakdown").hidden=!m.calls;
       set("notes","按 UTC 记账日汇总，每个任务最多保留 100 条调用，独立规划最多保留 64 条。"+
@@ -338,8 +365,12 @@
     }
     function clear() {
       validated=undefined;
+      historyTag=undefined;
       s=undefined;
       el("content").hidden=true;
+      el("trace").hidden=true;
+      set("trace-title","");
+      set("trace-note","");
       clearResults();
       history.clear();
       set("error","");
@@ -348,7 +379,37 @@
         el(key).replaceChildren();
       }
     }
-    async function load() {
+    function resetScope() {
+      choices.clear();
+      for(const key of dimensions) el(key).replaceChildren();
+      if(trace?.repo) choices.set("repo",":"+trace.repo);
+      el("period").value=trace?"custom":"week";
+      el("period").disabled=!!trace;
+      el("repo").disabled=!!trace?.repo;
+      el("from").value=trace?.from||"";
+      el("to").value=trace?.to||"";
+      el("kind").value=trace?.kind||"all";
+      for(const option of el("kind").options) {
+        // Allow further filtering without silently switching sources.
+        const fixed=trace && trace.kind!=="all";
+        option.disabled=!!fixed && (["task","planning","all"].includes(option.value) && option.value!==trace.kind ||
+          trace.kind==="planning" && option.value==="fallback");
+      }
+      for(const key of ["group","sort","meter"]) el(key).selectedIndex=0;
+      el("extra").hidden=true;
+      back=undefined;
+    }
+    function switchView(showHistory,target) {
+      returning=showHistory && !!trace;
+      const changeScope=trace || target;
+      trace=target;
+      if(changeScope) resetScope();
+      longTerm=showHistory;
+      el("tab-detail").setAttribute("aria-pressed",String(!longTerm));
+      el("tab-history").setAttribute("aria-pressed",String(longTerm));
+      load(!!target);
+    }
+    async function load(entering=false) {
       active?.abort();
       const controller=active=new AbortController();
       const path=longTerm?"tokens/history":"state?view=report";
@@ -361,15 +422,24 @@
       el("loading").hidden=false;
       el("error").hidden=true;
       try {
-        const {data,etag}=longTerm ? await resource(path,undefined,controller.signal,prior) :
+        const {data,etag,tag}=longTerm ? await resource(path,undefined,controller.signal,prior) :
           await readReport(controller.signal,prior);
         if(!page.open || active!==controller) return;
         if(etag) validated={path,etag,data};
         if(longTerm) {
-          history.show(data);
+          historyTag=tag;
+          history.show(data,returning);
+          returning=false;
           return;
         }
-        s=data;
+        s=trace?retained(data,trace):data;
+        if(!s) {
+          validated=undefined;
+          set("error","原时段、仓库或规划权限已不可用，请返回长期趋势重新选择。");
+          el("error").hidden=false;
+          return;
+        }
+        if(trace?.repo) choices.set("repo",":"+s.repos.get(trace.repo.toLowerCase()));
         options("repo",new Map([...s.repos.values()].map(name=>[name,name])));
         for(const key of dimensions.slice(1)) options(key,s[key+"s"]);
         el("to").max=el("from").max=date(s.end);
@@ -378,6 +448,7 @@
           el("to").value=date(s.end);
         }
         el("content").hidden=false;
+        if(trace) showTrace(tag);
         render();
       } catch(err) {
         if(!page.open || active!==controller) return;
@@ -390,12 +461,18 @@
           active=undefined;
           el("refresh").disabled=false;
           el("loading").hidden=true;
+          if(trace && !s) {
+            set("trace-title","留存明细不可用");
+            el("trace").hidden=false;
+          }
+          if(entering) el("trace").focus();
         }
       }
     }
     function details() {
       if(!result || !result.total.calls) return;
       return {from:date(result.start),to:date(result.end),timezone:"UTC",snapshot:s.snapshot,
+        ...(trace?{trace:{from:trace.from,to:trace.to,repo:trace.repo?s.repos.get(trace.repo.toLowerCase()):"",kind:trace.kind}}:{}),
         group:el("group").value,sort:el("sort").value,kind:el("kind").value,meter:el("meter").value,filters:filters(),warnings:el("warning").textContent,
         metrics:result.total,trend:result.bins.map(({start,end,...m})=>({from:date(start),to:date(end),...m})),
         groups:result.ranked.map(({key,rows,...entry})=>entry)};
@@ -416,6 +493,13 @@
     };
     el("reset").onclick=()=>{
       for(const id of [...dimensions,"period","kind","meter","group","sort"]) el(id).selectedIndex=0;
+      if(trace) {
+        el("period").value="custom";
+        el("from").value=trace.from;
+        el("to").value=trace.to;
+        el("kind").value=trace.kind;
+        if(trace.repo) el("repo").value=":"+s.repos.get(trace.repo.toLowerCase());
+      }
       options("model",s.models,"");
       el("extra").hidden=true;
       back=undefined;
@@ -423,23 +507,24 @@
     };
     el("return").onclick=()=>{
       if(!back) return;
+      const index=back[3];
       [el("period").value,el("from").value,el("to").value]=back;
       back=undefined;
       render();
-      el("period").focus();
+      if(!trace) el("period").focus();
+      else (el("trend").hidden ? el("trace") : el("chart").children[index] || el("trace")).focus();
     };
     el("advanced").onclick=()=>{
       el("extra").hidden=!el("extra").hidden;
       toggleFilters();
     };
     el("close").onclick=()=>page.close();
-    el("refresh").onclick=load;
+    el("refresh").onclick=()=>load();
+    el("trace-back").onclick=()=>switchView(true);
+    el("trace-clear").onclick=()=>switchView(false);
     for(const view of ["detail","history"]) el("tab-"+view).onclick=()=>{
       if(longTerm===(view==="history")) return;
-      longTerm=view==="history";
-      el("tab-detail").setAttribute("aria-pressed",String(!longTerm));
-      el("tab-history").setAttribute("aria-pressed",String(longTerm));
-      load();
+      switchView(view==="history");
     };
     page.addEventListener("close",()=>{
       active?.abort();
