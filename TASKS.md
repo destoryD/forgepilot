@@ -80,7 +80,8 @@
 - [x] P0 首次启动端口被占用后，区分尚未启动的容器与运行中的服务，给出安全恢复步骤。
 - [x] P1 在接入向导选择本机构建或预构建镜像，分开给出启动与检查命令。
 - [x] P1 在实仓向导按正式版本生成 GHCR 镜像命令，检查两个新装标签并区分已有项目升级。
-- [ ] P0 核对 1.39.0 至 1.54.0 GitHub Actions 在分配运行器前失败的注释。逐次记录启动失败原因，以原提交实际执行检查作为恢复依据。1.54.0 的 Compose 已通过，CI 仍未执行。
+- [x] P0 逐次核对 1.39.0 至 1.54.0 的初次运行与两次重试。[运行注释核对](#历史运行注释核对)已确认未启动的原因。
+- [ ] P0 原提交的恢复验证仍缺 1.39.0 至 1.54.0 的 CI 和 1.39.0 至 1.53.0 的 Compose 结果。涉及旧工作流重跑，尚未执行。
 - [x] P1 可按全局和仓库策略要求缺少诊断的 PR 失败检查先人工核对。
 - [x] P0 还原旧版实仓备份时，先确认安装的镜像能够读取当前部署文件和合并后的在线设置。
 - [x] P0 争用每日最后一个 PR 名额时，保留已通过编码与审查的补丁，避免跨日重新付费。
@@ -108,8 +109,8 @@
 - [ ] P1 在执行历史中对比领取时和当前的在线设置，只列出已变化的设置项名称。
 - [x] P0 修复等额费用被路由上限误拦的问题，核对试算、实际领取、计费和旧版批量回执。
 - [x] P0 保存演示首装端口，源码升级先核对已创建的容器、配置与数据卷再启动。
-- [ ] P0 从任务详情返回时保留列表筛选，原仓库消失后明确要求重新选择。
-- [ ] P0 任务名额用尽时允许管理员只读找回已生成的规划草稿。
+- [x] P0 从任务详情返回时保留列表筛选，原仓库消失后明确要求重新选择。
+- [x] P0 任务名额用尽时允许管理员只读找回已生成的规划草稿。
 - [ ] P1 定时扫描提前说明下次合并运行的计划数与共同上限。
 - [x] P0 防止终端覆盖部署目录中的明确项目名，回退时启动前核对容器。
 - [ ] P1 停用角色不参与模型继承校验，单次重审试算显示人工审批。
@@ -207,9 +208,9 @@
 
 1.38.0 完成[万条摘要、旧快照和折叠导航验收](docs/testing.md#摘要与侧栏)。[发布提交](https://github.com/destoryD/forgepilot/commit/0d1255c05fa9f2eee240e340661ae4968597ffaf) 的 [CI](https://github.com/destoryD/forgepilot/actions/runs/52685107605) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52685107653) 共八项全部通过。
 
-1.39.0 增加[目标进度和计量验证](docs/testing.md#目标进度与计量)，覆盖真实演示 API、桌面及手机操作、三类本地模拟模型协议、核账后重试、重启和容器运行。未使用真实计费服务。[发布提交](https://github.com/destoryD/forgepilot/commit/94ee02b4f0a38d9f2513f2ead5245d2b6cf85f81) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52688002589) 与 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52688002580) 共 8 项报告失败，均无运行器名和执行步骤。单独重跑 dashboard 仍未开始。无可下载日志，现有连接无法读取错误注释，具体原因未确认。
+1.39.0 增加[目标进度和计量验证](docs/testing.md#目标进度与计量)，覆盖真实演示 API、桌面及手机操作、三类本地模拟模型协议、核账后重试、重启和容器运行。未使用真实计费服务。[发布提交](https://github.com/destoryD/forgepilot/commit/94ee02b4f0a38d9f2513f2ead5245d2b6cf85f81) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52688002589) 与 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52688002580) 共 8 项报告失败，均无运行器名和执行步骤。单独重跑 dashboard 仍未开始。[第二次运行](https://github.com/destoryD/forgepilot/actions/runs/52688002589/attempts/2)仍有一条计费或消费限额提示。
 
-1.40.0 完成[首次部署与诊断验证](docs/testing.md#首次部署与诊断)，覆盖模式切换、未启动容器、真实端口冲突与保留卷重新启动。[发布提交](https://github.com/destoryD/forgepilot/commit/f4737451e57b01a589a5e1272684ee8f8d8aaddc) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52690820423) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52690820516) 共 8 项失败。均无运行器和执行步骤，检查标题与摘要为空，各有一条无法通过当前连接读取的注释。
+1.40.0 完成[首次部署与诊断验证](docs/testing.md#首次部署与诊断)，覆盖模式切换、未启动容器、真实端口冲突与保留卷重新启动。[发布提交](https://github.com/destoryD/forgepilot/commit/f4737451e57b01a589a5e1272684ee8f8d8aaddc) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52690820423) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52690820516) 共 8 项失败。均无运行器和执行步骤，检查标题与摘要为空，首次运行的八条注释均提示计费或消费限额。
 
 1.41.0 完成[返修策略验证](docs/testing.md#失败检查缺少诊断)，覆盖真实本地 HTTP、回环模拟的 GitHub API、旧格式还原、两种 Linux 架构和生成前的策略变化。[发布提交](https://github.com/destoryD/forgepilot/commit/313c1aca07e91727ded4b10d0e02242584295f5f) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52694845897) 与 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52694845913) 共 8 项在分配运行器前失败，均为 0 个执行步骤。
 
@@ -217,7 +218,7 @@
 
 1.43.0 完成[限流恢复验证](docs/testing.md#限流恢复验证)，覆盖并发、重启、临时写入故障、下载重定向、管理员权限与浏览器到期提示。[发布提交](https://github.com/destoryD/forgepilot/commit/58980685684f48f42e4dd4248e3f0e0bae64deab) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52703942490) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52703942481) 共 8 项均无运行器及执行步骤，结果为失败。
 
-1.44.0 完成[派发诊断验证](docs/testing.md#派发诊断验证)，覆盖实际领取与预算、角色权限、预留释放、手动刷新、执行器恢复、重启与大队列。[发布提交](https://github.com/destoryD/forgepilot/commit/25dbb39924538c9ac995b1d64c105bf6be809aa2) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52710106421) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52710106531) 共 8 项均在分配运行器前失败，没有执行步骤。每项有一条注释，当前连接无法读取内容。
+1.44.0 完成[派发诊断验证](docs/testing.md#派发诊断验证)，覆盖实际领取与预算、角色权限、预留释放、手动刷新、执行器恢复、重启与大队列。[发布提交](https://github.com/destoryD/forgepilot/commit/25dbb39924538c9ac995b1d64c105bf6be809aa2) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52710106421) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52710106531) 共 8 项均在分配运行器前失败，没有执行步骤。每项的注释均提示计费或消费限额。
 
 1.45.0 完成[单次重审限流验证](docs/testing.md#单次重审限流验证)，覆盖额度用尽、分支与下载限流、重新授权、零费用历史、容量竞争、委派权限和重启。[发布提交](https://github.com/destoryD/forgepilot/commit/763549cf58dc1e633a997c116bf5072ef47061f3) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52711394232) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52711394263) 共 8 项失败，均无运行器和执行步骤。
 
@@ -237,7 +238,7 @@
 
 1.53.0 的[知识库返修记录验证](docs/testing.md#知识库返修记录验证)覆盖独立审查结论、原始失败类别、历史保护、重复轮次、关键词、分页和权限。[发布提交](https://github.com/destoryD/forgepilot/commit/81aa84d3902c34a5a9dd05c10459264a5d05483f) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52758888755) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52758888666) 共 8 项均失败，未分配运行器，执行步骤为零。
 
-1.54.0 的[重审预算验证](docs/testing.md#重审预算验证)覆盖模型路由、原补丁复用、固定日限、临时余额、旧授权处理与只读试算。[执行器启动验证](docs/testing.md#执行器启动验证)覆盖超时、取消、权限与镜像故障。[发布提交](https://github.com/destoryD/forgepilot/commit/08241e5f32d99369b2170deebbe587cbaf77f74e) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52786408532) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52786408893) 首次运行合计 8 项均在分配运行器前失败，没有执行任何步骤。[dashboard 的作业注释](https://github.com/destoryD/forgepilot/actions/runs/52786408532/job/163388185474) 指向账户付款或消费限额。其余七项的注释查询遇到限流，不能据此判断原因。[Compose 的第二次运行](https://github.com/destoryD/forgepilot/actions/runs/52786408893/attempts/2) 已通过全部五项，CI 的三个作业尚无成功记录。
+1.54.0 的[重审预算验证](docs/testing.md#重审预算验证)覆盖模型路由、原补丁复用、固定日限、临时余额、旧授权处理与只读试算。[执行器启动验证](docs/testing.md#执行器启动验证)覆盖超时、取消、权限与镜像故障。[发布提交](https://github.com/destoryD/forgepilot/commit/08241e5f32d99369b2170deebbe587cbaf77f74e) 已核对远端分支。[CI](https://github.com/destoryD/forgepilot/actions/runs/52786408532) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/52786408893) 首次运行合计 8 项均在分配运行器前失败，没有执行任何步骤。[dashboard 的作业注释](https://github.com/destoryD/forgepilot/actions/runs/52786408532/job/163388185474) 指向账户付款或消费限额。复核两份首次运行的公开摘要后，确认其他七项也有相同提示。[Compose 的第二次运行](https://github.com/destoryD/forgepilot/actions/runs/52786408893/attempts/2) 已通过全部五项，CI 的三个作业尚无成功记录。
 
 1.55.0 的[离线回退验证](docs/testing.md#离线回退验证)覆盖镜像选择、原卷、回退清单、未确认的切换、预检、重载和两个程序的版本核对。两种架构均已完成回退、重载和移除容器后重启。第一轮虚拟机达到 40 分钟总时限，AMD64 停在重新升级，ARM64 停在新卷还原。延长本地虚拟机总时限后，两套环境均通过显式再次升级、还原核对、重启和新卷还原。
 
@@ -323,6 +324,14 @@
 
 1.94.0 的[发布登记前中断](docs/testing.md#发布登记前中断)核对手动重试时的角色、原反馈、费用与目标 PR。三轮专项和 213 项维护测试覆盖重启与镜像回退检查。另复查 `TestParallelReviewFeedback`、`TestInterruptedRejectedReview`、`TestRouteCapPrecision`、`TestCallRecoveryUTCDayRollover`、`TestWorkflowRoleBudgetUTCHolds` 和 `test-workflow-role-budget.cjs`。跨日使用可控时间和过期的浏览器快照，不依赖实际午夜。
 
+1.95.0 的[任务列表往返](docs/testing.md#任务列表往返验证)在桌面与 320 像素手机检查失效筛选提示、焦点、速览复制和原列表。另用[名额用尽后的规划草稿](docs/testing.md#名额用尽后的规划草稿)验证真实队列名额耗尽和重启后的只读查找。
+
+### 历史运行注释核对
+
+上方各版本的 CI 与 Compose 链接对应原提交。对 1.39.0 至 1.54.0 的 16 个版本逐一复核，32 次首次运行中，每版 CI 的 3 个作业和 Compose 的 5 个作业都未获分配运行器。公开摘要的 128 条注释均提示账户计费或消费限额问题，未指明具体是哪一种。每个作业均无执行步骤，不能据此判断代码是否通过测试。
+
+两次重试分别为 [1.39.0 CI](https://github.com/destoryD/forgepilot/actions/runs/52688002589/attempts/2) 和 [1.54.0 Compose](https://github.com/destoryD/forgepilot/actions/runs/52786408893/attempts/2)。前者仅 dashboard 有同类注释，未见作业执行步骤。后者的五个作业均已实际运行并通过。后续版本的绿色结果不替代这些原提交的验证。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -355,8 +364,8 @@
 | 停用角色与重审审批 | 更换主模型后保存设置并试算工作流 | 验收中 | 向导、角色库、试算图 | 沿用实际启用路径与发布规则 | 设置历史与角色导入导出 | settings、workflows/preview | 浏览器、角色规则 | 仍需满足显式模型与服务商限制 | P1 | 继承仅约束启用角色，重审审批与流程图相符 | test-inactive-agents.cjs、test-review-budget.cjs |
 | 部署项目与回退核对 | 维护多套环境及切回上一组镜像 | 验收中 | 命令行诊断 | 先创建后启动并复核 | 复用 switching、active 与升级备份 | 部署命令，HTTP 不变 | Python、Shell、Compose | 无显式项目名或插值交由 Compose | P0 | 冲突不调用 Docker，容器未核对不启动，失败后原记录可查 | test_rollback_rechecks_prepared_services_before_start、test-deploy.sh、test-prebuilt.sh |
 | 定时扫描合并预告 | 解释下次扫描可新增的任务数 | 验收中 | 定时扫描列表 | 预览与实际领取共用匹配规则 | 按需计算，不入卷 | schedules 的 next_group | Go、HTTP、Edge | 预估不保证届时必有任务或额度 | P1 | 覆盖不同频率与最小正上限，单独执行或停用不显示 | TestScheduleNextGroupMatchesAdmission、TestScheduleNextGroupHTTP、test-schedule-limits.cjs |
-| 只读找回规划草稿 | 当日名额用尽时查看已保存的规划结果 | 验收中 | 长期目标内找回与依赖列表 | 校验管理员与原输入 | 沿用规划记录 | 沿用 goals/plan/lookup | Go、HTTP、Edge | 仅可找回仍保留且范围有效的成功草稿 | P0 | 不调用模型、不扣费、不创建任务，恢复名额后能按原流程填入 | TestGoalLookupAfterTaskQuotaExhaustion、test-goal-recovery.cjs |
-| 任务列表往返 | 处理多页任务后继续核对同一批仓库 | 验收中 | 详情返回、列表和扫描确认 | 沿用扫描范围校验 | 仅限当前页面，不保存筛选内容 | 沿用任务和扫描接口 | 桌面、手机、浏览器历史、仓库变动 | 整页刷新后重新筛选 | P0 | 返回原列表保持筛选和有效页码，原仓库消失时要求重新选择 | test-task-scope.cjs、test-task-page.cjs |
+| 只读找回规划草稿 | 当日名额用尽时查看已保存的规划结果 | 本地已验 | 长期目标内找回与依赖列表 | 校验管理员与原输入 | 沿用规划记录 | 沿用 goals/plan/lookup | Go、HTTP、Edge | 仅可找回仍保留且范围有效的成功草稿 | P0 | 不调用模型、不扣费、不创建任务，恢复名额后能按原流程填入 | TestGoalLookupAfterTaskQuotaExhaustion、test-goal-recovery.cjs、test-goal-quota-volume.cjs |
+| 任务列表往返 | 处理多页任务后继续核对同一批仓库 | 本地已验 | 详情返回、速览复制、失效提示与扫描确认 | 沿用扫描范围校验 | 仅限当前页面，不保存筛选内容 | 沿用任务和扫描接口 | 桌面、手机、浏览器历史、仓库变动 | 整页刷新后重新筛选 | P0 | 返回原列表保持筛选和有效页码，原仓库消失时要求重新选择 | test-task-scope.cjs、test-task-page.cjs |
 | 首装端口与源码升级 | 重启沿用指定项目名和演示端口，源码升级只启动核对过的服务 | 验收中 | 沿用部署指引 | 部署脚本与维护工具 | 本地环境文件、原卷与回退记录 | 命令行 | Shell、Python、Compose | 其他终端导出的变量可覆盖环境文件 | P0 | 项目名与端口写入一次且可复用，容器与预检不一致时阻止启动 | test-deploy.sh、test-prebuilt.sh、test-maintenance.py |
 | 路由等额判断 | 单轮上限恰好覆盖主模型和审查成本时仍可派发 | 本地已验 | 模型路由、工作流 | 首选和回退报价、并行预留、重审授权、付费前复查 | 保留原始账本和已有回执 | 任务、批量、工作流试算 | Go、Node、Edge | 模型返回的实际用量仍可能超出预留 | P0 | 相同额度不被误拦，确实超限仍阻止后续调用 | TestRouteCapPrecision、test-report-data.cjs、test-review-budget.cjs |
 | 执行设置差异 | 识别领取时与当前不同的全局在线设置 | 验收中 | 执行历史内只读展开 | 复用预览的字段比较 | 只读投影，沿用格式 10 | attempts 的 settings_comparison | Go、HTTP、Edge | 全局变更不证明本任务使用过某字段 | P1 | 只返回字段名，空数组表示与当前一致，不可核对则省略 | TestAttemptComparison、TestAttemptSettingsHTTP、test-attempt-volume.cjs |

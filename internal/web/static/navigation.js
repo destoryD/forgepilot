@@ -389,7 +389,8 @@
       window.scrollTo(0,resume?.top ?? 0);
       if (resume) {
         const row=by("rows").querySelector('tr[data-id="'+resume.task+'"]');
-        const focus=row?.querySelector(resume.focus) || by("tabs").querySelector('[aria-pressed="true"]');
+        const focus=row?.querySelector(resume.focus) || by("task-filter-reselect") ||
+          by("tabs").querySelector('[aria-pressed="true"]');
         focus?.focus({preventScroll:true});
         focus?.scrollIntoView({block:"nearest",inline:"nearest"});
       }

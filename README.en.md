@@ -71,6 +71,7 @@ The demo exercises scheduling, policy checks, Go parsing, type checking of non-t
 ## What you can run
 
 - [Discover work](docs/discovery.md) from labelled issues, failing CI, TODO and FIXME markers, and missing Go tests or docs. Preview candidates and schedule scans across repositories.
+- [Filter and copy tasks](docs/navigation.md) without losing your place in the list. If a filter becomes unavailable, choose a replacement or clear the filters.
 - [Plan larger changes](docs/goals.md) as dependent tasks and track progress through review and merge.
 - [Configure agents](docs/agents.md) for planning, coding, repair, review and up to six custom roles. Select providers, fallbacks, execution order and parallel groups.
 - [Retry a review](docs/agents.md#单次重审) when the input exceeds a reviewer's context limit or the gateway declines the request. Adjust the configuration and confirm the cost to retest and review a retained patch without repeating the coding pass.

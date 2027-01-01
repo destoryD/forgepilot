@@ -49,6 +49,8 @@ const groups = [
 const archivedTab = groups.length - 1;
 const actionNames = {pause:"暂停排队",resume:"恢复排队",prioritize:"移至队首", retry:"重新执行", cancel:"取消任务", archive:"归档", restore:"恢复"};
 const batchIDs = new Set();
+const filterNames = {"repo-filter":"仓库","source-filter":"来源","label-filter":"标签"};
+const missingFilters = new Map();
 let batching = false;
 const PAGE_SIZE = 10;
 const tokenKey = "forgepilot-token";
@@ -119,6 +121,7 @@ function lock(message="",bad=false,keepCredential=false) {
   window.dispatchEvent(new Event("forgepilot:logout"));
   batching = false;
   batchIDs.clear();
+  missingFilters.clear();
   $("batch").hidden = $("review-notice").hidden = true;
   $("batch-actions").replaceChildren();
   delete $("batch-actions").dataset.render;
@@ -396,6 +399,28 @@ function options(id, choices, placeholder) {
   select.dataset.options = key;
 }
 
+// Keep a vanished choice in memory only. In particular, never expose a
+// removed repository or interpret its absence as permission to scan all.
+function taskFilter(id, values) {
+  const select=$(id), previous=missingFilters.get(id) || select.value;
+  options(id,values.map(v=>[v,v]),"全部"+filterNames[id]);
+  if (!previous || select.value) return;
+  // A label's displayed spelling can change even while it still matches.
+  if (id==="label-filter") {
+    const equivalent=values.find(v=>v.toLowerCase()===previous.toLowerCase());
+    if (equivalent) {
+      select.value=equivalent;
+      missingFilters.delete(id);
+      return;
+    }
+  }
+  missingFilters.set(id,previous);
+  const missing=new Option("原"+filterNames[id]+"不可用，请重新选择","?");
+  missing.disabled=true;
+  select.prepend(missing);
+  missing.selected=true;
+}
+
 function validPRQuota() {
   return Number.isSafeInteger(state?.today_prs) && state.today_prs>=0 &&
     Number.isSafeInteger(state.pr_limit) && state.pr_limit>0;
@@ -458,20 +483,11 @@ function render() {
     clearTaskRepo();
   }
   if ($("create").open) updateApprovalHelp();
-  const filter=$("repo-filter"), previous=filter.value;
-  options("repo-filter", [...new Set([...repositories, ...tasks.map(t => t.repo)])].sort().map(r => [r,r]), "全部仓库");
-  // A repository can disappear while the list is hidden. Don't keep its
-  // name or silently fall back to an all-repository scan on return.
-  if (previous && !filter.value) {
-    const unavailable=new Option("原仓库不可用，请重新选择","?");
-    unavailable.disabled=true;
-    filter.prepend(unavailable);
-    unavailable.selected=true;
-  }
-  options("source-filter", [...new Set(tasks.map(source))].sort().map(s => [s,s]), "全部来源");
+  taskFilter("repo-filter",[...new Set([...repositories,...tasks.map(t=>t.repo)])].sort());
+  taskFilter("source-filter",[...new Set(tasks.map(source))].sort());
   const tags = new Map();
   for (const t of tasks) for (const tag of t.labels || []) tags.set(tag.toLowerCase(),tag);
-  options("label-filter", [...tags.values()].sort().map(tag=>[tag,tag]), "全部标签");
+  taskFilter("label-filter",[...tags.values()].sort());
   list();
 }
 
@@ -574,6 +590,17 @@ function taskPageEmpty({approval,total}) {
     ${total?'<button class="btn" type="button" id="empty-action">清除筛选</button>':""}</div>`;
 }
 
+function missingFilterEmpty() {
+  const names=Array.from(missingFilters.keys(),id=>filterNames[id]).join("、");
+  return `<div class="empty"><span>${icon("filter")}</span>
+    <h3 id="task-filter-warning">原${names}不可用，请重新选择</h3>
+    <p class="muted" role="status">已保留原筛选范围。请重新选择${names}或清除筛选。</p>
+    <div class="tools">
+      <button class="btn" type="button" id="task-filter-reselect" aria-describedby="task-filter-warning">重新选择</button>
+      <button class="btn" type="button" id="empty-action">清除筛选</button>
+    </div></div>`;
+}
+
 window.addEventListener("forgepilot:route",event=>{
   const route=event.detail?.id;
   const status=route==="approvals"?"awaiting_approval":route==="failed"?"failed":"";
@@ -588,7 +615,7 @@ function list() {
   const repo = $("repo-filter").value, origin = $("source-filter").value, sort = $("sort").value;
   const tag = $("label-filter").value.toLowerCase(), queue = $("queue-filter").value;
   $("toggle-filters").classList.toggle("active", Boolean(repo || origin || tag || queue || sort !== "created_at"));
-  const matches = state.tasks.filter(t =>
+  const matches = missingFilters.size ? [] : state.tasks.filter(t =>
     (!repo || t.repo === repo) && (!origin || source(t) === origin) &&
     (!tag || t.labels?.some(value=>value.toLowerCase()===tag)) &&
     (!queue || t.status==="queued" && Boolean(t.paused)===(queue==="paused")) &&
@@ -620,7 +647,7 @@ function list() {
     <thead><tr><th class="c-title">任务</th><th class="c-repo">仓库</th><th class="c-status">状态</th>
     <th class="c-tries">尝试次数</th><th class="c-pr">PR</th><th>更新时间</th><th class="c-go"></th></tr></thead>
     <tbody>${shown.map(row).join("")}</tbody>
-  </table>` : context ? taskPageEmpty(context) : `<div class="empty"><span>${icon(hasTasks ? "search" : "scan")}</span>
+  </table>` : missingFilters.size ? missingFilterEmpty() : context ? taskPageEmpty(context) : `<div class="empty"><span>${icon(hasTasks ? "search" : "scan")}</span>
     <h3>${onlyArchive ? "全部任务已归档" : hasTasks ? "没有匹配的任务" : state.restore_required ? "暂无任务" : "从第一次扫描开始"}</h3>
     <p class="muted">${onlyArchive ? "你可以恢复已归档的任务，或添加新任务。" : hasTasks ? "尝试更换关键词或调整筛选条件。" :
       state.restore_required ? "管理员完成还原核对后，才可扫描仓库。" :
@@ -730,8 +757,11 @@ $("review-filter").onclick=()=>{
 };
 
 function restartList() {
-  const filter=$("repo-filter");
-  if (filter.value!=="?") filter.querySelector('option[disabled][value="?"]')?.remove();
+  for (const id of missingFilters.keys()) {
+    if ($(id).value==="?") continue;
+    $(id).querySelector('option[disabled][value="?"]')?.remove();
+    missingFilters.delete(id);
+  }
   batchIDs.clear();
   page = 1;
   list();
@@ -1178,7 +1208,17 @@ function ask(title, action, text, confirm, scan = false) {
 
 $("rows").onclick = event => {
   if (event.target.closest("a")) return;
+  if (event.target.closest("#task-filter-reselect")) {
+    if ($("filters").hidden) $("toggle-filters").click();
+    $(missingFilters.keys().next().value).focus();
+    return;
+  }
   if (event.target.closest("#empty-action")) {
+    if (missingFilters.size) {
+      reset(true);
+      $("toggle-filters").focus();
+      return;
+    }
     if (focusedTaskStatus()) return reset(true);
     if(!state.tasks.length) return $($("scan").disabled?"settings-open":"scan").click();
     const archive=group!==archivedTab && state.tasks.every(t=>t.archived);
@@ -1386,12 +1426,13 @@ $("create-form").onsubmit = event => {
   event.preventDefault();
   const data=window.ForgeTasks.validateCreate();
   if (!data || !window.pilotCanOperate()) return;
+  // The quick view is already closed when its copy form is submitted.
+  const copying=!$("copy-source").hidden;
   $("create-error").hidden = true;
   post("tasks",data,"任务已加入队列",() => {
     $("create").close();
     $("create-form").reset();
-    // A copy made from a task page doesn't navigate away from that task.
-    if (!$("task-detail-page").open) reset();
+    if (!copying && !$("task-detail-page").open) reset();
   },window.ForgeTasks.createError);
 };
 

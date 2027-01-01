@@ -12,7 +12,7 @@ module.exports=async function taskScope({page,url,id,snap=async()=>{}}) {
   }),id);
   const old=summary.tasks.find(t=>t.id===id).repo, b="team/checkout", c="team/catalog";
   const desktop=page.viewportSize(), api=url+"/api/**";
-  const scans=[],tasks=[],previews=[],discovery=[],unexpected=[];
+  const scans=[],tasks=[],previews=[],discovery=[],labelChanges=[],unexpected=[];
   let repositories=[b,c],scanners=["todo","missing_test"],restricted=false,demo=false,reads=0;
   let changeDuringScan, listFixture;
   const inject=async route=>{
@@ -30,6 +30,12 @@ module.exports=async function taskScope({page,url,id,snap=async()=>{}}) {
         return route.fulfill({json:{...actor,role:"operator",scope:"selected",repositories:[old,b,c]}});
       }
       return route.fallback();
+    }
+    if (req.method()==="POST" && path==="/api/tasks/"+id+"/labels" && listFixture?.at(-1)?.id===id) {
+      const {labels}=req.postDataJSON();
+      labelChanges.push(labels);
+      listFixture.at(-1).labels=labels;
+      return route.fulfill({json:{message:"标签已保存"}});
     }
     if (req.method()==="POST" && (path==="/api/scan" || path==="/api/tasks")) {
       (path==="/api/scan" ? scans : tasks).push(req.postDataJSON());
@@ -106,6 +112,72 @@ module.exports=async function taskScope({page,url,id,snap=async()=>{}}) {
     await page.waitForSelector("#scan:enabled");
     assert.deepEqual(scans.slice(before),[expected]);
   };
+  const missing=async (kind,name)=>{
+    const selector="#"+kind+"-filter";
+    await page.waitForSelector("#task-filter-reselect:focus");
+    assert.ok(await page.isHidden("#filters"));
+    assert.equal(await page.innerText("#task-filter-warning"),"原"+name+"不可用，请重新选择");
+    assert.equal(await page.getAttribute("#task-filter-reselect","aria-describedby"),"task-filter-warning");
+    assert.equal(await page.inputValue(selector),"?");
+    assert.equal(await page.locator(selector+" option:checked:disabled").count(),1);
+    assert.equal(await page.locator("#rows .task-link").count(),0);
+    assert.ok(await page.locator("#rows").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await page.locator("#task-filter-warning").evaluate(el=>el.scrollIntoView({block:"center"}));
+    await snap(kind==="label"?"mobile-task-filter-warning":"task-filter-warning");
+    await page.locator("#task-filter-reselect").press("Enter");
+    assert.equal(await page.getAttribute("#toggle-filters","aria-expanded"),"true");
+    assert.ok(await page.locator(selector).evaluate(el=>el===document.activeElement));
+  };
+  const labelReturn=async(sample,row)=>{
+    const status="failed", query="保留标签范围";
+    repositories=[b,old,c];
+    listFixture=[
+      {...sample,status,title:query+" 对照",id:"f".repeat(16),labels:["Other"]},
+      {...sample,status,title:query+" 待审",labels:["Release"]},
+    ];
+    await refresh();
+    await page.evaluate(()=>window.ForgeNavigation.open("failed"));
+    await filter(old);
+    await page.fill("#query",query);
+    await page.selectOption("#label-filter","Release");
+    await page.click("#toggle-filters");
+    const edit=async text=>{
+      await page.click(row);
+      await page.click("#task-labels-edit");
+      await page.fill("#task-labels-input",text);
+      await page.click("#task-labels-save");
+      await page.waitForSelector("#task-labels-dialog",{state:"hidden"});
+      await page.waitForFunction(expected=>state.tasks.at(-1).labels[0]===expected,text || undefined);
+      await page.click("#task-page-back");
+      await page.waitForSelector("#task-workspace");
+    };
+    await edit("release");
+    assert.equal(await page.inputValue("#label-filter"),"release");
+    assert.equal(await page.locator("#rows .task-link").count(),1);
+    await page.setViewportSize({width:320,height:740});
+    await edit("");
+    assert.deepEqual(labelChanges,[["release"],[]]);
+    await missing("label","标签");
+    await snap("mobile-task-label-reselect");
+    await refresh();
+    assert.equal(await page.inputValue("#label-filter"),"?");
+    assert.equal(await page.inputValue("#repo-filter"),old);
+    assert.equal(await page.inputValue("#query"),query);
+    await page.selectOption("#label-filter","Other");
+    assert.equal(await page.locator("#label-filter option:disabled").count(),0);
+    assert.equal(await page.locator("#rows .task-link").count(),1);
+    assert.equal(await page.innerText("#rows .task-link"),query+" 对照");
+    listFixture[0].labels=[];
+    await refresh();
+    await page.click("#empty-action");
+    assert.ok(await page.isHidden("#task-filter-warning"));
+    assert.equal(await page.inputValue("#label-filter"),"");
+    assert.equal(await page.locator("#rows .task-link").count(),2);
+    assert.ok(await page.locator("#toggle-filters").evaluate(el=>el===document.activeElement));
+    assert.equal(await page.evaluate(()=>location.hash),"#/failed");
+    await page.setViewportSize(desktop);
+    repositories=[b,c];
+  };
   const listReturn=async()=>{
     const sample=summary.tasks.find(t=>t.id===id);
     const query="核对列表位置", row='#rows tr[data-id="'+id+'"] .task-id-link';
@@ -161,6 +233,7 @@ module.exports=async function taskScope({page,url,id,snap=async()=>{}}) {
         await page.setViewportSize(desktop);
       }
     }
+    await labelReturn(sample,row);
     // Choosing another menu intentionally opens its own list.
     await page.evaluate(()=>window.ForgeNavigation.open("tasks"));
     await board();
@@ -169,17 +242,26 @@ module.exports=async function taskScope({page,url,id,snap=async()=>{}}) {
     listFixture=undefined;
     await refresh();
     await filter(old);
+    await page.click("#toggle-filters");
     await page.click(row);
     await page.waitForSelector("#task-detail-page[open] .meta");
     listFixture=[];
     await refresh();
     await page.click("#task-page-back");
     await board();
+    await missing("repo","仓库");
     assert.equal(await page.locator("#repo-filter option:checked:disabled").count(),1);
     assert.ok(!(await page.innerText("#repo-filter")).includes(old));
     await page.click("#scan");
     await held();
     await page.click("#confirm footer [data-close]");
+    await page.click("#new");
+    assert.equal(await page.inputValue("#repo"),"");
+    await page.click("#bulk-open");
+    assert.equal(await page.inputValue('#bulk-rows [data-bulk="repo"]'),"");
+    assert.ok(await page.isDisabled("#bulk-preview"));
+    await page.click("#bulk-back");
+    await page.click("#create footer [data-close]");
     await page.click("#reset");
     assert.equal(await page.inputValue("#repo-filter"),"");
     assert.equal(await page.locator("#repo-filter option:disabled").count(),0);
@@ -344,6 +426,7 @@ module.exports=async function taskScope({page,url,id,snap=async()=>{}}) {
     await page.waitForSelector("#create",{state:"hidden"});
     await page.waitForSelector("#new:enabled");
     assert.deepEqual(tasks,[{repo:c,title,description:""}]);
+    assert.equal(await page.inputValue("#repo-filter"),"","Ordinary creation should still reset the list");
 
     // A copy submitted from the routed page must clear the form only.
     repositories=[b,old,c];
@@ -373,6 +456,35 @@ module.exports=async function taskScope({page,url,id,snap=async()=>{}}) {
     await page.click("#scan");
     assert.equal(await page.inputValue("#scan-repo"),old);
     await page.click("#confirm footer [data-close]");
+    // A quick-view copy closes its drawer before submitting. It must keep
+    // the same list, including non-default sorting and a later page.
+    const sample=summary.tasks.find(t=>t.id===id), query="速览保留位置";
+    listFixture=Array.from({length:11},(_,i)=>({...sample,title:query+" "+i,labels:["QA"],
+      id:i===10?id:"e".repeat(15)+i.toString(16)}));
+    await refresh();
+    await page.fill("#query",query);
+    await page.selectOption("#sort","updated_at");
+    await page.selectOption("#label-filter","QA");
+    await page.click("#next");
+    await page.click('#rows tr[data-id="'+id+'"] .task-link');
+    await page.click("#detail:modal #task-copy");
+    await page.fill("#title","速览独立副本");
+    await page.fill("#description","仅核对筛选");
+    await page.click("#submit");
+    await page.waitForSelector("#create",{state:"hidden"});
+    await page.waitForSelector("#new:enabled");
+    assert.equal(tasks.length,3);
+    assert.deepEqual(tasks.at(-1),{repo:old,title:"速览独立副本",description:"仅核对筛选"});
+    assert.equal(await page.inputValue("#query"),query);
+    assert.equal(await page.inputValue("#sort"),"updated_at");
+    assert.equal(await page.inputValue("#label-filter"),"QA");
+    assert.equal(await page.inputValue("#repo-filter"),old);
+    assert.equal(await page.innerText("#page"),"2 / 2");
+    assert.equal(await page.evaluate(()=>location.hash),"#/"+sourceTab);
+    await page.click("#scan");
+    assert.equal(await page.inputValue("#scan-repo"),old);
+    await page.click("#confirm footer [data-close]");
+    listFixture=undefined;
     await page.evaluate(()=>window.ForgeNavigation.open("tasks"));
     await board();
 
