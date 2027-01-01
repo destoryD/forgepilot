@@ -170,6 +170,44 @@ for (const count of [63,64]) {
 const incompletePlan=snapshotOf({...report,tasks:[],planning_calls:[plan({...basic,time:"2028-03-03"})]});
 assert.equal(select(incompletePlan,{kind:"task"}).incomplete,false);
 assert.equal(select(incompletePlan,{kind:"planning"}).incomplete,true);
+
+// Independent goal planning and the task planner can share the same name.
+// A role filter limits which history can affect the two periods compared.
+const roles={code:"开发",plan:"规划",review:"审查",goal:"规划"};
+const pair=stage=>[call(first,80,20,.125,{stage,name:roles[stage]}),
+  call(end,160,40,.25,{stage,name:roles[stage]})];
+const taskStages=["code","plan","review"], workCalls=taskStages.flatMap(pair);
+const drafts=pair("goal").map(c=>plan(c));
+const byRole=(s,stage,repo=shop,kind="all")=>analyze(s,{...bounds(s,"today"),kind,
+  filters:{repo,agent:JSON.stringify([stage,roles[stage]])}});
+const fullPlans=snapshotOf({...report,tasks:[task("work",shop,...workCalls)],
+  planning_calls:Array(32).fill(drafts).flat()});
+assert.equal(select(fullPlans).incomplete,true);
+assert.equal(byRole(fullPlans,"goal").incomplete,true);
+for(const stage of taskStages) {
+  const a=byRole(fullPlans,stage);
+  assert.deepEqual([a.previous.total,a.total.total,a.total.cost],[100,200,.25]);
+  assert.equal(a.incomplete,false,"unrelated goal history suppressed comparison for "+stage);
+  assert.deepEqual(a,byRole(fullPlans,stage,shop,"task"));
+}
+const fullTask=snapshotOf({...report,tasks:[task("full",shop,...Array(50).fill(pair("plan")).flat())],
+  planning_calls:drafts});
+assert.equal(byRole(fullTask,"plan").incomplete,true);
+assert.equal(byRole(fullTask,"goal").incomplete,false);
+assert.deepEqual(byRole(fullTask,"goal"),byRole(fullTask,"goal",shop,"planning"));
+
+// Omit a zero-cost entry in each source, in opposite repositories. There
+// is no cost mismatch to mask an incorrect source or repository check.
+const omitted={...basic,time:"2028-03-03",name:roles.code};
+const gaps=snapshotOf({...report,tasks:[task("shop",shop,...workCalls),task("lib",lib,...workCalls,omitted)],
+  planning_calls:[...drafts,...drafts.map(p=>({...p,repo:lib})),plan({...omitted,name:roles.goal})]});
+for(const [repo,taskGap,goalGap] of [[shop,false,true],[lib,true,false]]) {
+  assert.equal(select(gaps,{filters:{repo}}).incomplete,true);
+  assert.equal(byRole(gaps,"code",repo).incomplete,taskGap,repo+" task coverage");
+  assert.equal(byRole(gaps,"goal",repo).incomplete,goalGap,repo+" goal coverage");
+}
+assert.equal(byRole(gaps,"code",shop,"planning").incomplete,false);
+assert.equal(byRole(gaps,"goal",lib,"task").incomplete,false);
 for (const partial of [
   task("gap",shop,basic,{...basic,time:first+"T11:00:00"}),
   task("future",shop,basic,{...basic,time:"2028-03-03"}),

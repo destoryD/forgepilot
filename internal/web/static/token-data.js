@@ -79,9 +79,13 @@
     if (!Number.isFinite(total.cost) || !Number.isFinite(previous.cost)) throw malformed;
     const ranked=Array.from(groups.values()).sort((a,b)=>b[sort]-a[sort] ||
       b.total-a.total || b.calls-a.calls || a.name.localeCompare(b.name,"zh-CN"));
-    const includePlanning=kind!=="task" && kind!=="fallback";
+    // A role key includes its stage. Independent plans and task planners
+    // have separate retention limits even when their display names match.
+    const stage=s.agents.has(filters.agent) ? JSON.parse(filters.agent)[0] : "";
+    const includePlanning=kind!=="task" && kind!=="fallback" && (!stage || stage==="goal");
+    const includeTasks=kind!=="planning" && stage!=="goal";
     const incomplete=s.issues.some(r=>(!filters.repo || filters.repo===r.repo) &&
-      (r.planning ? includePlanning : kind!=="planning") &&
+      (r.planning ? includePlanning : includeTasks) &&
       (r.capped || r.omitted || r.mismatch)) || (includePlanning && s.planningAtCap);
     return {start,end,span,width,total,previous,bins,ranked,simulated,incomplete};
   }

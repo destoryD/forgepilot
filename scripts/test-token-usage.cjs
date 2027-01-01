@@ -330,6 +330,21 @@ module.exports = async ({page,url,snap}) => {
     await el("reset").click();
     assert.equal(await el("meter").inputValue(),"all");
     assert.equal(reads,11);
+    const capped=usageReport();
+    capped.tasks=capped.tasks.slice(0,1);
+    const prior=capped.planning_calls[0];
+    capped.planning_calls=Array.from({length:64},(_,i)=>({...prior,
+      call:{...prior.call,time:i===0?prior.call.time:"2026-05-11T01:00:00Z"}}));
+    await load(capped);
+    await total(38400);
+    assert.match(await el("warning").innerText(),/部分历史记录可能缺失/);
+    assert.doesNotMatch(await el("compare").innerText(),/%/);
+    await choose("agent",{label:"编码 / 支付开发"},33800);
+    assert.match(await el("compare").innerText(),/\+3280\.0%/);
+    assert.doesNotMatch(await el("warning").innerText(),/部分历史记录可能缺失/);
+    await choose("agent",{label:"目标规划 / 里程碑拆解"},4600);
+    assert.match(await el("warning").innerText(),/部分历史记录可能缺失/);
+    assert.equal(reads,12);
     assert.ok(!await el("error").isVisible());
     await el("close").click();
     await page.locator("#task-workspace").waitFor();
