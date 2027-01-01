@@ -1,10 +1,10 @@
 # ForgePilot 生产部署与恢复
 
-## 切换仓库基准分支（未发布）
+## 切换仓库基准分支（1.103.0）
 
 修改 `repositories[].base` 并重启后，提醒仍有草稿的用户[核对基准分支](goals.md#核对基准分支)。重新加载旧版页面前请保存手工输入。旧网页和省略 `expected_base` 的客户端不会检查分支变化。回滚到 1.102.0 时旧控制面会拒绝该新字段，需同步切换静态资源和客户端并人工核对目标。
 
-## 规划草稿恢复（未发布）
+## 规划草稿恢复（1.103.0）
 
 控制面和自带网页一并升级，刷新旧页面。允许管理员向 `/api/goals/plan/replay` 和 `/api/v1/goals/plan/replay` 发送 POST，反向代理不要重试计费请求或缓存草稿。卷格式仍为 10。升级前保存需要核对的调用记录。重启后先[只读找回](goal-planning-ui.md#按原请求找回)，不要让客户端自动换新报价再次确认。
 
@@ -19,7 +19,7 @@
 
 控制面内嵌 `token-data.js`、`token-history.js`、`tokens.js` 与 `tokens.css`。升级后刷新 `#/tokens`，核对「调用明细」和「长期趋势」。反向代理需保留 `view=report` 参数，允许访问 `/api/tokens/history` 和 `/api/v1/tokens/history`，禁止跨用户缓存。无需新增服务或挂载。
 
-**回退前先备份**　升级、还原和回退请使用配套的 `scripts/maintenance.py` 及 `scripts/state-fields.json`。含 [Token 归档](database.md#token-日汇总未发布)的卷会额外验证目标控制面能否执行 `forgepilot -check-token-archive live`。仅通过 `-check-state live` 不足以证明兼容。已用临时卷验证 1.102.0 会在启动保存时丢失此字段，请勿直接用旧镜像挂载新卷。
+**回退前先备份**　升级、还原和回退请使用配套的 `scripts/maintenance.py` 及 `scripts/state-fields.json`。含 [Token 归档](database.md#token-日汇总11030)的卷会额外验证目标控制面能否执行 `forgepilot -check-token-archive live`。仅通过 `-check-state live` 不足以证明兼容。已用临时卷验证 1.102.0 会在启动保存时丢失此字段，请勿直接用旧镜像挂载新卷。
 
 检查失败时保留当前数据和备份，选择兼容镜像。必须退回旧版本时，先在隔离环境验证升级前的匹配备份，核对备份后的费用、任务和远端 PR 变化，再决定如何恢复。恢复旧备份会失去备份之后的本地记录。
 

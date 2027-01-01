@@ -165,10 +165,10 @@
 | POST /api/tasks/{id}/identity | 仅部署管理员。传 `{"revision":"预览返回的64位摘要","confirmed":true}`。再次读取 GitHub，校验通过后保存并审计。返回 message。未核对、记录变化或已绑定返回 409，委派身份返回 403 |
 | GET /api/logs | 管理员和操作员。按 repo、task、agent、kind、q 过滤，使用 limit 和 cursor 翻页。返回 events、total、limit、next_cursor，支持 ETag，游标失效返回 409。[完整参数](execution-logs.md) |
 | GET /api/state | 模式、已启用仓库、并发、UTC 配额、任务、日志、补丁、各任务可用操作和最近扫描 |
-| POST /api/goals/plan/preview | 仅管理员。传 repo、title、description。开发版只读返回 revision、receipt_window、provider、model、estimate_usd 和 remaining。可选 context_paths 为 1–8 个不同的当前索引路径。附带时额外返回按 UTF-8 字节排序的 context_paths、indexed_at、truncated 和 prompt_bytes。详见[规划调用](goal-planning-ui.md) |
+| POST /api/goals/plan/preview | 仅管理员。传 repo、title、description。1.103.0 只读返回 revision、receipt_window、provider、model、estimate_usd 和 remaining。可选 context_paths 为 1–8 个不同的当前索引路径。附带时额外返回按 UTF-8 字节排序的 context_paths、indexed_at、truncated 和 prompt_bytes。详见[规划调用](goal-planning-ui.md) |
 | POST /api/goals/plan | 仅管理员。携带预览输入、revision、confirm 为 true 和 idempotency_key。包含 context_paths 时还要传 context_confirmed 为 true。选择变化、权限收紧或报价失效时请求被拒绝。可能产生费用，返回 steps、provider、model、cost_usd、estimated、remaining 及 replayed，不创建任务 |
 | POST /api/goals/plan/lookup | 仅管理员。使用完全相同的预览输入查找近期最近一条成功草稿，响应同上。无匹配时返回 404，不调用模型 |
-| POST /api/goals/plan/replay | 开发版，仅管理员。原预览输入加 idempotency_key，精确找回原请求。仅返回仍可读取的成功草稿，replayed 为 true。无匹配时返回 404，不改查其他请求，不调用模型 |
+| POST /api/goals/plan/replay | 1.103.0 起，仅管理员。原预览输入加 idempotency_key，精确找回原请求。仅返回仍可读取的成功草稿，replayed 为 true。无匹配时返回 404，不改查其他请求，不调用模型 |
 | GET /api/goals/plan/history | 仅管理员。返回 plans 数组，包含 repo、estimate_usd、estimated、call 和可选 [rejection](#规划拒绝原因)，不返回输入、草稿或幂等键 |
 | GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |
 | GET /api/state?view=report | 运行报告、[Token 用量](reports.md#token-用量)与[费用分析](reports.md#费用分析)共用的只读快照，按授权仓库返回 `tasks[].agent_calls`。仅未限制仓库的实仓管理员可读 `planning_calls[].call`。独立规划已占满 64 个保留位置时，这些管理员可见 `planning_at_cap: true`，运行中的回执仍不返回。读取 `usage.prompt_tokens` 和 `usage.completion_tokens`，可选的 `cache_read_tokens`、`cache_write_tokens` 已含在输入中 |
@@ -213,10 +213,10 @@
 | POST /api/sync | `{"id":"任务 ID"}`，主动检查该 PR 最新状态，按反馈可能触发返修。已取消的返修任务只跟踪经分支与提交核实的关闭或合并，不再触发返修。另可显式指定 `check_failed:true` [核对失败返修的原 PR](#核对失败返修的原-pr) |
 | GET /api/settings/versions/{id} | 管理员预览历史版本。ID 来自 settings.versions，返回当前 revision 与 changes，只有差异字段 |
 | POST /api/settings（回滚） | `{"revision":"预览时版本","rollback":"历史版本 ID"}`，不能同时提交 reset 或 values。受影响的排队授权也需要先预览和确认。 |
-| GET /api/goals | [目标和进度](goals.md)，包含仓库、剩余任务数、等待依赖、费用、步骤状态。开发版的完整和摘要视图均返回 repository_bases，仅包含 repositories 中启用且获授权仓库的当前基准分支 |
+| GET /api/goals | [目标和进度](goals.md)，包含仓库、剩余任务数、等待依赖、费用、步骤状态。1.103.0 的完整和摘要视图均返回 repository_bases，仅包含 repositories 中启用且获授权仓库的当前基准分支 |
 | POST /api/goals/queue | 管理员或操作员在单个目标内[调整排队步骤](#调整目标排队步骤)。一次请求执行一种操作，全部选中项一起生效 |
 | POST /api/goals/preview | `{"repo":"demo/checkout","outline":"- 核对接口\n- 补充文档","order":"serial"}` 返回 steps、skipped、remaining。只供操作员与管理员预览，支持 phase、serial、independent。不写入任务 |
-| POST /api/goals | `{"repo":"demo/checkout","title":"结算","steps":[{"title":"确认边界"},{"title":"补充测试","depends_on":[1]}]}`。返回 id 和 created，同一基准分支重复提交相同计划不扣额度。开发版可带 expected_base 校验分支，详见[基准分支](goals.md#核对基准分支) |
+| POST /api/goals | `{"repo":"demo/checkout","title":"结算","steps":[{"title":"确认边界"},{"title":"补充测试","depends_on":[1]}]}`。返回 id 和 created，同一基准分支重复提交相同计划不扣额度。1.103.0 可带 expected_base 校验分支，详见[基准分支](goals.md#核对基准分支) |
 | GET /api/knowledge | 参数 repo 必填，q、kind、page 可选。kind 可选 all、files、tasks、prs、failures、lessons。lessons 仅返回有证据的返修记录。返回文件、符号、历史和分页，见 [项目知识库](knowledge.md) |
 | POST /api/knowledge | `{"repo":"demo/checkout"}` 重新读取允许范围的仓库索引 |
 | POST /api/auth/activate | 不带 Authorization。传 invite_code、password。应答成功后另行登录 |
@@ -342,7 +342,7 @@ Content-Type: application/json
 {"view":"token_history","mode":"live","day":"2027-01-01","from":"2026-01-01","planning":true,"partial":false,"rows":[{"day":"2027-01-01","repo":"demo/checkout","kind":"planning","calls":65,"missing":0,"estimated":0,"failed":0,"input":22100,"output":5330,"read":0,"write":0,"cost_usd":0.03276,"archived":1}]}
 ```
 
-## 按原请求找回规划（未发布）
+## 按原请求找回规划（1.103.0）
 
 带版本前缀的 `/api/v1/goals/plan/replay` 和无前缀路径语义一致。正文只允许 `repo`、`title`、可选的 `description`、`context_paths` 和必填的 `idempotency_key`。键限 16–80 个 ASCII 字母、数字、横线或下划线。缺键、非法键或额外的确认、报价字段返回 400。用原键和原输入找不到符合当前权限的成功结果时返回 404，包括处理中、失败和已被逐出的记录。**404 无法证明之前没有发生费用。**
 

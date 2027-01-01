@@ -23,7 +23,7 @@
 ## Token 用量验收
 
 - `node scripts/test-report-data.cjs` 同时运行 `scripts/test-token-data.cjs`。验证 UTC 跨日、闰日、上期等长比较、缓存读写、计数溢出、估算与实报、未记录用量、模拟调用、留存上限与筛选隔离。 `TestTokenReportPlanningRetention` 验证有运行中的规划时，管理员仍能看到保留上限提示，其他身份看不到规划信息。
-- 开发版增加角色筛选对照。`scripts/test-token-data.cjs` 在 64 条独立规划旁保留前一天 100、当天 200 Token 的任务记录，核对三个任务阶段及同名规划角色。反向构造 100 条任务调用，确认独立规划可比较。另测两个仓库分别缺失记录。`scripts/test-token-usage.cjs` 通过 Edge 核对完整的编码角色恢复环比，切回实际达到上限的目标规划仍提示缺失，切换筛选不额外请求报告。
+- 1.103.0 增加角色筛选对照。`scripts/test-token-data.cjs` 在 64 条独立规划旁保留前一天 100、当天 200 Token 的任务记录，核对三个任务阶段及同名规划角色。反向构造 100 条任务调用，确认独立规划可比较。另测两个仓库分别缺失记录。`scripts/test-token-usage.cjs` 通过 Edge 核对完整的编码角色恢复环比，切回实际达到上限的目标规划仍提示缺失，切换筛选不额外请求报告。
 - `go test ./internal/web -run '^TestTokenUsageReportAfterRestart$' -count=1` 使用回环模型、临时账本和实际报告处理器。依次检查独立目标规划、任务规划、编码和审查的输入输出、缓存拆分、费用和权限。重启后逐条比较，确保读取报告不触发模型重跑。
 - `scripts/test-ui.cjs` 通过 `scripts/test-token-usage.cjs` 在 Edge 读取受控报告。7 天样例有 10 次调用，其中 9 次记录用量。输入 49,900 加输出 9,700 等于 59,600，缓存读取 21,000 和写入 2,200 不重复加入。验证时间段、排行和明细分页、环比、过滤导出、授权收窄、403、错误报告和演示空状态。核对 1360 和 320 像素布局以及深色外观。
 - `scripts/test-compose.sh` 检查容器静态资源、匿名访问拒绝和两种部署模式下的授权报告。回环测试未核对真实模型账单。
