@@ -16,6 +16,112 @@ import (
 	"forgepilot/internal/pilot"
 )
 
+func openTokenHistoryEngine(t *testing.T, cfg pilot.Config, tr goalPlanTransport) *pilot.Engine {
+	t.Helper()
+	client := &agent.Client{APIKey: "fixture-key", HTTPClient: &http.Client{Transport: tr}}
+	e, err := pilot.Open(cfg, struct{ pilot.Forge }{}, client, func(context.Context, string, []string, map[string]string) (string, error) {
+		t.Fatal("token history fixture started a job")
+		return "", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	return e
+}
+
+func TestTokenHistoryCostWithoutUsageHTTP(t *testing.T) {
+	const repo = "demo/checkout"
+	cfg := pilot.Defaults()
+	cfg.Mode, cfg.Data, cfg.Model, cfg.Endpoint = "live", t.TempDir(), "writer", "https://model.invalid/v1"
+	cfg.InputPrice, cfg.OutputPrice = 1, 2
+	cfg.Team = &pilot.AgentTeam{Planner: pilot.OptionalAgent{Enabled: true, Profile: agent.Profile{Model: "planner"}}}
+	cfg.Repos = []pilot.Repo{{Name: repo, Base: "main", Paths: []string{"src/"}, Image: "fixture", Command: []string{"check"}}}
+
+	// An existing successful call can have a zero ledger cost. Its tokens
+	// remain visible and must not be repriced using the current model rates.
+	at := time.Now().UTC().AddDate(0, 0, -1)
+	task := &pilot.Task{ID: "1111111111111111", Repo: repo, Base: "main", Branch: "fp/test", Title: "saved work",
+		Source: "manual", Status: "merged", Attempt: 1, Max: 1, Archived: true, Created: at, Updated: at,
+		Calls: []pilot.CallRecord{{Time: at, Attempt: 1, Stage: "code", Status: "ok", Provider: "default",
+			Model: "writer", Usage: agent.Usage{Input: 16, Output: 3}}}}
+	raw, err := json.Marshal(pilot.State{Mode: "live", Schema: 10, Tasks: []*pilot.Task{task}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg.Data, "live.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	sends := 0
+	tr := goalPlanTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		sends++
+		if sends != 1 || r.Method != http.MethodPost || r.URL.String() != cfg.Endpoint+"/chat/completions" {
+			t.Fatal("unexpected planning dispatch")
+		}
+		// No receipt or token counters are available on this failure.
+		return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+	})
+	e := openTokenHistoryEngine(t, cfg, tr)
+	reader, _, err := e.MintForRepos("checkout", "viewer", 1, []string{repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := pilot.PlanInput{Repo: repo, GoalBrief: agent.GoalBrief{Title: "verify"}}
+	q, err := e.PreviewPlan(input)
+	if err != nil || q.Estimate <= 0 {
+		t.Fatal("missing estimate", err)
+	}
+	req := pilot.PlanRequest{PlanInput: input, Revision: q.Revision, Key: "missing-usage-plan", Confirm: true}
+	for pass, endpoint := range []string{"tokens/history", "v1/tokens/history"} {
+		if pass == 1 {
+			if err := e.Close(); err != nil {
+				t.Fatal(err)
+			}
+			e = openTokenHistoryEngine(t, cfg, tr)
+		}
+		if _, err := e.DecomposeGoal(t.Context(), req); err == nil || sends != 1 {
+			t.Fatal("accepted or replayed an uncertain result")
+		}
+		ledger := e.PlanHistory()
+		if len(ledger) != 1 || !ledger[0].Estimated || ledger[0].Call.Status != "failed" ||
+			ledger[0].Call.Usage != (agent.Usage{}) || ledger[0].Call.Cost != q.Estimate {
+			t.Fatal("unexpected planning ledger", ledger)
+		}
+		get := goalReader(t, Handler(e, fixtureRoot))
+		// A scoped reader sees the successful free call, never the admin's
+		// planning charge. Re-reading the totals must not count either twice.
+		for _, token := range []string{fixtureRoot, reader, fixtureRoot} {
+			var history struct {
+				Planning, Partial bool
+				Rows              []struct {
+					Repo, Kind                                                 string
+					Calls, Missing, Estimated, Failed, Archived, Input, Output int
+					Cost                                                       *float64 `json:"cost_usd"`
+				}
+			}
+			body := get(token, endpoint, "", 200).Body.Bytes()
+			admin := token == fixtureRoot
+			if json.Unmarshal(body, &history) != nil || history.Partial || history.Planning != admin ||
+				admin && len(history.Rows) != 2 || !admin && len(history.Rows) != 1 {
+				t.Fatalf("invalid history %s", body)
+			}
+			free := history.Rows[0]
+			if free.Repo != repo || free.Kind != "task" || free.Calls != 1 || free.Input != 16 || free.Output != 3 ||
+				free.Missing+free.Estimated+free.Failed+free.Archived != 0 || free.Cost == nil || *free.Cost != 0 {
+				t.Fatalf("repriced or lost the successful call: %s", body)
+			}
+			if admin {
+				paid := history.Rows[1]
+				if paid.Repo != repo || paid.Kind != "planning" || paid.Calls != 1 || paid.Missing != 1 || paid.Estimated != 1 ||
+					paid.Failed != 1 || paid.Input+paid.Output+paid.Archived != 0 || paid.Cost == nil || *paid.Cost != ledger[0].Call.Cost {
+					t.Fatalf("history diverged from the planning ledger: %s", body)
+				}
+			}
+		}
+	}
+}
+
 func TestTokenHistoryMixedCacheCoverageHTTP(t *testing.T) {
 	const repo, other = "demo/checkout", "demo/other"
 	cfg := pilot.Defaults()
@@ -52,24 +158,11 @@ func TestTokenHistoryMixedCacheCoverageHTTP(t *testing.T) {
 	if err := os.WriteFile(path, []byte(state), 0600); err != nil {
 		t.Fatal(err)
 	}
-	open := func() *pilot.Engine {
-		t.Helper()
-		tr := goalPlanTransport(func(*http.Request) (*http.Response, error) {
-			t.Fatal("reading history contacted a model")
-			return nil, nil
-		})
-		client := &agent.Client{APIKey: "fixture-key", HTTPClient: &http.Client{Transport: tr}}
-		e, err := pilot.Open(cfg, struct{ pilot.Forge }{}, client, func(context.Context, string, []string, map[string]string) (string, error) {
-			t.Fatal("reading history started a job")
-			return "", nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { e.Close() })
-		return e
-	}
-	e := open()
+	tr := goalPlanTransport(func(*http.Request) (*http.Response, error) {
+		t.Fatal("reading history contacted a model")
+		return nil, nil
+	})
+	e := openTokenHistoryEngine(t, cfg, tr)
 	reader, grant, err := e.MintForRepos("checkout", "viewer", 1, []string{repo})
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +188,7 @@ func TestTokenHistoryMixedCacheCoverageHTTP(t *testing.T) {
 			if err := e.Close(); err != nil {
 				t.Fatal(err)
 			}
-			e = open()
+			e = openTokenHistoryEngine(t, cfg, tr)
 		}
 		get := goalReader(t, Handler(e, fixtureRoot))
 		before, err := os.ReadFile(path)

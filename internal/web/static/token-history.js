@@ -100,7 +100,7 @@
     const el=id=>root.querySelector("#tokens-history-"+id);
     const set=(id,text)=>{el(id).textContent=text;};
     const choice={...defaults};
-    let source,report;
+    let source,report,preferredMetric="tokens";
     function clear() {
       source=report=undefined;
       root.hidden=true;
@@ -144,6 +144,7 @@
         el(id).onchange=()=>{choice[id]=el(id).value;render();};
       }
       el("reset").onclick=()=>{
+        preferredMetric="tokens";
         for(const [id,value] of Object.entries(defaults)) choice[id]=el(id).value=value;
         render();
       };
@@ -192,11 +193,17 @@
         <section class="tu-panel" id="tokens-history-trend" aria-labelledby="tokens-history-title">
           <div class="tu-line">
             <h3 id="tokens-history-title"></h3>
-            <div class="tu-legend"><span>输入</span><span>输出</span></div>
+            <div class="tu-line tu-history-controls">
+              <div class="tu-legend" id="tokens-history-legend"><span>输入</span><span>输出</span></div>
+              <select id="tokens-history-metric" aria-label="趋势指标">
+                <option value="tokens">Token 用量</option>
+                <option value="cost_usd">记账费用</option>
+              </select>
+            </div>
           </div>
           <div id="tokens-history-chart" role="img"></div>
           <div id="tokens-history-axis" class="tu-line tu-context" aria-hidden="true"></div>
-          <p id="tokens-history-peak"></p>
+          <p id="tokens-history-peak" role="status"></p>
         </section>
         <div id="tokens-history-notes">
           <p>已归档 <strong id="tokens-history-archived"></strong> 次，指已移出调用明细、仍计入长期汇总的调用。失败或中断 <strong id="tokens-history-failed"></strong> 次。</p>
@@ -236,8 +243,21 @@
       set("empty",demo?"演示环境的模拟调用不计入长期用量。":"当前范围没有匹配的调用记录，请调整时段或筛选条件。");
       el("notes").hidden=demo;
       el("list").hidden=!m.calls;
-      el("trend").hidden=!m.total;
-      if(m.total) chart();
+      // An interrupted call can have a booked cost without any token count.
+      // Pick the available metric without losing the user's preference.
+      const select=el("metric");
+      select.options[0].disabled=!m.total;
+      select.options[1].disabled=!m.cost_usd;
+      el("trend").hidden=!m.total && !m.cost_usd;
+      report.metric=null;
+      if(!el("trend").hidden) {
+        select.value=!m.total?"cost_usd":!m.cost_usd?"tokens":preferredMetric;
+        select.onchange=()=>{
+          preferredMetric=select.value;
+          chart();
+        };
+        chart();
+      }
       if(m.calls) rows(0);
       box.hidden=false;
       status("",!!m.calls);
@@ -245,9 +265,16 @@
     const label=b=>b.from===b.to?b.from:b.from+" 至 "+b.to;
     function chart() {
       const {series,unit}=report;
-      const peak=series.reduce((p,b)=>p.total>=b.total?p:b);
-      const title=unit==="day"?"每日用量":"每月用量";
-      const caption="已记录峰值 "+number(peak.total)+" Token · "+label(peak);
+      report.metric=el("metric").value;
+      const cost=report.metric==="cost_usd";
+      const key=cost?"cost_usd":"total";
+      const peak=series.reduce((p,b)=>p[key]>=b[key]?p:b);
+      const title=(unit==="day"?"每日":"每月")+(cost?"费用":"用量");
+      const notes=b=>(b.estimated?" · 估算 "+number(b.estimated)+" 次":"")+
+        (b.missing?" · 用量未记录 "+number(b.missing)+" 次":"");
+      const caption=cost?"记账峰值 "+usd(peak.cost_usd)+" · "+label(peak)+notes(peak):
+        "已记录峰值 "+number(peak.total)+" Token · "+label(peak);
+      el("legend").hidden=cost;
       set("title",title);
       set("peak",caption);
       const graph=el("chart");
@@ -259,23 +286,26 @@
       svg.setAttribute("aria-hidden","true");
       const width=series.length>90?10:series.length>30?8:6;
       series.forEach((bin,i)=>{
-        if(!bin.total) return;
+        if(!bin[key]) return;
         const g=document.createElementNS(svg.namespaceURI,"g");
         const hint=document.createElementNS(svg.namespaceURI,"title");
-        hint.textContent=label(bin)+" · 输入 "+number(bin.input)+" · 输出 "+number(bin.output);
+        hint.textContent=label(bin)+(cost?" · 记账费用 "+usd(bin.cost_usd)+notes(bin):
+          " · 输入 "+number(bin.input)+" · 输出 "+number(bin.output));
         g.append(hint);
-        for(const k of ["input","output"]) {
+        for(const k of cost?["cost_usd"]:["input","output"]) {
           const rect=document.createElementNS(svg.namespaceURI,"rect");
           rect.setAttribute("class","tu-"+k);
           rect.setAttribute("width",width);
           rect.setAttribute("x",i*10+(10-width)/2);
-          rect.setAttribute("height",100*bin[k]/peak.total);
-          rect.setAttribute("y",100-100*(k==="input"?bin.input:bin.total)/peak.total);
+          const height=bin[k]/peak[key]*100;
+          rect.setAttribute("height",height);
+          rect.setAttribute("y",100-(k==="input"?height:bin[key]/peak[key]*100));
           g.append(rect);
         }
         svg.append(g);
       });
-      graph.append(svg);
+      graph.replaceChildren(svg);
+      el("axis").replaceChildren();
       const ticks=series.length>2?[0,Math.floor(series.length/2),series.length-1]:series.map((_,i)=>i);
       for(const i of ticks) {
         const tick=document.createElement("span");

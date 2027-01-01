@@ -140,6 +140,34 @@ module.exports=async ({page,url,snap})=>{
     }
     return data;
   };
+  const trend=async (metric,title,peak,count)=>{
+    assert.ok(await h("trend").isVisible());
+    assert.equal(await h("metric").inputValue(),metric);
+    assert.equal(await h("title").innerText(),title);
+    const caption=await h("peak").innerText();
+    assert.match(caption,peak);
+    const graph=h("chart"),label=await graph.getAttribute("aria-label");
+    assert.ok(label.includes(title) && label.includes(caption),label);
+    assert.equal(await graph.locator("svg").count(),1);
+    assert.equal(await graph.locator("g").count(),count);
+    assert.equal(await graph.locator("rect").count(),count*(metric==="cost_usd"?1:2));
+    assert.equal(await h("legend").isHidden(),metric==="cost_usd");
+  };
+  const costShot=async name=>{
+    await h("trend").evaluate(async node=>{
+      await document.fonts.ready;
+      node.scrollIntoView({block:"center",behavior:"instant"});
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+    });
+    for(const id of ["trend","title","metric","chart","peak"]) {
+      assert.ok(await h(id).evaluate(node=>{
+        const r=node.getBoundingClientRect();
+        return r.width>0 && r.left>=-1 && r.right<=innerWidth+1 && r.top>=0 && r.bottom<=innerHeight+1 &&
+          node.scrollWidth<=node.clientWidth+1;
+      }),name+" "+id+" outside viewport");
+    }
+    await snap(name);
+  };
   const shot=async name=>{
     await page.evaluate(async()=>{
       window.scrollTo(0,0);
@@ -191,6 +219,7 @@ module.exports=async ({page,url,snap})=>{
     assert.match(await h("coverage").innerText(),/39\s*\/\s*43/);
     assert.match(await h("warning").innerText(),/未记录/);
     assert.match(await h("chart").getAttribute("aria-label"),/9,000.*2026-12-27/);
+    await trend("tokens","每日用量",/9,000 Token.*2026-12-27/,11);
     await cache("14,270 / 2,415","15 / 25（60.0%）",10,14);
     const rows=h("rows").locator("li"), rowCache=i=>rows.nth(i).locator(".tu-history-cache");
     assert.match(await rowCache(0).innerText(),/420 \/ 115\s*拆分覆盖 6 \/ 8（75.0%） · 未见拆分 2 · 无法核对 3/);
@@ -207,8 +236,31 @@ module.exports=async ({page,url,snap})=>{
     assert.match(await rows.last().innerText(),/2026-12-03/);
     assert.match(await rowCache(3).innerText(),/600 \/ 100\s*拆分覆盖 未知 · 无法核对 3/);
     assert.ok(await h("next").isDisabled());
+    const secondPage=await rows.allInnerTexts();
+    await choose("metric","cost_usd",48000);
+    await trend("cost_usd","每日费用",/\$0\.625.*2027-01-01/,12);
+    assert.equal(await h("page").innerText(),"2 / 2");
+    assert.deepEqual(await rows.allInnerTexts(),secondPage);
+    // The 31st has no known tokens, but accounts for 40% of the peak charge.
+    const noUsage=h("chart").locator("g").nth(10);
+    assert.match(await noUsage.locator("title").textContent(),/2026-12-31.*\$0\.25.*估算 2 次.*未记录 2 次/);
+    assert.equal(Number(await noUsage.locator("rect").getAttribute("height")),40);
+    const dailyCost=await save();
+    assert.equal(dailyCost.metric,"cost_usd");
+    assert.equal(dailyCost.series.at(-2).cost_usd,.25);
+    await costShot("token-history-cost");
+    await page.setViewportSize({width:320,height:720});
+    await trend("cost_usd","每日费用",/\$0\.625.*2027-01-01/,12);
+    await costShot("mobile-token-history-cost");
+    await choose("metric","tokens",48000);
+    await trend("tokens","每日用量",/9,000 Token.*2026-12-27/,11);
+    assert.equal(await h("page").innerText(),"2 / 2");
+    await page.setViewportSize(desktop);
+    assert.deepEqual(await rows.allInnerTexts(),secondPage);
     await h("prev").click();
     const daily=await save();
+    assert.equal(daily.metric,"tokens");
+    assert.deepEqual(dailyCost,{...daily,metric:"cost_usd"});
     assert.deepEqual(daily.total,totals);
     assert.equal(daily.from,"2026-12-03");
     assert.equal(daily.unit,"day");
@@ -227,7 +279,11 @@ module.exports=async ({page,url,snap})=>{
     assert.match(await h("range").innerText(),/2026-10-04/);
     await choose("period","366",72000);
     await choose("unit","month",72000);
+    await choose("metric","cost_usd",72000);
+    await trend("cost_usd","每月费用",/\$1\.90625.*2026-12-01.*2026-12-31/,4);
     const yearly=await save();
+    assert.equal(yearly.metric,"cost_usd");
+    assert.deepEqual(yearly.series.map(b=>b.cost_usd),[.125,0,0,0,0,0,0,0,0,.25,0,1.90625,.625]);
     assert.equal(yearly.from,data.from);
     assert.equal(yearly.unit,"month");
     assert.equal(yearly.clipped,false);
@@ -239,6 +295,7 @@ module.exports=async ({page,url,snap})=>{
     assert.deepEqual(yearly.series.at(-1).cache_coverage,daily.series.at(-1).cache_coverage);
 
     await h("reset").click();
+    assert.equal(await h("metric").inputValue(),"tokens");
     await choose("repo",shop,2600);
     await choose("kind","task",null);
     await stat("missing",2);
@@ -246,13 +303,21 @@ module.exports=async ({page,url,snap})=>{
     assert.equal(await h("cost").innerText(),"$0.25");
     assert.ok(await h("empty").isHidden());
     assert.equal((await save()).total.calls,2);
+    await trend("cost_usd","每日费用",/\$0\.25.*2026-12-31.*未记录 2 次/,1);
+    assert.ok(await h("metric").locator('option[value="tokens"]').isDisabled());
+    assert.equal((await save()).metric,"cost_usd");
     await choose("period","month",null);
     await h("empty").waitFor();
+    assert.ok(await h("trend").isHidden());
     assert.ok(await el("export").isDisabled());
     assert.equal(await rows.count(),0);
     await choose("kind","planning",1600);
     await choose("period","30",2600);
+    assert.equal(await h("metric").inputValue(),"tokens");
+    await choose("metric","cost_usd",2600);
+    await trend("cost_usd","每日费用",/\$0\.50.*2027-01-01/,2);
     const filtered=await save();
+    assert.equal(filtered.metric,"cost_usd");
     assert.equal(filtered.repo,shop);
     assert.equal(filtered.kind,"planning");
     assert.equal(filtered.total.calls,4);
@@ -358,6 +423,30 @@ module.exports=async ({page,url,snap})=>{
     await load({...data,rows:[{...absent,calls:2,read:10,archived:1}]});
     await cache("10 / 0","0 / 1（0%）",1,1);
     assert.deepEqual((await save()).total.cache_coverage,{known:1,reported:0,unknown:1});
+
+    // The preferred metric survives filters with no data for that metric.
+    // Zero-cost, unmetered calls are still exportable even without a chart.
+    const emptyCall={...sample,day:"2026-12-30",repo:shop,input:0,output:0,missing:1,cost_usd:0};
+    await load({...data,rows:[{...zero,cost_usd:0},emptyCall,{...legacy,cost_usd:.000001}]});
+    const before=reads.length;
+    await choose("metric","cost_usd",50);
+    await trend("cost_usd","每日费用",/\$0\.000001.*2027-01-01/,1);
+    await choose("kind","task",25);
+    await trend("tokens","每日用量",/25 Token.*2026-12-29/,1);
+    assert.ok(await h("metric").locator('option[value="cost_usd"]').isDisabled());
+    assert.equal((await save()).metric,"tokens");
+    await choose("repo",shop,null);
+    assert.ok(await h("trend").isHidden());
+    assert.equal(await h("chart").locator("svg").count(),0);
+    const noMetric=await save();
+    assert.equal(noMetric.metric,null);
+    assert.equal(noMetric.total.calls,1);
+    await choose("repo","",25);
+    await choose("kind","all",50);
+    await trend("cost_usd","每日费用",/\$0\.000001.*2027-01-01/,1);
+    assert.equal(reads.length,before);
+    assert.deepEqual(unexpected,[]);
+    await h("reset").click();
 
     for(const malformed of [
       {...data,rows:[...data.rows,data.rows[0]]},

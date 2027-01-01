@@ -347,6 +347,8 @@ Content-Type: application/json
 - 未见拆分为 `known - reported`，无法核对为 `calls - missing - known`。后者主要来自旧归档。
 - 跨期时分别累加计数，以 `sum(reported) / sum(known)` 计算覆盖率。分母为零时比例未知。页面导出的 `total` 与 `series` 各项在 `cache_coverage` 中额外给出 `unknown`，接口和数据卷只存两项计数。
 
+开发版长期趋势导出的 `metric` 表示当前图表，取值为 `tokens`、`cost_usd`，无可绘制数值时为 `null`。切换图表不会改变 `total` 和按时间升序排列的 `series`。所有费用都取自已记录的 `cost_usd`，无须追加估算或归档金额。此字段仅存在于下载文件中。
+
 ```json
 {"view":"token_history","mode":"live","day":"2027-01-01","from":"2026-01-01","planning":true,"partial":false,"rows":[{"day":"2027-01-01","repo":"demo/checkout","kind":"planning","calls":65,"missing":0,"estimated":0,"failed":0,"input":22100,"output":5330,"read":0,"write":0,"cost_usd":0.03276,"cache_coverage":{"known":65,"reported":0},"archived":1}]}
 ```

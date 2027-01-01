@@ -115,6 +115,9 @@
   font-size:13px;line-height:1.6;font-weight:440;letter-spacing:normal;margin:0
 }
 #tokens-history-cache-coverage {font-size:15px}
+#tokens-history-legend[hidden] {display:none}
+#tokens-page .tu-cost_usd {fill:#177d74}
+[data-theme=dark] #tokens-page .tu-cost_usd {fill:#50c7b8}
 #tokens-history-chart {
   height:160px;margin:16px 0 6px;border-bottom:1px solid var(--tu-rail);
   background:repeating-linear-gradient(to bottom,var(--tu-rail) 0 1px,transparent 1px 40px)
@@ -156,6 +159,8 @@
   #tokens-breakdown {grid-template-columns:minmax(0,1fr)}
 }
 @media(max-width:600px) {
+  #tokens-page .tu-history-controls {display:contents}
+  #tokens-history-legend {order:1;flex-basis:100%;justify-content:start}
   #tokens-page .tu-switch {width:100%}
   #tokens-page .tu-switch button {min-height:40px}
   #tokens-history-rows li {grid-template-columns:minmax(0,1fr);gap:6px}

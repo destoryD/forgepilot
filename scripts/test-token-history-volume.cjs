@@ -80,10 +80,25 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
     const raw=fs.readFileSync(await file.path(),"utf8");
     assert.ok(!/独立规划留存边界复测|核对归档与恢复|idempotency_key|planner-v1|fake-model|fake-github/.test(raw));
     const exported=JSON.parse(raw);
+    assert.equal(exported.metric,"tokens");
     assert.equal(exported.total.total,27430);
     assert.deepEqual(exported.total.cache_coverage,{known:65,reported:0,unknown:0});
     assert.ok(Math.abs(exported.total.cost_usd-cost)<1e-9);
     await snap("token-history-volume");
+    // Keep the same authorized daily totals when changing the chart, even
+    // if the test receipts span more than one UTC day.
+    await page.selectOption("#tokens-history-metric","cost_usd");
+    const amounts=exported.series.filter(b=>b.cost_usd>0);
+    const peak=amounts.reduce((p,b)=>p.cost_usd>=b.cost_usd?p:b);
+    const caption=await page.innerText("#tokens-history-peak");
+    assert.ok(caption.includes(peak.from) && caption.includes("$"+peak.cost_usd.toLocaleString("en-US",{
+      minimumFractionDigits:2,maximumFractionDigits:6
+    })));
+    const heights=await page.locator("#tokens-history-chart rect").evaluateAll(nodes=>nodes.map(n=>Number(n.getAttribute("height"))));
+    assert.equal(heights.length,amounts.length);
+    for(const [i,height] of heights.entries()) assert.ok(Math.abs(height-amounts[i].cost_usd/peak.cost_usd*100)<1e-8);
+    const [fees]=await Promise.all([page.waitForEvent("download"),page.click("#tokens-export")]);
+    assert.deepEqual(JSON.parse(fs.readFileSync(await fees.path(),"utf8")),{...exported,metric:"cost_usd"});
     assert.equal(plans.length-before,65);
     console.log("Live history preserved 65 plans, 27,430 tokens, retained window and billed cost across restart");
   } finally {
