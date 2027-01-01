@@ -29,6 +29,8 @@
 
 ### Linux 服务器部署
 
+升级到 1.106.0 前请备份数据卷，并同步更新维护脚本。回退旧镜像前需检查[定时扫描计数兼容性](docs/deployment.md#定时扫描计数兼容性)和[用量归档兼容性](docs/deployment.md#token-用量页面)。
+
 正式版可从 [GHCR 拉取镜像](docs/docker.md#从-ghcr-拉取镜像)，支持 Linux AMD64 和 ARM64。实仓部署请使用同一正式版的控制面和执行器，`--prebuilt` 会先核对镜像。隔离网络可用[离线部署](docs/docker.md#使用预构建镜像)。在「部署与服务商 → 打开向导」最后一步选 **从 GHCR 拉取**，可输入正式版本号或粘贴 Actions 预览标签，复制配套的拉取命令。
 
 `main` 版本号变更时，[GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 会上传 `X.Y.Z-preview-提交前12位` 到 GitHub Packages。在[已验证的预览运行](https://github.com/destoryD/forgepilot/actions/runs/53125315421)中可查看包链接和拉取命令。只有[正式发版](docs/deployment.md#发布-docker-镜像)会写入 `X.Y.Z`，且仅当前正式版会更新 `latest`。
@@ -74,14 +76,14 @@ go run ./cmd/forgepilot
 
 | 使用场景 | ForgePilot 如何处理 |
 | --- | --- |
-| [批量维护多个仓库](docs/discovery.md) | 从 Issue、失败的 CI、TODO、FIXME 或缺少测试与文档的代码发现候选。预览、去重、批量创建，按仓库[定时扫描并核对每日名额](docs/schedules.md#每日任务名额) |
+| [批量维护多个仓库](docs/discovery.md) | 从 Issue、失败的 CI、TODO、FIXME 或缺少测试与文档的代码发现候选。预览、去重、批量创建，按仓库[定时扫描并核对每日名额](docs/schedules.md#每日任务名额)。中断后可核实[已入队的数量](docs/schedules.md#中断后的新增数) |
 | [筛选和复制任务](docs/navigation.md) | 从速览复制任务后保留原列表位置。筛选项消失时可重新选择或清除，避免误看其他仓库的任务 |
-| [拆分长期目标](docs/goals.md) | 按里程碑和任务依赖拆分需求。按[仓库和进度筛选](docs/goals.md#查找长期目标)，跨页搜索步骤、查看受阻原因，展开目标后[按里程碑批量调整排队步骤](docs/goals.md#管理排队步骤)。1.103.0 支持[按原请求找回草稿](docs/goal-planning-ui.md#按原请求找回)和[提交前核对基准分支](docs/goals.md#核对基准分支) |
+| [拆分长期目标](docs/goals.md) | 按里程碑和任务依赖拆分需求，按[仓库和进度筛选](docs/goals.md#查找长期目标)，[批量调整排队步骤](docs/goals.md#管理排队步骤)。可以[按原请求找回草稿](docs/goal-planning-ui.md#按原请求找回)，若网关明确拒绝且未计费，可[重新估价](docs/goal-planning-ui.md#规划被网关拒绝) |
 | [安排 Agent 分工](docs/agents.md) | 分别配置规划、编码、返修、审查和最多 6 个自定义角色。按阶段选择模型、备用服务和并行依赖。子角色可[选择规划建议](docs/orchestration.md#选择规划建议)，也可关闭直接接收。按[任务来源](docs/orchestration.md#按来源选择角色)指定哪些角色参与，试算首次、返修和重审的费用。套用工作流时保留原角色暂存的依赖和重试等待时间 |
 | [核对退回意见](docs/task-controls.md#人工退回与重试) | 已有 PR 的返修会合并最新 PR 反馈与人工意见。审查模型未给出有效结论时停止自动重发，人工可先核对费用和原审查角色 |
 | [复用已测试的补丁](docs/agents.md#单次重审) | 审查输入超限或网关明确拒绝时，可保留符合条件的补丁。调整配置、核对角色和费用后，单独复测和重审，省去重新编码 |
 | [跟进草稿 PR](docs/github.md) | 跟踪 CI 与审查反馈，返修时更新原分支。[发布登记前中断](docs/call-recovery.md#发布前中断)时先核账，手动重试保留原审查阶段和反馈 |
-| [分析 Token 用量](docs/reports.md#token-用量) | 按服务商、模型、角色、仓库和任务排查消耗。用[长期趋势](docs/reports.md#长期趋势)查看近 366 天的记录，按日或月导出。1.105.0 可对照[费用峰值](docs/reports.md#对照费用峰值11050)与用量峰值，核对[缓存拆分覆盖](docs/reports.md#缓存拆分覆盖11050)。升级前请[备份实仓卷](docs/deployment.md#token-用量页面) |
+| [分析 Token 用量](docs/reports.md#token-用量) | 按服务商、模型、角色、仓库和任务排查消耗。查看近 366 天的日月趋势，从[用量或费用峰值追溯留存调用](docs/reports.md#从峰值查看留存明细)，核对[用量和缓存拆分覆盖次数](docs/reports.md#核对用量覆盖)并导出 |
 | [控制费用](docs/allowance.md) | 配置[单价与预算](docs/configuration.md#预算金额)，按仓库、角色和模型查费用。错误响应仅报告总消耗时也会停止重发。发生中断后，[核对调用](docs/call-recovery.md#非-200-响应报告用量)与[规划记录](docs/goal-planning-ui.md#规划被网关拒绝)，确认费用后再决定是否重试 |
 | [团队协作](docs/access.md) | 给本地账户和委派令牌划分仓库范围与操作权限，记录审批和配置变更 |
 
