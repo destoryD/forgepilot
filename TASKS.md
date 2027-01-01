@@ -16,6 +16,8 @@
 - [x] P1 [运行报告用量覆盖](docs/testing.md#运行报告用量覆盖)。已知零值与缺少计量分开显示，缺用量的收费调用仍纳入总费用。
 - [x] P0 [定时扫描中断计数](docs/testing.md#定时扫描中断计数)。新扫描每次入队即保存新增数，旧记录缺少依据时保持未核实。
 
+- [x] 1.106.0 的 [CI](https://github.com/destoryD/forgepilot/actions/runs/53207603757)、[Compose](https://github.com/destoryD/forgepilot/actions/runs/53207603778) 和 [GitHub Packages 上传与回拉](https://github.com/destoryD/forgepilot/actions/runs/53207603744/job/164770646394) 均通过。匿名核对 `1.106.0-preview-0e8390a3b475` 的 server、runner、gateway 清单，每个包都支持 Linux AMD64 和 ARM64，摘要与上传作业一致。未更新 `latest`。
+
 ## 1.105.0 批次验收
 
 - [x] P0 [归档与重建](docs/testing.md#长期缓存覆盖)。在 Linux AMD64 一次性实仓卷核对两版镜像的升级、重建、旧版拒读和受限访问。验证跨记账日重放和归档。
