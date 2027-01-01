@@ -60,6 +60,10 @@ var workflowRecipes = []workflowRecipe{
 		"只实现当前任务可独立验证的一步。注明剩余工作，不将未完成部分描述为已交付。",
 		"将需求拆成有依赖顺序的小步骤，列出各步的接口、验收条件和可独立提交的最小范围。",
 		"检查本步与上下游接口的兼容性、验收覆盖和回退路径，标出隐含依赖和未完成的边界。"},
+	{WorkflowTemplate{"dependencies", "依赖维护", "核对目标版本、依赖清单与锁文件，检查兼容性和回退条件。"},
+		"仅更新任务明确指定且能从可见资料核实的依赖。保持清单、锁文件和兼容性测试一致，不编造版本、校验值或测试结果。",
+		"从任务和可见文件核对当前与目标版本、版本约束、锁文件及受影响接口。列出最小变更、验证方法和回退步骤。证据不足时指出缺口，不猜测最新版本。",
+		"核对依赖清单、锁文件、运行时版本和兼容性。拒绝未要求的依赖变更、捏造的校验值、缺少必要锁文件更新或绕过测试的补丁。"},
 }
 
 func WorkflowTemplates() ([]WorkflowTemplate, []string) {
@@ -72,7 +76,7 @@ func WorkflowTemplates() ([]WorkflowTemplate, []string) {
 
 // Work on a private specialist slice. Keep user edits to marked instructions
 // and detect renamed roles by their prompt marker, not just by display name.
-func (r workflowRecipe) apply(team AgentTeam) (AgentTeam, []string, error) {
+func (r workflowRecipe) apply(team AgentTeam, sources SpecialistSources) (AgentTeam, []string, error) {
 	team.Specialists = slices.Clone(team.Specialists)
 	changes := []string{}
 	marker := func(key string) string { return "[ForgePilot/" + r.ID + "/" + key + "]" }
@@ -86,11 +90,15 @@ func (r workflowRecipe) apply(team AgentTeam) (AgentTeam, []string, error) {
 		p.Prompt += marker(key) + " " + line
 		changes = append(changes, name+"追加指令 · "+line)
 	}
-	add("主 Agent", "writer", &team.Main, r.writer)
-	if team.Repair.Enabled {
-		add("返修", "writer", &team.Repair.Profile, r.writer)
+	// Fixed roles have no source filter. A scoped recipe must not change
+	// their instructions even when a selected model route overrides them.
+	if sources == nil {
+		add("主 Agent", "writer", &team.Main, r.writer)
+		if team.Repair.Enabled {
+			add("返修", "writer", &team.Repair.Profile, r.writer)
+		}
+		add("审查", "reviewer", &team.Reviewer, "结合「"+r.Name+"」核对改动范围、回归风险和测试证据，独立判断补丁是否可以提交。")
 	}
-	add("审查", "reviewer", &team.Reviewer, "结合「"+r.Name+"」核对改动范围、回归风险和测试证据，独立判断补丁是否可以提交。")
 
 	for _, step := range []struct{ stage, suffix, prompt string }{
 		{"plan", "分析", r.plan}, {"review", "复核", r.review},
@@ -106,7 +114,10 @@ func (r workflowRecipe) apply(team AgentTeam) (AgentTeam, []string, error) {
 		existing := -1
 		for i, s := range team.Specialists {
 			if strings.Contains(s.Prompt, mark) {
-				if existing >= 0 || s.Stage != step.stage || s.When != "" || s.Sources != nil {
+				if !slices.Equal(s.Sources, sources) {
+					return team, nil, errors.New("已有模板角色的任务来源与所选范围不同，请先在 Agent 控制台核对来源")
+				}
+				if existing >= 0 || s.Stage != step.stage || s.When != "" {
 					return team, nil, errors.New("模板角色重复或执行条件不匹配，请先核对已有子角色")
 				}
 				existing = i
@@ -123,7 +134,7 @@ func (r workflowRecipe) apply(team AgentTeam) (AgentTeam, []string, error) {
 			continue
 		}
 		team.Specialists = append(team.Specialists, Specialist{
-			Name: name, Stage: step.stage, Parallel: r.ID == "release",
+			Name: name, Stage: step.stage, Parallel: r.ID == "release", Sources: slices.Clone(sources),
 			OptionalAgent: OptionalAgent{Enabled: true, Profile: agent.Profile{Prompt: mark + " " + step.prompt}},
 		})
 		changes = append(changes, "新增"+step.suffix+"角色 "+name+" · "+step.prompt)
@@ -131,29 +142,44 @@ func (r workflowRecipe) apply(team AgentTeam) (AgentTeam, []string, error) {
 	return team, changes, nil
 }
 
+// An omitted scope preserves the original global recipe. Never let an
+// explicit null or malformed scope silently widen a proposed change.
+type TemplateScope string
+
+func (scope *TemplateScope) UnmarshalJSON(raw []byte) error {
+	var s string
+	if json.Unmarshal(raw, &s) != nil || s != "source" {
+		return errors.New("限定模板时请将 template_scope 设为 source，全局模板请省略此字段")
+	}
+	*scope = TemplateScope(s)
+	return nil
+}
+
 type WorkflowPreviewRequest struct {
-	Revision   string `json:"revision"`
-	Template   string `json:"template"`
-	Repo       string `json:"repo"`
-	Source     string `json:"source"`
-	Complexity string `json:"complexity,omitempty"`
-	Values     fields `json:"values"`
+	TemplateScope TemplateScope `json:"template_scope,omitempty"`
+	Revision      string        `json:"revision"`
+	Template      string        `json:"template"`
+	Repo          string        `json:"repo"`
+	Source        string        `json:"source"`
+	Complexity    string        `json:"complexity,omitempty"`
+	Values        fields        `json:"values"`
 }
 
 type WorkflowPreview struct {
-	BudgetAt  string     `json:"budget_at,omitempty"`
-	BudgetDay string     `json:"budget_day,omitempty"`
-	Policy    RepoPolicy `json:"policy"`
-	Revision  string     `json:"revision"`
-	Template  string     `json:"template"`
-	Repo      string     `json:"repo"`
-	Source    string     `json:"source"`
-	Mode      string     `json:"mode"`
-	Route     int        `json:"route"`
-	Agents    AgentTeam  `json:"agents"`
-	Changes   []string   `json:"changes"`
-	Warnings  []string   `json:"warnings"`
-	Test      struct {
+	TemplateScope TemplateScope `json:"template_scope,omitempty"`
+	BudgetAt      string        `json:"budget_at,omitempty"`
+	BudgetDay     string        `json:"budget_day,omitempty"`
+	Policy        RepoPolicy    `json:"policy"`
+	Revision      string        `json:"revision"`
+	Template      string        `json:"template"`
+	Repo          string        `json:"repo"`
+	Source        string        `json:"source"`
+	Mode          string        `json:"mode"`
+	Route         int           `json:"route"`
+	Agents        AgentTeam     `json:"agents"`
+	Changes       []string      `json:"changes"`
+	Warnings      []string      `json:"warnings"`
+	Test          struct {
 		Kind    string `json:"kind"`
 		Timeout int    `json:"timeout_seconds"`
 	} `json:"test"`
@@ -297,6 +323,13 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 	if _, ok := current.repo(req.Repo); !ok || !slices.Contains(modelSources, req.Source) {
 		return out, errors.New("请选择已部署仓库和有效任务来源")
 	}
+	var sources SpecialistSources
+	if req.TemplateScope != "" {
+		if req.TemplateScope != "source" || req.Template == "" {
+			return out, errors.New("仅在选择工作流模板后才能限定任务来源")
+		}
+		sources = SpecialistSources{req.Source}
+	}
 	if req.Complexity == "" {
 		req.Complexity = "standard"
 	} else if !slices.Contains(modelComplexities, req.Complexity) {
@@ -312,7 +345,7 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 		if n < 0 {
 			return out, errors.New("未知工作流模板")
 		}
-		team, changes, err = workflowRecipes[n].apply(team)
+		team, changes, err = workflowRecipes[n].apply(team, sources)
 		if err != nil {
 			return out, err
 		}
@@ -336,11 +369,13 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 	first := prices.selectRoute(req.Repo, req.Source, req.Complexity, false)
 	repair := prices.selectRoute(req.Repo, req.Source, req.Complexity, true)
 	out = WorkflowPreview{
-		Revision: revision, Template: req.Template, Repo: req.Repo, Source: req.Source,
+		Revision: revision, Template: req.Template, TemplateScope: req.TemplateScope, Repo: req.Repo, Source: req.Source,
 		Mode: cfg.Mode, Route: first.Route, Agents: global, Policy: policy, Changes: changes, Warnings: []string{}, Approval: cfg.Approval,
 	}
 	warn := func(line string) { out.Warnings = append(out.Warnings, line) }
-	if len(changes) > 0 {
+	if sources != nil {
+		warn("模板只调整所选来源的子角色，不改固定角色。保存后所有仓库的同来源任务均会使用这些角色。")
+	} else if len(changes) > 0 {
 		warn("保存后角色调整适用于所有仓库和来源。当前选择用于试算模型路由和仓库策略。")
 	}
 	if slices.Contains(cfg.Disabled, req.Repo) {

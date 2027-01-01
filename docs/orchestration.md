@@ -45,7 +45,7 @@
 | 手动、长期目标、GitHub Issue、CI 失败 | `manual`、`goal`、`issue`、`ci` |
 | TODO、FIXME、缺失文档、重复代码、缺失测试 | `todo`、`fixme`、`missing_doc`、`duplicate`、`missing_test` |
 
-例如 `"sources":["issue","ci"],"when":"repair"` 只在这两类任务收到反馈后生效。单次重审依原补丁的来源与首次或返修条件筛选独立复审。内置审查保持必选。若下游角色只检查 Issue，前置角色可检查 Issue 和 CI。若下游角色不限制来源，前置角色也必须不限制来源。检查同一模板步骤时，已限定来源的角色会提示冲突。
+例如 `"sources":["issue","ci"],"when":"repair"` 只在这两类任务收到反馈后生效。单次重审依原补丁的来源与首次或返修条件筛选独立复审。内置审查保持必选。若下游角色只检查 Issue，前置角色可检查 Issue 和 CI。若下游角色不限制来源，前置角色也必须不限制来源。[按来源应用模板](workflow-templates.md#限定任务来源)时，已有模板步骤的来源必须与所选范围一致。
 
 
 ## 示例

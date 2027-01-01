@@ -38,7 +38,7 @@ func TestWorkflowTemplateCatalogAndIsolation(t *testing.T) {
 		}
 	}`)
 	templates, sources := WorkflowTemplates()
-	if len(templates) != 9 || !slices.Equal(sources, modelSources) {
+	if len(templates) != 10 || !slices.Equal(sources, modelSources) {
 		t.Fatal("incomplete catalog")
 	}
 	before, err := os.ReadFile(e.path)
@@ -91,6 +91,187 @@ func TestWorkflowTemplateCatalogAndIsolation(t *testing.T) {
 	after, err := os.ReadFile(e.path)
 	if err != nil || !bytes.Equal(before, after) || len(rec.requested)+len(rec.publications) > 0 || e.reserved != 0 {
 		t.Fatal("preview persisted or dispatched work")
+	}
+}
+
+func TestWorkflowTemplateSourceCatalog(t *testing.T) {
+	e, rec := liveHarness(t)
+	applyPolicy(t, e, `{"agents":{
+		"main":{"model":"base","prompt":"keep","temperature":0,"fallback":{"model":"safe"}},
+		"planner":{"enabled":true,"model":"plan"},"repair":{"enabled":true,"prompt":"repair"},
+		"reviewer":{"model":"critic","prompt":"independent"},
+		"specialists":[{"name":"Custom QA","model":"qa","stage":"review","enabled":true,
+			"parallel":true,"depends_on":["审查"],"advice_from":[],"when":"repair","sources":["goal","issue"]}]
+	}}`)
+	templates, sources := WorkflowTemplates()
+	before := teamJSON(t, e.cfg.team())
+	original := digest(e.db)
+	// Compare all four dispatch paths. Switching the preview to a different
+	// source must preserve the original roles, advice and model reservations.
+	attempts := func(p WorkflowPreview) [4]*workflowAttempt {
+		return [4]*workflowAttempt{&p.First, &p.Repair, p.ReviewFirst, p.ReviewRepair}
+	}
+	baseline := map[string][4]*workflowAttempt{}
+	for _, source := range sources {
+		req := workflowInput(t, e, "", `{}`)
+		req.Source = source
+		p, err := e.PreviewWorkflow(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		baseline[source] = attempts(p)
+	}
+	for _, template := range templates {
+		for i, source := range sources {
+			t.Run(template.ID+"/"+source, func(t *testing.T) {
+				req := workflowInput(t, e, template.ID, `{}`)
+				req.TemplateScope, req.Source = "source", source
+				p, err := e.PreviewWorkflow(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				release := template.ID == "release"
+				names := []string{template.Name + " · 分析", template.Name + " · 复核"}
+				if release {
+					names = []string{template.Name}
+				}
+				if p.Template != template.ID || p.TemplateScope != "source" || p.Source != source ||
+					len(p.Changes) != len(names) || len(p.Agents.Specialists) != 1+len(names) {
+					t.Fatal("wrong template scope or number of roles", p.Changes)
+				}
+				warnings := strings.Join(p.Warnings, " ")
+				if !strings.Contains(warnings, "所有仓库") || !strings.Contains(warnings, "同来源") || strings.Contains(warnings, "所有仓库和来源") {
+					t.Fatal("misleading scope warning", warnings)
+				}
+				unchanged := p.Agents
+				unchanged.Specialists = unchanged.Specialists[:1]
+				if !bytes.Equal(before, teamJSON(t, unchanged)) {
+					t.Fatal("changed existing prompts, model options or role restrictions")
+				}
+				for j, s := range p.Agents.Specialists[1:] {
+					stage := "review"
+					if !release && j == 0 {
+						stage = "plan"
+					}
+					if s.Name != names[j] || s.Stage != stage || s.Parallel != release || !s.Enabled || s.When != "" ||
+						!slices.Equal(s.Sources, []string{source}) || !strings.Contains(s.Prompt, "[ForgePilot/"+template.ID+"/"+stage+"]") {
+						t.Fatal("incorrect generated specialist", s)
+					}
+				}
+				for phase, a := range attempts(p) {
+					if a == nil {
+						t.Fatal("missing dispatch preview", phase)
+					}
+					var found []string
+					for _, wave := range a.Waves {
+						for _, role := range wave.Roles {
+							if slices.Contains(names, role.Name) {
+								found = append(found, role.Name)
+								if release && wave.Wave != 1 || phase >= 2 && len(role.AdviceFrom) != 0 {
+									t.Fatal("wrong wave or replayed advice", phase, wave)
+								}
+							}
+						}
+					}
+					want := names
+					if phase >= 2 {
+						want = names[len(names)-1:]
+					}
+					if !slices.Equal(found, want) {
+						t.Fatal("wrong roles in dispatch preview", phase, found)
+					}
+				}
+				req.Values["agents"] = teamJSON(t, p.Agents)
+				again, err := e.PreviewWorkflow(req)
+				if err != nil || len(again.Changes) != 0 || !reflect.DeepEqual(again.Agents, p.Agents) ||
+					!reflect.DeepEqual(attempts(again), attempts(p)) {
+					t.Fatal("reapplying a source template changed its configuration or dispatch", err)
+				}
+				req.Template, req.TemplateScope, req.Source = "", "", sources[(i+1)%len(sources)]
+				other, err := e.PreviewWorkflow(req)
+				if err != nil || !reflect.DeepEqual(attempts(other), baseline[req.Source]) {
+					t.Fatal("template affected unrelated source", req.Source, err)
+				}
+			})
+		}
+	}
+	if original != digest(e.db) || !bytes.Equal(before, teamJSON(t, e.cfg.team())) || len(rec.requested)+len(rec.publications) != 0 {
+		t.Fatal("source previews mutated live settings or ran jobs")
+	}
+}
+
+func TestWorkflowTemplateSourceReuseAndConflicts(t *testing.T) {
+	e, _ := liveHarness(t)
+	for _, id := range []string{"dependencies", "release"} {
+		t.Run(id, func(t *testing.T) {
+			req := workflowInput(t, e, id, `{"agents":{"planner":{"enabled":true}}}`)
+			req.TemplateScope = "source"
+			p, err := e.PreviewWorkflow(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Reuse edited roles by marker even after every name has changed.
+			for i := range p.Agents.Specialists {
+				s := &p.Agents.Specialists[i]
+				s.Enabled, s.Model, s.Name = false, "edited-model", "custom "+s.Stage
+				s.Prompt += "\nKeep local guidance"
+				s.AdviceFrom, s.MaxTokens = AdviceSources{"规划"}, 2048
+			}
+			req.Values["agents"] = teamJSON(t, p.Agents)
+			reused, err := e.PreviewWorkflow(req)
+			for i := range p.Agents.Specialists {
+				p.Agents.Specialists[i].Enabled = true
+			}
+			if err != nil || len(reused.Changes) != len(p.Agents.Specialists) || !reflect.DeepEqual(reused.Agents, p.Agents) {
+				t.Fatal("edited specialist was replaced instead of enabled", err)
+			}
+			for _, tc := range []struct {
+				name   string
+				stored SpecialistSources
+				scope  TemplateScope
+				source string
+			}{
+				{"global-to-source", nil, "source", "issue"},
+				{"source-to-global", SpecialistSources{"issue"}, "", "issue"},
+				{"different-source", SpecialistSources{"issue"}, "source", "manual"},
+				{"overlapping-sources", SpecialistSources{"issue", "ci"}, "source", "issue"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					for i := range p.Agents.Specialists {
+						p.Agents.Specialists[i].Sources = tc.stored
+					}
+					req.TemplateScope, req.Source = tc.scope, tc.source
+					req.Values["agents"] = teamJSON(t, p.Agents)
+					if _, err := e.PreviewWorkflow(req); err == nil || !strings.Contains(err.Error(), "来源") {
+						t.Fatal("reused a marked role across scopes", err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestWorkflowTemplateScopeValidation(t *testing.T) {
+	for _, raw := range []string{`null`, `""`, `"global"`, `"Source"`, `"source "`, `true`, `1`, `[]`, `{}`} {
+		var req WorkflowPreviewRequest
+		if json.Unmarshal([]byte(`{"template_scope":`+raw+`}`), &req) == nil {
+			t.Fatal("invalid scope silently widened a template", raw)
+		}
+	}
+	e, _ := liveHarness(t)
+	for _, tc := range []struct {
+		template string
+		scope    TemplateScope
+		source   string
+	}{
+		{"", "source", "issue"}, {"dependencies", "global", "issue"},
+		{"dependencies", "source", ""}, {"dependencies", "source", "unknown"},
+	} {
+		req := workflowInput(t, e, tc.template, `{}`)
+		req.TemplateScope, req.Source = tc.scope, tc.source
+		if _, err := e.PreviewWorkflow(req); err == nil {
+			t.Fatal("invalid scoped request accepted", tc)
+		}
 	}
 }
 

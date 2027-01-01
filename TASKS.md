@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- [x] P1 [按来源应用工作流模板](docs/testing.md#按来源应用工作流模板)。新增依赖维护，保留默认全局方式，重启后返修按来源调用并计费。
+
 - [x] P0 [审查故障重试](docs/testing.md#审查故障重试)。服务不可用时保留原意见和首轮复核要求。
 
 - [x] P0 [角色预算边界](docs/testing.md#角色预算边界)。消除主备合计的浮点误拦截，并阻止已耗尽角色额度后的备用请求。
@@ -610,7 +612,7 @@
 | 规划建议来源 | 分析只接收所需建议，复审可独立判断 | 本地已验 | 接收模式、依赖提示、试算及任务计划 | 按完成批次过滤并核对输入上限 | 格式 10 保存来源，正文仅在本轮内存中使用 | settings、workflows/preview、tasks/{id} | Go、维护、Edge、离线新旧程序 | 其他输出仍可间接携带内容，未覆盖通用节点映射 | P1 | 遗留配置兼容，空数组重启不丢，主备使用相同范围，重审无建议 | TestAdviceSourcesPersistAndRollback、TestAdviceFromRuntime、test-advice-sources.cjs |
 | 审查故障重试 | 服务恢复后按原条件重试 | 开发分支 | 沿用任务历史与重试 | 区分退回与服务故障 | 保留原反馈，重启验证 | 现有任务重试 | 七种模拟场景、竞态 | 整单重试可能重复计费 | P0 | 不跳过首轮审查，已有 PR 不丢反馈，真退回走返修 | [审查故障重试](docs/testing.md#审查故障重试) |
 | 角色预算边界 | 配置刚好覆盖主备的金额 | 开发分支 | 路由与重审试算 | 计价、派发、结算后复核 | 沿用角色日账本 | settings、workflows/preview | Go、Node、Edge | 未验证真实厂商结算 | P0 | 精确预算可用，少一微美元或余额耗尽时拒绝 | [边界回归](docs/testing.md#角色预算边界) |
-| 工作流试算 | 选择模板、对比返修 | 已有 | 阶段图和草稿 | 9 个内置模板 | 已有角色版本 | workflows/preview | 模拟、权限、浏览器 | 作用域为全局 | P1 | 预览不写入，模板不能削弱审批与测试 | TestWorkflowTemplateApprovalAndRollback、TestWorkflowTemplatesHTTP |
+| 工作流试算 | 按来源增补分析、复核并对比费用 | 开发分支 | 范围、执行图、确认及草稿 | 10 个模板，复用来源筛选 | 沿用角色来源、版本与回滚 | workflows/templates、workflows/preview | 90 组合、HTTP、重启、Edge | 同一来源覆盖所有仓库，不能按测试仓库限定 | P1 | 不影响其他来源和固定指令，冲突时禁止覆盖，保留审批 | [按来源应用工作流模板](docs/testing.md#按来源应用工作流模板) |
 | 状态恢复 | 容器重建 | 已有 | 故障提示 | 单写锁与校验 | 旧格式分版备份 | state | 重启 | 整库快照写入 | P0 | 拒绝未知版本并保留原数据 | TestStateUpgradeAndRecovery、TestMigrationPreservesLegacyGlobalToken |
 | 模型路由 | 按来源、复杂度和费用选择主模型与审查模型 | 已有 | 匹配、导入、超限提示 | 领取时冻结，调用前复核 | 在线覆盖与历史 | settings/state/workflows | HTTP、并发、浏览器 | 启发式分类，估价无法限制上游实际账单 | P1 | 超限回到默认模型，仍超限不派发，不消耗尝试次数 | TestModelRouteAdaptiveLiveHTTPAndFrozenPricing、TestModelRouteAdaptiveSettledOverage、scripts/test-ui.cjs |
 | JSON 校验 | 安全迁移和还原 | 已有 | 配置错误反馈 | 字段清单、嵌套检查 | 失败保留原件 | 启动和离线校验 | Go、Python、模糊测试 | 不修复历史损坏文件 | P0 | 拒绝冲突拼写，保留不同大小写的路径 | TestStorageAmbiguousInputNeverRewritten、TestStorageFieldManifest、scripts/test-maintenance.py |

@@ -61,6 +61,13 @@
 - 保留 16,000 个缓存写入时，普通输入缺省、负数和文本三种回执的[示例费用](configuration.md#预算金额)应一致。独立规划报告 7 个输出、8,000 个缓存写入而未提供总输入时，按 10,848 个输入估算，费用为 0.802855 美元。已知写入超过预留时不截断。重复提交同一请求不得重发。
 - 在已安装网关依赖的环境中，从 `gateway` 运行 `python -B -m unittest test_providers test_server`，再从仓库根目录运行 `python -B gateway/loopback.py`。使用三个真实 SDK 与本机模拟服务，对普通和固定别名核对正常、终止和 HTTP 错误三种响应。错误中即使带批准结果也只能结算 43 个输入和 10 个输出。缺失、重复、类型或总数异常时不得将回执视为已核实。以上不验证生产账单。
 
+## 按来源应用工作流模板
+
+- `go test -run '^TestWorkflow' ./internal/pilot ./internal/web`。10 个模板逐一试算 9 种来源。核对首次、返修和两类重审报价，保留已有角色的参数、来源、顺序和模型。检查改名后重新启用、幂等、跨范围冲突、无模板、非法字段、版本、权限和两个 API 路径。
+- `TestWorkflowSourceTemplateRuntime` 使用真实模型客户端与本地模拟传输，载入保存后的角色。Issue 首轮被依赖复核退回，重启后返修，合计 8 次模拟调用、0.0008 美元。手动任务只调用主模型和内置审查，合计 0.0002 美元。两者均停在人工审批，核对预留、角色账本与实际调用顺序。
+- `scripts/test-workflow-source.cjs` 通过 `node scripts/test-ui.cjs` 运行。Edge 桌面及 320 像素下核对来源、费用与应用确认，模拟旧服务端忽略范围与伪回显。切换来源、修改后还原草稿都要求重新试算。仅预览时没有设置写入。
+
+
 ## 审查故障重试
 
 `go test -count=5 -shuffle=on -run '^TestReviewRetry(PhaseAfterTransientFailure|OutageExistingPR)$' ./internal/pilot`。模拟直连模型和仓库，核对主备 503、仅首轮角色 429、返修后再失败、并行多故障、并行部分通过、并行明确退回和已有 PR 手动重试。重启后按原来源、首轮或返修状态核对实际调用序列和费用，故障阶段不得发布。

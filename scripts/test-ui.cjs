@@ -93,7 +93,7 @@ async function adaptiveCosts(page,url,headers,repo,snap) {
   };
   await save();
   await page.click("#pref-tab-workflow");
-  await page.waitForFunction(()=>document.querySelector("#wt-template")?.options.length===10);
+  await page.waitForFunction(()=>document.querySelector("#wt-template")?.options.length===11);
   await page.selectOption("#wt-source","manual");
   await page.selectOption("#wt-complexity","simple");
   const quoted=page.waitForResponse(r=>r.url()===url+"/api/workflows/preview");
@@ -1487,7 +1487,7 @@ async function main() {
     for (const key of ["fixme","missing_doc"]) assert.ok(currentSettings.config.scanners.includes(key));
     assert.equal(Boolean(currentSettings.config.require_approval),false);
     await click("#pref-tab-workflow");
-    await page.waitForFunction(()=>document.querySelector("#wt-template")?.options.length===10);
+    await page.waitForFunction(()=>document.querySelector("#wt-template")?.options.length===11);
     await click("#wt-preview");
     await visible("#wt-result");
     assert.doesNotMatch(await page.innerText("#wt-graph"),/人工审批/);
@@ -1503,12 +1503,13 @@ async function main() {
       await visible("#wt-result");
       assert.equal((await page.innerText("#wt-graph")).includes("安全合规审查"),source!=="issue");
     }
+    await require("./test-workflow-source.cjs")({page,url,snap});
     await click("#pref-tab-policy");
     await page.locator('[name="require_approval"]').check();
     await saved();
     await page.waitForFunction(()=>!document.querySelector("#pref-editor").disabled);
     await click("#pref-tab-workflow");
-    await page.waitForFunction(()=>document.querySelector("#wt-template")?.options.length===10);
+    await page.waitForFunction(()=>document.querySelector("#wt-template")?.options.length===11);
     await page.selectOption("#wt-template","bugfix");
     await click("#wt-preview");
     await visible("#wt-result");
@@ -1538,7 +1539,7 @@ async function main() {
     await gone("#wt-apply");
     await page.setViewportSize({width:1360,height:880});
     await saved();
-    await page.waitForFunction(()=>document.querySelector("#wt-template")?.options.length===10 && !document.querySelector("#pref-editor").disabled);
+    await page.waitForFunction(()=>document.querySelector("#wt-template")?.options.length===11 && !document.querySelector("#pref-editor").disabled);
     await page.selectOption("#wt-template","bugfix");
     await click("#wt-preview");
     await visible("#wt-result");

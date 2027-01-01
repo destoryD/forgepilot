@@ -47,7 +47,9 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 
 管理员向 `POST /api/v1/settings` 或 `POST /api/v1/workflows/preview` 提交最新 `revision` 和完整的 `values.agents`。在每个自定义角色里可指定 `"sources":["issue","ci"]`。取值与约束见[来源条件](orchestration.md#按来源选择角色)。内置角色不接受该字段。角色停用时仍要通过校验。
 
-试算请求的顶层 `source` 选择待模拟的任务来源。响应的 `agents` 保留整个草稿，`first`、`repair` 和实仓的 `review_first`、`review_repair` 仅返回适用角色的执行批次和报价。套用模板时若已有同一模板步骤限定了来源，需要先处理条件冲突。试算不会写入配置。
+试算请求的顶层 `source` 指定模拟来源。另传 `"template_scope":"source"` 时，必须选择一个非空模板。成功响应原样返回范围，该模板添加或启用的子角色仅匹配此来源，固定角色保持不变。省略 `template_scope` 使用原全局行为，响应也省略该字段。显式空字符串、`null`、其他枚举和错误类型返回 400。缺少模板、来源无效、已有角色范围不符或修订过期返回 409。
+
+响应的 `agents` 是全量候选草稿，`first`、`repair` 和实仓的 `review_first`、`review_repair` 仅返回适用角色的执行批次和报价。试算不会写入配置。保存设置时提交候选 `agents` 和其他差量，不要把 `template_scope` 写入设置。
 
 
 ## 领取设置差异

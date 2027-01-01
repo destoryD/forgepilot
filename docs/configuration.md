@@ -167,7 +167,7 @@
 | model、review_model | 实仓编码模型必填，未设置审查模型时继承主角色的有效模型，均为单行 ≤256 字节 | 实仓在线 |
 | input_per_million_usd、output_per_million_usd、daily_usd | 每百万 Token 美元单价实仓必填，总预算默认 10 美元。均须大于零且 ≤10 亿。预算须足够预留一次 | 在线 |
 | agents | 角色、模型与指令见下文 | 在线 |
-| 工作流模板 | [试算](workflow-templates.md)不会写入配置，应用并保存后使用现有 agents 字段记录指令和子角色。对全部仓库生效 | 在线 |
+| 工作流模板 | [试算](workflow-templates.md)不会写入配置。保存后角色作用于全部仓库，选择限定来源时沿用 `agents.specialists[].sources` 过滤。`template_scope` 仅用于试算 | 在线 |
 | prompt_templates | 全局可复用的[附加指令](prompt-templates.md)。最多 24 条，总正文 36 KiB，每个角色可通过 prompt_template 指向其中一个 ID。单项正文最多 4000 字节，与角色自己的 prompt 组合不超过 6000 字节 | 在线 |
 | repo_policies | 最多 256 条，默认空数组。按部署的 repo 名称收紧审批、补丁和测试限制，引用角色附加模板。详见[仓库策略](repository-policies-ui.md) | 在线 |
 | model_routes | 最多 32 条。按仓库、来源及 complexity 选择模型。max_attempt_usd 为单轮预估上限，0 或省略表示不设规则上限。显式单价不得低于角色有效单价。见[路由字段及示例](model-routes.md) | 在线 |

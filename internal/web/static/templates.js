@@ -4,6 +4,41 @@
     Number(value).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:8});
   const stageNames = {plan:"规划",code:"编写",review:"审查"};
   const phases = {first:"首次执行",repair:"返修",review_first:"首轮补丁重审",review_repair:"返修补丁重审"};
+  // Go omits zero defaults for prices, limits and retry counts. Zero is
+  // significant for sampling, and an empty advice list is an explicit opt-out.
+  function sameProfile(draft,returned) {
+    if (draft===returned) return true;
+    if (!draft || !returned || typeof draft!=="object" || typeof returned!=="object" ||
+        Array.isArray(draft)!==Array.isArray(returned)) return false;
+    for (const key of new Set([...Object.keys(draft),...Object.keys(returned)])) {
+      if (draft[key]===0 && returned[key]===undefined && key!=="temperature" && key!=="top_p") continue;
+      if (!sameProfile(draft[key],returned[key])) return false;
+    }
+    return true;
+  }
+  // Older servers may ignore template_scope and return a global recipe.
+  // Only append or re-enable marked roles. Preserve other draft fields verbatim.
+  function scopedTeam(input,res,draft) {
+    const roles=res.agents?.specialists;
+    if (res.template!==input.template || res.repo!==input.repo || res.source!==input.source ||
+        !Array.isArray(roles) || !Array.isArray(res.changes) || !draft) return;
+    const selected=new Set();
+    const stages=input.template==="release" ? ["review"] : ["plan","review"];
+    for (const stage of stages) {
+      const mark="[ForgePilot/"+input.template+"/"+stage+"]";
+      const matches=roles.filter(r=>typeof r?.prompt==="string" && r.prompt.includes(mark));
+      const role=matches[0];
+      if (matches.length!==1 || role.stage!==stage || role.enabled!==true || role.when!==undefined ||
+          !Array.isArray(role.sources) || role.sources.length!==1 || role.sources[0]!==input.source) return;
+      selected.add(role);
+    }
+    const team={main:{},reviewer:{},planner:{enabled:false},repair:{enabled:false},...draft};
+    const previous=team.specialists || [];
+    if (roles.length<previous.length || roles.slice(previous.length).some(r=>!selected.has(r))) return;
+    team.specialists=roles.map((r,i)=>i>=previous.length ? r :
+      selected.has(r) ? {...previous[i],enabled:true} : previous[i]);
+    if (sameProfile(team,res.agents)) return team;
+  }
   function element(tag, text, cls) {
     const el = document.createElement(tag);
     el.textContent = text;
@@ -62,7 +97,7 @@
   function mount(root, {read, confirm, setTeam}) {
     root.innerHTML=`
       <div class="wt-heading"><h4>工作流模板与试算</h4><span>仅预览 · 不调用模型</span></div>
-      <p id="wt-help">按仓库、来源和首轮复杂度试算执行顺序与费用。CI 和带反馈的返修始终按复杂任务计算。模板应用到全局 Agent 草稿，保存后才生效。</p>
+      <p id="wt-help">按仓库、来源和首轮复杂度试算执行顺序与费用。CI 和带反馈的返修始终按复杂任务计算。模板应用到草稿后，保存设置才生效。</p>
       <div class="wt-grid">
         <label>工作流<select id="wt-template" disabled></select></label>
         <label>测试仓库<select id="wt-repo" disabled></select></label>
@@ -70,6 +105,11 @@
         <label>首轮复杂度<select id="wt-complexity" aria-describedby="wt-help" disabled></select></label>
       </div>
       <p id="wt-info"></p>
+      <label id="wt-scope" hidden>
+        <input type="checkbox" id="wt-source-only" aria-describedby="wt-scope-note" disabled>
+        <span>仅应用于所选任务来源</span>
+        <small id="wt-scope-note"></small>
+      </label>
       <div class="wt-actions">
         <button type="button" class="btn" id="wt-preview" disabled>试算工作流</button>
         <button type="button" class="btn" id="wt-reload" hidden>重新读取</button>
@@ -117,6 +157,7 @@
       get("result").hidden=get("apply").hidden=true;
       get("preview").disabled=!catalog || !get("repo").value;
       get("graph").replaceChildren();
+      get("changes").replaceChildren();
       get("policy").textContent="";
       get("role-budget").textContent="";
       get("role-budget").hidden=true;
@@ -127,6 +168,17 @@
     function describe() {
       const recipe=catalog?.templates.find(t=>t.id===get("template").value);
       get("info").textContent=recipe?.description || "仅验证当前设置及尚未保存的编辑，不增加角色。";
+      const only=get("source-only");
+      get("scope").hidden=only.disabled=!recipe;
+      if (!recipe) only.checked=false;
+      get("scope-note").textContent=only.checked ? sourceNote(recipe.id,get("source").value) :
+        "默认调整固定角色，并为所有仓库的所有任务来源新增或启用模板子角色。";
+    }
+    function sourceNote(template,source) {
+      const labels=window.ForgeAgents.routeSources;
+      const label=Object.hasOwn(labels,source) ? labels[source] : "所选来源";
+      const roles=template==="release" ? "复核" : "分析和复核";
+      return "仅为所有仓库的「"+label+"」任务新增或启用"+roles+"子角色，不改动固定角色。";
     }
     function controls() {
       const {repos,disabled}=read();
@@ -175,14 +227,19 @@
         note(err.message,true);
       } finally {loading=false;}
     }
-    function request() {
-      const {revision,values}=read();
-      return {revision,values,template:get("template").value,repo:get("repo").value,source:get("source").value,
+    function request({revision,values}=read()) {
+      const template=get("template").value;
+      return {revision,values,template,repo:get("repo").value,source:get("source").value,
+        ...(template && get("source-only").checked ? {template_scope:"source"} : {}),
         complexity:get("complexity").value};
+    }
+    function currentRequest() {
+      const draft=read();
+      return !draft.error && key===JSON.stringify(request(draft));
     }
     function refresh() {
       if (!catalog) return;
-      if (key && key!==JSON.stringify(request())) reset("草稿已更改，请重新试算。");
+      if (key && !currentRequest()) reset("草稿已更改，请重新试算。");
       controls();
     }
     function expire(message) {
@@ -292,14 +349,17 @@
       try {
         const res=await window.pilotAPI("/api/workflows/preview",input);
         if (!root.isConnected || version!==id) return;
-        if (key!==JSON.stringify(request())) return reset("参数已更改，请重新试算。");
-        result=res;
+        if (!currentRequest()) return reset("参数已更改，请重新试算。");
+        const agents=input.template_scope && res?.template_scope==="source" ? scopedTeam(input,res,read().agents) : res?.agents;
+        if (res?.template_scope!==input.template_scope || input.template_scope && !agents)
+          throw new Error("试算结果与所选来源或模板不符，请确认服务端版本后重新试算。");
+        result=input.template_scope ? {...res,agents} : res;
         const changes=res.changes || [], warnings=res.warnings || [];
         const list=get("changes");
         list.replaceChildren(...changes.map(c=>element("li",c)), ...warnings.map(w=>element("li",w,"wt-warn")));
         list.hidden=!list.children.length;
         get("details").hidden=!input.template;
-        if (input.template) get("json").textContent=JSON.stringify(res.agents,null,2);
+        if (input.template) get("json").textContent=JSON.stringify(result.agents,null,2);
         phase(res[requestedPhase]?requestedPhase:"first");
         budgetTime();
         get("result").hidden=false;
@@ -312,20 +372,23 @@
       }
     }
     get("apply").onclick=()=>{
-      if (!result?.changes?.length || key!==JSON.stringify(request())) return reset("请重新试算。");
+      if (!result?.changes?.length || !currentRequest()) return reset("请重新试算。");
       const id=version;
+      const message=result.template_scope==="source" ? sourceNote(result.template,result.source)+
+        "测试仓库和复杂度仅用于试算。保存后对新领取的任务生效，可能增加模型费用。" : undefined;
       confirm(()=>{
-        if (!root.isConnected || id!==version || !result || key!==JSON.stringify(request())) return;
+        if (!root.isConnected || id!==version || !result || !currentRequest()) return;
         const agents=result.agents;
         reset();
         setTeam(agents);
         get("template").value="";
         describe();
         note("模板已应用到草稿。可在 Agent 控制台调整，保存设置后生效。");
-      });
+      },message);
     };
     get("preview").onclick=get("recalculate").onclick=preview;
     get("reload").onclick=open;
+    get("source-only").onchange=()=>{reset();describe();};
     for (const k of Object.keys(phases)) phaseButton(k).onclick=()=>phase(k);
     for(const name of ["template","repo","source","complexity"]) get(name).onchange=()=>{
       window.ForgeAgents.previewComplexity(get("complexity"),get("source").value);
