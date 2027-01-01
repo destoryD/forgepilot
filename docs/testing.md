@@ -22,6 +22,7 @@
 ## 长期缓存覆盖
 
 - `go test -count=1 -run 'Test(TokenArchive|TokenHistory)' ./internal/pilot ./internal/web`。验证同日新旧记录混合、明细滚动、并发结算、写失败回滚、重复读取、条件请求、权限撤销与重启。7 次调用中有 2 次缺用量，3 次旧归档无法核对，另 2 次中 1 次保留拆分，结果为 50%。
+- `TestTokenArchivePlanAcrossMidnight` 用两个连续记账日验证跨日和重启。第一天的 64 次规划进入第二天后仍可按原键重放。用新键确认昨天的报价会被拒绝，模型计数不变。重新报价后第一条归档仍属于第一天，第二天只记 1 次。`test-token-history-volume.cjs` 和 `test-token-coverage-upgrade.py`仅在确认记账日已推进、模型请求数未增长且报价除版本标识外完全一致时，才能用原键重新确认一次。
 - `node scripts/test-report-data.cjs` 核对输入为零且只有输出时的计数。`node scripts/test-ui.cjs` 在桌面与 320 像素下验证筛选、分期、数据缺口和 JSON。隔离控制面实测 65 次回环规划合计 27,430 Token，拆分覆盖为 0/65，重启后结果一致。
 - `python3 scripts/test-token-coverage-upgrade.py /path/to/forgepilot-1.104.0 /path/to/forgepilot-candidate` 需要两份可在本机执行的控制面。脚本仅使用一次性目录和回环模型。先让 1.104.0 写入 65 次调用，再以候选版本读取并重放。覆盖为 32/64，1 次旧归档未知，此时旧版仍能读取。新增两次后共 1,675 Token，费用 0.00603 美元，覆盖为 33/66，重启后不变。旧版的 `-check-state live` 和 `-check-token-archive live` 均拒绝新卷。已在 Windows 上实测。
 - 用候选程序的两种检查逐一验证 7 个有效样本和 `scripts/test-maintenance.py` 的 159 个非法样本。维护测试还覆盖备份、恢复和停机前后复检。`scripts/test-linux.sh` 已在离线 QEMU 的 AMD64、ARM64 上核对两种检查，旧行和混合行通过，越界行被拒，`/data` 保持空目录。`scripts/test-compose.sh` 另在 CI 中检查项目 Dockerfile 构建的镜像。

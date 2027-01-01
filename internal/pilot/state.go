@@ -335,7 +335,11 @@ func (e *Engine) chargeTime(at time.Time) time.Time {
 }
 
 func (e *Engine) day() {
-	d := e.accountingDay(now())
+	e.dayAt(now())
+}
+
+func (e *Engine) dayAt(at time.Time) {
+	d := e.accountingDay(at)
 	if e.db.Day != d {
 		e.invalidateView()
 		e.db.Day = d

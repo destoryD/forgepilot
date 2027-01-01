@@ -12,11 +12,14 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
   assert.equal(config.scan_minutes,0);
   const dir=fs.mkdtempSync(path.join(data,"token-history-")),before=plans.length;
   const brief={repo:config.repositories[0].name,title:"独立规划留存边界复测"};
-  const api=async (name,body,status=200)=>{
+  const request=async (name,body)=>{
     const response=await fetch(url+"/api/v1/"+name,{headers,redirect:"error",
       ...(body?{method:"POST",body:JSON.stringify(body)}:{})});
-    const result=await response.json();
-    assert.equal(response.status,status,name+" "+(result.error||""));
+    return {status:response.status,result:await response.json()};
+  };
+  const api=async (name,body,expected=200)=>{
+    const {status,result}=await request(name,body);
+    assert.equal(status,expected,name+" "+(result.error||""));
     return result;
   };
   const start=()=>startControl(dir);
@@ -28,17 +31,33 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
     assert.equal(initial.tasks?.length||0,0);
     // The same brief, UTC day and receipt window have one stable quote.
     // Each independent test authorization below still has its own key.
-    const quote=await api("goals/plan/preview",brief);
+    let day=initial.day,quote=await api("goals/plan/preview",brief);
     assert.equal(quote.provider,"default");
     for(let n=0;n<65;n++) {
-      if(n===64) {
-        const full=await api("goals/plan/preview",brief);
-        assert.equal(full.revision,quote.revision);
-        assert.equal(full.receipt_window,quote.receipt_window);
-      }
+      const full=n===64?await api("goals/plan/preview",brief):null;
       last={...brief,revision:quote.revision,idempotency_key:randomUUID(),confirm:true};
       if(!n) first=last;
-      const result=await api("goals/plan",last);
+      let {status,result}=await request("goals/plan",last);
+      if(status===409) {
+        // Only a confirmed UTC rollover can renew this unused authorization.
+        assert.equal(result.error,"需求、进程、日期、配置或规划记录范围已变化，请先核对原请求和费用，再重新预览估价");
+        const today=(await api("state")).day;
+        assert.ok(today>day,"unexpected quote conflict on the same UTC day");
+        assert.equal(plans.length,before+n);
+        const next=await api("goals/plan/preview",brief);
+        assert.notEqual(next.revision,quote.revision);
+        assert.deepEqual(next,{...quote,revision:next.revision});
+        // Midnight can fall immediately before or after the full-window check.
+        if(full && full.revision!==quote.revision) assert.deepEqual(full,next);
+        day=today;
+        quote=next;
+        last.revision=quote.revision;
+        result=await api("goals/plan",last);
+      } else {
+        assert.equal(status,200,result.error);
+        if(full) assert.equal(full.revision,quote.revision);
+      }
+      if(full) assert.equal(full.receipt_window,quote.receipt_window);
       assert.ok(!result.replayed && !result.estimated && result.cost_usd>0);
       cost+=result.cost_usd;
     }

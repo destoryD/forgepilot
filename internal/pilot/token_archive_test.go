@@ -45,6 +45,8 @@ func TestTokenArchiveEvictionRestartAndRollback(t *testing.T) {
 	f := &planFixture{recorder: &recorder{}}
 	dir := t.TempDir()
 	e := openPlanning(t, dir, f)
+	// Keep the single-day totals stable even when the test spans UTC midnight.
+	e.dayAt(now().AddDate(0, 0, 1))
 	const repo = "test/project"
 	if err := e.Create(repo, "private work", ""); err != nil {
 		t.Fatal(err)
@@ -323,6 +325,64 @@ func TestTokenArchiveLegacyAndUncertainCalls(t *testing.T) {
 	if slices.Equal(s.TokenArchive.Rows, original.Rows) || original.Rows[0].Calls != 1 {
 		t.Fatal("prior snapshot mutated")
 	}
+}
+
+func TestTokenArchivePlanAcrossMidnight(t *testing.T) {
+	f := &planFixture{recorder: &recorder{}}
+	dir := t.TempDir()
+	e := openPlanning(t, dir, f)
+	first := now().UTC().AddDate(0, 0, 1)
+	second := first.AddDate(0, 0, 1)
+	e.dayAt(first)
+	req := planningRequest(t, e)
+	for i := range 64 {
+		req.Key = fmt.Sprintf("midnight-plan-key-%03d", i)
+		if got, err := e.DecomposeGoal(t.Context(), req); err != nil || got.Replayed {
+			t.Fatal(i, err)
+		}
+	}
+	next := planningRequest(t, e)
+	next.Key = "midnight-plan-key-064"
+	e.dayAt(second)
+	if got, err := e.DecomposeGoal(t.Context(), req); err != nil || !got.Replayed {
+		t.Fatal("yesterday's receipt must remain replayable", err)
+	}
+	if _, err := e.DecomposeGoal(t.Context(), next); err == nil || !strings.Contains(err.Error(), "重新预览") ||
+		f.requests.Load() != 64 || e.db.Spent != 0 {
+		t.Fatal("stale quote charged or admitted", err, e.db.Spent, f.requests.Load())
+	}
+	next.Revision = planningRequest(t, e).Revision
+	if got, err := e.DecomposeGoal(t.Context(), next); err != nil || got.Replayed {
+		t.Fatal("fresh quote failed", err)
+	}
+	check := func() {
+		t.Helper()
+		for _, past := range []PlanRequest{req, next} {
+			if got, err := e.DecomposeGoal(t.Context(), past); err != nil || !got.Replayed {
+				t.Fatal("retained request was not replayed", err)
+			}
+		}
+		r := readTokenHistory(t, e, AdminEntry())
+		if r.Partial || len(r.Rows) != 2 || f.requests.Load() != 65 || math.Abs(e.db.Spent-.00036) > 1e-12 {
+			t.Fatalf("unexpected totals: %+v, calls=%d spent=%g", r, f.requests.Load(), e.db.Spent)
+		}
+		for i, day := range []time.Time{first, second} {
+			row := r.Rows[i]
+			n := []int{64, 1}[i]
+			if row.Day != day.Format(time.DateOnly) || row.Kind != "planning" || row.Calls != n ||
+				row.Archived != 1-i || row.Input != n*200 || row.Output != n*80 ||
+				row.Read != n*50 || row.Write != n*25 || row.Coverage.Known != int64(n) ||
+				row.Coverage.Reported != int64(n) || math.Abs(row.Cost-float64(n)*.00036) > 1e-12 {
+				t.Fatalf("incorrect daily bucket: %+v", row)
+			}
+		}
+	}
+	check()
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e = openPlanning(t, dir, f)
+	check()
 }
 
 func TestTokenArchiveMixedCoverageSameDay(t *testing.T) {

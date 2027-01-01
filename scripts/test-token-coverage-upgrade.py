@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import build_opener, ProxyHandler, Request
 
 
@@ -95,9 +95,31 @@ def exercise(previous, current, root, mock):
     state = root / "data" / "live.json"
     brief = {"repo": "example/coverage", "title": "Check token coverage across an upgrade"}
 
+    def preview(api):
+        return {"day": api("state")["day"], "offer": api("goals/plan/preview", brief)}
+
     def submit(api, quote):
-        body = dict(brief, revision=quote["revision"], confirm=True, idempotency_key=secrets.token_hex(16))
-        response = api("goals/plan", body)
+        offer = quote["offer"]
+        body = dict(brief, revision=offer["revision"], confirm=True, idempotency_key=secrets.token_hex(16))
+        before = mock.calls
+        try:
+            response = api("goals/plan", body)
+        except HTTPError as err:
+            if err.code != 409:
+                raise
+            # Renew only a rejected, uncharged quote across the controller's UTC day boundary.
+            with err:
+                assert json.load(err)["error"] == "需求、进程、日期、配置或规划记录范围已变化，请先核对原请求和费用，再重新预览估价"
+            today = api("state")["day"]
+            assert today > quote["day"], "unexpected quote conflict on the same UTC day"
+            assert mock.calls == before
+            fresh = api("goals/plan/preview", brief)
+            assert fresh["revision"] != offer["revision"]
+            assert fresh == dict(offer, revision=fresh["revision"])
+            quote.update(day=today, offer=fresh)
+            body["revision"] = fresh["revision"]
+            response = api("goals/plan", body)
+        assert mock.calls == before + 1
         assert not response.get("estimated") and not response.get("replayed")
         return body
 
@@ -125,9 +147,9 @@ def exercise(previous, current, root, mock):
         return rows
 
     with controller(previous, root, env) as api:
-        # One quote is valid for this unchanged brief until the first
-        # eviction. Each individual confirmation still uses a unique key.
-        quote = api("goals/plan/preview", brief)
+        # One quote per UTC day up to the first eviction. Each individual
+        # confirmation still uses a unique key, including across midnight.
+        quote = preview(api)
         for _ in range(65):
             last = submit(api, quote)
         history(api, 65, None)
@@ -140,8 +162,8 @@ def exercise(previous, current, root, mock):
     check_binary(previous, True)
     print("The old volume has 65 calls with 32/64 retained splits and one unknown. Read and replay preserve rollback.")
     with controller(current, root, env) as api:
-        submit(api, api("goals/plan/preview", brief))
-        last = submit(api, api("goals/plan/preview", brief))
+        submit(api, preview(api))
+        last = submit(api, preview(api))
         rows = history(api, 67, 33)
     archive = json.loads(state.read_bytes())["token_archive"]["rows"]
     assert sum(r["calls"] for r in archive) == 3
