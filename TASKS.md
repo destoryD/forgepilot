@@ -7,6 +7,7 @@
 - [x] P1 [规划建议来源](docs/testing.md#规划建议来源)。角色可按需接收建议，容量校验、主备调用、工作流试算和任务计划按同一规则选择。维护脚本和服务端均拒绝放错位置的字段，历史配置保留显式空列表。已对照 1.101.1 和开发版程序，远端 CI 与容器升级随批次核验。
 
 - [x] P1 长期目标按需展开。在暂停调度的临时实例创建 43 个目标、86 个步骤，Edge 核对三页列表、里程碑检索、目标切换、304 和 320 像素布局。延迟旧响应的独立测试核对快速切换。全量 Go、竞态、vet 与 Linux 双架构启动恢复通过。[两轮对比测试](docs/testing.md#长期目标查询与刷新)覆盖重复和不同标题，远端验证随下一批版本进行。
+- [x] P1 [看板摘要传输](docs/testing.md#看板摘要传输)。按客户端能力压缩大摘要，浏览器核对首次请求、未变更与任务新增。全量状态、报告、任务详情保持原协议。看板仍需在浏览器中处理全部可见行。
 
 ## 交付记录
 
@@ -515,7 +516,7 @@
 | 运行日志 | 查询失败调用 | 已有 | 桌面和移动检索与翻页 | 按身份、仓库和路径过滤 | 复用任务记录 | GET logs | HTTP、浏览器、基准 | 每任务 80 条事件及 100 次调用，手动刷新 | P1 | 过期重查，禁止越权检索，无密钥及完整响应 | TestExecutionLogsHTTP、BenchmarkExecutionLogs、scripts/test-ui.cjs |
 | 进程日志 | 从请求定位异常 | 部分 | 可取响应头 | 控制服务、执行器 | Docker 轮转 | X-Request-ID | 进程和 HTTP 测试 | 未集中采集 | P1 | 两个进程均不记录用户路径参数、密钥和业务输入 | TestHTTPTracePrivacyAndAuthorization、TestRunnerTraceRedactsJobAndResult |
 | 连续失败保护 | 避免重复返修 | 已有 | 设置与向导 | 基准、补丁和失败阶段校验 | 任务摘要值及次数 | settings | 模型、执行器模拟与重启 | 不判断测试报错语义 | P0 | 相同失败停止，审批重放仍不调模型 | TestRepeatedReviewRestartAndManualRecovery、TestRepeatedFailuresStageSwitchApprovalAndReplay |
-| 查询与详情 | 大量历史任务 | 部分 | 摘要、详情和报告分开读 | 游标和条件请求 | 进程版本 | tasks、state | 并发、权限、浏览器 | 看板仍取全部摘要 | P1 | 不可跨授权查阅，失效游标拒绝，旧补丁不可审批 | TestTaskQueryKeysetPagination、TestTaskViewsContentAndScope、scripts/test-ui.cjs |
+| 查询与详情 | 大量历史任务 | 部分 | 摘要、详情和报告分开读 | 游标、条件请求和摘要压缩 | 进程版本 | tasks、state | 并发、权限、浏览器、传输基准 | 看板仍取全部摘要 | P1 | 不可跨授权查阅，失效游标拒绝，旧补丁不可审批 | TestTaskQueryKeysetPagination、TestTaskViewsContentAndScope、TestDashboardSummaryGzip、test-goal-summary.cjs、scripts/test-ui.cjs |
 | 批量创建 | 多仓库并行维护 | 已有 | 表格与清单导入 | 原子准入、幂等重放 | 256 批回执 | tasks/bulk | 模拟、并发、浏览器 | 恢复较早备份后需人工核对 | P1 | 断网重试返回相同 ID 和计数 | TestBulkTasksPreviewCommitOrderAndRestart、scripts/test-ui.cjs |
 | 仓库策略 | 核心仓库需审批且审查规范不同 | 已有 | 策略、预览、导入及回滚 | 派发隔离、审批复核、反馈分流 | 设置及历史 | settings、两种 preview | 本地模型协议、Edge、恢复 | 不能替换自定义角色或覆盖测试命令 | P1 | 全局约束不放松，热更新不串仓，原审批仍可复核 | TestRepoPolicyRuntimePerRepoIsolation、TestRepoPolicyLegacyAdditionReview、test-repo-policies.cjs |
 | 规划建议来源 | 分析只接收所需建议，复审可独立判断 | 开发分支已验 | 接收模式、依赖提示、试算及任务计划 | 按完成批次过滤并核对输入上限 | 格式 10 保存来源，正文仅在本轮内存中使用 | settings、workflows/preview、tasks/{id} | Go、维护、Edge、离线新旧程序 | 其他输出仍可间接携带内容，未覆盖通用节点映射 | P1 | 遗留配置兼容，空数组重启不丢，主备使用相同范围，重审无建议 | TestAdviceSourcesPersistAndRollback、TestAdviceFromRuntime、test-advice-sources.cjs |

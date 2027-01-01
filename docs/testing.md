@@ -1,5 +1,20 @@
 # 测试与验收
 
+## 看板摘要传输
+
+运行 `go test ./internal/web -run 'Test(SummaryGzip|DashboardSummaryGzip)' -bench '^BenchmarkDashboardEncoding$' -benchmem -benchtime=20x -count=2`。Windows AMD64、`GOMAXPROCS=3`，用批量接口在临时实例创建 1,000 条排队任务。每条任务的中文标题中包含不同编号。对同一批数据测本机 HTTP 处理函数，正文大小不含传输头。
+
+| 请求 | 正文字节 | 两轮每次耗时 |
+|---|---:|---:|
+| 不压缩 | 490,376 | 6.69、6.89 ms |
+| gzip | 36,235 | 7.42、7.34 ms |
+| gzip 协商且未变化 | 0 | 3.99、4.64 µs |
+
+此样本的正文减少约 93%，压缩会增加服务端计算和内存开销。标题重复度、时间、编号和实际网络会影响结果。当前看板仍下载全部可见任务摘要。
+
+`scripts/test-goal-summary.cjs` 在暂停的本机演示实例中验证 Edge 使用 gzip、解码 86 条任务、按原 `ETag` 收到 304。增加一条任务后，核对状态和响应标识都已变化，浏览器状态更新至 87 条。Go 测试另行覆盖编码切换、跨仓库权限、16 KiB 边界与并发复用。
+
+
 ## 长期目标查询与刷新
 
 `go test ./internal/pilot ./internal/web -run TestGoalView` 核对条件请求、权限变化、撤销凭据、会话切换、记账日、依赖变化、暂停、配置、还原确认和重启。`scripts/test-goal-filters.cjs` 在桌面和 320 像素下使用临时目标响应验证组合条件、无匹配、43 项翻页、仓库移除与恢复。`scripts/test-goal-stale.cjs` 拦截写请求，模拟先关闭目标页再提交新表单，使旧请求后返回，检查新表单仍锁定。摘要接口返回 503 和刷新函数异常分别验证。

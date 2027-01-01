@@ -112,8 +112,19 @@ module.exports=async ({page,data,localAddress,snap,stop})=>{
     page.on("request",track);
     await page.goto(url+"/#/goals");
     await page.fill("#token",token);
+    const dashboard=status=>page.waitForResponse(r=>r.url()===url+"/api/state?view=summary" && r.status()===status);
+    const summary=dashboard(200);
     const first=await expand(goals[0],goals.slice(0,20),()=>page.click("#login-form .primary"));
     assert.ok(first);
+    const large=await summary,previous=large.headers();
+    assert.match((await large.request().allHeaders())["accept-encoding"],/\bgzip\b/i);
+    assert.equal(previous["content-encoding"],"gzip");
+    assert.match(previous.vary,/accept-encoding/i);
+    assert.equal((await large.json()).tasks.length,86);
+    const [cached]=await Promise.all([dashboard(304),page.evaluate(()=>window.refreshPilot())]);
+    assert.equal(cached.request().headers()["if-none-match"],previous.etag);
+    assert.equal(cached.headers().etag,previous.etag);
+    assert.equal(cached.headers()["x-state-tag"],previous["x-state-tag"]);
     await expand(goals[20],goals.slice(20,40),()=>page.click("#goal-page-next"));
     await expand(goals[40],goals.slice(40),()=>page.click("#goal-page-next"));
     assert.ok(await page.isDisabled("#goal-page-next"));
@@ -146,6 +157,16 @@ module.exports=async ({page,data,localAddress,snap,stop})=>{
     assert.ok(state.paused && state.mode==="demo" && state.spent_usd===0);
     assert.equal(state.tasks.length,86);
     assert.ok(state.tasks.every(t=>t.status==="queued" && !t.attempt && !t.agent_calls?.length));
+    const updated=dashboard(200);
+    await api("tasks",{repo:"demo/checkout",title:"核对付款后的发票申请"});
+    await page.evaluate(()=>window.refreshPilot());
+    const changed=await updated;
+    assert.equal(changed.headers()["content-encoding"],"gzip");
+    assert.notEqual(changed.headers().etag,previous.etag);
+    assert.notEqual(changed.headers()["x-state-tag"],previous["x-state-tag"]);
+    assert.equal((await changed.json()).tasks.length,87);
+    await page.waitForFunction(()=>state?.tasks.length===87 && state.paused);
+    console.log("Compressed dashboard and conditional refresh verified before and after a task change");
     console.log("Paused demo goal summaries, three pages, milestone search, detail selection and 304 verified");
   } finally {
     page.off("request",track);

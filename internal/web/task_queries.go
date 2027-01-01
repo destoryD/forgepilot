@@ -105,6 +105,10 @@ func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
 			reply(w, 400, "error", pilot.ErrInvalidTaskQuery.Error())
 			return
 		}
+		if q.Get("view") == "summary" {
+			writeSummary(w, r, e)
+			return
+		}
 		v, err := e.StateView(identity(r), q.Get("view"), r.Header.Get("If-None-Match"))
 		writeTaskView(w, v, err)
 	})

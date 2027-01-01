@@ -34,6 +34,8 @@
 
 保留请求中的 `If-None-Match`、响应中的 `ETag` 和 `X-State-Tag`，以及 304 状态码。不要跨用户共享已登录的 API 响应。代理移除条件请求头时仍会返回完整数据。若每次都返回完整正文，请先核对代理转发，再检查是否有任务或设置持续变动。
 
+代理应原样传递 `Accept-Encoding`、`Content-Encoding` 和 `Vary`。若代理负责统一压缩，可在上游请求中选择 `identity`。核对大摘要时观察 `GET /api/state?view=summary` 的响应头和浏览器的传输大小。[验证步骤](testing.md#看板摘要传输)。
+
 
 ## 核对升级前的预算
 
