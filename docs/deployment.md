@@ -10,7 +10,7 @@
 1. 先确认发布提交包含工作流，`internal/pilot/settings.go` 中的 `SoftwareVersion` 与标签一致。例如 `v1.88.0` 或 `1.88.0` 对应镜像标签 `1.88.0`。先在 Actions 选择 **Release Docker images → Run workflow** 可以只构建和验证。
 2. 在 GitHub **Releases** 选择对应提交，发布正式版。单独推送 Git 标签、保存草稿、发布预发布版均不会推送镜像。工作流用内置 `GITHUB_TOKEN`，仅发布任务需要 `packages: write`。若同名包已存在，请先在包设置中确认此仓库拥有写入权限。
 3. 发布作业先对照构建作业的[独立输出](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/pass-job-outputs)核验下载的三份归档。全部匹配后才开始写 GHCR。预览与正式版本都要核对三个组件的远端摘要，在发布机上用 Docker 登录并按摘要拉取。全部通过后，运行摘要才列出按标签和固定摘要拉取的命令。仅当前 GitHub Latest 正式版会更新 `latest`。
-4. GHCR 首次创建的包默认私有。需要匿名拉取时，包管理员在 [Packages](https://github.com/destoryD?tab=packages) 分别打开 `forgepilot-server`、`forgepilot-runner` 和 `forgepilot-gateway`，选择 **Package settings → Change visibility → Public**。GitHub 说明[转为公开后不能再转回私有](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)。后续版本沿用各包的可见性。
+4. 本项目[首次预览](testing.md#ghcr-部署向导)的三个包均已验证可匿名下载。自行部署的仓库需单独核对包可见性。若包为私有且需要匿名拉取，包管理员可在 [Packages](https://github.com/destoryD?tab=packages) 分别打开 `forgepilot-server`、`forgepilot-runner` 和 `forgepilot-gateway`，选择 **Package settings → Change visibility → Public**。GitHub 说明[转为公开后不能再转回私有](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)。后续版本沿用各包的可见性。
 
 **发布失败时。** 若提示构建记录缺失、归档核对失败或中间文件过期，请重跑整个工作流。三个镜像需要分别写入，发布中途失败时可能只有部分标签已更新。请在工作流完整通过后再部署，勿混用不同次发布的组件。
 
@@ -250,7 +250,7 @@ Docker 显示从未启动只描述当前容器，不能证明卷内没有旧数�
 
 升级到 1.94 不需要转换任务数据。若有[发布登记前中断](call-recovery.md#发布前中断)的实仓任务，先保留暂停状态，检查原分支和费用。建议在新版本中手动重试并确认派发计划，再恢复调度。
 
-从 GHCR 升级时，可用向导生成两个固定版本的拉取命令。已有项目不要执行向导的新装标签命令。先确认 `.env` 中保存的是原项目名，清除终端覆盖，按下文暂停、备份、替换原项目的两个镜像标签。
+从 GHCR 升级时，可用向导为两个组件生成同一标签的拉取命令。试用预览时，请核对完整提交号与配套部署文件。已有项目不要执行向导的新装标签命令。先确认 `.env` 中保存的是原项目名，清除终端覆盖，按下文暂停、备份、替换原项目的两个镜像标签。
 
 1.91 起，`--prebuilt` 对标记了组件的实仓镜像要求一对 `server` 与 `runner`，来源、版本和提交必须相同。校验失败时不会启动候选容器、停止旧服务或覆盖回退记录。演示模式只需控制面。SDK 网关独立部署。
 

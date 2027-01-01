@@ -29,9 +29,9 @@
 
 ### Linux 服务器部署
 
-正式版可从 [GHCR 拉取镜像](docs/docker.md#从-ghcr-拉取镜像)，支持 Linux AMD64 和 ARM64。实仓部署请使用同一正式版的控制面和执行器，`--prebuilt` 会先核对镜像。隔离网络可用[离线部署](docs/docker.md#使用预构建镜像)。在「部署与服务商 → 打开向导」最后一步选 **从 GHCR 拉取**，输入正式版本号即可复制拉取命令。
+正式版可从 [GHCR 拉取镜像](docs/docker.md#从-ghcr-拉取镜像)，支持 Linux AMD64 和 ARM64。实仓部署请使用同一正式版的控制面和执行器，`--prebuilt` 会先核对镜像。隔离网络可用[离线部署](docs/docker.md#使用预构建镜像)。在「部署与服务商 → 打开向导」最后一步选 **从 GHCR 拉取**，可输入正式版本号或粘贴 Actions 预览标签，复制配套的拉取命令。
 
-`main` 版本号变更时，[GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 会上传 `X.Y.Z-preview-提交前12位` 到 GitHub Packages。打开成功运行的摘要，复制按标签或摘要拉取的命令。只有[正式发版](docs/deployment.md#发布-docker-镜像)会写入 `X.Y.Z`，且仅当前正式版会更新 `latest`。
+`main` 版本号变更时，[GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 会上传 `X.Y.Z-preview-提交前12位` 到 GitHub Packages。在[已验证的预览运行](https://github.com/destoryD/forgepilot/actions/runs/53105398740)中可查看包链接和拉取命令。只有[正式发版](docs/deployment.md#发布-docker-镜像)会写入 `X.Y.Z`，且仅当前正式版会更新 `latest`。
 
 以下命令从源码构建，首次需要联网。准备 Git、Docker Engine、BuildKit、支持 `up --wait` 和 `--wait-timeout` 的 Docker Compose 插件，以及 util-linux 的 `flock`。
 

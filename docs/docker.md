@@ -151,10 +151,20 @@ sh scripts/deploy.sh live logs --secrets
 
 ## 从 GHCR 拉取镜像
 
-**试用主分支预览版。** 打开 [Release Docker images](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml)，选择对应 `main` 提交且上传作业通过的运行，复制摘要中的 `docker pull` 命令。三个包使用同一个 `X.Y.Z-preview-<提交前12位>` 标签。下载与该提交匹配的部署脚本。私有包需要先用有读取权限的账号[登录 GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)。向导只接受正式版本号。
+**试用主分支预览版。** 打开 [Release Docker images](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml)，选择对应 `main` 提交且上传作业通过的运行，复制摘要中的 `docker pull` 命令。三个包使用同一个 `X.Y.Z-preview-<提交前12位>` 标签。下载与该提交匹配的部署脚本。私有包需要先用有读取权限的账号[登录 GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)。1.98 起，可把完整预览标签粘贴到向导。
 
 
-如已打开演示控制台，可在「部署与服务商 → 打开向导」最后一步选择 **从 GHCR 拉取**。输入已发布的 `X.Y.Z` 或 `vX.Y.Z`，复制拉取命令到 Linux 主机运行。核对两份摘要后，全新实仓再复制标签命令。向导仅生成命令，无法检查包是否存在、是否公开或本机是否已登录。
+例如，[这次预览](https://github.com/destoryD/forgepilot/actions/runs/53105398740)对应 [b688a5c01f5d](https://github.com/destoryD/forgepilot/tree/b688a5c01f5d002081087627f58ffb9e057ca2c3)。以下命令会拉取控制面和执行器，使用云端 SDK 时再按需拉取网关。
+
+```sh
+version=1.97.0-preview-b688a5c01f5d
+docker pull "ghcr.io/destoryd/forgepilot-server:$version" &&
+docker pull "ghcr.io/destoryd/forgepilot-runner:$version"
+# 可选
+docker pull "ghcr.io/destoryd/forgepilot-gateway:$version"
+```
+
+如已打开演示控制台，可在「部署与服务商 → 打开向导」最后一步选择 **从 GHCR 拉取**。输入已发布的 `X.Y.Z`、`vX.Y.Z` 或完整预览标签，复制拉取命令到 Linux 主机运行。核对两份摘要后，全新实仓再复制标签命令。向导仅生成命令，无法检查包是否存在、是否公开或本机是否已登录。
 
 **实仓请固定同一版本。** 控制面和执行器分两个包发布，连续拉取两次 `latest` 可能跨过一次更新。1.91 起，`doctor`、`up` 和 `upgrade` 使用 `--prebuilt` 时会检查本地镜像的组件、来源、版本和提交。若提示组件或版本不一致，请重新拉取同一正式版的两个包，核对摘要和项目标签，重新运行预检。维护期间不要同时改动标签。
 
@@ -162,11 +172,11 @@ sh scripts/deploy.sh live logs --secrets
 
 下面的安装步骤和向导均按版本标签引用镜像。1.96 起还可从发版摘要复制 [Docker 按摘要拉取](https://docs.docker.com/reference/cli/docker/image/pull/#pull-an-image-by-digest-immutable-identifier) 的命令，固定到经过验证的内容。仅按摘要拉取时，请在检查和设置本地标签的命令中将源镜像引用换成同一份 `镜像名@sha256:…`，不要假定本机的同名版本标签已经更新。
 
-以下用 `v1.97.0` 举例。将 `version` 换成已发布的版本号，去掉开头的 `v`。所有部署都先拉取控制面。每次拉取后核对工作流摘要，命令失败或摘要不符时先停止。
+以下用 `v1.98.0` 举例。将 `version` 换成已发布的版本号，去掉开头的 `v`。所有部署都先拉取控制面。每次拉取后核对工作流摘要，命令失败或摘要不符时先停止。
 
 ```sh
 set -e
-version=1.97.0
+version=1.98.0
 docker pull "ghcr.io/destoryd/forgepilot-server:$version"
 ```
 
@@ -227,22 +237,22 @@ sh scripts/deploy.sh live up --prebuilt --secrets
 
 ```sh
 set -e
-docker build --target server -t forgepilot-server:1.97.0 .
-docker build --target runner -t forgepilot-runner:1.97.0 .
-docker image save -o ../forgepilot-1.97.0.tar forgepilot-server:1.97.0 forgepilot-runner:1.97.0
-(cd .. && sha256sum forgepilot-1.97.0.tar > forgepilot-1.97.0.tar.sha256)
+docker build --target server -t forgepilot-server:1.98.0 .
+docker build --target runner -t forgepilot-runner:1.98.0 .
+docker image save -o ../forgepilot-1.98.0.tar forgepilot-server:1.98.0 forgepilot-runner:1.98.0
+(cd .. && sha256sum forgepilot-1.98.0.tar > forgepilot-1.98.0.tar.sha256)
 ```
 
 将镜像归档和对应版本的项目文件传到目标机，独立核实来源及校验值。项目的 Linux 源码压缩包与 `docker image load` 所需的镜像归档格式不同。以下假设镜像与校验文件位于项目上一级目录。**已有部署沿用原项目名**，否则 Compose 会使用不同的数据卷。新环境为演示和实仓各用独立目录及项目名，之后的每次操作保持一致。
 
 ```sh
 set -e
-(cd .. && sha256sum -c forgepilot-1.97.0.tar.sha256)
-docker image load -i ../forgepilot-1.97.0.tar
+(cd .. && sha256sum -c forgepilot-1.98.0.tar.sha256)
+docker image load -i ../forgepilot-1.98.0.tar
 export COMPOSE_PROJECT_NAME=fp-demo
 present=$(docker image ls -q fp-demo-forgepilot:latest) || exit 1
 [ -z "$present" ] || { echo "演示标签已占用，请先核对原项目" >&2; exit 1; }
-docker image tag forgepilot-server:1.97.0 fp-demo-forgepilot:latest
+docker image tag forgepilot-server:1.98.0 fp-demo-forgepilot:latest
 sh scripts/deploy.sh demo up --prebuilt
 sh scripts/deploy.sh demo status
 ```
@@ -265,8 +275,8 @@ for target in fp-prod-forgepilot:latest fp-prod-runner:latest; do
   present=$(docker image ls -q "$target") || exit 1
   [ -z "$present" ] || { echo "标签已占用，停止新装 $target" >&2; exit 1; }
 done
-docker image tag forgepilot-server:1.97.0 fp-prod-forgepilot:latest
-docker image tag forgepilot-runner:1.97.0 fp-prod-runner:latest
+docker image tag forgepilot-server:1.98.0 fp-prod-forgepilot:latest
+docker image tag forgepilot-runner:1.98.0 fp-prod-runner:latest
 sh scripts/deploy.sh live doctor --prebuilt --secrets
 sh scripts/deploy.sh live up --prebuilt --secrets
 sh scripts/deploy.sh live status --secrets

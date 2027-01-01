@@ -95,6 +95,7 @@
 }
 #setup-wizard #setup-ghcr-panel {padding-block:11px;border-block:1px solid var(--line)}
 #setup-wizard #setup-ghcr-version {font-family:var(--mono);resize:vertical;line-height:1.5}
+#setup-wizard #setup-ghcr-hint {overflow-wrap:anywhere;line-height:1.65}
 #setup-wizard #setup-ghcr-hint.setup-alert {color:#ac3510}
 [data-theme=dark] #setup-wizard #setup-ghcr-hint.setup-alert {color:#ffb0a4}
 #setup-wizard .setup-command-title {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:6px}
@@ -121,12 +122,13 @@
   #setup-wizard :is(.setup-repo,.setup-box,.setup-provider,.setup-deployment) {padding-inline:12px}
   #setup-wizard .setup-embedded {padding:10px}
   #setup-wizard .body :is(input,textarea,select) {font-size:16px}
+  #setup-wizard #setup-ghcr-version {min-height:4.5em}
   #setup-wizard footer {padding:10px 14px max(10px,env(safe-area-inset-bottom))}
   #setup-wizard #setup-error {margin-inline:14px}
 }
 @media(max-width:400px) {
   #setup-wizard .setup-source {display:grid;grid-template-columns:minmax(0,1fr)}
   #setup-wizard footer {gap:8px}
-  #setup-note {max-width:72px;font-size:11px}
+  #setup-note {max-width:72px;font-size:11px;text-wrap:balance}
   #setup-wizard footer .btn {height:38px;font-size:13px;padding-inline:10px}
 }

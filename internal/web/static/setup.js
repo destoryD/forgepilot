@@ -182,8 +182,8 @@
         </div>
         <p id="setup-source-hint" role="status"></p>
         <div id="setup-ghcr-panel" hidden>
-          <label>已发布的正式版本号
-            <textarea id="setup-ghcr-version" rows="1" placeholder="X.Y.Z 或 vX.Y.Z" spellcheck="false"
+          <label>正式版本号或主分支预览标签
+            <textarea id="setup-ghcr-version" rows="1" placeholder="粘贴 Actions 摘要中的标签" spellcheck="false"
               autocapitalize="none" autocomplete="off" aria-describedby="setup-ghcr-hint"></textarea>
           </label>
           <p id="setup-ghcr-hint" role="status"></p>
@@ -235,7 +235,7 @@
           <pre id="setup-env" tabindex="0" aria-label=".env 文件示例"></pre>
         </li>
         <li><h4>在部署目录预检并启动</h4>
-          <p id="setup-ghcr-missing" hidden>请先在镜像来源处填写有效的正式版本号，生成拉取、预检和启动命令。</p>
+          <p id="setup-ghcr-missing" hidden>请先在镜像来源处填写有效的版本号或预览标签，生成拉取、预检和启动命令。</p>
           <p>预检会运行临时容器，可能创建卷和网络。检查文件权限、凭据配置、Docker 和测试镜像，失败请先排查。</p>
           <pre id="setup-doctor" tabindex="0" aria-label="实仓预检命令"></pre>
           <p>通过后再启动。up 会重复预检。启动后可按配置访问 GitHub、调用模型并产生费用。</p>
@@ -518,7 +518,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
         upgrade: '离线升级请同步同版本的脚本和 Compose 文件，核验并导入控制服务和执行器镜像，按原项目名打标签。升级命令会预检并切换到这两个标签对应的镜像。',
       },
       ghcr: {
-        hint: '确认 GitHub 正式版已成功发布镜像，准备同版本的脚本和 Compose 文件。服务器需能访问 ghcr.io，安装 Python 3.8+ 和支持 !reset 的 Compose。向导不会联网查询版本。',
+        hint: '确认 GitHub Actions 已成功上传镜像，准备同一提交的脚本和 Compose 文件。需能访问 ghcr.io，安装 Python 3.8+ 和支持 !reset 的 Compose。私有包需先登录。向导不会联网查询。',
         upgrade: '核对拉取的两个镜像与发布摘要，使用同版本的脚本和 Compose 文件，按原项目名成对更新控制服务和执行器标签。升级命令会预检并切换到这两个标签对应的镜像。',
       },
     };
@@ -532,15 +532,18 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       const ghcr = source === 'ghcr';
       const raw = ghcr ? release.value : '';
       const tag = raw.replace(/^v/, '');
-      const valid = tag.length <= 128 && /^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}$/.test(tag);
+      const match = tag.length <= 128 && /^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-preview-([a-f0-9]{12}))?$/.exec(tag);
+      const commit = match && match[1];
+      const valid = !!match && (!commit || raw === tag);
       const missing = ghcr && !valid;
       const hint = get('ghcr-hint');
       if (raw && !valid) release.setAttribute('aria-invalid', 'true');
       else release.removeAttribute('aria-invalid');
-      hint.classList.toggle('setup-alert', !!raw && !valid);
-      hint.textContent = !ghcr ? '' : valid ? '将使用固定版本 ' + tag + '。请在服务器上执行命令。'
-        : !raw ? '请填写已发布的 X.Y.Z 或 vX.Y.Z 版本号，再生成镜像和部署命令。'
-        : '版本号格式有误。请用三段半角数字和英文句点，可加小写 v。请勿使用 latest、前导零、空格或其他字符。数字与句点最多共 128 位。';
+      hint.classList.toggle('setup-alert', !!raw && (!valid || !!commit));
+      if (!raw) hint.textContent = ghcr ? '正式版可填 X.Y.Z 或 vX.Y.Z。预览标签以 -preview- 和 12 位提交号结尾。' : '';
+      else if (!valid) hint.textContent = '正式版请填 X.Y.Z 或 vX.Y.Z。预览版请粘贴完整标签，格式如 1.97.0-preview-b688a5c01f5d。最多 128 位，不含空格、换行或数字前导零。';
+      else if (commit) hint.textContent = '主分支预览版，提交 ' + commit + '。请配套使用该提交的部署文件。生产环境建议使用正式版。';
+      else hint.textContent = '将使用固定版本 ' + tag + '。请在服务器上执行命令。';
       get('ghcr-commands').hidden = !valid;
       copyRequest++;
       get('copy-status').textContent = '';
@@ -563,7 +566,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
   docker image tag "$runner" fp-prod-runner:latest
 )` : '';
       get('ghcr-missing').hidden = !missing;
-      get('upgrade-hint').textContent = missing ? '请先填写有效的正式版本号，再生成升级命令。' : sources[source].upgrade;
+      get('upgrade-hint').textContent = missing ? '请先填写有效的版本号或预览标签，再生成升级命令。' : sources[source].upgrade;
       for (const action of ['doctor','up','upgrade']) {
         get(action).hidden = missing;
         get(action).textContent = missing ? '' : 'sh scripts/deploy.sh live ' + action +

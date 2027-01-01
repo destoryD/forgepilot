@@ -47,7 +47,8 @@
 - [x] P0 付费前核对 Issue 开放状态、标签、任务用到的文案，覆盖并发、换钥、备用模型、重审及返修。
 - [x] P0 复核全新 Linux AMD64 本地镜像安装、项目名和端口保留，验证容器重启与健康检查。更新与回退另由 Compose 作业检查。
 - [x] P0 在 `main` 版本变化时单独上传双架构预览镜像，校验远端摘要并用 Docker 回拉。
-- [ ] P0 记录首次 GitHub Packages 预览运行、实际拉取和包可见性。
+- [x] P0 记录首次 GitHub Packages 预览运行、实际拉取和包可见性。
+- [x] P1 从 Actions 粘贴预览标签，显示提交号和对应的双镜像拉取、新装命令。
 - [ ] P0 在首次正式发布后，验证新主机匿名拉取 GHCR 三个组件、配套脚本及文件密钥预检。
 - [x] P0 对照构建作业输出复核三个发行归档，发现错包时停止发布。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
@@ -334,6 +335,10 @@
 
 1.97.0 用 15 项[发版测试](docs/testing.md#发版镜像验收)核对预览与正式标签隔离。对照 [1.96 双架构构建](https://github.com/destoryD/forgepilot/actions/runs/53103754217)和[停机检查失败记录](https://github.com/destoryD/forgepilot/actions/runs/53103754209)，补充下一次探测的验收。Edge 在桌面与 320 像素下验证[角色暂存](docs/testing.md#角色草稿编辑)，全量 Go 测试、竞态检测与 Linux 双架构离线启动通过。
 
+1.97.0 的 [CI](https://github.com/destoryD/forgepilot/actions/runs/53105398584)、[Compose](https://github.com/destoryD/forgepilot/actions/runs/53105398675) 和[镜像发布](https://github.com/destoryD/forgepilot/actions/runs/53105398740)均通过。三份预览镜像经 Actions 上传和回拉后，在独立环境[匿名读取两种架构并核对各层](docs/testing.md#ghcr-部署向导)。
+
+1.98.0 在 Edge 桌面及 320 像素下验证预览标签、命令复制、切换来源、非法输入清空与导出内容。用 1.97.0 实际预览镜像在隔离 Linux 主机验证配对和启动。
+
 ### 历史运行注释核对
 
 上方各版本的 CI 与 Compose 链接对应原提交。对 1.39.0 至 1.54.0 的 16 个版本逐一复核，32 次首次运行中，每版 CI 的 3 个作业和 Compose 的 5 个作业都未获分配运行器。公开摘要的 128 条注释均提示账户计费或消费限额问题，未指明具体是哪一种。每个作业均无执行步骤，不能据此判断代码是否通过测试。
@@ -346,9 +351,9 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 发版归档核对 | 确认发布包与受测镜像一致 | 离线已验 | Actions 运行摘要 | 发布前整组核对，复制后复读远端 | 单次构建的独立作业输出 | Actions、Skopeo | 发布替身和只读试构建 | 真实 GHCR 写入待验，跨组件写入非原子 | P0 | 文件、摘要或提交不符时不写入标签 | test-release-images.py、release-images.yml |
-| GHCR 部署向导 | 为新 Linux 实仓生成安装命令 | 本地已验 | 选版本、复制命令、提示升级 | 沿用预构建预检 | 仅当前向导 | 无新增 | Edge、离线命令测试 | 首次正式发布与匿名拉取待验，标签写入非原子 | P1 | 拦截无效版本、已有标签或查询失败，保留原配置 | test-setup-draft.cjs、[测试步骤](docs/testing.md#ghcr-部署向导) |
-| 发版镜像配对 | 服务器导入或拉取正式版镜像 | 本地已验 | 运维命令与发版工作流 | 按镜像 ID 比对组件、来源、版本、提交 | OCI 镜像标签，不改数据卷 | Docker CLI | 离线构建命令、预检与回退 | 旧标签无法识别组件对调，仓库实际发布待验 | P0 | 混版时不启动候选、不停服、不覆盖回退记录 | test-release-images.py、test_prebuilt_mixed_release_stops_before_doctors_tags_or_downtime、test_prebuilt_release_check_follows_rollback_pins_but_checks_staged_upgrade |
+| 发版归档核对 | 确认发布包与受测镜像一致 | 预览已验 | Actions 运行摘要 | 发布前整组核对，复制后复读远端 | 单次构建的独立作业输出 | Actions、Skopeo | 离线脚本与实际 GHCR 回拉 | 跨组件写入非原子 | P0 | 文件、摘要或提交不符时不写入标签 | test-release-images.py、release-images.yml |
+| GHCR 部署向导 | 为新 Linux 实仓生成安装命令 | 本地已验 | 选正式或预览标签、复制命令、提示升级 | 沿用预构建预检 | 仅当前向导 | 无新增 | Edge、离线命令、真实预览镜像 | 首次正式发布待验，标签写入非原子 | P1 | 拦截无效版本、已有标签或查询失败，保留原配置 | test-setup-draft.cjs、[测试步骤](docs/testing.md#ghcr-部署向导) |
+| 发版镜像配对 | 服务器导入或拉取正式或预览镜像 | 本地已验 | 运维命令与发版工作流 | 按镜像 ID 比对组件、来源、版本、提交 | OCI 镜像标签，不改数据卷 | Docker CLI | 离线构建命令、预检与回退 | 旧标签无法识别组件对调，同一错误版本仍需人工核对摘要 | P0 | 混版时不启动候选、不停服、不覆盖回退记录 | test-release-images.py、test_prebuilt_mixed_release_stops_before_doctors_tags_or_downtime、test_prebuilt_release_check_follows_rollback_pins_but_checks_staged_upgrade |
 | 执行器启动 | Docker 响应缓慢时仍要检查完毕再监听，失败可排查 | 本地已验 | 沿用执行器状态页面 | Compose 直接查询引擎，启动检查超时最多复查一次 | 仅服务日志 | 日常就绪检查保持单次 | Linux 进程、Unix 套接字、日志 | 旧版没有错误分类 | P0 | 未就绪时不监听，不重叠执行，不记录底层输出 | TestServeStartupLinux、TestRunnerFailureLog、TestCheckEngineDocker |
 | 规划拒绝与费用 | 规划失败后确认是否调用模型、能否重试 | 本地已验 | 原因、费用和恢复提示 | 明确拒绝释放预留 | Schema 10 幂等回执及目标兼容性校验 | 管理员规划历史 | Go、HTTP、Edge、维护脚本 | 云端实账待授权验证 | P0 | 仅明确未执行且零用量才显示免计费，重放不再派发 | TestGoalPlanSDKReceiptsHTTP、TestPlanRejectionsCLI、test-goal-plan-history.cjs |
 | 固定云端 Agent | 防止同一别名改绑后沿用旧价格和授权 | 验收中 | 主备目录、向导、路由、切换取消与核价提示 | 预检当前任务使用的主用绑定，网关派发前复核 | 使用完整模型标识，已有版本、报价与费用记录保留 | GET /models、POST /runs、离线解析 | Go、Python、Edge、回环模拟 | 无法感知厂商对同一型号的内部更新、账户或定价变化 | P0 | 旧部署不得执行，重启不重放，明确的拒绝结算零费用 | TestAgentSDKBindingDispatch、TestGoalPlanningSDKBindingRejection、TestAgentSDKBindingRecovery、TestAgentSDKReceiptKeepsReviewPhase、test-maintenance.py、test-agent-sdk.cjs |
@@ -474,7 +479,7 @@
 | 发布 | 维护一个 PR | 部分 | 详情 | App/PAT 与重放 | 完整发布日志 | sync | 丢响应 | 签名提交分支和实仓未验 | P0 | 保留人工编辑，复用原 PR | TestPublicationRecovery、TestManagedBodyKeepsHumanEdits |
 | 审批 | 核对差异 | 已有 | 退回和批准 | 独立权限 | 待发布内容 | decide | 模拟与浏览器 | 实仓待验 | P0 | 旧审批失效，批准不重调模型 | TestApprovalReplayAndPRRevision |
 | Linux | 独立服务器 | 部分 | 向导 | 控制面和执行器 | 命名卷 | 就绪 | 离线双架构启动、Docker 与 Compose | ARM64 实机待验 | P0 | 重建与回滚后保留任务 | scripts/test-linux.sh、scripts/test-prebuilt.sh、.github/workflows/compose.yml |
-| 镜像发布 | 预览指定提交或安装正式版 | 部分 | Actions 摘要 | Buildx、Skopeo、Docker 回拉 | GHCR 版本与摘要 | push、GitHub Release | 离线发布规则、双架构试构建 | 首次预览上传、正式发布与匿名拉取待验 | P1 | 三镜像双架构摘要一致，试跑无写入，预览与旧版重跑保留最新标签 | scripts/test-release-images.py、.github/workflows/release-images.yml |
+| 镜像发布 | 预览指定提交或安装正式版 | 部分 | Actions 摘要 | Buildx、Skopeo、Docker 回拉 | GHCR 版本与摘要 | push、GitHub Release | 发布规则、双架构构建、匿名下载 | 首次正式发布与 latest 待验 | P1 | 三镜像双架构摘要一致，试跑无写入，预览与旧版重跑保留最新标签 | scripts/test-release-images.py、.github/workflows/release-images.yml |
 | 缓存计价 | 主备路线按量计费 | 已有 | 角色与报表 | 协议归一化 | 用量与费用 | settings/metrics | 模拟 | 无主动缓存或实账核对 | P0 | 不重复计价 | TestCacheAccountingHistoryAndDiagnostics |
 | 角色限流重试 | 审查服务短暂限流 | 已有 | 设置、向导、试算、历史、服务商 | 共用时限、预算、退避后核对 | 格式 8 配置和调用可选字段 | settings、workflows/preview、tasks、logs、providers、metrics | TCP、重启、竞态、Edge、CLI | 等待占用并发名额，第三方拒绝请求计费待验 | P1 | 不重复规划和编码，不对不确定响应重发，限流次数可追溯 | TestRateLimitRetriesNativeProtocols、TestAgentRateLimitReviewDoesNotReplayPlanningOrCoding、TestAgentRateLimitRecheckBeforePaidRequest、test-rate-limit-retries.cjs |
 | 角色管理 | 组织多角色 | 部分 | 复制、模板、导入导出 | 四个固定槽和六个自定义槽 | 配置历史 | settings | 协议、浏览器 | 模板按阶段执行，非独立工具，费用随槽位 | P1 | 调用使用已保存模型及价格 | TestTeamDispatchReviewVetoAndRepair |

@@ -92,6 +92,14 @@ module.exports = async function setupDraft({page, url, snap}) {
   };
   page.on("dialog", handle);
   await page.route(endpoint, intercept);
+  // Keep the local dashboard's background polling independent of this check.
+  const external = target => /^https?:$/.test(target.protocol) && target.origin !== url;
+  let externalRequests = 0;
+  const blockExternal = route => {
+    externalRequests++;
+    return route.abort();
+  };
+  await page.route(external, blockExternal);
   try {
     const maintenance=async selector=>{
       await page.locator(selector+" > summary").press("Enter");
@@ -175,6 +183,7 @@ module.exports = async function setupDraft({page, url, snap}) {
     await snap("setup-build");
     const viewport=page.viewportSize();
     const version = "#setup-ghcr-version";
+    const stable = "1.93.0", preview = "1.97.0-preview-b688a5c01f5d";
     const pull = "docker pull ghcr.io/destoryd/forgepilot-server:1.93.0 &&\n"+
       "docker pull ghcr.io/destoryd/forgepilot-runner:1.93.0";
     const tag = `(
@@ -191,24 +200,34 @@ module.exports = async function setupDraft({page, url, snap}) {
   docker image tag "$server" fp-prod-forgepilot:latest &&
   docker image tag "$runner" fp-prod-runner:latest
 )`;
-    const checkGHCR = async (valid, expectedJSON = json, expectedRequests = checked) => {
+    const checkGHCR = async (imageTag, expectedJSON = json, expectedRequests = checked) => {
+      const valid = !!imageTag;
+      const commands = [pull,tag].map(command=>valid ? command.replaceAll(stable,imageTag) : "");
       for (const id of ["ghcr","build","prebuilt"]) {
         assert.equal(await page.getAttribute("#setup-"+id,"aria-pressed"),String(id==="ghcr"));
       }
       assert.equal(await page.isVisible("#setup-ghcr-commands"),valid);
-      assert.equal(await page.textContent("#setup-ghcr-pull"),valid ? pull : "");
-      assert.equal(await page.textContent("#setup-ghcr-tag"),valid ? tag : "");
+      assert.equal(await page.textContent("#setup-ghcr-pull"),commands[0]);
+      assert.equal(await page.textContent("#setup-ghcr-tag"),commands[1]);
+      if (valid) {
+        assert.equal(await page.getAttribute(version,"aria-invalid"),null);
+        const hint = await page.innerText("#setup-ghcr-hint");
+        if (imageTag===preview) assert.match(hint,/预览.*b688a5c01f5d.*生产环境.*正式版/);
+        else assert.doesNotMatch(hint,/预览|b688a5c01f5d/);
+      }
       for (const id of ["doctor","up","upgrade"]) {
         assert.equal(await page.textContent("#setup-"+id),valid ? "sh scripts/deploy.sh live "+id+" --prebuilt --secrets" : "");
       }
       assert.equal(await page.textContent("#setup-preview"),expectedJSON);
       assert.equal(requests,expectedRequests,"deployment version triggered revalidation");
+      assert.equal(externalRequests,0,"deployment guide contacted an external service");
+      return commands;
     };
     await page.locator("#setup-ghcr").press("Enter");
     assert.equal(await page.inputValue(version),"");
-    await checkGHCR(false);
+    await checkGHCR("");
     await page.fill(version,"v1.93.0");
-    await checkGHCR(true);
+    await checkGHCR(stable);
     await page.locator("#setup-ghcr-panel").evaluate(el=>el.scrollIntoView({block:"center"}));
     await snap("setup-ghcr");
     // Capture writes inside the test page only. Never touch the host clipboard.
@@ -226,35 +245,56 @@ module.exports = async function setupDraft({page, url, snap}) {
         window.releaseCopies.push(text);
       }}});
     });
-    try {
+    const checkCopies = async imageTag => {
+      const expected = await checkGHCR(imageTag);
       await page.click("#setup-copy-pull");
       assert.equal(await page.textContent("#setup-copy-status:has(+ #setup-ghcr-pull)"),"已复制拉取命令。");
       await page.click("#setup-copy-tag");
       assert.equal(await page.textContent("#setup-copy-status:has(+ #setup-ghcr-tag)"),"已复制新装标签命令。");
-      assert.deepEqual(await page.evaluate(()=>window.releaseCopies),[pull,tag]);
+      assert.deepEqual(await page.evaluate(()=>window.releaseCopies),expected);
       await page.click("#setup-copy-pull");
       await page.waitForFunction(()=>document.querySelector("#setup-copy-status").textContent.includes("手动复制"));
-      assert.equal(await page.evaluate(()=>getSelection().toString()),pull);
+      assert.equal(await page.evaluate(()=>getSelection().toString()),expected[0]);
+      await page.evaluate(()=>{window.releaseCopies.length=0;});
+    };
+    try {
+      await checkCopies(stable);
+      await page.fill(version,preview);
+      assert.equal(await page.textContent("#setup-copy-status"),"");
+      await page.locator("#setup-ghcr-panel").evaluate(el=>el.scrollIntoView({block:"start"}));
+      await snap("setup-ghcr-preview");
+      await checkCopies(preview);
     } finally { await page.evaluate(()=>window.restoreClipboard()); }
-    for (const bad of ["latest","01.93.0","1.93","1.93.0-rc.1","v1.93.0 ","1.93.0\n","1.93.0 && extra","１.93.0","1".repeat(125)+".2.3"]) {
+    for (const bad of [
+      "latest","01.93.0","1.93","1.93.0-rc.1","v1.93.0 ","1.93.0\n","1.93.0 && extra","１.93.0","1".repeat(125)+".2.3",
+      "v"+preview,"0"+preview,preview.slice(0,-1),preview+"a",preview.replace("b688","B688"),
+      preview.replace("b688","g688"),preview+"\n",preview+"\nextra",preview+" && extra","1".repeat(104)+".2.3-preview-b688a5c01f5d"
+    ]) {
       await page.fill(version,bad);
-      await checkGHCR(false);
+      await checkGHCR("");
       assert.equal(await page.getAttribute(version,"aria-invalid"),"true");
       assert.equal(await page.textContent("#setup-copy-status"),"");
     }
-    await page.fill(version,"1.93.0");
-    await checkGHCR(true);
-    assert.equal(await page.getAttribute(version,"aria-invalid"),null);
+    const mobileLayout = async () => {
+      for (const selector of ["#setup-wizard .body","#setup-install","#setup-ghcr-panel",version,"#setup-ghcr-hint","#setup-ghcr-pull","#setup-ghcr-tag"]) {
+        assert.ok(await page.locator(selector).evaluate(el=>el.scrollWidth<=el.clientWidth+1),selector+" overflow");
+      }
+      assert.ok(await page.locator("#setup-ghcr-tag").evaluate(el=>el.scrollHeight<=el.clientHeight+1));
+    };
+    await page.fill(version,stable);
+    await checkGHCR(stable);
     try {
       await page.setViewportSize({width:320,height:640});
       await page.locator("#setup-ghcr-commands").evaluate(el=>el.scrollIntoView({block:"start"}));
-      for (const selector of ["#setup-wizard .body","#setup-install","#setup-ghcr-panel","#setup-ghcr-pull","#setup-ghcr-tag"]) {
-        assert.ok(await page.locator(selector).evaluate(el=>el.scrollWidth<=el.clientWidth+1),selector+" overflow");
-      }
+      await mobileLayout();
       await snap("mobile-setup-ghcr");
-      assert.ok(await page.locator("#setup-ghcr-tag").evaluate(el=>el.scrollHeight<=el.clientHeight+1));
       await page.locator("#setup-ghcr-tag").evaluate(el=>el.scrollIntoView({block:"end"}));
       await snap("mobile-setup-ghcr-labels");
+      await page.fill(version,preview);
+      await checkGHCR(preview);
+      await mobileLayout();
+      await page.locator("#setup-ghcr-panel").evaluate(el=>el.scrollIntoView({block:"start"}));
+      await snap("mobile-setup-ghcr-preview");
       await page.locator("#setup-prebuilt").press("Enter");
       assert.equal(await page.isVisible("#setup-ghcr-panel"),false);
       assert.equal(await page.textContent("#setup-ghcr-pull"),"");
@@ -275,6 +315,9 @@ module.exports = async function setupDraft({page, url, snap}) {
       await page.locator("#setup-doctor").scrollIntoViewIfNeeded();
       await snap("mobile-setup-prebuilt");
     } finally { await page.setViewportSize(viewport); }
+    await page.click("#setup-ghcr");
+    assert.equal(await page.inputValue(version),preview);
+    await checkGHCR(preview);
     assert.equal(await page.textContent("#setup-preview"),json);
     assert.equal(await guarded(),true);
     await prompt(close);
@@ -288,7 +331,9 @@ module.exports = async function setupDraft({page, url, snap}) {
     assert.equal(requests,checked,"switching installation guidance requested revalidation");
     assert.equal(await guarded(),false,"installation choice changed the deployment draft");
     await page.click("#setup-ghcr");
-    await checkGHCR(true);
+    await checkGHCR(preview);
+    await page.fill(version,stable);
+    await checkGHCR(stable);
     assert.equal(await guarded(),false,"GHCR selection changed exported configuration");
     await page.click("#setup-back");
     for (const key of ["preview","prepare","env","provider-files","doctor","up","upgrade-hint","upgrade","ghcr-pull","ghcr-tag","copy-status"]) {
@@ -304,7 +349,7 @@ module.exports = async function setupDraft({page, url, snap}) {
     assert.equal(requests,checked+1);
     assert.deepEqual(JSON.parse(await page.textContent("#setup-preview")),validated);
     assert.match(await page.textContent("#setup-preview"), /"branch_group":\s*"new-draft"/);
-    await checkGHCR(true,JSON.stringify(validated,null,2),checked+1);
+    await checkGHCR(stable,JSON.stringify(validated,null,2),checked+1);
     assert.equal(await guarded(), true);
     await page.click("#setup-back");
     await page.fill(field, original);
@@ -335,6 +380,7 @@ module.exports = async function setupDraft({page, url, snap}) {
     assert.equal(dialogs, 5, "revocation or logout asked for confirmation");
   } finally {
     page.off("dialog", handle);
+    await page.unroute(external, blockExternal);
     await page.unroute(endpoint, intercept);
   }
   // Restore the parent demo with its existing test login and saved settings.
