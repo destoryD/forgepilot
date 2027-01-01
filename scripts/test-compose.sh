@@ -873,15 +873,31 @@ python3 -I - <<'PY'
 import http.client
 import json
 import os
+import time
 
-conn = http.client.HTTPConnection("127.0.0.1", int(os.environ["FORGEPILOT_PORT"]), timeout=10)
-conn.request("GET", "/api/v1/runner", headers={"Authorization": "Bearer " + os.environ["FORGEPILOT_TOKEN"]})
-result = conn.getresponse()
-assert result.status == 200
-runner = json.loads(result.read())
-conn.close()
-assert not runner["ready"] and runner["status"] == "unavailable"
-assert runner["reason"] == "unreachable" and runner["failed_checks"] >= runner["consecutive_failures"] > 0
+def stopped_runner():
+    conn = http.client.HTTPConnection("127.0.0.1", int(os.environ["FORGEPILOT_PORT"]), timeout=10)
+    conn.request("GET", "/api/v1/runner", headers={"Authorization": "Bearer " + os.environ["FORGEPILOT_TOKEN"]})
+    result = conn.getresponse()
+    assert result.status == 200
+    runner = json.loads(result.read())
+    conn.close()
+    assert not runner["ready"] and runner["status"] == "unavailable" and not runner["storage_fault"]
+    assert runner["checks"] >= runner["failed_checks"] >= runner["consecutive_failures"] > 0
+    return runner
+
+# A probe already in flight at SIGTERM can receive a final HTTP 503.
+# The API reports cached observations. Only the next 10 s probe must
+# observe the missing socket, with up to 8 s for probe completion.
+runner = stopped_runner()
+if runner["reason"] != "unreachable":
+    previous = runner["checks"]
+    deadline = time.monotonic() + 25
+    while runner["checks"] == previous and time.monotonic() < deadline:
+        time.sleep(.5)
+        runner = stopped_runner()
+    assert runner["checks"] > previous, "runner probe did not advance after stop"
+assert runner["reason"] == "unreachable", "stopped runner was not classified as unreachable"
 PY
 "${dc[@]}" start runner
 wait_ready 200
