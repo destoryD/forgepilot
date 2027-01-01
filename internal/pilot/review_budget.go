@@ -4,7 +4,7 @@ package pilot
 // uses the cheaper default team. Check that exact selection against an
 // empty day. Existing commitments may delay a valid confirmation until UTC
 // rollover and are handled separately by spendGate and roleReservation.
-func (c Config) reviewBudgetBlock(repo string, repair bool, choice TaskEstimate) string {
+func (c Config) reviewBudgetBlock(repo, source string, repair bool, choice TaskEstimate) string {
 	if c.Mode != "live" || choice.Blocked || choice.AttemptUSD <= 0 {
 		return ""
 	}
@@ -17,7 +17,7 @@ func (c Config) reviewBudgetBlock(repo string, repair bool, choice TaskEstimate)
 	}
 	// Current configuration validation also checks every role on every
 	// route. Match the runtime gates here, including the fallback reserve.
-	for _, role := range c.withModelRoute(choice.Route).attemptRoles(repair) {
+	for _, role := range c.withModelRoute(choice.Route).attemptRoles(source, repair) {
 		if role.stage != "review" {
 			continue
 		}

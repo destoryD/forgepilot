@@ -105,7 +105,7 @@
     }
     return index;
   }
-  function projected(cfg,index) {
+  function projected(cfg,index,source="") {
     const team = cfg.agents || {}, rule = cfg.model_routes?.[index-1] || {};
     // Overlay only the winning rule on the selected roles. Leave cfg intact
     // so implicit review/repair models still inherit the original writer.
@@ -127,7 +127,8 @@
       if (cfg.mode==="demo") return {full:[],review:[]};
       const full=[(when==="repair" ? repairer : main).cost], review=[reviewer.cost];
       if (team.planner?.enabled) full.push(resolve(cfg,"planner",team.planner).cost);
-      const enabled = (team.specialists || []).filter(p=>p.enabled && (!p.when || p.when===when));
+      const enabled = (team.specialists || []).filter(p=>p.enabled && (!p.when || p.when===when) &&
+        (!p.sources || p.sources.includes(source)));
       for (const p of enabled) if (p.stage==="plan") full.push(resolve(cfg,"specialist",p).cost);
       for (const p of enabled) if (p.stage==="review") review.push(resolve(cfg,"specialist",p).cost);
       return {full:full.concat(review),review};
@@ -157,10 +158,15 @@
     new BigUint64Array(value.buffer)[0]+=2n;
     return value[0];
   }
+  // Different sources can match the same route but run different roles.
+  function priceKey(cfg,source,index) {
+    return cfg.agents?.specialists?.some(p=>p.enabled && p.sources?.includes(source)) ? source+":"+index : index;
+  }
   function routeEstimate(cfg,repo,source,complexity,phase,cache=new Map(),repoDaily) {
     const price=index=>{
-      if (!cache.has(index)) cache.set(index,projected(cfg,index));
-      return cache.get(index);
+      const key=priceKey(cfg,source,index);
+      if (!cache.has(key)) cache.set(key,projected(cfg,index,source));
+      return cache.get(key);
     };
     if (phase==="repair" || phase==="review_repair" || source==="ci") complexity="complex";
     const index=match(cfg,repo,source,complexity);
@@ -219,11 +225,21 @@
   // Full execution and a separately authorized review use independent cap
   // decisions. A costly reviewer can fit a cap only after skipping the writer.
   function budget(cfg,repo,source) {
-    const base=projected(cfg,0);
-    let required=base.reserve, review=0;
     if (cfg.mode==="demo") return {required:0,review:0,highest:0,warning:""};
+    const kinds = source===undefined ? ["",...Object.keys(routeSources)] : [source];
+    const cache=new Map(), reviews=new Map();
+    let required=0, review=0;
+    // Include the default team even when all routes block. Mutually
+    // exclusive specialists never count against the same reservation.
+    for (const kind of kinds) {
+      const key=priceKey(cfg,kind,0);
+      if (cache.has(key)) continue;
+      const base=projected(cfg,0,kind);
+      cache.set(key,base);
+      required=Math.max(required,base.reserve);
+      if (!cfg.model_routes?.length) review=Math.max(review,base.review_first,base.review_repair);
+    }
     if (!cfg.model_routes?.length) {
-      review=Math.max(base.review_first,base.review_repair);
       return {required,review,highest:required,warning:""};
     }
     const named = new Set(cfg.model_routes.map(rule=>rule.repo));
@@ -238,8 +254,6 @@
     const targets=new Map();
     for (const r of repositories) targets.set(groupFor(r),r);
     if (!targets.size) targets.set("",{name:""});
-    const kinds = source===undefined ? ["",...Object.keys(routeSources)] : [source];
-    const cache=new Map([[0,base]]), reviews=new Map();
     for (const [group,target] of targets) {
       let local=0;
       function include(kind,level,phase) {
@@ -695,7 +709,8 @@
           card.querySelector('[data-action="down"]').disabled = index===custom.length-1;
         }
         const stage = specialist(role) ? (p.stage==="plan" ? "分析" : "复审") + " · " : "";
-        const prefix=stage + (optional(role) && !p.enabled ? "未启用 · " : "");
+        const scope=p.sources ? (p.sources.length===1 ? routeSources[p.sources[0]] : p.sources.length+" 个来源")+" · " : "";
+        const prefix=stage + (optional(role) && !p.enabled ? "未启用 · " : "") + scope;
         subtitle.textContent = prefix + (protocol(cfg,p.provider)==="agent_sdk" ? agentSDK.label(resolved.model) : resolved.model);
         subtitle.title = prefix + resolved.model;
         control(card,"model").placeholder = resolved.inherited ? "继承 · "+resolved.inherited : "填入模型 ID 或继承默认值";
@@ -806,13 +821,17 @@
       setValue(draft);
     }
 
+    let previewSource = "manual";
     function setValue(value = {}) {
       for (const box of find(root,"[data-ag-catalog]")) resetCatalog(box);
       root.innerHTML = `<div class="ag-agents">
         <div class="ag-preview"><div><b>执行路线</b><span class="ag-total"></span></div>
-          <div class="orch-toolbar" role="group" aria-label="预览执行方式">
-            <button type="button" data-route-view="full" aria-pressed="true">完整执行</button>
-            <button type="button" data-route-view="review" aria-pressed="false">单次重审</button>
+          <div class="orch-filters">
+            <div class="orch-toolbar" role="group" aria-label="预览执行方式">
+              <button type="button" data-route-view="full" aria-pressed="true">完整执行</button>
+              <button type="button" data-route-view="review" aria-pressed="false">单次重审</button>
+            </div>
+            <label>预览来源<select data-route-source></select></label>
           </div>
           <div class="ag-route" role="group" aria-label="执行路线" tabindex="-1"></div>
           <p class="orch-guide"></p>
@@ -825,6 +844,9 @@
           <button type="button" class="btn" data-action="add">＋ 添加子 Agent</button></div>
         <p>可在编码前分析，或在审查阶段复审。默认按列表顺序执行，可设置并行和前置依赖。</p>
         <div class="ag-custom"></div></div>`;
+      const source = root.querySelector("[data-route-source]");
+      for (const [id,name] of Object.entries(routeSources)) source.add(new Option(name,id));
+      source.value=previewSource;
       for (const role of Object.keys(roles).filter(r=>!specialist(r))) {
         root.querySelector(".ag-fixed").append(cardFor(role,value[role] || {},allowModels));
       }
@@ -841,6 +863,10 @@
       changed();
     }
     root.oninput = e => {
+      if (e.target.matches("[data-route-source]")) {
+        previewSource=e.target.value;
+        return window.ForgeOrchestration.drawRoute(root,getValue());
+      }
       const card = e.target.closest(".ag-card");
       if (!card) return;
       if (e.target.dataset.key==="prompt") originalPrompts.delete(e.target);

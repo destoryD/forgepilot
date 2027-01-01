@@ -78,13 +78,13 @@ func (rows RepoPolicies) validateShape() error {
 	return nil
 }
 
-func (s *preferences) validateStoredPolicies() error {
+func (s *preferences) validateStoredPolicies(schema int) error {
 	if s == nil {
 		return nil
 	}
 	validate := func(f fields) error {
 		if raw, ok := f["agents"]; ok {
-			if err := checkStoredRetries(raw); err != nil {
+			if err := checkStoredRoles(raw, schema); err != nil {
 				return err
 			}
 		}

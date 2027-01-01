@@ -106,7 +106,7 @@ func (r workflowRecipe) apply(team AgentTeam) (AgentTeam, []string, error) {
 		existing := -1
 		for i, s := range team.Specialists {
 			if strings.Contains(s.Prompt, mark) {
-				if existing >= 0 || s.Stage != step.stage || s.When != "" {
+				if existing >= 0 || s.Stage != step.stage || s.When != "" || s.Sources != nil {
 					return team, nil, errors.New("模板角色重复或执行条件不匹配，请先核对已有子角色")
 				}
 				existing = i
@@ -207,16 +207,12 @@ func previewRole(r role, demo bool) workflowRole {
 	return v
 }
 
-func previewAttempt(c Config, repair bool, choice TaskEstimate) (workflowAttempt, error) {
-	return previewStages(c.withModelRoute(choice.Route), repair, false, choice)
-}
-
 // The caller has applied the selected route and repository policy. A
 // previously tested patch skips planning and coding, but keeps every
 // applicable review wave, including the original first/repair condition.
-func previewStages(c Config, repair, reviewOnly bool, choice TaskEstimate) (workflowAttempt, error) {
+func previewStages(c Config, source string, repair, reviewOnly bool, choice TaskEstimate) (workflowAttempt, error) {
 	out := workflowAttempt{TaskEstimate: choice, Reserved: choice.AttemptUSD}
-	task := Task{dispatch: &c}
+	task := Task{dispatch: &c, Source: source}
 	if repair {
 		task.Feedback = "repair"
 	}
@@ -253,7 +249,7 @@ func (view *Engine) previewBudgets(out *WorkflowPreview) {
 		// Keep the route's accepted quote, including any cap rounding.
 		// A shared shortfall and a role shortfall can clear independently.
 		a.BudgetGate = view.dailyBudgetGate(loads, out.Repo, a.AttemptUSD)
-		for _, r := range cfg.withModelRoute(a.Route).attemptRoles(repair) {
+		for _, r := range cfg.withModelRoute(a.Route).attemptRoles(out.Source, repair) {
 			if r.profile.DailyUSD <= 0 || reviewOnly && r.stage != "review" {
 				continue
 			}
@@ -360,11 +356,11 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 			warn(fmt.Sprintf("%s时路由 #%d 未通过预算检查，改用默认角色组。", phase, choice.MatchedRoute))
 		}
 	}
-	out.First, err = previewAttempt(cfg, false, first)
+	out.First, err = previewStages(cfg.withModelRoute(first.Route), req.Source, false, false, first)
 	if err != nil {
 		return WorkflowPreview{}, err
 	}
-	out.Repair, err = previewAttempt(cfg, true, repair)
+	out.Repair, err = previewStages(cfg.withModelRoute(repair.Route), req.Source, true, false, repair)
 	if err != nil {
 		return WorkflowPreview{}, err
 	}
@@ -373,14 +369,14 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 		// setting. Always quote both review-only paths independently.
 		previewReview := func(isRepair bool) (*workflowAttempt, error) {
 			choice := prices.selectStage(req.Repo, req.Source, req.Complexity, isRepair, true)
-			attempt, err := previewStages(cfg.withModelRoute(choice.Route), isRepair, true, choice)
+			attempt, err := previewStages(cfg.withModelRoute(choice.Route), req.Source, isRepair, true, choice)
 			if err != nil {
 				return nil, err
 			}
 			if choice.Blocked {
 				attempt.BlockedReason = "重审预留超过模型路由的单轮上限"
 			} else {
-				attempt.BlockedReason = cfg.reviewBudgetBlock(req.Repo, isRepair, choice)
+				attempt.BlockedReason = cfg.reviewBudgetBlock(req.Repo, req.Source, isRepair, choice)
 			}
 			return &attempt, nil
 		}

@@ -1584,6 +1584,7 @@ class Snapshots(unittest.TestCase):
         self.assertIn("pause_review_failure", ops.FIELD_SPECS["pilot.Workflow"])
         self.assertIn("goal_context_files", ops.FIELD_SPECS["pilot.Workflow"])
         self.assertIn("goal_context_files", ops.FIELD_SPECS["pilot.CallRecord"])
+        self.assertEqual(ops.FIELD_SPECS["pilot.Specialist"]["sources"], ("sources", "[]"))
         self.assertIn("max_new_tasks", ops.FIELD_SPECS["pilot.Schedule"])
         self.assertIn("scan_limit", ops.FIELD_SPECS["pilot.Workflow"])
         self.assertEqual(set(ops.FIELD_SPECS["pilot.PullIdentity"]), {"repo_id", "pr_id"})
@@ -1636,6 +1637,36 @@ class Snapshots(unittest.TestCase):
                 ops.backup(raw, d.mode)
             with self.subTest(i=i), self.assertRaises(ValueError):
                 d.restore(self.external_snapshot(raw))
+        self.assertFalse(self.path.exists())
+
+    def test_specialist_sources_survive_backup_and_restore(self):
+        sources = ["manual", "goal", "issue", "ci", "todo", "fixme", "missing_doc", "duplicate", "missing_test"]
+        for history in (False, True):
+            for selected in (["ci"], ["missing_doc", "issue"], sources):
+                settings = retry_settings("specialists", {"sources": selected}, history)
+                state = dict(STATE, mode="live", schema_version=10, settings=settings, tasks=[])
+                raw = json.dumps(state).encode()
+                path = ops.backup(raw, "live")
+                restored = ops.snapshot(ops.restore_bytes(ops.verify(path, "live"), raw), "live")
+                self.assertEqual(restored["settings"], settings)
+                restored["restore_source_schema"] = 9
+                with self.assertRaisesRegex(ValueError, "Invalid specialist task sources"):
+                    ops.snapshot(json.dumps(restored).encode(), "live")
+
+    def test_invalid_specialist_sources_never_enter_backup_or_restore(self):
+        d = object.__new__(ops.Deployment)
+        d.mode = "demo"
+        invalid = (None, [], 0, False, "issue", {}, [None], [[]], [{}], [True], ["unknown"], ["Issue"],
+                   ["issue "], ["ci", "ci"], ["issue", "goal", "issue"])
+        for history in (False, True):
+            for schema, options in [(10, {"sources": bad}) for bad in invalid] + [
+                    (9, {"sources": ["issue"]}), (10, {"Sources": ["ci"]})]:
+                settings = retry_settings("specialists", options, history)
+                raw = json.dumps(dict(STATE, schema_version=schema, settings=settings)).encode()
+                with self.subTest(history=history, options=options), self.assertRaises(ValueError):
+                    ops.backup(raw, "demo")
+                with self.subTest(history=history, options=options), self.assertRaises(ValueError):
+                    d.restore(self.external_snapshot(raw))
         self.assertFalse(self.path.exists())
 
     def test_goal_context_backup_preserves_workflow_call_and_plan_counts(self):
@@ -2812,6 +2843,89 @@ class Compatibility(unittest.TestCase):
         configs = [c.args[2] for c in self.probe.call_args_list if "-check -config" in c.args[1]]
         self.assertEqual(configs, [ops.GOAL_CONTEXT_PROBE, b'{"mode":"demo"}'])
         self.assertEqual(json.loads(self.run.call_args.kwargs["data"])["settings"], state["settings"])
+
+    def reject_specialist_sources(self, image, command, data=None):
+        if data == ops.SPECIALIST_SOURCE_PROBE:
+            raise ValueError("old image")
+        return self.inspect(image, command, data)
+
+    def test_specialist_sources_restore_requires_support_for_retired_roles(self):
+        self.d.offline = Mock(return_value=["mock"])
+        self.probe.side_effect = self.reject_specialist_sources
+        for history in (False, True):
+            settings = retry_settings("specialists", {"sources": ["ci"], "prompt": "retired example"}, history)
+            state = dict(STATE, schema_version=10, tasks=[], settings=settings)
+            path = ops.backup(json.dumps(state).encode(), "demo")
+            with self.assertRaisesRegex(ValueError, "specialist task source support"):
+                self.d.restore(path)
+            self.probe.assert_called_with(self.new, ops.CONFIG_CHECK, ops.SPECIALIST_SOURCE_PROBE)
+        self.run.assert_not_called()
+        self.d.offline.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.probe.reset_mock()
+        self.d.read_offline.return_value = ops.restore_bytes(state)
+        self.d.restore(path)
+        configs = [c.args[2] for c in self.probe.call_args_list if "-check -config" in c.args[1]]
+        self.assertEqual(configs, [ops.SPECIALIST_SOURCE_PROBE, b'{"mode":"demo"}'])
+        self.assertEqual(json.loads(self.run.call_args.kwargs["data"])["settings"], settings)
+
+    def test_specialist_sources_rollback_checks_before_and_after_stop(self):
+        settings = retry_settings("specialists", {"sources": ["goal", "ci"]}, history=True)
+        before = dict(STATE, mode="live", schema_version=10, tasks=[], settings=settings)
+        path, _ = self.live_checkpoint(before)
+        self.running = self.new
+        self.probe.side_effect = self.reject_specialist_sources
+        self.d.current.return_value = self.d.read_offline.return_value = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "specialist task source support"):
+            self.d.rollback()
+        self.probe.assert_called_with(ops.rollback_tag(self.old), ops.CONFIG_CHECK, ops.SPECIALIST_SOURCE_PROBE)
+        self.run.assert_not_called()
+
+        checks = []
+
+        def inspect(image, command, data=None):
+            if data == ops.SPECIALIST_SOURCE_PROBE:
+                checks.append(self.run.called)
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = inspect
+        self.d.rollback()
+        self.d.start.assert_called_once()
+        self.assertEqual(checks, [False, True])
+
+    def test_specialist_sources_upgrade_preserves_checkpoint_on_late_edit(self):
+        self.prebuilt_fixture()
+        self.probe.side_effect = self.reject_specialist_sources
+        original = self.d.current.return_value
+        settings = retry_settings("specialists", {"sources": ["ci"]})
+        raw = json.dumps(dict(STATE, mode="live", schema_version=10, settings=settings, tasks=[])).encode()
+        self.d.current.return_value = self.d.read_offline.return_value = raw
+        with self.assertRaisesRegex(ValueError, "specialist task source support"):
+            self.d.prebuilt("upgrade")
+        self.probe.assert_called_with(self.new, ops.CONFIG_CHECK, ops.SPECIALIST_SOURCE_PROBE)
+        self.assertFalse(any("stop" in c.args for c in self.run.call_args_list))
+        self.d.read_offline.assert_not_called()
+        self.d.current.return_value = original
+        with self.assertRaisesRegex(ValueError, "specialist task source support"):
+            self.d.prebuilt("upgrade")
+        self.run.assert_any_call(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.assertEqual(self.d.upgrade_backup(self.d.read_release())[0], raw)
+
+    def test_specialist_sources_ignore_unfiltered_legacy_configuration(self):
+        settings = retry_settings("specialists", {"prompt": "sources"})
+        state = dict(STATE, settings=settings)
+        raw = json.dumps(state).encode()
+        self.assertEqual(ops.snapshot(raw, "demo"), state)
+        self.probe.side_effect = self.reject_specialist_sources
+        ops.validate_image(self.old, "demo", raw, state, b'{"mode":"demo"}')
+        self.assertFalse(any(c.args[2] == ops.SPECIALIST_SOURCE_PROBE for c in self.probe.call_args_list))
+        for bad in (None, [], ["unknown"], ["ci", "ci"]):
+            base = retry_settings("specialists", {"sources": bad})["values"]
+            with self.assertRaisesRegex(ValueError, "Invalid specialist task sources"):
+                ops.validate_image(self.new, "demo", raw, state, json.dumps(base).encode())
+            with self.assertRaisesRegex(ValueError, "Invalid original mounted configuration"):
+                ops.verify_rollback_config(self.old, json.dumps(dict(base, mode="live")).encode(), {})
 
     def test_restore_unexplained_ci_requires_capable_image_before_mount(self):
         def reject(image, command, data=None):

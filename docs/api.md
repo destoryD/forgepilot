@@ -26,6 +26,13 @@
 
 1.62 的任务、批量及工作流报价保持原字段。命中的规则或默认组因浮点舍入略高而按等额通过时，`attempt_usd` 等于 `max_attempt_usd`。旧批次回执不会重新计算。 对受影响的已排队重审，重启后任务回到 `failed`，原补丁仍保留。重新读取任务详情中的 `review_retry`，向用户展示最新费用并获得确认后再提交。旧确认值会失效。
 
+## 子 Agent 的任务来源
+
+管理员向 `POST /api/v1/settings` 或 `POST /api/v1/workflows/preview` 提交最新 `revision` 和完整的 `values.agents`。在每个自定义角色里可指定 `"sources":["issue","ci"]`。取值与约束见[来源条件](orchestration.md#按来源选择角色)。内置角色不接受该字段。角色停用时仍要通过校验。
+
+试算请求的顶层 `source` 选择待模拟的任务来源。响应的 `agents` 保留整个草稿，`first`、`repair` 和实仓的 `review_first`、`review_repair` 仅返回适用角色的执行批次和报价。套用模板时若已有同一模板步骤限定了来源，需要先处理条件冲突。试算不会写入配置。
+
+
 ## 领取设置差异
 
 在 `GET /api/v1/attempts?id=任务编号` 和同名短路径中，`settings_snapshot.state` 为 `retained` 时，可同级返回 `settings_comparison`。下面这条记录显示两个设置项有差异。

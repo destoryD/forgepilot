@@ -18,7 +18,7 @@ import (
 )
 
 // SoftwareVersion identifies both offline executables and the dashboard.
-const SoftwareVersion = "1.98.0"
+const SoftwareVersion = "1.99.0"
 
 // Only policy values can be overridden. Endpoints, commands, credentials,
 // repository scopes and listener settings remain under deployment control.

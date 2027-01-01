@@ -33,13 +33,14 @@ type ReviewRetryInput struct {
 // now passes a cap that rejected this team in a previous release, bind the
 // selection too. Either direction of an upgrade then requires fresh consent
 // for the changed route, while ordinary queued grants remain valid.
-func (p routeEstimates) reviewRevision(revision string, repair bool, choice TaskEstimate) string {
+func (p routeEstimates) reviewRevision(revision string, t *Task, choice TaskEstimate) string {
 	if choice.Blocked || choice.MaxAttemptUSD == 0 {
 		return revision
 	}
-	raw := p.prices[choice.Route].reviewFirst
-	if repair {
-		raw = p.prices[choice.Route].reviewRepair
+	rate := p.rates(t.Source).prices[choice.Route]
+	raw := rate.reviewFirst
+	if t.Feedback != "" {
+		raw = rate.reviewRepair
 	}
 	if raw > choice.MaxAttemptUSD {
 		return digest([]any{"review-route-v2", revision, choice})
@@ -78,7 +79,7 @@ func (e *Engine) reviewSelectionLocked(actor AccessEntry, t *Task) (*ReviewRetry
 	estimates := e.cfg.routeEstimates()
 	choice := estimates.forTask(&next, false)
 	revision := e.revision()
-	grant := estimates.reviewRevision(revision, t.Feedback != "", choice)
+	grant := estimates.reviewRevision(revision, t, choice)
 	if queued && c.AuthorizedRevision != grant {
 		return nil, nil
 	}

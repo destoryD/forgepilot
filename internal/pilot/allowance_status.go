@@ -183,7 +183,7 @@ func (e *Engine) countAllowanceBlocks(view *Engine, at time.Time, out *Allowance
 				revision = e.revision()
 			}
 			draft := e.db.ReviewCandidates[t.ID]
-			if replay || !e.reviewReady(t, draft) || draft.AuthorizedRevision != estimates.reviewRevision(revision, t.Feedback != "", choice) {
+			if replay || !e.reviewReady(t, draft) || draft.AuthorizedRevision != estimates.reviewRevision(revision, t, choice) {
 				continue
 			}
 			if reason, _ := e.cfg.reviewBlock(t, draft, choice); reason != "" {

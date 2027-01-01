@@ -63,7 +63,7 @@
   function profile(p,role,cfg) {
     const optional = ["planner","repair","specialist"].includes(role);
     const custom = role==="specialist";
-    record(p,[...fieldNames,...(optional ? ["enabled"] : []),...(custom ? ["stage","name","when","parallel","depends_on"] : [])]);
+    record(p,[...fieldNames,...(optional ? ["enabled"] : []),...(custom ? ["stage","name","when","parallel","depends_on","sources"] : [])]);
     if(optional) check(typeof p.enabled==="boolean","可选角色必须指定布尔值 enabled。");
     if(custom) check(typeof p.name==="string" && p.name.trim() && ["plan","review"].includes(p.stage),"请检查子 Agent 名称与执行阶段。");
     check(!p.retry_delay_seconds || p.rate_limit_retries>0,"请先启用限流重试，再设置首次等待。");
@@ -75,7 +75,7 @@
     const routes = [p,...(p.fallback?[p.fallback]:[])];
     for(const route of routes) {
       for(const [key,value] of Object.entries(route)) {
-        if(["fallback","enabled","parallel","depends_on"].includes(key)) continue;
+        if(["fallback","enabled","parallel","depends_on","sources"].includes(key)) continue;
         if(key==="rate_limit_retries" || key==="retry_delay_seconds") {
           const max=key==="rate_limit_retries" ? 2 : 60;
           check(Number.isInteger(value) && value>=0 && value<=max,"限流重试次数应为 0–2 的整数，首次等待应为 0–60 秒的整数。");
@@ -120,6 +120,11 @@
       const previous = new Map([["规划",{stage:"plan",enabled:team.planner.enabled}],["审查",{stage:"review",enabled:true}]]);
       for(const s of team.specialists) {
         profile(s,"specialist",config);
+        if (s.sources!==undefined) {
+          check(Array.isArray(s.sources) && s.sources.length>0 && new Set(s.sources).size===s.sources.length &&
+            s.sources.every(id=>typeof id==="string" && Object.hasOwn(window.ForgeAgents.routeSources,id)),
+            "任务来源必须是非空且不重复的有效来源列表。不限来源时请省略 sources。");
+        }
         check(s.when===undefined || ["first","repair"].includes(s.when),"执行条件仅支持首次或返修，不限条件请省略 when。");
         check(s.parallel===undefined || typeof s.parallel==="boolean","并行选项必须为布尔值。");
         if(s.depends_on!==undefined) {
@@ -130,6 +135,7 @@
             const parent = previous.get(name);
             check(parent && parent.stage===s.stage && (!s.enabled || parent.enabled) && (!parent.when || s.when===parent.when),
               "请检查前置角色的名称、顺序、阶段、启用状态和执行条件。");
+            check(window.ForgeOrchestration.coversSources(parent,s),"前置角色的任务来源须覆盖当前角色的所有来源。");
           }
         }
         previous.set(s.name,s);

@@ -51,7 +51,7 @@ func validateRoleSpend(spend map[string]float64) error {
 
 // Use the same paths, conditions and price resolution as execution. Include
 // the fallback estimate once at dispatch, even when the main request succeeds.
-func (c Config) attemptRoles(repair bool) []role {
+func (c Config) attemptRoles(source string, repair bool) []role {
 	path := c.route(repair)
 	roles := append([]role{path.writer}, path.before...)
 	roles = append(roles, path.after...)
@@ -60,7 +60,7 @@ func (c Config) attemptRoles(repair bool) []role {
 		skip := false
 		for _, s := range c.team().Specialists {
 			if s.Name == r.name {
-				skip = s.When == "first" && repair || s.When == "repair" && !repair
+				skip = !s.applies(source, repair)
 				break
 			}
 		}
@@ -72,7 +72,7 @@ func (c Config) attemptRoles(repair bool) []role {
 }
 
 func (c Config) chargeableRoles(t *Task) []role {
-	roles := c.attemptRoles(t.Feedback != "")
+	roles := c.attemptRoles(t.Source, t.Feedback != "")
 	if t.ReviewSource == 0 && t.reviewDraft == nil {
 		return roles
 	}
@@ -103,12 +103,13 @@ func (c Config) validateAllowances() error {
 	return nil
 }
 func (c Config) validateRoleBudgets() error {
-	for _, repair := range []bool{false, true} {
-		for _, r := range c.attemptRoles(repair) {
-			required := r.estimate()
-			if r.profile.AttemptUSD > 0 && required > r.profile.AttemptUSD || r.profile.DailyUSD > 0 && required > r.profile.DailyUSD {
-				return fmt.Errorf("%s 的单次或每日预算不足以覆盖主备模型预留额，至少需要 $%g", r.name, required)
-			}
+	// Validate each enabled profile even if it applies to just one source.
+	path := c.route(false)
+	roles := append([]role{path.writer, c.route(true).writer}, path.before...)
+	for _, r := range append(roles, path.after...) {
+		required := r.estimate()
+		if r.profile.AttemptUSD > 0 && required > r.profile.AttemptUSD || r.profile.DailyUSD > 0 && required > r.profile.DailyUSD {
+			return fmt.Errorf("%s 的单次或每日预算不足以覆盖主备模型预留额，至少需要 $%g", r.name, required)
 		}
 	}
 	return nil
@@ -222,16 +223,16 @@ func (e *Engine) dailyCommitted(slot string) float64 {
 }
 
 // After the per-task gates, chargeableRoles depends on the effective route,
-// repository policy, repair path and review-only selection. A result is valid
+// repository policy, source, repair path and review-only selection. A result is valid
 // for one scan under the engine mutex, before any reservation is committed.
 type roleDispatch struct {
-	repo           string
+	repo, source   string
 	route          int
 	repair, review bool
 }
 
 func (t *Task) roleDispatch(route int) roleDispatch {
-	return roleDispatch{t.Repo, route, t.Feedback != "", t.ReviewSource != 0 || t.reviewDraft != nil}
+	return roleDispatch{t.Repo, t.Source, route, t.Feedback != "", t.ReviewSource != 0 || t.reviewDraft != nil}
 }
 
 // Called under the claim lock after the global and repository gates. Only

@@ -148,6 +148,8 @@
 
 ## 角色与工作流
 
+`agents.specialists[].sources` 可选，填写一个或多个[任务来源](orchestration.md#按来源选择角色)。与 `when` 同时生效，省略表示所有来源。管理员可在线修改，保存后新领取的尝试生效，无需重启。[多角色示例](../examples/multi-agent.json)只在手动、长期目标和 Issue 的首次编码前执行接口分析，回归测试复审仍覆盖所有来源。
+
 `rate_limit_retries` 只用于允许重试的限流响应。若生成响应超过 256 KiB 或读取中断，增加该参数也不会让系统重新发送。先按[中断处理](call-recovery.md#非-200-响应报告用量)核对费用。
 
 角色和 fallback 可分别配置 cache_read_per_million_usd 和 cache_write_per_million_usd，以每百万缓存 Token 美元计。各自为 0 或省略时按该路线普通输入单价，Gemini 仅支持读取。预留时取该路线三种输入单价的最高值。见 [缓存计费](providers.md)。

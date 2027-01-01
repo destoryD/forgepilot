@@ -252,3 +252,34 @@ console.log("Route caps verified for execution and review, including default pri
   }
 }
 console.log("Fixed daily limits, shared repository routes and compensated team prices verified");
+
+{
+  const {routeEstimate,budget}=window.ForgeAgents;
+  const repo="demo/checkout", cache=new Map();
+  const cfg={mode:"live",model:"writer",input_per_million_usd:2,output_per_million_usd:10,
+    repositories:[{name:repo}],agents:{specialists:[
+      {enabled:true,name:"Scope",stage:"plan",sources:["issue","ci"],when:"first"},
+      {enabled:true,name:"Audit",stage:"review",sources:["goal"],input_per_million_usd:4}
+    ]}};
+  const quote=(source,phase="first")=>routeEstimate(cfg,repo,source,"standard",phase,cache);
+  const bare=quote("manual").attempt_usd;
+  const issue=quote("issue").attempt_usd, goal=quote("goal").attempt_usd;
+  assert.ok(bare<issue && issue<goal);
+  assert.equal(quote("issue","repair").attempt_usd,bare);
+  assert.equal(quote("ci").attempt_usd,issue);
+  assert.equal(quote("goal","repair").attempt_usd,goal);
+  assert.equal(quote("unknown").attempt_usd,bare);
+  assert.equal(quote("manual").attempt_usd,bare);
+  assert.equal(quote("issue","review_first").attempt_usd,quote("manual","review_first").attempt_usd);
+  assert.ok(quote("goal","review_repair").attempt_usd>quote("manual","review_repair").attempt_usd);
+  assert.equal(budget(cfg).required,goal);
+  assert.equal(budget(cfg,repo,"manual").required,bare);
+  assert.equal(budget(cfg,repo,"issue").required,issue);
+  cfg.model_routes=[{repo,main:{model:"writer-b"},max_attempt_usd:issue}];
+  cache.clear();
+  assert.equal(quote("goal").blocked,true);
+  assert.equal(quote("issue").blocked,false);
+  assert.equal(quote("manual").blocked,false);
+  assert.equal(budget(cfg).required,goal);
+}
+console.log("Source-specific role reservations, shared routes, review and caps verified");

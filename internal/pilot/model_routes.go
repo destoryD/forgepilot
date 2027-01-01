@@ -212,10 +212,15 @@ type TaskEstimate struct {
 }
 
 type routeEstimate struct{ first, repair, reviewFirst, reviewRepair, cap float64 }
+type sourceRates struct {
+	prices, precise []routeEstimate
+}
+
 type routeEstimates struct {
 	matches   map[routeCondition]int
 	prices    []routeEstimate
 	precise   []routeEstimate
+	bySource  map[string]sourceRates
 	daily     float64
 	repoDaily map[string]float64
 }
@@ -241,13 +246,42 @@ func (c Config) routeEstimates() routeEstimates {
 	if c.Mode == "demo" {
 		return p
 	}
+	// Only named sources need an extra table. An unrestricted team keeps
+	// the original single table. A legacy source uses unrestricted roles.
+	for _, s := range c.team().Specialists {
+		if !s.Enabled || len(s.Sources) == 0 {
+			continue
+		}
+		if p.bySource == nil {
+			p.bySource = make(map[string]sourceRates)
+		}
+		for _, source := range s.Sources {
+			if _, ok := p.bySource[source]; !ok {
+				rates := sourceRates{slices.Clone(p.prices), slices.Clone(p.precise)}
+				rates.price(c, source)
+				p.bySource[source] = rates
+			}
+		}
+	}
+	sourceRates{p.prices, p.precise}.price(c, "")
+	return p
+}
+
+func (p routeEstimates) rates(source string) sourceRates {
+	if rates, ok := p.bySource[source]; ok {
+		return rates
+	}
+	return sourceRates{p.prices, p.precise}
+}
+
+func (p sourceRates) price(c Config, source string) {
 	for i := range p.prices {
 		cfg := c.withModelRoute(i)
 		for _, repair := range []bool{false, true} {
 			var all, reviews [10]float64
 			full, review := all[:0], reviews[:0]
 			var amount, reviewAmount float64
-			for _, r := range cfg.attemptRoles(repair) {
+			for _, r := range cfg.attemptRoles(source, repair) {
 				charge := r.estimate()
 				amount += charge
 				full = append(full, charge)
@@ -264,7 +298,6 @@ func (c Config) routeEstimates() routeEstimates {
 			}
 		}
 	}
-	return p
 }
 
 func (r *routeEstimate) set(repair bool, full, review float64) {
@@ -324,9 +357,10 @@ func (p routeEstimates) selectStage(repo, source, complexity string, repair, rev
 		}
 		return price.first
 	}
-	limit := p.prices[index].cap
+	rates := p.rates(source)
+	limit := rates.prices[index].cap
 	quote := func(i int) float64 {
-		amount := cost(p.prices[i])
+		amount := cost(rates.prices[i])
 		if limit == 0 || amount <= limit {
 			return amount
 		}
@@ -336,7 +370,7 @@ func (p routeEstimates) selectStage(repo, source, complexity string, repair, rev
 		if i != 0 && (p.daily > 0 && p.daily < limit || p.repoDaily[repo] > 0 && p.repoDaily[repo] < limit) {
 			return amount
 		}
-		if exceedsCostCeiling(cost(p.precise[i]), limit) {
+		if exceedsCostCeiling(cost(rates.precise[i]), limit) {
 			return amount
 		}
 		// An admitted bulk quote must fit its cap even for old readers.
@@ -360,6 +394,10 @@ func (p routeEstimates) repoMaximum(repo string, includeReview bool) float64 {
 	// Even when a cap blocks every dispatch, validate the unmodified team.
 	base := p.prices[0]
 	amount := max(base.first, base.repair)
+	for _, rates := range p.bySource {
+		base = rates.prices[0]
+		amount = max(amount, base.first, base.repair)
+	}
 	if len(p.matches) == 0 {
 		return amount
 	}

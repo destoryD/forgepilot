@@ -234,7 +234,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 		var draft reviewCandidate
 		if source != 0 {
 			draft = e.db.ReviewCandidates[t.ID]
-			if replay || !e.reviewReady(t, draft) || draft.AuthorizedRevision != estimates.reviewRevision(e.revision(), t.Feedback != "", choice) {
+			if replay || !e.reviewReady(t, draft) || draft.AuthorizedRevision != estimates.reviewRevision(e.revision(), t, choice) {
 				e.invalidateReview(t, draft)
 			} else if reason, _ := e.cfg.reviewBlock(t, draft, choice); reason != "" {
 				e.stopQueuedReview(t, draft, reason)

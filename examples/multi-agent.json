@@ -112,6 +112,7 @@
         "parallel": true,
         "depends_on": ["规划"],
         "when": "first",
+        "sources": ["manual", "goal", "issue"],
         "enabled": true,
         "model": "YOUR-PLANNER-MODEL",
         "prompt": "列出调用旧接口时需要保留的行为。"

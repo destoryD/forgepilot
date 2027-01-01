@@ -144,17 +144,17 @@ func TestReviewBudgetMatchesRoleAndDailyGates(t *testing.T) {
 		for range i {
 			cfg.Budget = math.Nextafter(cfg.Budget, 0)
 		}
-		if (cfg.reviewBudgetBlock("demo/checkout", false, choice) == "") != canReserveDaily(0, choice.AttemptUSD, cfg.Budget) {
+		if (cfg.reviewBudgetBlock("demo/checkout", "manual", false, choice) == "") != canReserveDaily(0, choice.AttemptUSD, cfg.Budget) {
 			t.Fatal("quote and daily gates use different precision", i)
 		}
 	}
 	cfg.Budget = 1
 	cfg.Team.Reviewer.DailyUSD = .5
-	if cfg.Validate() == nil || !strings.Contains(cfg.reviewBudgetBlock("demo/checkout", false, choice), "角色每日预算") {
+	if cfg.Validate() == nil || !strings.Contains(cfg.reviewBudgetBlock("demo/checkout", "manual", false, choice), "角色每日预算") {
 		t.Fatal("routed daily role cap ignored")
 	}
 	cfg.Team.Reviewer.DailyUSD, cfg.Team.Reviewer.AttemptUSD = 0, .5
-	if cfg.Validate() == nil || !strings.Contains(cfg.reviewBudgetBlock("demo/checkout", false, choice), "角色单次预算") {
+	if cfg.Validate() == nil || !strings.Contains(cfg.reviewBudgetBlock("demo/checkout", "manual", false, choice), "角色单次预算") {
 		t.Fatal("routed attempt cap ignored")
 	}
 }

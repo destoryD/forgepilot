@@ -182,7 +182,7 @@ func (e *Engine) initializeReviewCandidates() {
 			estimates = e.cfg.routeEstimates()
 		}
 		choice := estimates.forTask(t, false)
-		if e.db.needsReview() || c.AuthorizedRevision != estimates.reviewRevision(revision, t.Feedback != "", choice) {
+		if e.db.needsReview() || c.AuthorizedRevision != estimates.reviewRevision(revision, t, choice) {
 			e.invalidateReview(t, c)
 			continue
 		}

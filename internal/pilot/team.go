@@ -27,9 +27,10 @@ type OptionalAgent struct {
 	Enabled bool `json:"enabled"`
 }
 type Specialist struct {
-	When      string   `json:"when,omitempty"`
-	Parallel  bool     `json:"parallel,omitempty"`
-	DependsOn []string `json:"depends_on,omitempty"`
+	Sources   SpecialistSources `json:"sources,omitempty"`
+	When      string            `json:"when,omitempty"`
+	Parallel  bool              `json:"parallel,omitempty"`
+	DependsOn []string          `json:"depends_on,omitempty"`
 	OptionalAgent
 	Name  string `json:"name"`
 	Stage string `json:"stage"`

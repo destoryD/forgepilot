@@ -2,13 +2,63 @@ package pilot
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
 	"forgepilot/internal/agent"
 )
+
+// An omitted list is unrestricted, including for legacy tasks. A supplied
+// list must be nonempty. Never silently turn an invalid restriction off.
+type SpecialistSources []string
+
+func (sources SpecialistSources) valid() bool {
+	if sources == nil {
+		return true
+	}
+	if len(sources) == 0 || len(sources) > len(modelSources) {
+		return false
+	}
+	for i, source := range sources {
+		if !slices.Contains(modelSources, source) || slices.Contains(sources[:i], source) {
+			return false
+		}
+	}
+	return true
+}
+
+func (sources *SpecialistSources) UnmarshalJSON(raw []byte) error {
+	var list []string
+	if json.Unmarshal(raw, &list) != nil || list == nil || !SpecialistSources(list).valid() {
+		return errors.New("子 Agent 的任务来源必须为非空、不重复的有效来源列表")
+	}
+	*sources = list
+	return nil
+}
+
+func (sources SpecialistSources) covers(child SpecialistSources) bool {
+	if sources == nil {
+		return true
+	}
+	if child == nil {
+		return false
+	}
+	for _, source := range child {
+		if !slices.Contains(sources, source) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s Specialist) applies(source string, repair bool) bool {
+	return (s.Sources == nil || slices.Contains(s.Sources, source)) &&
+		(s.When == "" || s.When == "first" && !repair || s.When == "repair" && repair)
+}
 
 // Requiring every edge to point to a previous node makes cycles impossible.
 // A condition on an upstream node must cover every run of its dependent.
@@ -18,6 +68,9 @@ func validateOrchestration(team AgentTeam) error {
 		"审查": {Stage: "review", OptionalAgent: OptionalAgent{Enabled: true}},
 	}
 	for _, s := range team.Specialists {
+		if !s.Sources.valid() {
+			return fmt.Errorf("%s 的任务来源必须为非空、不重复的有效来源列表", s.Name)
+		}
 		if s.When != "" && s.When != "first" && s.When != "repair" {
 			return fmt.Errorf("%s 的执行条件必须为首次或返修", s.Name)
 		}
@@ -32,6 +85,9 @@ func validateOrchestration(team AgentTeam) error {
 			}
 			if s.Enabled && !parent.Enabled || parent.When != "" && parent.When != s.When {
 				return fmt.Errorf("%s 的前置角色 %s 未启用或执行条件不匹配", s.Name, name)
+			}
+			if !parent.Sources.covers(s.Sources) {
+				return fmt.Errorf("%s 的前置角色 %s 未覆盖全部所选任务来源", s.Name, name)
 			}
 			seen[name] = true
 		}
@@ -53,7 +109,7 @@ func roleWaves(t Task, roles []role) ([][]role, error) {
 	position := map[string]int{}
 	for _, r := range roles {
 		s := custom[r.name]
-		if s.When == "first" && repair || s.When == "repair" && !repair {
+		if !s.applies(t.Source, repair) {
 			continue
 		}
 		n := len(waves)

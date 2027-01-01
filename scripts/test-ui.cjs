@@ -1289,6 +1289,7 @@ async function main() {
     assert.equal(await page.locator(field("main","model")).inputValue(),"");
     await require("./test-inactive-agents.cjs").demo({page,url,saved});
     await require("./test-role-drafts.cjs")({page,snap});
+    await require("./test-specialist-sources.cjs")({page,snap});
     await require("./test-route-editor.cjs")({page,snap});
     const roleAction=key=>'#pref-agents [data-rl="'+key+'"]';
     await click("#pref-agents .role-library > summary");
@@ -1386,15 +1387,19 @@ async function main() {
     await fill(field("specialist","rate_limit_retries"),"1");
     await fill(field("specialist","retry_delay_seconds"),"17");
     await fill(field("specialist","rate_limit_retries"),"");
+    await click(card("specialist")+" .orch-sources > summary");
+    for (const source of ["manual","ci"]) await page.locator(orchestration("source")+'[value="'+source+'"]').check();
     const serialSave=page.waitForRequest(r=>r.url()===url+"/api/settings" && r.method()==="POST");
     await saved();
     const serialRequest=(await serialSave).postDataJSON();
     serialOnly(serialRequest);
+    assert.deepEqual(serialRequest.values.agents.specialists[0].sources,["manual","ci"]);
     assert.ok(!Object.hasOwn(serialRequest.values.agents.specialists[0],"retry_delay_seconds"));
     await page.waitForFunction(()=>!document.querySelector("#pref-editor").disabled && document.querySelector("#pref-save").disabled);
     assert.equal(await page.inputValue(field("specialist","retry_delay_seconds")),"");
     await page.reload();
     await click(card("specialist")+" .ag-fold");
+    assert.deepEqual(await page.locator(orchestration("source")+":checked").evaluateAll(list=>list.map(el=>el.value)),["manual","ci"]);
     assert.ok(!await parallel.isChecked());
     await parallel.check();
     assert.ok(!await reviewGate.isChecked());
@@ -1416,6 +1421,7 @@ async function main() {
     assert.equal(currentSettings.config.agents.specialists[0].name,"安全合规审查");
     assert.equal(currentSettings.config.model_routes[0].main.model,"writer-manual");
     assert.equal(currentSettings.config.agents.specialists[0].when,"first");
+    assert.deepEqual(currentSettings.config.agents.specialists[0].sources,["manual","ci"]);
     assert.equal(currentSettings.config.agents.specialists[0].parallel,true);
     assert.deepEqual(currentSettings.config.agents.specialists[0].depends_on,["审查"]);
     for (const key of ["fixme","missing_doc"]) assert.ok(currentSettings.config.scanners.includes(key));
@@ -1425,6 +1431,18 @@ async function main() {
     await click("#wt-preview");
     await visible("#wt-result");
     assert.doesNotMatch(await page.innerText("#wt-graph"),/人工审批/);
+    for(const source of ["issue","ci","manual"]) {
+      await page.selectOption("#wt-source",source);
+      const preview=page.waitForResponse(r=>r.url()===url+"/api/workflows/preview" && r.request().method()==="POST");
+      await click("#wt-preview");
+      const answer=await preview;
+      assert.equal(answer.status(),200);
+      const plan=await answer.json();
+      assert.equal(plan.source,source);
+      assert.equal(plan.first.waves.some(w=>w.roles.some(r=>r.name==="安全合规审查")),source!=="issue");
+      await visible("#wt-result");
+      assert.equal((await page.innerText("#wt-graph")).includes("安全合规审查"),source!=="issue");
+    }
     await click("#pref-tab-policy");
     await page.locator('[name="require_approval"]').check();
     await saved();

@@ -319,6 +319,7 @@
     "reasoning_effort": "",
     "response_format": "",
     "retry_delay_seconds": "",
+    "sources": "[]",
     "stage": "",
     "temperature": "",
     "timeout_seconds": "",

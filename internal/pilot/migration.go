@@ -53,7 +53,7 @@ func (e *Engine) validateState() error {
 	if s.needsReview() && (s.Mode != "live" || !s.Paused || !s.RestoreReview.valid()) {
 		return errRestoreInvalid
 	}
-	if err := s.Settings.validateStoredPolicies(); err != nil {
+	if err := s.Settings.validateStoredPolicies(s.Schema); err != nil {
 		return err
 	}
 	if err := e.validateSchedules(); err != nil {

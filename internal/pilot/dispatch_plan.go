@@ -33,7 +33,7 @@ func (e *Engine) reviewQuotePlan(t *Task, q *ReviewRetryQuote, choice TaskEstima
 
 func (e *Engine) dispatchPlan(cfg Config, t *Task, choice TaskEstimate) *dispatchPlan {
 	repair, reviewOnly := t.Feedback != "", t.ReviewSource != 0
-	attempt, err := previewStages(cfg, repair, reviewOnly, choice)
+	attempt, err := previewStages(cfg, t.Source, repair, reviewOnly, choice)
 	if err != nil {
 		return nil
 	}

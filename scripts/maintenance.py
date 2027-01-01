@@ -304,6 +304,34 @@ def unexplained_ci_settings(values):
                for row in (workflow, *policies))
 
 
+# Keep this set in sync with pilot.modelSources. The target's strict config
+# reader can prove support even when only a retired settings version uses it.
+SPECIALIST_SOURCES = {"manual", "goal", "issue", "ci", "todo", "fixme", "missing_doc", "duplicate", "missing_test"}
+SPECIALIST_SOURCE_PROBE = (b'{"mode":"demo","agents":{"specialists":['
+                           b'{"name":"Audit","stage":"review","enabled":false,"sources":["issue"]}]}}')
+
+
+def filtered_specialists(values):
+    team = values.get("agents")
+    roles = team.get("specialists") if isinstance(team, dict) else None
+    if isinstance(roles, list):
+        for role in roles:
+            if isinstance(role, dict) and "sources" in role:
+                yield role
+
+
+def has_specialist_sources(state):
+    return any(role for values in settings_overrides(state) for role in filtered_specialists(values))
+
+
+def check_specialist_sources(values, version=CURRENT_SCHEMA):
+    for role in filtered_specialists(values):
+        sources = role["sources"]
+        require(version >= 10 and isinstance(sources, list) and 0 < len(sources) <= len(SPECIALIST_SOURCES)
+                and all(isinstance(name, str) and name in SPECIALIST_SOURCES for name in sources)
+                and len(set(sources)) == len(sources), "Invalid specialist task sources")
+
+
 def check_repo_policies(rows):
     # Backups are portable. Only the actual target controller can validate
     # deployment membership, inheritance and effective template references.
@@ -674,6 +702,7 @@ def snapshot(raw, mode):
     version = source_schema(state)
     check_schedule_limits(state, version)
     for values in settings_overrides(state):
+        check_specialist_sources(values, version)
         workflow = values.get("workflow") or {}
         check_workflow_limits(workflow)
         if "pause_review_failure" in workflow:
@@ -890,6 +919,7 @@ def verify_rollback_config(image, config, settings, checked=None):
         base = read_json(config)
         require(isinstance(base, dict) and base.get("mode") == "live", "Configuration mode mismatch")
         check_workflow_limits(base.get("workflow"))
+        check_specialist_sources(base)
     except ValueError:
         raise ValueError("Invalid original mounted configuration. Verify the running container's mount "
                          "and restore its exact original live configuration before upgrading.") from None
@@ -921,6 +951,7 @@ def validate_image(image, mode, raw, state, config):
     base = read_json(config)
     require(isinstance(base, dict) and base.get("mode", "demo") == mode, "Configuration mode mismatch")
     check_workflow_limits(base.get("workflow"))
+    check_specialist_sources(base)
     check_state = "-check-restore-review" if "restore_review" in state else "-check-state"
     probe(image, f"exec forgepilot {check_state} {mode}", raw)
     if mode == "live" and any("rejection" in plan for plan in state.get("goal_plans", [])):
@@ -990,6 +1021,11 @@ def validate_image(image, mode, raw, state, config):
             probe(image, check, UNEXPLAINED_CI_PROBE)
         except ValueError as exc:
             raise ValueError("Cannot verify manual CI diagnostics policy support in the target image") from exc
+    if has_specialist_sources(state):
+        try:
+            probe(image, check, SPECIALIST_SOURCE_PROBE)
+        except ValueError as exc:
+            raise ValueError("Cannot verify specialist task source support in the target image") from exc
     probe(image, check, config)
     values = (state.get("settings") or {}).get("values") or {}
     if values:
@@ -1405,6 +1441,7 @@ class Deployment:
             image = self.recovery_image(source)
             if ("scan_receipts" in state or any(policy_overrides(state))
                     or any(retry_records(state)) or any(goal_context_records(state))
+                    or has_specialist_sources(state)
                     or any(unexplained_ci_settings(values) for values in settings_overrides(state))):
                 image = image_id(image or self.helper)
                 validate_image(image, self.mode, source, state, self.config_bytes())
