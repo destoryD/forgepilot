@@ -147,9 +147,37 @@ module.exports=async function overlapVolume({page,url,repo,data,headers,snap,sta
     await rejectButton.click();
     assert.doesNotMatch(await page.innerText("#confirm-copy"),/名额/);
     assert.ok(await page.isHidden(ack));
-    const feedback="请在已批准的补丁发布后同步修改。";
-    await page.fill("#feedback",feedback);
+    const end="请在已批准的补丁发布后同步修改。";
+    const feedback="🟢".repeat(1000-[...end].length-2)+"\n\t"+end;
+    const field=page.locator("#feedback"),hint=page.locator("#feedback-hint");
+    const size=page.viewportSize();
+    assert.equal(await field.getAttribute("aria-describedby"),"feedback-hint");
+    await field.fill("  \n\t ");
+    assert.ok(await page.isDisabled("#confirm-action"));
+    await field.fill("需要修改\u0007此处");
+    assert.match(await hint.textContent(),/无效字符/);
+    assert.ok(await page.isDisabled("#confirm-action"));
+    await field.fill(feedback+"尾");
+    assert.equal(await field.inputValue(),feedback+"尾");
+    assert.match(await hint.textContent(),/超出 1 个字符/);
+    assert.equal(await field.getAttribute("aria-invalid"),"true");
+    assert.ok(await page.isDisabled("#confirm-action"));
+    for (const width of [1360,320]) {
+      await page.setViewportSize({width,height:width===320?740:880});
+      await field.evaluate(el=>el.scrollTop=el.scrollHeight);
+      await page.waitForSelector("#feedback-hint");
+      assert.ok(await page.locator("#confirm,#reject-reason,#feedback,#feedback-hint").evaluateAll(nodes=>
+        nodes.length===4 && nodes.every(el=>el.clientWidth && el.scrollWidth<=el.clientWidth+1 &&
+          el.getBoundingClientRect().right<=innerWidth+1)));
+      await snap((width===320?"mobile-":"")+"approval-feedback");
+    }
+    await field.fill("\u0085"+feedback+"\u3000");
+    assert.equal(await hint.textContent(),"1000 / 1000");
+    assert.equal(await field.getAttribute("aria-invalid"),null);
+    assert.ok(await page.isEnabled("#confirm-action"));
     await clickDecision({id:second,approval_id:b.approval_id,decision:"reject",feedback});
+    await page.setViewportSize(size);
+    assert.equal(await field.inputValue(),"");
     assert.equal((await detail(second)).status,"failed");
     assert.equal((await detail(first)).status,"queued");
     console.log("Real overlap approvals, live invalidation, one-shot audit and publishing block survived restart without dispatch");

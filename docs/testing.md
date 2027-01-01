@@ -7,6 +7,14 @@
 运行 `go test ./internal/pilot -run '^$' -bench '^BenchmarkGoalView$' -benchmem -benchtime=15x -count=2`。Windows AMD64、`GOMAXPROCS=3`，1,000 个模拟目标各有 10 个串行步骤，完整构造和编码平均每次约 110 至 131 毫秒。未变化时检查标识平均每次约 4.3 至 4.8 微秒。这是同一环境下两次本地测量的范围，不包含网络、浏览器与部署代理开销。持续有任务变动时仍会重新计算。
 
 
+## 审查结论和人工退回
+
+运行 `go test -count=2 -run 'TestInvalidReview|TestApprovalFeedback|TestPublicationOverlapHTTP' ./internal/agent ./internal/pilot ./internal/web`。检查串行和并行审查、首轮和返修、单次授权、模型缺失判断、有效否决、结算后中断、重启不自动重发、人工重试角色和费用。
+
+已有 PR 的临时目标任务经过冲突、人工返修、退回和重启。核对编码与审查收到的中文、表情和引用原诊断的完整意见，旧诊断不累加，上下文超限不增加调用。HTTP 校验无效输入时审批仍有效，有效退回只能提交一次。
+
+Edge 运行 `scripts/test-overlap-volume.cjs` 时，检查 1360 和 320 像素的意见框，验证拒绝空白、无效控制字符和 1001 个码点，粘贴原文不变，修正后提交 1000 个码点，核对实际请求体和任务状态。临时控制面暂停调度，不访问真实 GitHub。
+
 ## 服务商绑定和轮换
 
 `TestProviderBindingConditions` 核对 18 条主备绑定、独立目标拆解、跨服务商备用和条件切片隔离。`TestProviderCatalogInvalidatesChangedConditions` 只改来源、轮次、复杂度或指定仓库，验证旧结论失效、未变绑定保留，结果不带仓库名或摘要。
@@ -134,7 +142,7 @@ gateway/.venv/bin/python -B -m unittest discover -s gateway
 gateway/.venv/bin/python -B gateway/loopback.py
 ```
 
-`loopback.py` 临时开启本机网关和模拟厂商 HTTP 服务，通过 Go 审查客户端调用三个实际 SDK 路径。检查别名、请求目的地、过滤后的代码、批准回复、缓存读写与费用。服务端测试另外验证重定向、错误状态、截断、并发占满、超时、重复字段及凭据隔离。接口测试使用临时凭据，未验证实际云端账户、账单、线上模型能力或外部写入。
+`loopback.py` 临时开启本机网关和模拟厂商 HTTP 服务，通过 Go 审查客户端调用三个实际 SDK 路径。检查别名、请求目的地、过滤后的代码、批准回复、缓存读写与费用。每种 SDK 分别用普通和固定别名追加一条缺少审查结论的响应，核对六次失败均保留用量，客户端不采纳反馈。服务端测试另外验证重定向、错误状态、截断、并发占满、超时、重复字段及凭据隔离。接口测试使用临时凭据，未验证实际云端账户、账单、线上模型能力或外部写入。
 
 ## 审查并发与反馈恢复
 

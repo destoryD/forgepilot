@@ -142,6 +142,36 @@ func overlapDecision(task overlapDetail, decision, rev string, confirm bool) str
 	return fmt.Sprintf(`{"id":%q,"decision":%q,"approval_id":%q,"feedback":"reviewed","overlap_confirmed":%t,"overlap_revision":%q}`, task.ID, decision, task.ApprovalID, confirm, rev)
 }
 
+func TestApprovalFeedbackHTTP(t *testing.T) {
+	e, h := overlapServer(t, "approval")
+	key, _, err := e.MintToken("reviewer", "approver", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, tag := overlapRead(t, h, key, 1, "", 200)
+	reject := func(note string, want int) {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{
+			"id": task.ID, "approval_id": task.ApprovalID, "decision": "reject", "feedback": note,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		accountHTTP(t, h, key, "v1/decide", string(body), want)
+	}
+	note := strings.Repeat("🟢", 996) + "\n\t验收"
+	for _, invalid := range []string{" \t\n", note + "甲", "保留\u0000尾注", "移除\u0087标记"} {
+		reject(invalid, 409)
+		overlapRead(t, h, key, 1, tag, 304)
+	}
+	reject("\u0085"+note+"\u3000", 200)
+	reject(note, 409)
+	final, _ := overlapRead(t, h, key, 1, tag, 200)
+	if final.Status != "failed" || final.ApprovalID != "" {
+		t.Fatal("rejected approval still active")
+	}
+}
+
 func TestPublicationOverlapHTTP(t *testing.T) {
 	e, h := overlapServer(t, "approval")
 	grant := func(role, repo string) string {

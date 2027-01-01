@@ -8,6 +8,11 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	approvalRejectionPrefix = "人工退回 · "
+	approvalFeedbackLimit   = 1000
+)
+
 // An approval is tied to a single immutable verification result. Decisions
 // never accept patches from the browser, and never publish on the HTTP thread.
 func (e *Engine) Decide(id, approvalID, decision, feedback string) error {
@@ -41,8 +46,11 @@ func (e *Engine) DecideWithOverlap(actor AccessEntry, id, approvalID, decision, 
 		return errPRReplaced
 	}
 	feedback = strings.TrimSpace(feedback)
-	if utf8.RuneCountInString(feedback) > 1000 {
+	if utf8.RuneCountInString(feedback) > approvalFeedbackLimit {
 		return errors.New("审批意见不能超过 1000 个字符")
+	}
+	if decision == "reject" && !goalField(feedback, approvalFeedbackLimit, true) {
+		return errors.New("请移除修改意见中的无效字符，允许换行和制表符")
 	}
 	before := *t
 	before.Logs = slices.Clone(t.Logs)
@@ -84,7 +92,7 @@ func (e *Engine) DecideWithOverlap(actor AccessEntry, id, approvalID, decision, 
 		delete(e.db.Pending, id)
 		t.JournalDigest = ""
 		t.Feedback = feedback
-		t.fail("人工退回 · " + feedback)
+		t.fail(approvalRejectionPrefix + feedback)
 	default:
 		return errors.New("请选择批准或退回")
 	}

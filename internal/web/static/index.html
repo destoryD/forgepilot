@@ -429,7 +429,11 @@
       <label id="scan-repos" hidden>扫描范围<select id="scan-repo" aria-describedby="scan-warning"></select></label>
       <label id="scan-choices" hidden>扫描来源<select id="scan-source" aria-describedby="scan-warning"></select></label>
       <button type="button" class="plain" id="scan-preview-link" hidden>先预览单个仓库的候选任务 →</button>
-      <label id="reject-reason" hidden>修改意见<textarea rows="4" maxlength="1000" id="feedback" placeholder="说明补丁需要改进的地方"></textarea></label>
+      <div id="reject-reason" hidden>
+        <label for="feedback">修改意见</label>
+        <textarea rows="4" id="feedback" required aria-describedby="feedback-hint" placeholder="说明补丁需要改进的地方"></textarea>
+        <small id="feedback-hint" role="status"></small>
+      </div>
     </div>
     <footer><button class="btn" data-close autofocus>返回</button><button class="btn primary" id="confirm-action"></button></footer>
   </dialog>

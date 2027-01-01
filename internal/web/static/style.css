@@ -319,6 +319,10 @@ pre span {display:block;width:max-content;min-width:100%;padding:0 16px}
 .pick,#batch-all {margin:0;width:16px;height:16px;flex:none;accent-color:var(--brand);cursor:pointer}
 .pick:disabled {cursor:default}
 #scan-repos,#reject-reason,#scan-choices {display:grid;gap:7px}
+#reject-reason {min-width:0;grid-template-columns:minmax(0,1fr)}
+#feedback-hint {color:var(--muted);font-size:13px;text-align:right;line-height:1.5}
+#feedback[aria-invalid=true] {border-color:#bc3434}
+#feedback[aria-invalid=true] + #feedback-hint {color:var(--nav-active);font-weight:600}
 @media (max-width:1160px) {
   .toolbar {flex-direction:column-reverse;align-items:stretch;gap:0;padding:14px 18px 0}
   .tools .search {flex:1}

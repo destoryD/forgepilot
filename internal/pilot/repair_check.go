@@ -143,10 +143,10 @@ func (e *Engine) recheckRepair(ctx context.Context, t *Task, r Repo, baseSHA str
 	// Keep local test and model failures, replace superseded PR feedback.
 	if s.State != "open" && t.Feedback != "" {
 		latest := s.State + ": " + s.Feedback
-		kind, _, _ := strings.Cut(t.Feedback, ": ")
 		if t.retryingReview() {
-			// A reviewer can quote the remote diagnostic, or have a
-			// name like "failed". Neither supersedes the local verdict.
+			// A human or model reviewer may quote the remote diagnostic.
+			// Keep both complete on the worker copy only. The next retry
+			// must fetch a fresh PR signal instead of appending this one.
 			latest += "\n" + t.Feedback
 			if len(latest) > agent.MaxFeedbackBytes {
 				res.permanent = true
@@ -154,6 +154,7 @@ func (e *Engine) recheckRepair(ctx context.Context, t *Task, r Repo, baseSHA str
 			}
 			t.Feedback = latest
 		} else {
+			kind, _, _ := strings.Cut(t.Feedback, ": ")
 			if kind != "failed" && kind != "changes_requested" && kind != "conflict" && !strings.Contains(t.Feedback, s.Feedback) {
 				latest += "\n" + t.Feedback
 			}

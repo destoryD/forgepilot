@@ -366,6 +366,12 @@ POST 成功返回 200 和 message，审计动作 `tasks.review-retry`。请求�
 
 核对期间允许普通本地入队、单项暂停及符合条件的取消。扫描、PR 同步、目标规划试算与付费调用、审批、任务重试及恢复排队、全局恢复均受限。有效 GitHub 投递暂时返回 503。确认后主动重扫或重新投递需要处理的事件。
 
+## 人工退回意见
+
+具有相应仓库权限的管理员或审批人可对待审批任务调用 `POST /api/v1/decide`，提交当前 `id`、`approval_id`、`"decision":"reject"` 和 `feedback`。去除首尾空白后，意见必须有 1–1000 个 Unicode 码点。允许换行、回车和制表符，不接受其他控制字符。无效意见返回 409，审批仍有效。成功退回后任务进入 `failed`，原审批 ID 失效。重复提交同一决定返回 409。修改意见不带重叠确认字段。
+
+审查模型已返回但未给出有效判断的调用记录为 `failed`，保留用量。不要依据任务摘要推断审批结论。详见[审查结论与重试](agents.md#审查结论与重试)。
+
 ## 服务商检查
 
 每个服务商返回 id、protocol、host（主机和可选端口）、anonymous、keys、bindings、usage、checking 和可选的 last_check、check_blocked。keys 给出 total、preferred、rejected、limited、switches，编号从 1 开始，0 表示没有凭据。bindings 每项包含 name、stage（code、plan、review、goal）、model、fallback、route（0 表示默认配置）。仅在检查对当前绑定和首选密钥仍有效时提供 matched。缺省表示未确认。check_blocked 表示标识已隐藏且不能检查。

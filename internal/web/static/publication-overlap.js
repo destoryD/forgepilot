@@ -84,8 +84,30 @@
   // Bind one explicit confirmation to the detail that opened the dialog.
   // A newer summary can arrive over SSE while the user reads this list.
   let pending;
+  // Match strings.TrimSpace and the Go rune limit. HTML maxlength counts
+  // UTF-16 units and would discard the end of a pasted decision.
+  function rejectionNote() {
+    const field=$("feedback"), hint=$("feedback-hint"), raw=field.value;
+    let start=0, end=raw.length;
+    while (start<end && /\p{White_Space}/u.test(raw[start])) start++;
+    while (end>start && /\p{White_Space}/u.test(raw[end-1])) end--;
+    const value=raw.slice(start,end);
+    let count=0;
+    for (const point of value) count++;
+    const invalid=/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ud800-\udfff]/u.test(value);
+    const error=invalid?"请移除无效字符，可保留换行和制表符":
+      count>1000?"超出 "+(count-1000)+" 个字符，最多 1000 个":"";
+    const status=error || count+" / 1000";
+    if (hint.textContent!==status) hint.textContent=status;
+    if (error) field.setAttribute("aria-invalid","true");
+    else field.removeAttribute("aria-invalid");
+    return error?"":value;
+  }
   function reset() {
     pending=undefined;
+    $("feedback").value="";
+    $("feedback").removeAttribute("aria-invalid");
+    $("feedback-hint").textContent="";
     check.checked=false;
     check.disabled=true;
     $("overlap-ack").hidden=true;
@@ -114,7 +136,8 @@
       if ($("confirm-copy").textContent!==text) $("confirm-copy").textContent=text;
     }
     check.disabled=!pending.revision || !ready();
-    $("confirm-action").disabled=!ready() || (pending.approve ? Boolean(pending.revision && !check.checked) : !$("feedback").value.trim());
+    const incomplete=pending.approve ? Boolean(pending.revision && !check.checked) : !rejectionNote();
+    $("confirm-action").disabled=!ready() || incomplete;
   }
   function decide(t,approve) {
     if (!matches(t) || !ready()) return;
@@ -139,7 +162,7 @@
   function submit() {
     if (!pending) return;
     const {task:t,approve,revision}=pending;
-    const feedback=$("feedback").value.trim();
+    const feedback=approve?"":rejectionNote();
     const allowed=matches(t) && ready() && (approve ? !revision || check.checked : feedback);
     reset();
     if (!allowed) return notify("审批信息已变化，请重新核对任务与文件。",true);

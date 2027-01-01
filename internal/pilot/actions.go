@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -169,8 +170,21 @@ func (t *Task) latestRejection() int {
 }
 
 func (t *Task) retryingReview() bool {
-	last := t.latestRejection()
-	return t.Feedback != "" && last > 0 && last < t.Attempt
+	if t.Feedback == "" || len(t.Calls) == 0 {
+		return false
+	}
+	last := t.Calls[len(t.Calls)-1].Attempt
+	if last <= 0 || last >= t.Attempt {
+		return false
+	}
+	if t.latestRejection() != 0 {
+		return true
+	}
+	// A returned correction carries the operator's decision instead of
+	// a model refusal. Preserve it across unpaid preflights, but never
+	// displace new evidence once this attempt has made a model call.
+	note, ok := strings.CutPrefix(t.Feedback, approvalRejectionPrefix)
+	return t.Number > 0 && t.JournalDigest == "" && ok && note != "" && goalField(note, approvalFeedbackLimit, true)
 }
 
 // Decide retains the operator's full note, whereas fail stores only a short
@@ -192,14 +206,13 @@ func (e *Engine) retryFeedback(t *Task) string {
 	}
 	// A local preflight error describes this attempt only. It cannot
 	// replace instructions from the last wave of reviewers.
-	last := t.latestRejection()
-	if last > 0 && (last < t.Attempt || last == t.Attempt && t.Error == clip(t.Feedback, 1500)) {
+	if t.retryingReview() || t.latestRejection() == t.Attempt && t.Error == clip(t.Feedback, 1500) {
 		return publicText(e.redactCredential(t.Feedback))
 	}
-	if !goalField(t.Feedback, 1000, true) {
+	if !goalField(t.Feedback, approvalFeedbackLimit, true) {
 		return t.Error
 	}
-	note := "人工退回 · " + t.Feedback
+	note := approvalRejectionPrefix + t.Feedback
 	if t.Error != clip(note, 1500) {
 		return t.Error
 	}
