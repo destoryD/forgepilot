@@ -92,7 +92,7 @@ docker pull golang:1.24-bookworm
 
 **推荐文件挂载。** 在部署目录内创建专用的 `secrets/`，只挂载到主服务。下面使用 GitHub App，具体权限见 [GitHub 接入](github.md)。让密钥管理工具将控制台随机令牌、模型密钥和 App 私钥分别写入 `dashboard-token`、`model-key`、`app.pem`。单行令牌可带换行，PEM 保留原格式。让容器 UID 10001 可读，例如在标准 Linux 主机上将目录和文件的属组设为 10001，目录 0750、文件 0640。确保宿主机该组不含不可信用户。
 
-在 `.env` 中移除非空的同名明文凭证，保留以下设置。替换两个示例 ID。
+在 `.env` 中移除非空的同名明文凭证，保留以下设置。替换两个示例 ID。 全新实仓请另加一行 `COMPOSE_PROJECT_NAME=fp-prod`，确认项目名未被占用并清除终端中的同名变量。已有部署务必沿用原项目名和卷。
 
 ```dotenv
 FORGEPILOT_PORT=8080
@@ -151,17 +151,29 @@ sh scripts/deploy.sh live logs --secrets
 
 ## 从 GHCR 拉取镜像
 
+如已打开演示控制台，可在「部署与服务商 → 打开向导」最后一步选择 **从 GHCR 拉取**。输入已发布的 `X.Y.Z` 或 `vX.Y.Z`，复制拉取命令到 Linux 主机运行。核对两份摘要后，全新实仓再复制标签命令。向导仅生成命令，无法检查包是否存在、是否公开或本机是否已登录。
+
 **实仓请固定同一版本。** 控制面和执行器分两个包发布，连续拉取两次 `latest` 可能跨过一次更新。1.91 起，`doctor`、`up` 和 `upgrade` 使用 `--prebuilt` 时会检查本地镜像的组件、来源、版本和提交。若提示组件或版本不一致，请重新拉取同一正式版的两个包，核对摘要和项目标签，重新运行预检。维护期间不要同时改动标签。
 
 选择[正式版](https://github.com/destoryD/forgepilot/releases)，确认对应的 [Release Docker images](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 已成功发布。进入同一版本的项目目录，使用支持 `!reset` 和 `up --wait` 的 Compose 插件、Python 3.8 以上、`sh` 和 `flock`。Docker 根据宿主机自动选择 Linux AMD64 或 ARM64。生产环境建议固定版本，按工作流摘要核对镜像摘要。
 
-以下用 `v1.92.0` 举例。将 `version` 换成已发布的版本号，去掉开头的 `v`。演示只需控制面，实仓还需执行器，使用独立 SDK 网关时再拉第三个镜像。
+以下用 `v1.93.0` 举例。将 `version` 换成已发布的版本号，去掉开头的 `v`。所有部署都先拉取控制面。每次拉取后核对工作流摘要，命令失败或摘要不符时先停止。
 
 ```sh
 set -e
-version=1.92.0
+version=1.93.0
 docker pull "ghcr.io/destoryd/forgepilot-server:$version"
+```
+
+实仓再拉取执行器。
+
+```sh
 docker pull "ghcr.io/destoryd/forgepilot-runner:$version"
+```
+
+只有独立部署 SDK 网关时才需要第三个镜像。
+
+```sh
 docker pull "ghcr.io/destoryd/forgepilot-gateway:$version"
 ```
 
@@ -169,17 +181,33 @@ docker pull "ghcr.io/destoryd/forgepilot-gateway:$version"
 
 ```sh
 export COMPOSE_PROJECT_NAME=fp-demo
+present=$(docker image ls -q fp-demo-forgepilot:latest) || exit 1
+[ -z "$present" ] || { echo "演示标签已占用，请先核对原项目" >&2; exit 1; }
 docker image tag "ghcr.io/destoryd/forgepilot-server:$version" fp-demo-forgepilot:latest
 sh scripts/deploy.sh demo up --prebuilt
 curl -fsS http://127.0.0.1:8080/readyz
 ```
 
-**实仓**用单独的项目目录。完成仓库授权、配置、文件密钥及测试镜像准备后，在同一终端中设置版本和项目名。示例仅适用于新部署。
+**全新实仓**使用独立目录。若演示占用了 8080 端口，请先停止演示，或在实仓 `.env` 中另设 `FORGEPILOT_PORT=9090`，同步调整访问地址。完成仓库授权、配置、文件密钥及测试镜像准备，把 `COMPOSE_PROJECT_NAME=fp-prod` 写入该目录的 `.env`，确认项目名未占用。自定义名称时须同步替换以下所有 `fp-prod`。核对摘要后执行，期间不要并发修改镜像。两个标签分两次写入，第二次失败时，先核对第一个标签再处理，切勿继续启动。
 
 ```sh
-export COMPOSE_PROJECT_NAME=fp-prod
-docker image tag "ghcr.io/destoryd/forgepilot-server:$version" fp-prod-forgepilot:latest
-docker image tag "ghcr.io/destoryd/forgepilot-runner:$version" fp-prod-runner:latest
+unset COMPOSE_PROJECT_NAME
+grep -qx 'COMPOSE_PROJECT_NAME=fp-prod' .env || exit 1
+(
+  server=$(docker image inspect -f '{{.Id}}' "ghcr.io/destoryd/forgepilot-server:$version") || exit 1
+  runner=$(docker image inspect -f '{{.Id}}' "ghcr.io/destoryd/forgepilot-runner:$version") || exit 1
+  [ -n "$server" ] && [ -n "$runner" ] || exit 1
+  for target in fp-prod-forgepilot:latest fp-prod-runner:latest; do
+    present=$(docker image ls -q "$target") || exit 1
+    if [ -n "$present" ]; then
+      echo "标签已占用，停止新装 $target" >&2
+      exit 1
+    fi
+  done
+  docker image tag "$server" fp-prod-forgepilot:latest &&
+  docker image tag "$runner" fp-prod-runner:latest
+) || exit 1
+# 两个标签均已设置，再预检并启动。
 sh scripts/deploy.sh live doctor --prebuilt --secrets
 sh scripts/deploy.sh live up --prebuilt --secrets
 ```
@@ -194,20 +222,22 @@ sh scripts/deploy.sh live up --prebuilt --secrets
 
 ```sh
 set -e
-docker build --target server -t forgepilot-server:1.92.0 .
-docker build --target runner -t forgepilot-runner:1.92.0 .
-docker image save -o ../forgepilot-1.92.0.tar forgepilot-server:1.92.0 forgepilot-runner:1.92.0
-(cd .. && sha256sum forgepilot-1.92.0.tar > forgepilot-1.92.0.tar.sha256)
+docker build --target server -t forgepilot-server:1.93.0 .
+docker build --target runner -t forgepilot-runner:1.93.0 .
+docker image save -o ../forgepilot-1.93.0.tar forgepilot-server:1.93.0 forgepilot-runner:1.93.0
+(cd .. && sha256sum forgepilot-1.93.0.tar > forgepilot-1.93.0.tar.sha256)
 ```
 
 将镜像归档和对应版本的项目文件传到目标机，独立核实来源及校验值。项目的 Linux 源码压缩包与 `docker image load` 所需的镜像归档格式不同。以下假设镜像与校验文件位于项目上一级目录。**已有部署沿用原项目名**，否则 Compose 会使用不同的数据卷。新环境为演示和实仓各用独立目录及项目名，之后的每次操作保持一致。
 
 ```sh
 set -e
-(cd .. && sha256sum -c forgepilot-1.92.0.tar.sha256)
-docker image load -i ../forgepilot-1.92.0.tar
+(cd .. && sha256sum -c forgepilot-1.93.0.tar.sha256)
+docker image load -i ../forgepilot-1.93.0.tar
 export COMPOSE_PROJECT_NAME=fp-demo
-docker image tag forgepilot-server:1.92.0 fp-demo-forgepilot:latest
+present=$(docker image ls -q fp-demo-forgepilot:latest) || exit 1
+[ -z "$present" ] || { echo "演示标签已占用，请先核对原项目" >&2; exit 1; }
+docker image tag forgepilot-server:1.93.0 fp-demo-forgepilot:latest
 sh scripts/deploy.sh demo up --prebuilt
 sh scripts/deploy.sh demo status
 ```
@@ -220,13 +250,18 @@ sh scripts/deploy.sh demo status
 
 **如果要在新主机还原现有备份**，先给下面两张实仓镜像打标签，再按[从备份恢复](deployment.md#在新主机还原实仓备份)操作。还原前不要执行下面的启动命令。
 
-实仓另需在目标机准备所有配置引用的测试镜像与离线依赖，完成前述配置、仓库授权和文件密钥准备后再启动。先导入镜像，以下示例假定在单独的实仓目录中首次部署。演示不连接第三方，实仓启动后按配置访问 GitHub 和模型服务，可能产生费用。
+实仓另需在目标机准备所有配置引用的测试镜像与离线依赖，完成前述配置、仓库授权和文件密钥准备后再启动。先导入镜像，以下示例假定在单独的实仓目录中首次部署。演示不连接第三方，实仓启动后按配置访问 GitHub 和模型服务，可能产生费用。 将 `COMPOSE_PROJECT_NAME=fp-prod` 固定在新项目的 `.env` 中。标签已存在时请停止并核实项目归属。
 
 ```sh
 set -e
-export COMPOSE_PROJECT_NAME=fp-prod
-docker image tag forgepilot-server:1.92.0 fp-prod-forgepilot:latest
-docker image tag forgepilot-runner:1.92.0 fp-prod-runner:latest
+unset COMPOSE_PROJECT_NAME
+grep -qx 'COMPOSE_PROJECT_NAME=fp-prod' .env || exit 1
+for target in fp-prod-forgepilot:latest fp-prod-runner:latest; do
+  present=$(docker image ls -q "$target") || exit 1
+  [ -z "$present" ] || { echo "标签已占用，停止新装 $target" >&2; exit 1; }
+done
+docker image tag forgepilot-server:1.93.0 fp-prod-forgepilot:latest
+docker image tag forgepilot-runner:1.93.0 fp-prod-runner:latest
 sh scripts/deploy.sh live doctor --prebuilt --secrets
 sh scripts/deploy.sh live up --prebuilt --secrets
 sh scripts/deploy.sh live status --secrets

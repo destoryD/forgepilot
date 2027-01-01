@@ -178,8 +178,31 @@
         <div class="setup-source" role="group" aria-label="服务镜像来源">
           <button type="button" id="setup-build" aria-pressed="true">在线构建</button>
           <button type="button" id="setup-prebuilt" aria-pressed="false">已导入本地镜像</button>
+          <button type="button" id="setup-ghcr" aria-pressed="false" aria-controls="setup-ghcr-panel">从 GHCR 拉取</button>
         </div>
         <p id="setup-source-hint" role="status"></p>
+        <div id="setup-ghcr-panel" hidden>
+          <label>已发布的正式版本号
+            <textarea id="setup-ghcr-version" rows="1" placeholder="X.Y.Z 或 vX.Y.Z" spellcheck="false"
+              autocapitalize="none" autocomplete="off" aria-describedby="setup-ghcr-hint"></textarea>
+          </label>
+          <p id="setup-ghcr-hint" role="status"></p>
+          <div id="setup-ghcr-commands" hidden>
+            <div class="setup-command-title">
+              <h4>拉取控制服务和执行器</h4>
+              <button type="button" class="btn" id="setup-copy-pull">复制拉取命令</button>
+            </div>
+            <pre id="setup-ghcr-pull" tabindex="0" aria-label="拉取两个 GHCR 镜像"></pre>
+            <p>两次拉取都成功后，按发布工作流摘要逐一核对镜像摘要。任一失败或不一致，请停止部署。SDK 网关单独配置。</p>
+            <div class="setup-command-title">
+              <h4>仅全新安装 · 设置项目标签</h4>
+              <button type="button" class="btn" id="setup-copy-tag">复制标签命令</button>
+            </div>
+            <p>示例使用新项目名 <code>fp-prod</code>。改名时请同步替换命令中所有 <code>fp-prod</code> 和 .env 中的项目名。命令先检查两个标签是否空闲，执行期间请勿并发修改。任一步失败都请停止并核对本地标签。已有部署请按下方维护指引升级。</p>
+            <pre id="setup-ghcr-tag" tabindex="0" aria-label="仅新装时设置 fp-prod 项目标签"></pre>
+            <p id="setup-copy-status" role="status"></p>
+          </div>
+        </div>
         <details id="setup-maintenance">
           <summary>已有实仓 · 升级、重载与回滚</summary>
           <div class="setup-deployment">
@@ -212,6 +235,7 @@
           <pre id="setup-env" tabindex="0" aria-label=".env 文件示例"></pre>
         </li>
         <li><h4>在部署目录预检并启动</h4>
+          <p id="setup-ghcr-missing" hidden>请先在镜像来源处填写有效的正式版本号，生成拉取、预检和启动命令。</p>
           <p>预检会运行临时容器，可能创建卷和网络。检查文件权限、凭据配置、Docker 和测试镜像，失败请先排查。</p>
           <pre id="setup-doctor" tabindex="0" aria-label="实仓预检命令"></pre>
           <p>通过后再启动。up 会重复预检。启动后可按配置访问 GitHub、调用模型并产生费用。</p>
@@ -482,30 +506,106 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     let initialAgents, initialWorkflow;
     let original, exported, preview;
 
-    // These buttons only switch the instructions. They are not fields in
-    // the draft, the validation request, or the downloaded configuration.
-    function installation(prebuilt) {
-      get('build').setAttribute('aria-pressed', String(!prebuilt));
-      get('prebuilt').setAttribute('aria-pressed', String(prebuilt));
-      get('source-hint').textContent = prebuilt
-        ? '需 Python 3.8+ 和支持 !reset 的 Compose。请核验并导入同版本、同架构的可信镜像。已有部署沿用原项目名。新装示例标签为 fp-prod-forgepilot:latest 和 fp-prod-runner:latest。不会构建或拉取服务镜像。'
-        : '服务器需启用 BuildKit，能拉取基础镜像。预检和启动均会构建服务镜像，可能更新本地标签。';
-      get('upgrade-hint').textContent = prebuilt
-        ? '离线升级请同步同版本的脚本和 Compose 文件，核验并导入控制服务和执行器镜像，按原项目名打标签。升级命令会预检并切换到这两个标签对应的镜像。'
-        : '先将工作目录切到已核验的发布版本。升级命令会构建并预检新镜像。';
+    // Deployment instructions are local to this dialog. Do not include the
+    // version or selected source in the draft, request or downloaded file.
+    const sources = {
+      build: {
+        hint: '服务器需启用 BuildKit，能拉取基础镜像。预检和启动均会构建服务镜像，可能更新本地标签。',
+        upgrade: '先将工作目录切到已核验的发布版本。升级命令会构建并预检新镜像。',
+      },
+      prebuilt: {
+        hint: '需 Python 3.8+ 和支持 !reset 的 Compose。请核验并导入同版本、同架构的可信镜像。已有部署沿用原项目名。新装示例标签为 fp-prod-forgepilot:latest 和 fp-prod-runner:latest。不会构建或拉取服务镜像。',
+        upgrade: '离线升级请同步同版本的脚本和 Compose 文件，核验并导入控制服务和执行器镜像，按原项目名打标签。升级命令会预检并切换到这两个标签对应的镜像。',
+      },
+      ghcr: {
+        hint: '确认 GitHub 正式版已成功发布镜像，准备同版本的脚本和 Compose 文件。服务器需能访问 ghcr.io，安装 Python 3.8+ 和支持 !reset 的 Compose。向导不会联网查询版本。',
+        upgrade: '核对拉取的两个镜像与发布摘要，使用同版本的脚本和 Compose 文件，按原项目名成对更新控制服务和执行器标签。升级命令会预检并切换到这两个标签对应的镜像。',
+      },
+    };
+    let source = 'build';
+    let copyRequest = 0;
+    const release = get('ghcr-version');
+
+    function imageCommands() {
+      // The textarea preserves pasted newlines. Reject the entire value,
+      // including whitespace, before it can become part of a shell command.
+      const ghcr = source === 'ghcr';
+      const raw = ghcr ? release.value : '';
+      const tag = raw.replace(/^v/, '');
+      const valid = tag.length <= 128 && /^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}$/.test(tag);
+      const missing = ghcr && !valid;
+      const hint = get('ghcr-hint');
+      if (raw && !valid) release.setAttribute('aria-invalid', 'true');
+      else release.removeAttribute('aria-invalid');
+      hint.classList.toggle('setup-alert', !!raw && !valid);
+      hint.textContent = !ghcr ? '' : valid ? '将使用固定版本 ' + tag + '。请在服务器上执行命令。'
+        : !raw ? '请填写已发布的 X.Y.Z 或 vX.Y.Z 版本号，再生成镜像和部署命令。'
+        : '版本号格式有误。请用三段半角数字和英文句点，可加小写 v。请勿使用 latest、前导零、空格或其他字符。数字与句点最多共 128 位。';
+      get('ghcr-commands').hidden = !valid;
+      copyRequest++;
+      get('copy-status').textContent = '';
+      const server = 'ghcr.io/destoryd/forgepilot-server:' + tag;
+      const runner = 'ghcr.io/destoryd/forgepilot-runner:' + tag;
+      get('ghcr-pull').textContent = valid ? 'docker pull ' + server + ' &&\ndocker pull ' + runner : '';
+      // Resolve both IDs and check both destinations before writing either tag.
+      get('ghcr-tag').textContent = valid ? `(
+  server=$(docker image inspect -f '{{.Id}}' ${server}) || exit 1
+  runner=$(docker image inspect -f '{{.Id}}' ${runner}) || exit 1
+  [ -n "$server" ] && [ -n "$runner" ] || exit 1
+  for target in fp-prod-forgepilot:latest fp-prod-runner:latest; do
+    present=$(docker image ls -q "$target") || exit 1
+    if [ -n "$present" ]; then
+      echo "标签已占用，停止新装 $target" >&2
+      exit 1
+    fi
+  done
+  docker image tag "$server" fp-prod-forgepilot:latest &&
+  docker image tag "$runner" fp-prod-runner:latest
+)` : '';
+      get('ghcr-missing').hidden = !missing;
+      get('upgrade-hint').textContent = missing ? '请先填写有效的正式版本号，再生成升级命令。' : sources[source].upgrade;
       for (const action of ['doctor','up','upgrade']) {
-        get(action).textContent = 'sh scripts/deploy.sh live ' + action + (prebuilt ? ' --prebuilt' : '') + ' --secrets';
+        get(action).hidden = missing;
+        get(action).textContent = missing ? '' : 'sh scripts/deploy.sh live ' + action +
+          (source === 'build' ? '' : ' --prebuilt') + ' --secrets';
       }
     }
-    get('build').onclick = () => installation(false);
-    get('prebuilt').onclick = () => installation(true);
+    function installation() {
+      for (const id of Object.keys(sources)) get(id).setAttribute('aria-pressed', String(id === source));
+      get('source-hint').textContent = sources[source].hint;
+      get('ghcr-panel').hidden = source !== 'ghcr';
+      imageCommands();
+    }
+    for (const id of Object.keys(sources)) get(id).onclick = () => {
+      source = id;
+      installation();
+    };
+    for (const id of ['pull','tag']) get('copy-' + id).onclick = async () => {
+      const attempt = ++copyRequest;
+      const block = get('ghcr-' + id);
+      const text = block.textContent;
+      const active = () => attempt === copyRequest && current() && step === 3 && source === 'ghcr' && text && block.textContent === text;
+      if (!active()) return;
+      const status = get('copy-status');
+      status.textContent = '';
+      block.before(status);
+      try {
+        await navigator.clipboard.writeText(text);
+        if (active()) status.textContent = id === 'pull' ? '已复制拉取命令。' : '已复制新装标签命令。';
+      } catch {
+        if (!active()) return;
+        block.focus();
+        window.getSelection()?.selectAllChildren(block);
+        status.textContent = '浏览器无法写入剪贴板，请手动复制选中的命令。';
+      }
+    };
 
     // Compare raw fields even if they are incomplete. Embedded editors own
     // their drafts, including policies for repositories outside the current
     // selector. Folding a card or changing the GitHub setup guide is UI only.
     function signature() {
       const values = all('#setup-panels :is(input, textarea, select)')
-        .filter(el => el.id !== 'setup-auth' && !el.closest('.setup-embedded'))
+        .filter(el => el.id !== 'setup-auth' && el !== release && !el.closest('.setup-embedded'))
         .map(el => [el.name || el.id, el.type === 'checkbox' ? el.checked : el.value, el.validity.badInput]);
       return JSON.stringify([values, agentEditor?.getValue(), workflowEditor?.getValue(), policyEditor?.getValue(),
         all('.setup-embedded input[type="number"]').some(el => el.validity.badInput)]);
@@ -850,8 +950,10 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     }
     function move(to) {
       if (step === 3 && to !== 3) {
+        copyRequest++;
         preview = undefined;
-        for (const id of ['summary', 'preview', 'prepare', 'secrets', 'provider-files', 'env', 'source-hint', 'doctor', 'up', 'upgrade-hint', 'upgrade']) get(id).textContent = '';
+        for (const id of ['summary', 'preview', 'prepare', 'secrets', 'provider-files', 'env', 'source-hint',
+          'doctor', 'up', 'upgrade-hint', 'upgrade', 'ghcr-pull', 'ghcr-tag', 'ghcr-hint', 'copy-status']) get(id).textContent = '';
       }
       step = to;
       error.hidden = true;
@@ -943,6 +1045,10 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     back.onclick = () => move(step - 1);
     dlg.oninput = event => {
       if (event.target.closest('.setup-embedded')) return;
+      if (event.target === release) {
+        if (step === 3 && source === 'ghcr') imageCommands();
+        return;
+      }
       event.target.removeAttribute('aria-invalid');
       error.hidden = true;
       if (step === 1) {
@@ -984,7 +1090,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
           if (!current()) return;
           if (submitted !== signature()) throw new Error('校验期间配置已变化，请重新校验。');
           showPreview(dlg, config, value('auth') === 'app');
-          installation(get('prebuilt').getAttribute('aria-pressed') === 'true');
+          installation();
           preview = {signature: submitted, json: get('preview').textContent};
           busy = false;
           move(3);

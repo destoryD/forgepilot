@@ -90,13 +90,24 @@
 #setup-wizard .setup-source button:hover {border-color:var(--muted)}
 #setup-wizard .setup-source [aria-pressed=true] {color:var(--nav-active);background:var(--nav-soft);border-color:currentColor}
 #setup-wizard #setup-source-hint {line-height:1.65;font-size:13px}
+#setup-wizard :is(#setup-ghcr-panel,#setup-ghcr-commands) {
+  display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:8px
+}
+#setup-wizard #setup-ghcr-panel {padding-block:11px;border-block:1px solid var(--line)}
+#setup-wizard #setup-ghcr-version {font-family:var(--mono);resize:vertical;line-height:1.5}
+#setup-wizard #setup-ghcr-hint.setup-alert {color:#ac3510}
+[data-theme=dark] #setup-wizard #setup-ghcr-hint.setup-alert {color:#ffb0a4}
+#setup-wizard .setup-command-title {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:6px}
+#setup-wizard .setup-command-title .btn {font-size:12px;min-height:34px;height:auto;padding:6px 10px}
+#setup-wizard #setup-ghcr-commands pre {min-width:0;max-height:none;white-space:pre-wrap;overflow-wrap:anywhere;direction:ltr}
+#setup-wizard #setup-copy-status:empty {display:none}
 #setup-wizard .setup-guide {margin:0;padding-left:22px;display:grid;gap:20px}
 #setup-wizard .setup-guide li {font-size:13px;min-width:0;overflow-wrap:anywhere}
 #setup-wizard .setup-guide li::marker {font-weight:700;color:var(--brand)}
 #setup-wizard .setup-guide p {margin-top:6px;line-height:1.7;color:#596980}
 #setup-wizard #setup-new-project code {font:12px/1.7 var(--mono);color:var(--ink);background:var(--subtle);border-radius:4px;padding:2px 4px}
 #setup-wizard .setup-guide pre {margin-top:9px;white-space:pre-wrap;overflow-wrap:anywhere}
-#setup-wizard .setup-guide pre:focus-visible {outline:2px solid var(--brand);outline-offset:2px}
+#setup-wizard :is(.setup-guide,#setup-ghcr-commands) pre:focus-visible {outline:2px solid var(--brand);outline-offset:2px}
 #setup-wizard #setup-prepare {color:var(--ink);background:var(--subtle);border:1px solid var(--line)}
 #setup-error {margin:0 22px 12px;overflow-wrap:anywhere;max-height:20vh}
 #setup-note {margin-right:auto;font-size:12px;overflow-wrap:anywhere}
@@ -114,6 +125,7 @@
   #setup-wizard #setup-error {margin-inline:14px}
 }
 @media(max-width:400px) {
+  #setup-wizard .setup-source {display:grid;grid-template-columns:minmax(0,1fr)}
   #setup-wizard footer {gap:8px}
   #setup-note {max-width:72px;font-size:11px}
   #setup-wizard footer .btn {height:38px;font-size:13px;padding-inline:10px}

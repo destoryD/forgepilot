@@ -174,9 +174,91 @@ module.exports = async function setupDraft({page, url, snap}) {
     await page.locator("#setup-install").evaluate(el=>el.scrollIntoView({block:"start"}));
     await snap("setup-build");
     const viewport=page.viewportSize();
+    const version = "#setup-ghcr-version";
+    const pull = "docker pull ghcr.io/destoryd/forgepilot-server:1.93.0 &&\n"+
+      "docker pull ghcr.io/destoryd/forgepilot-runner:1.93.0";
+    const tag = `(
+  server=$(docker image inspect -f '{{.Id}}' ghcr.io/destoryd/forgepilot-server:1.93.0) || exit 1
+  runner=$(docker image inspect -f '{{.Id}}' ghcr.io/destoryd/forgepilot-runner:1.93.0) || exit 1
+  [ -n "$server" ] && [ -n "$runner" ] || exit 1
+  for target in fp-prod-forgepilot:latest fp-prod-runner:latest; do
+    present=$(docker image ls -q "$target") || exit 1
+    if [ -n "$present" ]; then
+      echo "标签已占用，停止新装 $target" >&2
+      exit 1
+    fi
+  done
+  docker image tag "$server" fp-prod-forgepilot:latest &&
+  docker image tag "$runner" fp-prod-runner:latest
+)`;
+    const checkGHCR = async (valid, expectedJSON = json, expectedRequests = checked) => {
+      for (const id of ["ghcr","build","prebuilt"]) {
+        assert.equal(await page.getAttribute("#setup-"+id,"aria-pressed"),String(id==="ghcr"));
+      }
+      assert.equal(await page.isVisible("#setup-ghcr-commands"),valid);
+      assert.equal(await page.textContent("#setup-ghcr-pull"),valid ? pull : "");
+      assert.equal(await page.textContent("#setup-ghcr-tag"),valid ? tag : "");
+      for (const id of ["doctor","up","upgrade"]) {
+        assert.equal(await page.textContent("#setup-"+id),valid ? "sh scripts/deploy.sh live "+id+" --prebuilt --secrets" : "");
+      }
+      assert.equal(await page.textContent("#setup-preview"),expectedJSON);
+      assert.equal(requests,expectedRequests,"deployment version triggered revalidation");
+    };
+    await page.locator("#setup-ghcr").press("Enter");
+    assert.equal(await page.inputValue(version),"");
+    await checkGHCR(false);
+    await page.fill(version,"v1.93.0");
+    await checkGHCR(true);
+    await page.locator("#setup-ghcr-panel").evaluate(el=>el.scrollIntoView({block:"center"}));
+    await snap("setup-ghcr");
+    // Capture writes inside the test page only. Never touch the host clipboard.
+    await page.evaluate(() => {
+      const prior=Object.getOwnPropertyDescriptor(navigator,"clipboard");
+      window.releaseCopies=[];
+      window.restoreClipboard=()=>{
+        if (prior) Object.defineProperty(navigator,"clipboard",prior);
+        else delete navigator.clipboard;
+        delete window.releaseCopies;
+        delete window.restoreClipboard;
+      };
+      Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>{
+        if(window.releaseCopies.length===2) throw new Error("not available");
+        window.releaseCopies.push(text);
+      }}});
+    });
+    try {
+      await page.click("#setup-copy-pull");
+      assert.equal(await page.textContent("#setup-copy-status:has(+ #setup-ghcr-pull)"),"已复制拉取命令。");
+      await page.click("#setup-copy-tag");
+      assert.equal(await page.textContent("#setup-copy-status:has(+ #setup-ghcr-tag)"),"已复制新装标签命令。");
+      assert.deepEqual(await page.evaluate(()=>window.releaseCopies),[pull,tag]);
+      await page.click("#setup-copy-pull");
+      await page.waitForFunction(()=>document.querySelector("#setup-copy-status").textContent.includes("手动复制"));
+      assert.equal(await page.evaluate(()=>getSelection().toString()),pull);
+    } finally { await page.evaluate(()=>window.restoreClipboard()); }
+    for (const bad of ["latest","01.93.0","1.93","1.93.0-rc.1","v1.93.0 ","1.93.0\n","1.93.0 && extra","１.93.0","1".repeat(125)+".2.3"]) {
+      await page.fill(version,bad);
+      await checkGHCR(false);
+      assert.equal(await page.getAttribute(version,"aria-invalid"),"true");
+      assert.equal(await page.textContent("#setup-copy-status"),"");
+    }
+    await page.fill(version,"1.93.0");
+    await checkGHCR(true);
+    assert.equal(await page.getAttribute(version,"aria-invalid"),null);
     try {
       await page.setViewportSize({width:320,height:640});
+      await page.locator("#setup-ghcr-commands").evaluate(el=>el.scrollIntoView({block:"start"}));
+      for (const selector of ["#setup-wizard .body","#setup-install","#setup-ghcr-panel","#setup-ghcr-pull","#setup-ghcr-tag"]) {
+        assert.ok(await page.locator(selector).evaluate(el=>el.scrollWidth<=el.clientWidth+1),selector+" overflow");
+      }
+      await snap("mobile-setup-ghcr");
+      assert.ok(await page.locator("#setup-ghcr-tag").evaluate(el=>el.scrollHeight<=el.clientHeight+1));
+      await page.locator("#setup-ghcr-tag").evaluate(el=>el.scrollIntoView({block:"end"}));
+      await snap("mobile-setup-ghcr-labels");
       await page.locator("#setup-prebuilt").press("Enter");
+      assert.equal(await page.isVisible("#setup-ghcr-panel"),false);
+      assert.equal(await page.textContent("#setup-ghcr-pull"),"");
+      assert.equal(await page.textContent("#setup-ghcr-tag"),"");
       await install(true);
       await maintenance("#setup-maintenance");
       const heading=page.locator("#setup-maintenance > summary");
@@ -205,8 +287,11 @@ module.exports = async function setupDraft({page, url, snap}) {
     await install(false);
     assert.equal(requests,checked,"switching installation guidance requested revalidation");
     assert.equal(await guarded(),false,"installation choice changed the deployment draft");
+    await page.click("#setup-ghcr");
+    await checkGHCR(true);
+    assert.equal(await guarded(),false,"GHCR selection changed exported configuration");
     await page.click("#setup-back");
-    for (const key of ["preview","prepare","env","provider-files","doctor","up","upgrade-hint","upgrade"]) {
+    for (const key of ["preview","prepare","env","provider-files","doctor","up","upgrade-hint","upgrade","ghcr-pull","ghcr-tag","copy-status"]) {
       assert.equal(await page.textContent("#setup-"+key), "");
     }
     await page.click("#setup-workflow-panel > summary");
@@ -214,6 +299,14 @@ module.exports = async function setupDraft({page, url, snap}) {
     const original = await page.inputValue(field);
     await page.fill(field, "new-draft");
     assert.equal(await guarded(), true, "embedded editor ignored");
+    await next();
+    await page.waitForSelector("#setup-preview");
+    assert.equal(requests,checked+1);
+    assert.deepEqual(JSON.parse(await page.textContent("#setup-preview")),validated);
+    assert.match(await page.textContent("#setup-preview"), /"branch_group":\s*"new-draft"/);
+    await checkGHCR(true,JSON.stringify(validated,null,2),checked+1);
+    assert.equal(await guarded(), true);
+    await page.click("#setup-back");
     await page.fill(field, original);
     assert.equal(await guarded(), false);
     await page.click("#setup-wizard nav button:first-child");

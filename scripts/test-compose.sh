@@ -1040,6 +1040,14 @@ with tempfile.TemporaryDirectory() as directory:
             "--wait", "--wait-timeout", "120", "forgepilot")
     assert api("restore-review")["id"] == review["id"]
     check_cooldown("paused")
+    # Rebuild the two containers from local images only. The deployment
+    # directory contains no Dockerfile or source, and uses file credentials.
+    compose("down")
+    deploy("up", "--prebuilt")
+    assert api("restore-review")["id"] == review["id"]
+    assert api("state")["paused"] and api("runner")["ready"]
+    api("pause", {"paused": False}, expected=409)
+    check_cooldown("paused")
     api("restore-review", confirm)
     assert not api("restore-review")["required"]
     state = api("state")
