@@ -178,7 +178,7 @@
 
 示例中的备用模型沿用角色的输出价 10，普通输入价为 20，缓存读取价为 4。备用写入价未设置，按备用输入价 20 结算。主路线的缓存价格不会传给备用模型。表单在选择备用路线后展示独立的备用缓存价格。生成参数则由主备共用，涉及 Anthropic 时，温度与 Top P 只能填写其中一项。
 
-任务详情中的 `agent_calls[].usage.prompt_tokens` 是包含缓存的输入总量。`usage.cache_read_tokens`、`usage.cache_write_tokens` 按可识别用量记录，金额分项 `cache_read_usd`、`cache_write_usd` 已计入 `cost_usd`。零金额分项可以省略。开发版保留有效缓存拆分中的明确零命中。各服务商字段与估算范围见[缓存用量与计费](providers.md#缓存用量与计费)。
+任务详情中的 `agent_calls[].usage.prompt_tokens` 是包含缓存的输入总量。`usage.cache_read_tokens`、`usage.cache_write_tokens` 按可识别用量记录，金额分项 `cache_read_usd`、`cache_write_usd` 已计入 `cost_usd`。零金额分项可以省略。1.104.0 保留有效缓存拆分中的明确零命中。各服务商字段与估算范围见[缓存用量与计费](providers.md#缓存用量与计费)。
 
 ## 多服务商和独立密钥
 

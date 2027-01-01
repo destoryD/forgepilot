@@ -445,7 +445,7 @@ POST 成功返回 200 和 message，审计动作 `tasks.review-retry`。请求�
 
 usage 与未归属的 unassigned 都包含 calls、errors、estimated、planning_calls、prompt_tokens、completion_tokens、cache_read_tokens、cache_write_tokens、cost_usd、cache_read_usd、cache_write_usd、duration_samples、p50_ms 和 p95_ms。样本数为 0 时请隐藏延迟。缓存金额已包含在 cost_usd。[统计口径](provider-center-ui.md)
 
-开发版在服务商的 `usage`、模型的 `usage` 和 `unassigned` 返回两个整数。`usage_calls` 是有正输入或输出的调用数，`cache_reported_calls` 是其中具有有效缓存拆分的次数，含明确的零。缺少用量的次数为 `calls - usage_calls`。旧服务器可能不提供这两个字段。没有拆分时，累计读写数为零，不能由此判断曾报告零命中。
+1.104.0 在服务商的 `usage`、模型的 `usage` 和 `unassigned` 返回两个整数。`usage_calls` 是有正输入或输出的调用数，`cache_reported_calls` 是其中具有有效缓存拆分的次数，含明确的零。缺少用量的次数为 `calls - usage_calls`。旧服务器可能不提供这两个字段。没有拆分时，累计读写数为零，不能由此判断曾报告零命中。
 
 `GET /api/providers` 和 `POST /api/providers/check` 返回的服务商条目可含 `model_usage` 数组。每项包含 `model` 和完整的 `usage`。名称仅取自当前可见的 `bindings[].model`，区分大小写。仅列有调用的组，调用数多的优先，同数按名称升序。空名组排在末尾，合并[其他历史调用](provider-center-ui.md#按模型查看用量)。未归属调用、被隐藏的服务商及无调用的服务商不提供此列表。每项是服务商合计的子集，费用和 Token 无需再加到总计。分位数不可相加。`/api/v1` 路径相同。
 
@@ -464,7 +464,7 @@ HTTP 200 表示检查已执行。请读取 last_check 的 status（ok、failed �
 - 排队任务的 `task_estimates` 按 ID 返回 `route`、`attempt_usd` 与 `complexity`。编号 0 表示默认角色。超限时另有 `matched_route` 标明原规则，`max_attempt_usd` 表示本轮上限，`blocked=true` 时默认组也超限。授权内容被隐藏的任务不提供估价。发布重放费用为零，不分类。设置接口可整组替换 `values.model_routes`，空数组清空规则。[匹配规则和计价](model-routes.md)。
 - 工作流预览接受可选 `complexity`，默认 `standard`。首轮与返修分别返回估价字段，顶层 `route` 指首轮。批量创建的可创建项也包含相同的首轮估价字段。
 
-tasks[].paused 表示单项暂停，缺省为 false。顶层 paused 仍表示整个调度器暂停。tasks[].labels 为本地分类数组。agent_calls 中的 usage.cache_read_tokens、usage.cache_write_tokens 是 prompt_tokens 的子集，cache_read_usd 和 cache_write_usd 均已计入 cost_usd。开发版在输入量为正且已获有效缓存拆分时，读写均为零也保留至少一个明确上报的计数字段。两个计数字段都缺失表示没有可用拆分。旧版可能省略零值，金额为零的分项仍可省略。
+tasks[].paused 表示单项暂停，缺省为 false。顶层 paused 仍表示整个调度器暂停。tasks[].labels 为本地分类数组。agent_calls 中的 usage.cache_read_tokens、usage.cache_write_tokens 是 prompt_tokens 的子集，cache_read_usd 和 cache_write_usd 均已计入 cost_usd。1.104.0 在输入量为正且已获有效缓存拆分时，读写均为零也保留至少一个明确上报的计数字段。两个计数字段都缺失表示没有可用拆分。旧版可能省略零值，金额为零的分项仍可省略。
 
 GET /api/state 返回 ETag。再次读取时通过 If-None-Match 提交上次标识，版本未变化返回 304 无响应体。每次重启都会更新标识。GET /api/events 为 text/event-stream，使用带 Authorization 请求头的 fetch 读取，不在 URL 中传令牌。连接开始和状态变更时发送 state 事件，data 与 X-State-Tag 一致，等于完整状态的 ETag。收到新标识时重新请求所需视图。各视图应独立保存 ETag，304 响应也应更新 X-State-Tag。委派身份被撤销或过期时发送 expired 并断开，清除本地会话。服务最多接受 64 个事件流，每 12 秒心跳，单连接最长 90 秒。客户端应支持重连和条件轮询，事件可能合并，无逐条重放保证。
 

@@ -129,7 +129,7 @@ writer=$(docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/ven
 
 已执行但没有合格输出时，返回 `{"status":"failed","usage":{"input_tokens":43,"output_tokens":0}}`，控制面按用量结算并停止自动重发。只有确定未执行的请求才可用 4xx 或 5xx 返回单字段 `{"status":"rejected"}`，接下来按原有状态码策略判断是否换钥、重试或切备用。结果未知时返回 502 和 `{"status":"unknown"}`，控制面停止自动重发并要求核账。不要返回 202、轮询地址、流式片段或未经确认的成功。
 
-开发版自带网关在上游 HTTP 4xx 或 5xx 时也会检查顶层 `usage` 或 `usageMetadata`。输入、输出及适用的总量和缓存拆分校验通过时，网关可返回 HTTP 502 和 `{"status":"unknown","usage":{"input_tokens":43,"output_tokens":10,"cache_read_tokens":2,"cache_write_tokens":0}}`。即使上游附带批准意见，网关也只保留用量。计数缺失、字段重复或总数矛盾时仍只返回 `unknown`。详见[失败请求核账](call-recovery.md#非-200-响应报告用量)。
+1.104.0 自带网关在上游 HTTP 4xx 或 5xx 时也会检查顶层 `usage` 或 `usageMetadata`。输入、输出及适用的总量和缓存拆分校验通过时，网关可返回 HTTP 502 和 `{"status":"unknown","usage":{"input_tokens":43,"output_tokens":10,"cache_read_tokens":2,"cache_write_tokens":0}}`。即使上游附带批准意见，网关也只保留用量。计数缺失、字段重复或总数矛盾时仍只返回 `unknown`。详见[失败请求核账](call-recovery.md#非-200-响应报告用量)。
 
 ## 选择服务地址
 
@@ -255,7 +255,7 @@ writer=$(docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/ven
 | [Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) | 将 `usage.input_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens` 相加 | 后两项分别是读取和写入。嵌套的时长细分不再重复相加 |
 | [Gemini generateContent](https://ai.google.dev/api/generate-content) | `usageMetadata.promptTokenCount` | `cachedContentTokenCount` 是输入中已缓存的部分。此接口未提供可单列的写入量，因此不接受缓存写入单价 |
 
-开发版按原始响应判断本次是否提供缓存拆分。直连模型和配套 SDK 网关都保留明确上报的零值。未返回任一拆分字段时，SDK 内部默认的零不会作为命中数据写入明细。请到[Token 用量](reports.md#token-用量)按服务商或角色查看有拆分的调用占比。
+1.104.0 按原始响应判断本次是否提供缓存拆分。直连模型和配套 SDK 网关都保留明确上报的零值。未返回任一拆分字段时，SDK 内部默认的零不会作为命中数据写入明细。请到[Token 用量](reports.md#token-用量)按服务商或角色查看有拆分的调用占比。
 
 普通输入量等于输入总量减去缓存读取和写入。读取和写入可以分别设置每百万 Token 的美元价格。某一项留空或填 0，按该路线的普通输入价计费。缓存细分缺失、不符合格式、彼此冲突或合计超过输入总量时，不使用未经确认的折扣。没有细分的兼容网关可继续使用普通输入单价。
 
