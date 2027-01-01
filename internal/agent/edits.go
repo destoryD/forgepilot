@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -17,11 +18,13 @@ type span struct {
 	after      string
 }
 
+var errEditCount = errors.New("expected 1 to 64 edits")
+
 // Match against the original snapshot, never the result of another edit.
 // Reject the entire proposal if any match is ambiguous, stale or overlapping.
 func apply(files, excerpts map[string]string, edits []edit) (map[string]string, error) {
 	if len(edits) < 1 || len(edits) > 64 {
-		return nil, fmt.Errorf("expected 1 to 64 edits")
+		return nil, errEditCount
 	}
 	groups := make(map[string][]span)
 	for _, e := range edits {

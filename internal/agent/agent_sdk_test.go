@@ -301,6 +301,52 @@ func TestAgentSDKMeteredUnknown(t *testing.T) {
 	}
 }
 
+func TestAgentSDKInvalidRoleContent(t *testing.T) {
+	task := Task{Title: "test", Files: map[string]string{"a.go": "old"}}
+	edit := `{"path":"a.go","before":"old","after":"new"}`
+	for _, tc := range []struct {
+		name, result string
+		plan         bool
+	}{
+		{"empty-advice", `{"advice":"  "}`, true},
+		{"long-advice", fmt.Sprintf(`{"advice":%q}`, strings.Repeat("a", 4097)), true},
+		{"empty-summary", `{"summary":"  ","edits":[` + edit + `]}`, false},
+		{"long-summary", fmt.Sprintf(`{"summary":%q,"edits":[%s]}`, strings.Repeat("b", 2049), edit), false},
+		{"empty-edits", `{"summary":"private","edits":[]}`, false},
+		{"too-many-edits", `{"summary":"private","edits":[` + strings.Repeat(edit+",", 64) + edit + `]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := 0
+			c := sdkTestClient(func(w http.ResponseWriter, r *http.Request) {
+				count++
+				io.WriteString(w, sdkTestCompletion(tc.result))
+			})
+			var u Usage
+			var err error
+			if tc.plan {
+				var plan Plan
+				plan, err = c.Plan(t.Context(), task)
+				u = plan.Usage
+				if plan.Advice != "" {
+					t.Fatal("invalid advice retained")
+				}
+			} else {
+				var proposal Proposal
+				proposal, err = c.Propose(t.Context(), task)
+				u = proposal.Usage
+				if proposal.Summary != "" || len(proposal.Changes) > 0 {
+					t.Fatal("invalid proposal retained")
+				}
+			}
+			if count != 1 || !errors.Is(err, ErrSDKRunFailed) || IsTransient(err) || UncertainResult(err) ||
+				strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), ErrSDKRunFailed.Error()) ||
+				u != (Usage{Input: 20, Output: 8, CacheRead: 4, CacheWrite: 3}) {
+				t.Fatal(count, u, err)
+			}
+		})
+	}
+}
+
 func TestAgentSDKCredentialRotation(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		var keys []string

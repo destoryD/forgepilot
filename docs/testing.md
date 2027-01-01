@@ -61,6 +61,11 @@
 - 保留 16,000 个缓存写入时，普通输入缺省、负数和文本三种回执的[示例费用](configuration.md#预算金额)应一致。独立规划报告 7 个输出、8,000 个缓存写入而未提供总输入时，按 10,848 个输入估算，费用为 0.802855 美元。已知写入超过预留时不截断。重复提交同一请求不得重发。
 - 在已安装网关依赖的环境中，从 `gateway` 运行 `python -B -m unittest test_providers test_server`，再从仓库根目录运行 `python -B gateway/loopback.py`。使用三个真实 SDK 与本机模拟服务，对普通和固定别名核对正常、终止和 HTTP 错误三种响应。错误中即使带批准结果也只能结算 43 个输入和 10 个输出。缺失、重复、类型或总数异常时不得将回执视为已核实。以上不验证生产账单。
 
+## 无效角色输出
+
+`TestAgentSDKInvalidRoleContent` 验证 SDK 输出无效时保留输入、输出和缓存读写量，不泄露摘要或回复。`TestAgentSDKInvalidContent` 对照九组任务，覆盖规划建议、补丁摘要、编辑列表以及真实匹配冲突。保留重试额度，核实无效回复只扣一次、重启不再调用、原反馈不变。人工重试返回有效补丁后仍需审查和审批。匹配冲突单独验证仍能自动返修。
+
+
 ## 明确零输出结算
 
 运行 `go test -count=2 -run 'Test(AgentSDKMeteredUnknown|AgentSDKDispatchAndCosts|GoalPlanningSDKBindingRejection)' ./internal/agent ./internal/pilot`。使用模拟传输返回 502 和 `unknown`。编码任务输入 20，其中缓存读 4、写 3，输出 0，费用为 0.000042 美元。独立规划输入 7，输出 0，费用为 0.000007 美元。重启、原编号重放后检查回执、任务、仓库和角色账本，不得重发。另测缺失用量、空值、重复计数、越界缓存和混入输出文本。

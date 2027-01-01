@@ -105,6 +105,12 @@ var sdkRunSchema = jsoncheck.New("run", jsoncheck.Records{
 // (including an automatic full-task retry) would authorize new work.
 var ErrSDKRunFailed = errors.New("agent_sdk run failed after dispatch")
 
+// Preserve the terminal billing decision without exposing the provider's reply.
+type sdkContentError string
+
+func (e sdkContentError) Error() string { return string(e) }
+func (sdkContentError) Unwrap() error   { return ErrSDKRunFailed }
+
 var errSDKMeteredUnknown = &uncertainResultError{errors.New("agent_sdk reported usage without a confirmed result")}
 
 // SDKMeteredUnknown identifies a complete, validated gateway receipt with

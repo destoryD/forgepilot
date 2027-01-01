@@ -117,6 +117,9 @@ func (c *Client) Plan(ctx context.Context, t Task) (Plan, error) {
 		return plan, err
 	}
 	if !text(reply.Advice) || len(reply.Advice) > 4096 || strings.TrimSpace(reply.Advice) == "" {
+		if c.Protocol == ProtocolAgentSDK {
+			return plan, sdkContentError("规划建议缺失或格式无效，请核对云端 Agent 的输出格式")
+		}
 		return plan, fmt.Errorf("planner must provide nonempty advice up to 4096 UTF-8 bytes")
 	}
 	plan.Advice = strings.TrimSpace(reply.Advice)
@@ -143,9 +146,17 @@ func (c *Client) Propose(ctx context.Context, t Task) (Proposal, error) {
 	}
 	p.Summary = strings.TrimSpace(reply.Summary)
 	if p.Summary == "" || len(p.Summary) > 2048 || !text(p.Summary) {
+		if c.Protocol == ProtocolAgentSDK {
+			return Proposal{Usage: u}, sdkContentError("补丁摘要缺失或格式无效，请核对云端 Agent 的输出格式")
+		}
 		return p, fmt.Errorf("proposal requires a short nonempty summary")
 	}
 	p.Changes, err = apply(t.Files, data.Files, reply.Edits)
+	// Do not start a new paid run for a missing or oversized list. Real
+	// edit conflicts still provide actionable feedback for a repair.
+	if c.Protocol == ProtocolAgentSDK && err == errEditCount {
+		return Proposal{Usage: u}, sdkContentError("云端 Agent 应返回 1 至 64 项编辑")
+	}
 	return p, err
 }
 
