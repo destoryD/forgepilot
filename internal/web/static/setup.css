@@ -74,7 +74,7 @@
 #setup-wizard .setup-check {display:flex;align-items:start;gap:9px;border:1px solid var(--line);border-radius:10px;padding:11px}
 #setup-wizard .setup-check small {display:block;margin-top:3px}
 #setup-wizard .setup-check:has(input:checked) {background:#fff8f3;border-color:#fac8ae}
-#setup-wizard label .setup-alert {color:#b13b12}
+#setup-wizard label small.setup-alert {color:#b13b12}
 #setup-wizard .setup-enabled {display:flex;align-items:center;font-weight:500;color:#536078}
 #setup-wizard .setup-pass {display:grid;gap:3px;color:#066449;background:#e6faf3;border:1px solid #c2eada;border-radius:10px;padding:13px 16px}
 #setup-wizard .setup-pass p {font-size:13px}

@@ -110,9 +110,74 @@ module.exports=async function agentSDK({page,url,snap}) {
     await snap("agent-sdk-wizard");
     await mobile(page.locator("#setup-sdk-hint").locator(".."),"mobile-agent-sdk-wizard");
 
+    // Endpoint hints must be local, per provider and advisory. Only normal
+    // dashboard polling may continue while these addresses are being edited.
+    const roots=[
+      [protocol,page.locator("#setup-model_endpoint"),page.locator("#setup-sdk-endpoint-warning"),
+        "https://agents.invalid/team-x/v1","/models/"],
+      [provider,page.locator('.setup-provider [name="provider_endpoint"]'),
+        page.locator(".setup-provider .setup-sdk-endpoint-warning"),"https://other.invalid/team-y/v1","/runs/"]
+    ];
+    const checkHint=async ([,input,hint],show)=>{
+      if(!show) {
+        assert.ok(await hint.isHidden());
+        assert.equal(await hint.textContent(),"");
+        return;
+      }
+      assert.ok(await hint.isVisible());
+      assert.equal(await hint.getAttribute("role"),"status");
+      const ids=(await input.getAttribute("aria-describedby") || "").split(/\s+/);
+      assert.ok(ids.includes(await hint.getAttribute("id")));
+      const text=await hint.textContent();
+      for(const token of ["/models","/runs","重复","挂载前缀"]) assert.ok(text.includes(token));
+      assert.doesNotMatch(await hint.evaluate(n=>n.outerHTML),/https?:|\.invalid|team-[xy]|\/v1/);
+      await valid(input);
+      assert.ok(await page.isEnabled("#setup-next"));
+    };
+    const unexpected=[];
+    const noProbe=async route=>{
+      const req=route.request(),target=new URL(req.url());
+      if(req.method()==="GET" && target.origin===url &&
+          ["/readyz","/api/events","/api/access/me","/api/state"].includes(target.pathname)) return route.fallback();
+      unexpected.push(req.method()+" "+target.pathname);
+      return route.abort();
+    };
+    await page.route("**/*",noProbe);
+    try {
+      for(const row of roots) {
+        const [kind,input,,base]=row;
+        for(const suffix of ["","/models/v1","/runs-v2","/Models","?next=/runs","#/models"]) {
+          await input.fill(base+suffix);
+          await checkHint(row,false);
+        }
+        for(const suffix of ["/runs","/runs/","/models","/models/"]) {
+          await input.fill(base+suffix);
+          await checkHint(row,true);
+          assert.equal(await input.inputValue(),base+suffix);
+        }
+        await kind.selectOption("");
+        await checkHint(row,false);
+        await kind.selectOption("agent_sdk");
+        await checkHint(row,true);
+        await input.fill(base);
+        await checkHint(row,false);
+      }
+      for(const [,input,,base,suffix] of roots) await input.fill(base+suffix);
+      for(const row of roots) await checkHint(row,true);
+      await roots[0][2].evaluate(el=>el.scrollIntoView({block:"center"}));
+      await snap("agent-sdk-endpoint");
+      await mobile(roots[1][2],"mobile-agent-sdk-endpoint");
+      assert.deepEqual(unexpected,[]);
+      assert.deepEqual(requests,[{provider:"default"}]);
+    } finally {
+      await page.unroute("**/*",noProbe);
+    }
+
     // Switch only the fallback to the SDK. Nonempty, incompatible fields
     // must stay editable until explicitly cleared, including numeric zero.
     await protocol.selectOption("");
+    await checkHint(roots[0],false);
+    await checkHint(roots[1],true);
     await click("#setup-agents-panel > summary");
     const main=page.locator('#setup-agents [data-role="main"]');
     const key=k=>main.locator('[data-key="'+k+'"]');
@@ -144,6 +209,7 @@ module.exports=async function agentSDK({page,url,snap}) {
     await key("temperature").fill("1");
     await valid(key("temperature"));
     await protocol.selectOption("agent_sdk");
+    for(const row of roots) await checkHint(row,true);
     await page.fill("#setup-model",longest);
     await page.fill("#setup-review_model",reviewer);
     await key("model").fill(writer);
@@ -159,6 +225,8 @@ module.exports=async function agentSDK({page,url,snap}) {
     const preview=JSON.parse(await page.textContent("#setup-preview"));
     assert.equal(preview.model_protocol,"agent_sdk");
     assert.equal(preview.model_providers[0].protocol,"agent_sdk");
+    assert.equal(preview.model_endpoint,roots[0][3]+roots[0][4]);
+    assert.equal(preview.model_providers[0].endpoint,roots[1][3]+roots[1][4]);
     assert.ok(!preview.model_providers[0].anonymous);
     assert.equal(preview.model,longest);
     assert.equal(preview.review_model,reviewer);

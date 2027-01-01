@@ -64,7 +64,8 @@
       <h3>默认模型服务</h3>
       <p class="muted">服务需要能按角色约定返回 JSON。密钥仅在服务器上配置。</p>
       <label>接口协议<select id="setup-model_protocol">${protocols}</select></label>
-      <label>接口根地址<input id="setup-model_endpoint" type="url" placeholder="https://models.example.com/v1" required>
+      <label>接口根地址<input id="setup-model_endpoint" type="url" placeholder="https://models.example.com/v1" aria-label="接口根地址" required>
+        <small id="setup-sdk-endpoint-warning" class="setup-alert" role="status" hidden></small>
         <small id="setup-endpoint-hint">按服务商填写带版本的根地址，如 /v1 或 Gemini 的 /v1beta。容器内 127.0.0.1 指向容器自身。</small>
         <small id="setup-sdk-hint" hidden>${sdkHint}容器内 127.0.0.1 指向容器自身。</small>
       </label>
@@ -298,7 +299,9 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       <button class="plain setup-remove-provider" type="button">移除服务商</button>
       <div class="setup-grid">
         <label>服务商 ID<input name="provider_id" required autocapitalize="none" spellcheck="false" placeholder="例如 reviewer_eu"></label>
-        <label>接口根地址<input name="provider_endpoint" type="url" required placeholder="https://models.example.com/v1"></label>
+        <label>接口根地址<input name="provider_endpoint" type="url" required placeholder="https://models.example.com/v1" aria-label="接口根地址">
+          <small class="setup-alert setup-sdk-endpoint-warning" role="status" hidden></small>
+        </label>
       </div>
       <label>接口协议<select name="provider_protocol">${protocols}</select></label>
       <p class="muted setup-sdk-hint" hidden>${sdkHint}在角色中填入已部署的 Agent 别名。</p>
@@ -435,6 +438,22 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     if (!Number.isFinite(daily)) problem(budget,'仓库每日预算无效或过小。请检查金额，若要共享全局预算请留空或明确填 0。');
     if (daily>0) result.daily_usd=daily;
     return result;
+  }
+
+  // A custom gateway can use either route name as a mount point. Warn
+  // without rewriting the base URL or repeating any part of it in the UI.
+  function sdkEndpointWarning(input, warning, sdk) {
+    let show = false;
+    if (sdk) {
+      try {
+        const url = new URL(input.value.trim());
+        show = /^https?:$/.test(url.protocol) && /\/(?:models|runs)\/*$/.test(url.pathname);
+      } catch { /* Incomplete input is checked by validateModel on submit. */ }
+    }
+    const message = show ? '请核对根地址，避免重复追加 /models 或 /runs。若这是自建网关的挂载前缀，可以保留。' : '';
+    if (warning.textContent === message) return;
+    warning.hidden = !show;
+    warning.textContent = message;
   }
 
   function validateModel(input) {
@@ -678,6 +697,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       get('sdk-hint').hidden = get('alias-hint').hidden = !sdk;
       get('alias-hint').textContent = sdk ? window.ForgeAgents.agentSDK.aliasHint : '';
       get('model_endpoint').placeholder = sdk ? 'https://agents.example.com' : 'https://models.example.com/v1';
+      get('model_endpoint').setAttribute('aria-describedby', sdk ? 'setup-sdk-endpoint-warning setup-sdk-hint' : 'setup-endpoint-hint');
       get('model').placeholder = sdk ? '例如 writer-v1' : '服务商提供的模型 ID';
       get('review_model').placeholder = sdk ? '例如 reviewer-v1，可留空' : '留空时复用编码模型';
       for (const key of ['model', 'review_model']) get(key).removeAttribute('aria-invalid');
@@ -693,7 +713,12 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
         if (sdk) checkbox.checked = false;
         checkbox.disabled = sdk;
         row.querySelector('.setup-sdk-hint').hidden = !sdk;
-        row.querySelector('[name="provider_endpoint"]').placeholder = sdk ? 'https://agents.example.com' : 'https://models.example.com/v1';
+        const endpoint = row.querySelector('[name="provider_endpoint"]');
+        const warning = row.querySelector('.setup-sdk-endpoint-warning');
+        warning.id = 'setup-sdk-endpoint-warning-' + i;
+        endpoint.setAttribute('aria-describedby', warning.id);
+        endpoint.placeholder = sdk ? 'https://agents.example.com' : 'https://models.example.com/v1';
+        sdkEndpointWarning(endpoint, warning, sdk);
         const {id, anonymous} = readProvider(row);
         row.querySelector('[name="provider_keys"]').placeholder = anonymous ? '' :
           providerID.test(id) && id !== 'default' ? 'FORGEPILOT_PROVIDER_' + id.toUpperCase() + '_KEY_2' : '请先填写服务商 ID';
@@ -844,7 +869,9 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     function updateHints() {
       if (step===2) policyEditor?.validate();
       const pinned=[];
-      if (value('model_protocol')==='agent_sdk') {
+      const sdk = value('model_protocol')==='agent_sdk';
+      sdkEndpointWarning(get('model_endpoint'), get('sdk-endpoint-warning'), sdk);
+      if (sdk) {
         if (window.ForgeAgents.agentSDK.pinned(value('model'))) pinned.push('编码');
         if (window.ForgeAgents.agentSDK.pinned(value('review_model'))) pinned.push('审查');
       }

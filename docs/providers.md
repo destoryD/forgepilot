@@ -4,6 +4,8 @@
 
 在实仓接入向导的「模型与预算」选择「云端 Agent SDK」。默认服务商与额外服务商可分别选择。填写网关根地址，编码、审查及其他角色分别填已部署的 Agent 别名，例如 `writer`、`reviewer`、`planner`。部署后可在「模型服务商」检查目录，在「Agent 控制台」为主备角色读目录、选别名。目录检查不运行任务。
 
+例如网关实际提供 `https://agents.example.com/team/v1/models` 和 `https://agents.example.com/team/v1/runs`，请在根地址中填写 `https://agents.example.com/team/v1`。控制面会自行追加 `/models` 或 `/runs`。开发版向导会提示检查以这两个路径结尾的地址。若路径确实是自建服务的挂载前缀，可以保留。编辑时不会自动连接网关。
+
 | 网关适配器 | 实际调用 | 模型配置 |
 |---|---|---|
 | `openai-agents` | [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/usage/) | OpenAI Chat Completions 模型。兼容服务可填写 `base_url`，必须支持 SDK 实际发送的参数和完整用量 |
