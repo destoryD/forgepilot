@@ -15,7 +15,8 @@ import (
 )
 
 func TestLostResponseStopsPaidRetries(t *testing.T) {
-	for _, mode := range []string{"disconnect", "truncated", "fallback", "cancel", "shutdown", "usage", "partial-usage", "ambiguous", "ambiguous-unmetered", "conflicting-tokens"} {
+	for _, mode := range []string{"disconnect", "truncated", "fallback", "cancel", "shutdown", "usage", "partial-usage",
+		"ambiguous", "ambiguous-unmetered", "conflicting-tokens", "503-truncated", "503-metered", "429-oversized"} {
 		t.Run(mode, func(t *testing.T) {
 			e, f := liveHarness(t)
 			applyPolicy(t, e, `{"agents":{"main":{"fallback":{"model":"standby"}}}}`)
@@ -57,7 +58,22 @@ func TestLostResponseStopsPaidRetries(t *testing.T) {
 					_, _ = io.WriteString(w, "{"+usage+`"choices":[{"finish_reason":"length","finish_reason":"stop","message":{"content":"simulated-private-reply"}}]}`)
 					return
 				}
+				if mode == "429-oversized" {
+					w.WriteHeader(http.StatusTooManyRequests)
+					// Even a well-formed prefix cannot settle an overlong reply.
+					_, _ = io.WriteString(w, `{"error":"simulated-private-reply","usage":{"prompt_tokens":320,"completion_tokens":20}}`+strings.Repeat(" ", 256<<10))
+					return
+				}
 				w.Header().Set("Content-Length", "4096")
+				if mode == "503-truncated" || mode == "503-metered" {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					if mode == "503-metered" {
+						_, _ = io.WriteString(w, `{"error":"simulated-private-reply","usage":{"prompt_tokens":320,"completion_tokens":20}}`)
+					} else {
+						_, _ = io.WriteString(w, `{"error":"simulated-private-reply","usage":`)
+					}
+					return
+				}
 				w.WriteHeader(200)
 				// Valid JSON followed by an unexpected EOF at the HTTP layer.
 				// Billing counters remain useful. Content cannot authorize edits.
@@ -131,7 +147,7 @@ func TestLostResponseStopsPaidRetries(t *testing.T) {
 				t.Fatal("missing operator warning", current.Error)
 			}
 			rec := current.Calls[count-1]
-			metered := mode == "usage" || mode == "ambiguous"
+			metered := mode == "usage" || mode == "ambiguous" || mode == "503-metered"
 			if rec.Estimated == metered || rec.Fallback != (mode == "fallback") || rec.Status != "failed" || rec.Model != writer.profile.Model {
 				t.Fatal("incorrect interrupted record", rec)
 			}
@@ -163,7 +179,7 @@ func TestLostResponseStopsPaidRetries(t *testing.T) {
 			if x.step(t.Context()) || x.db.Spent != want || len(x.db.Tasks[0].Calls) != count || len(xf.requested) != 0 {
 				t.Fatal("restart duplicated an interrupted call")
 			}
-			if mode == "disconnect" || mode == "ambiguous" {
+			if mode == "disconnect" || mode == "ambiguous" || mode == "429-oversized" || mode == "503-truncated" {
 				if err := x.Action(job.ID, "retry"); err != nil {
 					t.Fatal(err)
 				}

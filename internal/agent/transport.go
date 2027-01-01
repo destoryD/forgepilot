@@ -158,10 +158,12 @@ func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, qu
 		// retryable status to credential rotation or fallback selection.
 		if body != nil {
 			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			// A truncated prefix can look like a complete, unbilled
+			// rejection. Never meter it or authorize another dispatch.
+			if int64(len(raw)) > limit {
+				return nil, &uncertainResultError{errTooLarge}
+			}
 			if c.Protocol == ProtocolAgentSDK {
-				if int64(len(raw)) > limit {
-					return nil, &uncertainResultError{errTooLarge}
-				}
 				if readErr == nil && resp.StatusCode >= 400 && resp.StatusCode < 600 {
 					if _, _, resultErr := wire.answer(raw); resultErr == ErrSDKRunFailed {
 						// A billed, terminal failure supersedes the HTTP
@@ -187,7 +189,13 @@ func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, qu
 					return nil, &sdkRejection{ErrSDKUnavailable, cause}
 				}
 				return nil, &sdkRejection{ErrSDKRejected, cause}
-			} else if len(raw) > 0 && int64(len(raw)) <= limit {
+			}
+			if readErr != nil {
+				// As for HTTP 200, a complete envelope can precede a
+				// trailing read error. Return bounded bytes for usage only.
+				return raw, &uncertainResultError{transportError(ctx, readErr)}
+			}
+			if len(raw) > 0 {
 				_, usage, _ := wire.answer(raw)
 				if usage.Input > 0 || usage.Output > 0 {
 					return raw, &uncertainResultError{errors.New("model error response reported token usage")}

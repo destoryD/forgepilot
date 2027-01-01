@@ -202,6 +202,12 @@ func (c *Client) Decompose(ctx context.Context, req GoalBrief) (GoalDraft, error
 	content, u, err := spec.meteredAnswer(wire, raw)
 	draft.Usage = u.Normalized()
 	draft.Estimated, draft.Usage.Estimated = u.Estimated, false
+	if sendErr != nil && c.Protocol != ProtocolAgentSDK && draft.Usage == (Usage{}) {
+		// For direct providers an unmetered read failure still needs
+		// the original reserve, including the highest cache-write rate.
+		// The SDK has separate estimates for ambiguous JSON receipts.
+		return draft, sendErr
+	}
 	missingInput, missingOutput := draft.Usage.Input == 0, draft.Usage.Output == 0
 	// A nonzero aggregate can still be a partial count. In particular,
 	// cache reads or thinking tokens alone do not establish the total.

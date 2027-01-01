@@ -148,6 +148,8 @@
 
 ## 角色与工作流
 
+`rate_limit_retries` 只用于允许重试的限流响应。若生成响应超过 256 KiB 或读取中断，增加该参数也不会让系统重新发送。先按[中断处理](call-recovery.md#非-200-响应报告用量)核对费用。
+
 角色和 fallback 可分别配置 cache_read_per_million_usd 和 cache_write_per_million_usd，以每百万缓存 Token 美元计。各自为 0 或省略时按该路线普通输入单价，Gemini 仅支持读取。预留时取该路线三种输入单价的最高值。见 [缓存计费](providers.md)。
 
 [定时扫描](schedules.md) 由管理员单独维护，独立于 scan_minutes。两个机制都遵守启用的扫描器、仓库范围、任务去重、暂停与额度限制。默认无 Cron 计划。`workflow.scan_limit` 是所有扫描的单次全局新增数上限。每条计划可在「定时扫描」调整 `max_new_tasks`，单独保存在卷内，不能写入部署 JSON。两者均为 0 至 10000 的整数，拒绝 null。0 或省略表示该层不限制，多个正值取最小。到期时生效，单计划开关和限额独立于全局设置版本回滚。详见[生效示例](schedules.md#单次新增上限)。

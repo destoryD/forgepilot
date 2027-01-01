@@ -305,6 +305,8 @@ Content-Type: application/json
 
 ## 规划拒绝原因
 
+1.92 起，直连模型错误响应超限或读取中断且没有可用计数时，规划历史保留 `call.status="failed"`、`estimated=true` 和原始预留费用。此时省略 `rejection`。已有完整计量时仍保留用量，不使用返回的步骤。无需变更请求格式。SDK 网关按原协议处理不确定的回执。
+
 管理员读取 `GET /api/v1/goals/plan/history` 时，`plans[]` 可含 `rejection`。值为 `binding`（部署绑定失效）、`request`（请求不被接受）或 `unavailable`（网关暂不可用）。只有 `call.status` 为 `failed`、`estimated` 为 false、用量与结算金额全部为零时才返回。`estimate_usd` 保留原报价。旧记录可省略该字段，客户端应只展示已知枚举的说明。参见[未执行的规划](goal-planning-ui.md#规划被网关拒绝)。
 
 原始规划请求及其相同编号的重放仍返回 HTTP 409。读取历史或用同一编号核对不会重发保留的请求。不会向客户端传递网关错误正文或凭据。

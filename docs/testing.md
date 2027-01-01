@@ -1,5 +1,13 @@
 # 测试与验收
 
+## 错误响应中断与计费
+
+```sh
+FORGEPILOT_TEST_LOOPBACK=1 go test -count=3 -run 'Test(IncompleteRejection|ChargedRejection|LostResponseStopsPaidRetries|UncertainResult)' ./internal/agent ./internal/pilot
+```
+
+使用内存传输和本机 HTTP 服务模拟 401、403、429、503、超限正文和比声明长度短的响应。验证恰好 256 KiB 的完整拒绝仍能按规则处理，超过上限的可解析前缀不能作为用量依据。分别核对任务与规划的费用、密钥池状态、备用调用、审查候选、发布记录及重启后的同键请求。测试不接入付费模型。另用 `TestGoalPlanningSDKBindingRejection`、`TestGoalPlanSDKReceiptsHTTP` 核对 SDK 回执的估算规则。
+
 ## 审查输入上限与补丁恢复
 
 ```sh
