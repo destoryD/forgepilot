@@ -105,6 +105,20 @@ var sdkRunSchema = jsoncheck.New("run", jsoncheck.Records{
 // (including an automatic full-task retry) would authorize new work.
 var ErrSDKRunFailed = errors.New("agent_sdk run failed after dispatch")
 
+var errSDKMeteredUnknown = &uncertainResultError{errors.New("agent_sdk reported usage without a confirmed result")}
+
+// SDKMeteredUnknown identifies a complete, validated gateway receipt with
+// no result. A joined error or incomplete response cannot prove a zero cost
+// component. Never use this as permission to repeat a generation.
+func SDKMeteredUnknown(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if err == errSDKMeteredUnknown {
+			return true
+		}
+	}
+	return false
+}
+
 func (agentSDK) answer(raw []byte, _ promptSpec) (string, Usage, error) {
 	var run struct {
 		Status string          `json:"status"`
@@ -139,6 +153,9 @@ func (agentSDK) answer(raw []byte, _ promptSpec) (string, Usage, error) {
 	u = u.reportedCache(m.Read.present, m.Write.present)
 	if run.Status == "failed" && run.Output == nil {
 		return "", u, ErrSDKRunFailed
+	}
+	if run.Status == "unknown" && run.Output == nil {
+		return "", u, errSDKMeteredUnknown
 	}
 	var content string
 	if run.Status != "completed" || u.Output == 0 || json.Unmarshal(run.Output, &content) != nil || !jsoncheck.Request([]byte(content)) {

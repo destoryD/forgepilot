@@ -368,6 +368,7 @@ func TestGoalPlanningSDKBindingRejection(t *testing.T) {
 		{"empty-response", bound, 412, "", true, 0, ""},
 		{"usage-reported", bound, 412, `{"status":"rejected","usage":{"input_tokens":12,"output_tokens":7}}`, false, .000026, ""},
 		{"billed-failure", bound, 200, `{"status":"failed","usage":{"input_tokens":7,"output_tokens":0}}`, false, .000007, ""},
+		{"unknown-zero", bound, 502, `{"status":"unknown","usage":{"input_tokens":7,"output_tokens":0}}`, false, .000007, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &planFixture{recorder: &recorder{}}
@@ -439,6 +440,9 @@ func TestGoalPlanningSDKBindingRejection(t *testing.T) {
 				}
 				if tc.estimated && history[0].Call.Usage != estimatedUsage || history[0].Call.CacheReadUSD != 0 || history[0].Call.CacheWriteUSD != 0 {
 					t.Fatal("incorrect estimated usage or cache charges", history)
+				}
+				if tc.name == "unknown-zero" && history[0].Call.Usage != (agent.Usage{Input: 7}) {
+					t.Fatal("zero output was replaced by a reservation", history)
 				}
 				if errors.Is(err, agent.ErrSDKBindingMismatch) != (tc.reason == planBinding) ||
 					errors.Is(err, agent.ErrSDKRejected) != (tc.reason == planRequestRejected) ||

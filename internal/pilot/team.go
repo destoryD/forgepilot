@@ -512,7 +512,7 @@ func (e *Engine) callModel(ctx context.Context, t Task, r role, fn func(Models) 
 		}
 	}
 	if agent.UncertainResult(err) {
-		return e.holdLostResponse(intent, rec)
+		return e.holdLostResponse(intent, rec, err)
 	}
 	if saveErr := e.completeCall(intent, rec, terminalModelFailure(err)); saveErr != nil {
 		return saveErr

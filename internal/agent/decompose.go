@@ -209,8 +209,9 @@ func (c *Client) Decompose(ctx context.Context, req GoalBrief) (GoalDraft, error
 		return draft, sendErr
 	}
 	missingInput, missingOutput := draft.Usage.Input == 0, draft.Usage.Output == 0
-	if c.Protocol == ProtocolAgentSDK && sendErr == nil && err == ErrSDKRunFailed {
-		// Explicit zero output is a valid charge on a failed run.
+	if c.Protocol == ProtocolAgentSDK && (sendErr == errSDKMeteredUnknown ||
+		sendErr == nil && (err == ErrSDKRunFailed || err == errSDKMeteredUnknown)) {
+		// The gateway can confirm both counters even if no plan is usable.
 		missingOutput = false
 	}
 	// Retain actuals even when the model refuses or the plan is unusable.

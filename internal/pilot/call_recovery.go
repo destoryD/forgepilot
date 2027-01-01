@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"forgepilot/internal/agent"
 	"forgepilot/internal/forge"
 )
 
@@ -190,14 +191,14 @@ func (e *Engine) recheckModelRetry(ctx context.Context, t Task, r role, intent c
 
 // Keep uncertain responses registered until the worker can stop the attempt
 // and settle all interrupted calls in the same durable write.
-func (e *Engine) holdLostResponse(intent callIntent, rec CallRecord) error {
+func (e *Engine) holdLostResponse(intent callIntent, rec CallRecord, cause error) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	i := slices.Index(e.db.Inflight, intent)
 	if i < 0 {
 		return errors.New("找不到待结算的模型调用")
 	}
-	if rec.Usage.Input == 0 || rec.Usage.Output == 0 {
+	if rec.Usage.Input == 0 || rec.Usage.Output == 0 && !agent.SDKMeteredUnknown(cause) {
 		rec.Estimated = true
 		rec.Cost = max(rec.Cost, intent.Estimate)
 	}

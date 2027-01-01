@@ -260,6 +260,47 @@ func TestAgentSDKRunOutcomes(t *testing.T) {
 	}
 }
 
+func TestAgentSDKMeteredUnknown(t *testing.T) {
+	const zero = `{"status":"unknown","usage":{"input_tokens":27,"output_tokens":0}}`
+	for _, tc := range []struct {
+		name    string
+		code    int
+		body    string
+		metered bool
+	}{
+		{"gateway", 502, zero, true},
+		{"rate", 429, zero, true},
+		{"sync", 200, zero, true},
+		{"async", 202, zero, false},
+		{"redirect", 307, zero, false},
+		{"missing", 502, strings.Replace(zero, `,"output_tokens":0`, "", 1), false},
+		{"null", 502, strings.Replace(zero, `"output_tokens":0`, `"output_tokens":null`, 1), false},
+		{"duplicate", 502, strings.Replace(zero, `"output_tokens":0`, `"output_tokens":0,"output_tokens":0`, 1), false},
+		{"mixed", 502, strings.Replace(zero, `"usage"`, `"output":"{}","usage"`, 1), false},
+		{"unknown-key", 502, strings.Replace(zero, `"usage"`, `"extra":true,"usage"`, 1), false},
+		{"rejected", 502, strings.Replace(zero, "unknown", "rejected", 1), false},
+		{"overflow", 502, strings.Replace(zero, `"output_tokens":0`, `"output_tokens":0,"cache_read_tokens":28`, 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sends := 0
+			c := sdkTestClient(func(w http.ResponseWriter, r *http.Request) {
+				sends++
+				w.WriteHeader(tc.code)
+				io.WriteString(w, tc.body)
+			})
+			c.Options = Profile{RateLimitRetries: 2}
+			out, err := c.Plan(t.Context(), Task{Title: "test", Files: map[string]string{"a.go": "x"}})
+			if sends != 1 || out.Advice != "" || !UncertainResult(err) || IsTransient(err) || IsAuthError(err) ||
+				SDKMeteredUnknown(err) != tc.metered || SDKRejection(err) != nil || SDKMeteredUnknown(errors.Join(err, errIncomplete)) {
+				t.Fatal(sends, out, err)
+			}
+			if tc.metered && (out.Usage != (Usage{Input: 27}) || !SDKMeteredUnknown(fmt.Errorf("role: %w", err))) {
+				t.Fatal("lost confirmed zero", out, err)
+			}
+		})
+	}
+}
+
 func TestAgentSDKCredentialRotation(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		var keys []string

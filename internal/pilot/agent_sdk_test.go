@@ -74,7 +74,7 @@ func TestAgentSDKDeployment(t *testing.T) {
 }
 
 func TestAgentSDKDispatchAndCosts(t *testing.T) {
-	for _, mode := range []string{"ok", "rejected", "failed", "unknown", "unknown-metered", "billed-429", "async", "extra-tool"} {
+	for _, mode := range []string{"ok", "rejected", "failed", "unknown", "unknown-metered", "unknown-zero", "unknown-missing", "billed-429", "async", "extra-tool"} {
 		t.Run(mode, func(t *testing.T) {
 			old, repo := liveHarness(t)
 			cfg := sdkGatewayConfig(old.defaults)
@@ -108,6 +108,10 @@ func TestAgentSDKDispatchAndCosts(t *testing.T) {
 						code, raw = 502, `{"status":"unknown"}`
 					case "unknown-metered":
 						code, raw = 502, `{"status":"unknown",`+usage+`}`
+					case "unknown-zero":
+						code, raw = 502, `{"status":"unknown","usage":{"input_tokens":20,"output_tokens":0,"cache_read_tokens":4,"cache_write_tokens":3}}`
+					case "unknown-missing":
+						code, raw = 502, `{"status":"unknown","usage":{"input_tokens":20}}`
 					case "failed":
 						raw = `{"status":"failed","usage":{"input_tokens":7,"output_tokens":0}}`
 					case "billed-429":
@@ -144,13 +148,15 @@ func TestAgentSDKDispatchAndCosts(t *testing.T) {
 				status, want, cost, published = "pr_open", []string{"writer", "backup", "reviewer"}, .000092, 1
 			case "failed":
 				cost = .000014
-			case "unknown":
+			case "unknown-zero":
+				cost = .000042 // 13 ordinary inputs, 4 reads, 3 writes
+			case "unknown", "unknown-missing":
 				cost = cfg.route(false).writer.callEstimate()
 			case "extra-tool":
 				cost = .000064 // invalid envelope cannot grant a cache discount
 			}
 			if task.Status != status || !slices.Equal(calls, want) || len(task.Calls) != len(want) || len(repo.publications) != published ||
-				len(e.db.Inflight) != 0 || len(e.db.Pending) != 0 || e.step(t.Context()) || task.Calls[0].Estimated != (mode == "unknown") {
+				len(e.db.Inflight) != 0 || len(e.db.Pending) != 0 || e.step(t.Context()) || task.Calls[0].Estimated != (mode == "unknown" || mode == "unknown-missing") {
 				t.Fatal(task.Status, task.Error, calls, task.Calls)
 			}
 			if mode == "rejected" && (!task.Calls[1].Fallback || task.Calls[1].Provider != "partner" || task.Calls[0].Cost != 0) {
@@ -166,14 +172,18 @@ func TestAgentSDKDispatchAndCosts(t *testing.T) {
 			if next.step(t.Context()) || !slices.Equal(calls, want) || next.find(task.ID).Status != status {
 				t.Fatal("restart resent a run", calls)
 			}
-			if mode == "unknown-metered" {
+			if mode == "unknown-metered" || mode == "unknown-zero" {
+				output := 8
+				if mode == "unknown-zero" {
+					output = 0
+				}
 				for _, engine := range []*Engine{e, next} {
 					job := engine.find(task.ID)
 					if !job.interruptedCall() || len(job.Calls) != 1 {
 						t.Fatal("unknown SDK outcome must stop the job")
 					}
 					rec := job.Calls[0]
-					if rec.Estimated || rec.Usage != (agent.Usage{Input: 20, Output: 8, CacheRead: 4, CacheWrite: 3}) {
+					if rec.Estimated || rec.Usage != (agent.Usage{Input: 20, Output: output, CacheRead: 4, CacheWrite: 3}) {
 						t.Fatal("lost SDK error usage", rec)
 					}
 					checkCallSpend(t, .000004, rec.CacheReadUSD)

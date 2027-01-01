@@ -165,10 +165,15 @@ func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, qu
 			}
 			if c.Protocol == ProtocolAgentSDK {
 				if readErr == nil && resp.StatusCode >= 400 && resp.StatusCode < 600 {
-					if _, _, resultErr := wire.answer(raw, promptSpec{}); resultErr == ErrSDKRunFailed {
+					switch _, _, resultErr := wire.answer(raw, promptSpec{}); resultErr {
+					case ErrSDKRunFailed:
 						// A billed, terminal failure supersedes the HTTP
 						// status. Let the normal decoder settle its usage.
 						return raw, nil
+					case errSDKMeteredUnknown:
+						// Keep the result uncertain without losing evidence
+						// that the gateway explicitly reported zero output.
+						return raw, resultErr
 					}
 				}
 				if readErr != nil || resp.StatusCode < 400 || resp.StatusCode >= 600 || !sdkRejected(raw) {
