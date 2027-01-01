@@ -342,14 +342,14 @@ Content-Type: application/json
 
 请只在原会话内复用对应请求的上次成功响应。完整列表、摘要视图及不同的 `focus` 各自有独立的 `ETag`。筛选和翻页由浏览器完成。
 
-开发分支支持 `GET /api/v1/goals?view=summary`。可选参数 `focus` 为 16 位小写十六进制目标 ID。沿用顶层字段，按权限计算可见目标数。20 个以内返回全部详情。超过 20 个时，指定目标返回完整记录，其余目标只含 `id`、`repo`、`title`、`completed`、`blocked`、`summary: true` 和 `steps`。这些步骤只含 `title` 和可选的 `milestone`。获取完整步骤时使用 `GET /api/v1/goals?view=summary&focus=0123456789abcdef`，代入实际目标 ID。
+1.102.0 支持 `GET /api/v1/goals?view=summary`。可选参数 `focus` 为 16 位小写十六进制目标 ID。沿用顶层字段，按权限计算可见目标数。20 个以内返回全部详情。超过 20 个时，指定目标返回完整记录，其余目标只含 `id`、`repo`、`title`、`completed`、`blocked`、`summary: true` 和 `steps`。这些步骤只含 `title` 和可选的 `milestone`。获取完整步骤时使用 `GET /api/v1/goals?view=summary&focus=0123456789abcdef`，代入实际目标 ID。
 
 未指定、已不存在和超出访问范围的目标统一回退到第一个可见目标。没有可见目标时返回空列表。未知、重复或无效参数返回 400。无参数请求继续返回完整目标。
 
 
 ## 调整目标排队步骤
 
-开发分支支持 `POST /api/v1/goals/queue` 和 `POST /api/goals/queue`。先用同一身份和会话读取 `GET /api/v1/goals`，或读取[目标摘要](#长期目标条件请求)中已展开的目标。提交前核对以下可选字段。
+1.102.0 支持 `POST /api/v1/goals/queue` 和 `POST /api/goals/queue`。先用同一身份和会话读取 `GET /api/v1/goals`，或读取[目标摘要](#长期目标条件请求)中已展开的目标。提交前核对以下可选字段。
 
 | 字段 | 用法 |
 | --- | --- |

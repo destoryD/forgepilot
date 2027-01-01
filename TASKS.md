@@ -2,11 +2,11 @@
 
 上次基线为 `544fcfc`。原始扫描、审批和执行器可工作，状态为无版本 JSON，权限为单管理员。此后已实施下列改动。证据列按具体测试和版本记录，未验部分保持开放。
 
-## 未发布
+## 1.102.0 批次验收
 
-- [x] P1 [规划建议来源](docs/testing.md#规划建议来源)。角色可按需接收建议，容量校验、主备调用、工作流试算和任务计划按同一规则选择。维护脚本和服务端均拒绝放错位置的字段，历史配置保留显式空列表。已对照 1.101.1 和开发版程序，远端 CI 与容器升级随批次核验。
+- [x] P1 [规划建议来源](docs/testing.md#规划建议来源)。角色可按需接收建议，容量校验、主备调用、工作流试算和任务计划按同一规则选择。维护脚本和服务端均拒绝放错位置的字段，历史配置保留显式空列表。已对照 1.101.1 和本批次程序的恢复兼容性。
 
-- [x] P1 长期目标按需展开。在暂停调度的临时实例创建 43 个目标、86 个步骤，Edge 核对三页列表、里程碑检索、目标切换、304 和 320 像素布局。延迟旧响应的独立测试核对快速切换。全量 Go、竞态、vet 与 Linux 双架构启动恢复通过。[两轮对比测试](docs/testing.md#长期目标查询与刷新)覆盖重复和不同标题，远端验证随下一批版本进行。
+- [x] P1 长期目标按需展开。在暂停调度的临时实例创建 43 个目标、86 个步骤，Edge 核对三页列表、里程碑检索、目标切换、304 和 320 像素布局。延迟旧响应的独立测试核对快速切换。全量 Go、竞态、vet 与 Linux 双架构启动恢复通过。[两轮对比测试](docs/testing.md#长期目标查询与刷新)覆盖重复和不同标题。
 - [x] P1 [看板摘要传输](docs/testing.md#看板摘要传输)。按客户端能力压缩大摘要，浏览器核对首次请求、未变更与任务新增。全量状态、报告、任务详情保持原协议。看板仍需在浏览器中处理全部可见行。
 - [x] P1 [管理目标排队步骤](docs/testing.md#目标排队步骤验收)。Edge 验证里程碑加选、操作切换、冲突处理、权限、审计和重启。已检查 1.101.1 的回退限制。
 - [x] P1 [Token 用量分析](docs/testing.md#token-用量验收)。已核对调用协议、权限、重启、缓存拆分、环比、分页与汇总导出。真实第三方账单仍待授权。
@@ -405,7 +405,7 @@
 | 服务商条件与密钥切换 | 查找会执行的主备角色 | 本地及 CI 已验 | 条件筛选、失效提示 | 轮换和绑定分别核对 | 配置入卷，检查仅在内存 | providers、providers/check | Go、竞态、Edge | 复用 ID 的历史费用无法按地址拆分 | P1 | 首选换回原编号和并发晚到均不恢复旧命中，不公开仓库名 | TestProviderCatalogReturningKey、TestProviderBindingConditions、test-provider-conditions.cjs |
 | 模型价格与路由条件 | 导入多服务商的角色和选择规则 | 本地及 CI 已验 | 主备单价、导入、向导、错误定位 | 检查原始数字与显式空值 | 格式 10 当前和历史设置 | config/validate、settings、workflows/preview | Go、HTTP、维护、Edge | 已丢失的原始价格和选择条件无法重建 | P0 | 不误继承，不扩大范围，保留合法零值和默认服务商 | TestBudgetJSON、test-role-budget-input.cjs、test-review-budget.cjs、test-maintenance.py |
 | 定时扫描每日名额 | 剩余任务数少于扫描候选数 | 本地已验 | 显示 UTC 记账日与全局余量 | 领取后核对名额，入队时复查 | 沿用格式 10 与整组分钟记录 | GET schedules | Go、HTTP、Edge、真实分钟与重启 | 历史零新增不能区分跳过和无候选 | P0 | 满额不读仓库或打断预览，最后一项入队不误报，真实错误可见 | TestScheduleDailyAdmission、TestScheduleDailyConcurrentAdmission、test-goal-quota-volume.cjs |
-| 长期目标检索 | 在多个仓库中找出受阻里程碑 | 开发分支已验 | 关键词、进度、仓库、分页和按需展开 | 按授权读取摘要，当前目标返回完整步骤 | 复用格式 10，按顺序重建步骤索引 | GET goals、view=summary、focus | Go、HTTP、竞态、Edge、基准 | 切换目标仍会下载全部可见标题 | P1 | 无匹配不泄露旧详情，仓库移除不扩大选择，迟到结果不覆盖新目标 | TestGoalSummaryProjection、TestGoalSummaryHTTP、test-goal-filters.cjs、test-goal-summary.cjs |
+| 长期目标检索 | 在多个仓库中找出受阻里程碑 | 本地已验 | 关键词、进度、仓库、分页和按需展开 | 按授权读取摘要，当前目标返回完整步骤 | 复用格式 10，按顺序重建步骤索引 | GET goals、view=summary、focus | Go、HTTP、竞态、Edge、基准 | 切换目标仍会下载全部可见标题 | P1 | 无匹配不泄露旧详情，仓库移除不扩大选择，迟到结果不覆盖新目标 | TestGoalSummaryProjection、TestGoalSummaryHTTP、test-goal-filters.cjs、test-goal-summary.cjs |
 | 目标队列 | 按里程碑调整执行顺序 | 本地已验 | 勾选、核对、发布提示、失败恢复 | 锁内校验权限和队列版本 | 状态、顺序、日志和审计一起写入 | POST goals/queue | Go、Edge、维护脚本、旧版对照 | 旧版拒绝含新审计的卷 | P1 | 过期整批拒绝，优先不跳过依赖，重启保持队列 | [验收](docs/testing.md#目标排队步骤验收) |
 | 目标刷新与提交 | 在等待审批或网络恢复时跟踪进度 | 本地已验 | 条件轮询、草稿与提交保护 | 先核对身份和记账日再验证标识 | 沿用格式 10 | 目标接口、ETag | 身份变化、重启、跨日和模拟响应 | 其他任务变化可能使标识失效 | P0 | 旧响应不能解锁新提交，找回草稿后读取真实额度 | TestGoalView、test-goal-recovery.cjs、test-goal-stale.cjs |
 | 预算数字校验 | 极小预算不得变为无上限 | 本地已验 | 角色、向导、文件导入 | 按字段检查原始数值 | 部署及格式 10 当前和历史设置 | 配置校验、设置、试算 | Go、HTTP、Edge、维护 | 旧版已保存为 0 的原值无法获知 | P0 | 拒绝下溢或空值，真正的 0 遵守各层规则 | TestBudgetJSON、test-role-budget-input.cjs、test-maintenance.py |
@@ -523,7 +523,7 @@
 | 查询与详情 | 大量历史任务 | 部分 | 摘要、详情和报告分开读 | 游标、条件请求和摘要压缩 | 进程版本 | tasks、state | 并发、权限、浏览器、传输基准 | 看板仍取全部摘要 | P1 | 不可跨授权查阅，失效游标拒绝，旧补丁不可审批 | TestTaskQueryKeysetPagination、TestTaskViewsContentAndScope、TestDashboardSummaryGzip、test-goal-summary.cjs、scripts/test-ui.cjs |
 | 批量创建 | 多仓库并行维护 | 已有 | 表格与清单导入 | 原子准入、幂等重放 | 256 批回执 | tasks/bulk | 模拟、并发、浏览器 | 恢复较早备份后需人工核对 | P1 | 断网重试返回相同 ID 和计数 | TestBulkTasksPreviewCommitOrderAndRestart、scripts/test-ui.cjs |
 | 仓库策略 | 核心仓库需审批且审查规范不同 | 已有 | 策略、预览、导入及回滚 | 派发隔离、审批复核、反馈分流 | 设置及历史 | settings、两种 preview | 本地模型协议、Edge、恢复 | 不能替换自定义角色或覆盖测试命令 | P1 | 全局约束不放松，热更新不串仓，原审批仍可复核 | TestRepoPolicyRuntimePerRepoIsolation、TestRepoPolicyLegacyAdditionReview、test-repo-policies.cjs |
-| 规划建议来源 | 分析只接收所需建议，复审可独立判断 | 开发分支已验 | 接收模式、依赖提示、试算及任务计划 | 按完成批次过滤并核对输入上限 | 格式 10 保存来源，正文仅在本轮内存中使用 | settings、workflows/preview、tasks/{id} | Go、维护、Edge、离线新旧程序 | 其他输出仍可间接携带内容，未覆盖通用节点映射 | P1 | 遗留配置兼容，空数组重启不丢，主备使用相同范围，重审无建议 | TestAdviceSourcesPersistAndRollback、TestAdviceFromRuntime、test-advice-sources.cjs |
+| 规划建议来源 | 分析只接收所需建议，复审可独立判断 | 本地已验 | 接收模式、依赖提示、试算及任务计划 | 按完成批次过滤并核对输入上限 | 格式 10 保存来源，正文仅在本轮内存中使用 | settings、workflows/preview、tasks/{id} | Go、维护、Edge、离线新旧程序 | 其他输出仍可间接携带内容，未覆盖通用节点映射 | P1 | 遗留配置兼容，空数组重启不丢，主备使用相同范围，重审无建议 | TestAdviceSourcesPersistAndRollback、TestAdviceFromRuntime、test-advice-sources.cjs |
 | 工作流试算 | 选择模板、对比返修 | 已有 | 阶段图和草稿 | 9 个内置模板 | 已有角色版本 | workflows/preview | 模拟、权限、浏览器 | 作用域为全局 | P1 | 预览不写入，模板不能削弱审批与测试 | TestWorkflowTemplateApprovalAndRollback、TestWorkflowTemplatesHTTP |
 | 状态恢复 | 容器重建 | 已有 | 故障提示 | 单写锁与校验 | 旧格式分版备份 | state | 重启 | 整库快照写入 | P0 | 拒绝未知版本并保留原数据 | TestStateUpgradeAndRecovery、TestMigrationPreservesLegacyGlobalToken |
 | 模型路由 | 按来源、复杂度和费用选择主模型与审查模型 | 已有 | 匹配、导入、超限提示 | 领取时冻结，调用前复核 | 在线覆盖与历史 | settings/state/workflows | HTTP、并发、浏览器 | 启发式分类，估价无法限制上游实际账单 | P1 | 超限回到默认模型，仍超限不派发，不消耗尝试次数 | TestModelRouteAdaptiveLiveHTTPAndFrozenPricing、TestModelRouteAdaptiveSettledOverage、scripts/test-ui.cjs |
