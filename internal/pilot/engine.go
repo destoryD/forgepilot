@@ -742,6 +742,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		p = agent.Proposal{Summary: t.Summary, Changes: maps.Clone(draft.Changes)}
 	} else {
 		req.DependencyPaths = t.currentGoalPaths(visible)
+		t.advice = new(adviceHandoff)
 		p, err = e.draft(ctx, t, path, &req)
 		req.DependencyPaths = nil // independent review uses only the proposed changes
 		if err != nil {

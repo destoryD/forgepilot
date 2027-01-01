@@ -71,7 +71,7 @@
   function profile(p,role,cfg) {
     const optional = ["planner","repair","specialist"].includes(role);
     const custom = role==="specialist";
-    record(p,[...fieldNames,...(optional ? ["enabled"] : []),...(custom ? ["stage","name","when","parallel","depends_on","sources"] : [])]);
+    record(p,[...fieldNames,...(optional ? ["enabled"] : []),...(custom ? ["stage","name","when","parallel","depends_on","sources","advice_from"] : [])]);
     if(optional) check(typeof p.enabled==="boolean","可选角色必须指定布尔值 enabled。");
     if(custom) check(typeof p.name==="string" && p.name.trim() && ["plan","review"].includes(p.stage),"请检查子 Agent 名称与执行阶段。");
     check(!p.retry_delay_seconds || p.rate_limit_retries>0,"请先启用限流重试，再设置首次等待。");
@@ -83,7 +83,7 @@
     const routes = [p,...(p.fallback?[p.fallback]:[])];
     for(const route of routes) {
       for(const [key,value] of Object.entries(route)) {
-        if(["fallback","enabled","parallel","depends_on","sources"].includes(key)) continue;
+        if(["fallback","enabled","parallel","depends_on","sources","advice_from"].includes(key)) continue;
         if(key==="rate_limit_retries" || key==="retry_delay_seconds") {
           const max=key==="rate_limit_retries" ? 2 : 60;
           check(Number.isInteger(value) && value>=0 && value<=max,"限流重试次数应为 0–2 的整数，首次等待应为 0–60 秒的整数。");
@@ -128,6 +128,13 @@
       const previous = new Map([["规划",{stage:"plan",enabled:team.planner.enabled}],["审查",{stage:"review",enabled:true}]]);
       for(const s of team.specialists) {
         profile(s,"specialist",config);
+        if (s.advice_from!==undefined) {
+          check(window.ForgeOrchestration.validAdvice(s.advice_from),
+            "规划建议来源必须是无重复的角色名称数组。不接收请填 []，接收全部已完成批次请省略 advice_from。");
+          for (const name of s.advice_from) cleanText(name);
+          // The full editor checks each source after all roles are mounted.
+          // A reviewer may precede its analysis roles in this file.
+        }
         if (s.sources!==undefined) {
           check(Array.isArray(s.sources) && s.sources.length>0 && new Set(s.sources).size===s.sources.length &&
             s.sources.every(id=>typeof id==="string" && Object.hasOwn(window.ForgeAgents.routeSources,id)),
@@ -185,7 +192,7 @@
           <input type="file" hidden accept=".json,application/json" data-rl="import">
           <small>JSON · 128 KiB 以内</small>
         </div>
-        <p>角色文件包含模型参数、附加指令和模板 ID。模板正文请单独导出，迁移时先导入提示词库。请勿填写敏感信息。</p>
+        <p>角色文件包含模型参数、建议来源、附加指令和模板 ID。模板正文请单独导出，迁移时先导入提示词库。请勿填写敏感信息。</p>
         <p data-rl="notice" aria-live="polite" hidden></p>
       </div>`;
     root.querySelector(".ag-preview").after(box);

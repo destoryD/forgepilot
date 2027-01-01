@@ -15,7 +15,7 @@
 #review-quote-plan .dp-role {background:var(--subtle)}
 .dp-line,.dp-model,.dp-step {display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;justify-content:space-between}
 .dp-line .dp-cost {font-size:12px;font-weight:600;white-space:nowrap}
-.dp-lead,.dp-model span,.dp-fallback,.dp-body>p,.dp-step span {color:var(--muted);font-size:12px}
+.dp-lead,.dp-model span,.dp-advice,.dp-fallback,.dp-body>p,.dp-step span {color:var(--muted);font-size:12px}
 .dp-lead {padding-left:21px}
 .dp-context-warning {
   display:grid;gap:3px;margin-top:6px;padding:10px 12px;border-radius:8px;

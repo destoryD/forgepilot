@@ -60,12 +60,66 @@ func (s Specialist) applies(source string, repair bool) bool {
 		(s.When == "" || s.When == "first" && !repair || s.When == "repair" && repair)
 }
 
+// Nil keeps the original behaviour. An explicitly empty list turns off
+// direct planning input and must survive settings and template round trips.
+type AdviceSources []string
+
+func (names AdviceSources) valid() bool {
+	if len(names) > 7 {
+		return false
+	}
+	for i, name := range names {
+		if !validSpecialistName(name) || slices.Contains(names[:i], name) {
+			return false
+		}
+	}
+	return true
+}
+
+func (names *AdviceSources) UnmarshalJSON(raw []byte) error {
+	var list []string
+	if json.Unmarshal(raw, &list) != nil || list == nil || !AdviceSources(list).valid() {
+		return errors.New("规划建议来源必须是最多含 7 个不重复角色名的数组")
+	}
+	*names = list
+	return nil
+}
+
+func (team AgentTeam) adviceFrom(name string) AdviceSources {
+	for _, s := range team.Specialists {
+		if s.Name == name {
+			return s.AdviceFrom
+		}
+	}
+	return nil
+}
+
+func (names AdviceSources) includes(name string) bool {
+	return names == nil || slices.Contains(names, name)
+}
+
 // Requiring every edge to point to a previous node makes cycles impossible.
 // A condition on an upstream node must cover every run of its dependent.
 func validateOrchestration(team AgentTeam) error {
 	previous := map[string]Specialist{
 		"规划": {Stage: "plan", OptionalAgent: team.Planner},
 		"审查": {Stage: "review", OptionalAgent: OptionalAgent{Enabled: true}},
+	}
+	// Review always follows the entire planning stage, even when the
+	// corresponding editor cards have been interleaved.
+	plans := map[string]Specialist{"规划": previous["规划"]}
+	used := map[string]bool{"主 agent": true, "审查": true, "规划": true, "返修": true}
+	for _, s := range team.Specialists {
+		key := strings.ToLower(s.Name)
+		if !validSpecialistName(s.Name) || used[key] {
+			return errors.New("自定义 Agent 名称应唯一，非空且不超过 64 字节")
+		}
+		used[key] = true
+		if s.Stage == "plan" {
+			plans[s.Name] = s
+		} else if s.Stage != "review" {
+			return errors.New("子 Agent 阶段必须是 plan 或 review")
+		}
 	}
 	for _, s := range team.Specialists {
 		if !s.Sources.valid() {
@@ -90,6 +144,21 @@ func validateOrchestration(team AgentTeam) error {
 				return fmt.Errorf("%s 的前置角色 %s 未覆盖全部所选任务来源", s.Name, name)
 			}
 			seen[name] = true
+		}
+		if !s.AdviceFrom.valid() {
+			return fmt.Errorf("%s 的规划建议来源无效或重复", s.Name)
+		}
+		for _, name := range s.AdviceFrom {
+			parent, ok := plans[name]
+			if !ok || s.Stage == "plan" && previous[name].Stage != "plan" {
+				return fmt.Errorf("%s 只能接收已完成规划角色的建议", s.Name)
+			}
+			if s.Stage == "plan" && s.Parallel && !seen[name] {
+				return fmt.Errorf("%s 必须先将 %s 加入并行依赖才能接收其建议", s.Name, name)
+			}
+			if s.Enabled && !parent.Enabled || parent.When != "" && parent.When != s.When || !parent.Sources.covers(s.Sources) {
+				return fmt.Errorf("%s 的建议来源 %s 未启用或未覆盖执行条件和任务来源", s.Name, name)
+			}
 		}
 		previous[s.Name] = s
 	}
@@ -163,10 +232,44 @@ func adviceLine(name, advice string) string {
 	return "[" + name + "] " + advice + "\n"
 }
 
+// Keep provenance alongside the complete writer input. Advice is untrusted
+// free text and can contain arbitrary newlines or another role's label.
+type advicePart struct{ name, line string }
+type adviceHandoff struct{ parts []advicePart }
+
+func (h *adviceHandoff) add(req *agent.Task, name, line string) {
+	h.parts = append(h.parts, advicePart{name, line})
+	req.Advice += line
+}
+
+func (t Task) roleInput(r role, req agent.Task) agent.Task {
+	if t.reviewDraft != nil || t.ReviewSource != 0 {
+		req.Advice = ""
+		return req
+	}
+	from := t.dispatch.team().adviceFrom(r.name)
+	if from == nil {
+		return req
+	}
+	var selected strings.Builder
+	if t.advice != nil {
+		for _, part := range t.advice.parts {
+			if from.includes(part.name) {
+				selected.WriteString(part.line)
+			}
+		}
+	}
+	req.Advice = selected.String()
+	return req
+}
+
 func (e *Engine) runAdvisors(ctx context.Context, t Task, path route, req *agent.Task) error {
 	pending, count, err := remainingWaves(t, path, false)
 	if err != nil {
 		return err
+	}
+	if t.advice == nil {
+		t.advice = new(adviceHandoff)
 	}
 	// Advice grows after each wave. Recheck only the remaining inputs,
 	// including the writer and reviewers, before starting any more work.
@@ -174,8 +277,8 @@ func (e *Engine) runAdvisors(ctx context.Context, t Task, path route, req *agent
 		return err
 	}
 	for _, wave := range pending[:count] {
-		input := *req
 		advice, waveErr := runWave(ctx, wave, func(r role) (string, error) {
+			input := t.roleInput(r, *req)
 			var output string
 			err := e.invoke(ctx, t, r, func(client Models) (agent.Usage, error) {
 				a, ok := client.(planner)
@@ -198,7 +301,9 @@ func (e *Engine) runAdvisors(ctx context.Context, t Task, path route, req *agent
 		}
 		// A wave settles in full. Preserve the configured order and never
 		// discard part of a paid result to make the next request fit.
-		req.Advice += strings.Join(advice, "")
+		for i, line := range advice {
+			t.advice.add(req, wave[i].name, line)
+		}
 		pending = pending[1:]
 		if _, err := checkTaskContext(t, *req, nil, pending); err != nil {
 			return err
@@ -229,9 +334,10 @@ func (e *Engine) runReviewers(ctx context.Context, t Task, roles []role, req age
 	var verdicts []string
 	for i, wave := range waves {
 		results, err := runWave(ctx, wave, func(r role) (string, error) {
+			input := t.roleInput(r, req)
 			var verdict string
 			err := e.invoke(ctx, t, r, func(client Models) (agent.Usage, error) {
-				rev, err := client.Review(ctx, req, p)
+				rev, err := client.Review(ctx, input, p)
 				if err != nil {
 					if ctx.Err() == nil && agent.IsTransient(err) {
 						err = &temporaryReviewerError{err}

@@ -4,13 +4,17 @@
   const field = (card, key) => card.querySelector(`[data-orch="${key}"]`);
   const checks = card => Array.from(card.querySelectorAll('[data-orch="depends"]'));
   const selectedDependencies = card => checks(card).filter(el => el.checked).map(el => el.value);
+  const adviceChecks = card => Array.from(card.querySelectorAll('[data-orch="advice-source"]'));
+  const selectedAdvice = card => adviceChecks(card).filter(el=>el.checked).map(el=>el.value);
+  const validAdvice = list => Array.isArray(list) && list.length<=6 && new Set(list).size===list.length &&
+    list.every(name=>typeof name==="string" && name && name.trim()===name);
   const sources = card => Array.from(card.querySelectorAll('[data-orch="source"]'));
   const coversSources = (parent,child) => !parent.sources ||
     !!child.sources && child.sources.every(id=>parent.sources.includes(id));
   const phases = {plan:"规划", review:"审查"};
   const conditions = ["", "first", "repair"];
 
-  function mount(card, profile) {
+  function mount(card, profile, source) {
     const box = document.createElement("div");
     box.className = "orch-box";
     box.innerHTML = `
@@ -27,7 +31,20 @@
         <button type="button" class="ag-action" data-orch="all-sources">恢复所有来源</button>
       </details>
       <p class="orch-note"></p>
-      <fieldset hidden><legend>等待以下角色完成</legend><div class="orch-options"></div></fieldset>`;
+      <fieldset hidden><legend>等待以下角色完成</legend><div class="orch-options"></div></fieldset>
+      <div class="orch-advice">
+        <label>接收规划建议<select data-orch="advice-mode">
+          <option value="all">全部已完成的规划批次</option>
+          <option value="none">不接收</option>
+          <option value="selected">指定角色</option>
+        </select></label>
+        <fieldset hidden>
+          <legend>建议来源（可多选）</legend>
+          <p class="orch-advice-rule"></p>
+          <div class="orch-options"></div>
+        </fieldset>
+        <p>仅控制直接传入此角色的规划建议，不改变执行顺序。单独复测和重审时没有规划输入。</p>
+      </div>`;
     card.querySelector(".ag-body .ag-pair").after(box);
     const when = field(card,"when");
     if (profile.when && !conditions.includes(profile.when)) when.add(new Option("无效的执行条件", profile.when));
@@ -62,6 +79,24 @@
       input.checked = true;
       box.querySelector(".orch-options").append(input);
     }
+    const mode=field(card,"advice-mode"), list=profile.advice_from;
+    if (list!==undefined && !validAdvice(list)) {
+      mode.add(new Option("配置无效，请重新选择","invalid"));
+      mode.value="invalid";
+      return;
+    }
+    mode.value=list===undefined ? "all" : list.length ? "selected" : "none";
+    // A copy or an appended recipe can carry paused choices in memory.
+    // An ordinary import or reload always starts with the saved list alone.
+    const held=source && mode.value===field(source,"advice-mode").value ? selectedAdvice(source) : [];
+    for (const name of list?.length ? list : held) {
+      const input=document.createElement("input");
+      input.type="checkbox";
+      input.dataset.orch="advice-source";
+      input.value=name;
+      input.checked=true;
+      box.querySelector(".orch-advice .orch-options").append(input);
+    }
   }
 
   function read(card, value) {
@@ -74,6 +109,15 @@
       const deps = selectedDependencies(card);
       if (deps.length) value.depends_on = deps;
     }
+    const mode=field(card,"advice-mode").value;
+    if (mode==="none") value.advice_from=[];
+    else if (mode==="selected") {
+      // Keep an unfinished selection distinct from a deliberate opt-out.
+      // Validation blocks this draft sentinel from being saved or exported.
+      const names=selectedAdvice(card);
+      value.advice_from=names.length ? names : null;
+    }
+    else if (mode!=="all") value.advice_from=null;
   }
 
   function validate(card, profile, problem) {
@@ -88,6 +132,65 @@
         el.disabled=!el.checked;
         if (el.checked) problem(el,el.dataset.problem);
       }
+    }
+    const mode=field(card,"advice-mode");
+    mode.removeAttribute("aria-invalid");
+    if (profile.advice_from===null) problem(mode,mode.value==="selected" ?
+      "请至少选择一个建议来源，或将接收方式改为「不接收」。" : "请重新选择规划建议的接收方式。");
+    for (const el of adviceChecks(card)) {
+      el.removeAttribute("aria-invalid");
+      if (mode.value==="selected" && el.dataset.problem) {
+        el.disabled=!el.checked;
+        if (el.checked) problem(el,el.dataset.problem);
+      }
+    }
+  }
+
+  function adviceInputs(card,item,plans,previous) {
+    const box=card.querySelector(".orch-advice"), group=box.querySelector("fieldset");
+    const area=group.querySelector(".orch-options");
+    const selected=selectedAdvice(card);
+    group.hidden=field(card,"advice-mode").value!=="selected";
+    if (group.hidden) return;
+    const review=item.stage==="review";
+    box.querySelector(".orch-advice-rule").textContent=review ?
+      "可选内置规划和任意分析角色，与审查阶段的等待条件相互独立。" :
+      item.parallel ? "只能选择上方已勾选、需要等待的规划或分析角色。" :
+      "可选内置规划和列表中排在当前角色之前的分析角色。";
+    const candidates=new Map();
+    for (const parent of plans) {
+      const name=parent.name;
+      if (!name || parent===item) continue;
+      const reason=!review && !previous.includes(parent) ? "排在当前角色之后" :
+        !review && item.parallel && !item.depends_on?.includes(name) ? "未设为等待角色" :
+        item.enabled && !parent.enabled ? "角色未启用" :
+        parent.when && parent.when!==item.when ? "执行条件不匹配" :
+        !coversSources(parent,item) ? "任务来源不匹配" : "";
+      candidates.set(name,reason);
+    }
+    for (const name of selected) {
+      if (!candidates.has(name)) candidates.set(name,"角色已改名、移除或阶段不符");
+    }
+    const signature=JSON.stringify([...candidates]);
+    if (area.dataset.signature===signature) return;
+    area.dataset.signature=signature;
+    area.replaceChildren();
+    // Preserve imported order even when the recipient precedes its sources.
+    for (const name of new Set([...selected,...candidates.keys()])) {
+      const reason=candidates.get(name);
+      const label=document.createElement("label"), input=document.createElement("input");
+      label.className="orch-check";
+      input.type="checkbox";
+      input.dataset.orch="advice-source";
+      input.value=name;
+      input.checked=selected.includes(name);
+      if (reason) {
+        input.dataset.problem="建议来源「"+name+"」不可用（"+reason+"），请取消勾选或调整角色配置。";
+        label.classList.add("orch-warning");
+        input.disabled=!input.checked;
+      }
+      label.append(input,document.createTextNode(name+(reason ? " · "+reason : "")));
+      area.append(label);
     }
   }
 
@@ -141,14 +244,15 @@
 
   // Use the card index as the editing target. Names are still editable,
   // including transient duplicates and empty values in an unfinished draft.
-  function groups(agents, stage, when, source) {
+  function groups(agents, stage, when, source, recheck=false) {
     const roles = [];
     if (stage === "review" || agents.planner?.enabled) {
       roles.push({name:phases[stage],role:stage==="plan" ? "planner" : "reviewer"});
     }
     for (const [index,s] of (agents.specialists || []).entries()) {
       if (s.enabled && s.stage===stage && (!s.when || s.when===when) && (!s.sources || s.sources.includes(source))) {
-        roles.push({name:s.name,role:"specialist",index,parallel:s.parallel,depends_on:s.depends_on});
+        roles.push({name:s.name,role:"specialist",index,parallel:s.parallel,depends_on:s.depends_on,
+          advice:recheck ? undefined : s.advice_from});
       }
     }
     const levels = new Map(), waves = [];
@@ -175,8 +279,15 @@
     button.dataset.routeRole = item.role;
     const order = item.index===undefined ? "" : "第 "+(item.index+1)+" 个子 Agent ";
     if (item.index!==undefined) button.dataset.roleIndex = item.index;
-    button.setAttribute("aria-label",label+" · 编辑"+order+name);
     button.textContent = name;
+    if (item.advice!==undefined) {
+      const hint=document.createElement("small");
+      hint.textContent=item.advice===null ? "待选建议来源" :
+        item.advice.length ? item.advice.length+" 个建议来源" : "不接收规划建议";
+      button.title=item.advice?.length ? "建议来源 · "+item.advice.join("、") : hint.textContent;
+      button.append(hint);
+    }
+    button.setAttribute("aria-label",label+" · 编辑"+order+name+(button.title ? " · "+button.title : ""));
     return button;
   }
 
@@ -200,7 +311,7 @@
     const items = team.specialists || [];
     // Avoid replacing focused controls when unrelated fields are refreshed.
     const signature = JSON.stringify([source,recheck,team.planner?.enabled,team.repair?.enabled,
-      items.map(s=>[s.enabled,s.name,s.stage,s.when,s.parallel,s.depends_on,s.sources])]);
+      items.map(s=>[s.enabled,s.name,s.stage,s.when,s.parallel,s.depends_on,s.sources,{advice:s.advice_from}])]);
     if (route.dataset.signature===signature) return;
     route.dataset.signature=signature;
     route.replaceChildren();
@@ -213,7 +324,7 @@
       title.textContent = label;
       row.append(title);
       const plans = recheck ? {waves:[]} : groups(team,"plan",when,source);
-      const reviews = groups(team,"review",when,source);
+      const reviews = groups(team,"review",when,source,recheck);
       const problem = plans.invalid || reviews.invalid;
       if (problem) {
         const warning = document.createElement("div");
@@ -240,15 +351,17 @@
     }
     root.querySelector(".orch-guide").textContent = "当前预览「"+window.ForgeAgents.routeSources[source]+"」。选择角色可编辑。"+
       (parallel ? "同组角色可并行，实际并发受服务商、模型和角色名额限制。" : "")+
-      (recheck ? "先核对原补丁的基准，再复测并按原轮次审查。发布前须人工批准。" : "");
+      (recheck ? "先核对原补丁的基准，再复测并按原轮次审查。单次重审没有规划输入，发布前须人工批准。" : "");
   }
 
   function refresh(root, team) {
     const cards = root.querySelectorAll('[data-role="specialist"]');
     const previous = [{name:phases.plan,stage:"plan",enabled:team.planner?.enabled},{name:phases.review,stage:"review",enabled:true}];
     const items = team.specialists || [];
+    const plans=[previous[0],...items.filter(s=>s.stage==="plan")];
     for (const [i,item] of items.entries()) {
       dependencyInputs(cards[i],item,previous);
+      adviceInputs(cards[i],item,plans,previous);
       previous.push(item);
     }
     drawRoute(root,team);
@@ -261,5 +374,5 @@
     drawRoute(root,team);
   }
 
-  window.ForgeOrchestration = {mount, read, selectedDependencies, validate, refresh, chooseView, drawRoute, coversSources};
+  window.ForgeOrchestration = {mount, read, selectedDependencies, validate, refresh, chooseView, drawRoute, coversSources, validAdvice};
 })();

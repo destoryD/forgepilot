@@ -25,7 +25,9 @@ module.exports=async function dispatchPlanUI({page,url,id,snap=async()=>{}}) {
   const review={stage:"review",wave:1,roles:[role("独立审查","review-v1",.007)]};
   const last={stage:"review",wave:2,roles:[role("回归检查","qa-v1",.005)]};
   const base={...quote,reserved_usd:.04,repair:false,review_only:false,approval:"required",
-    test_timeout_seconds:300,waves:[first,code,review,last]};
+    test_timeout_seconds:300,waves:[first,{...code,roles:[{...writer,advice_from:["任务拆解","风险检查"]}]},
+      {...review,roles:[{...review.roles[0],advice_from:["任务拆解"]}]},
+      {...last,roles:[{...last.roles[0],advice_from:[]}]}]};
   const row=summary.tasks.find(t=>t.id===id);
   const tasks=[id,other].map(key=>({...row,id:key,paused:false,status:"queued",
     title:key===id?"为已付款订单补充重复扣款检查":"核对订单取消后的退款状态"}));
@@ -119,6 +121,8 @@ module.exports=async function dispatchPlanUI({page,url,id,snap=async()=>{}}) {
     assert.match(await stage("approval").innerText(),/人工审批/);
     assert.match(await stage("code").innerText(),/180 秒.*429.*重试 2 次/);
     assert.match(await stage("code").innerText(),/plan-writer-v2/);
+    assert.deepEqual(await panel.locator(".dp-advice").allInnerTexts(),
+      ["规划建议来自 任务拆解、风险检查","规划建议来自 任务拆解","不接收规划建议"]);
     assert.equal(await stage("code").locator(".dp-cost").innerText(),"$0.018");
     const backup=await stage("code").locator(".dp-fallback").innerText();
     assert.ok(backup.includes("standby / writer-backup") && backup.includes("90 秒") && backup.includes("已含 $0.006"));
@@ -215,6 +219,8 @@ module.exports=async function dispatchPlanUI({page,url,id,snap=async()=>{}}) {
       assert.ok((await panel.innerText()).includes(marker));
     } else await ordinary();
     for (const invalid of [undefined,null,{...base,complexity:"unexpected"},{...base,complexity:["standard"]},
+      {...base,waves:[first,{...code,roles:[{...writer,advice_from:["不存在"]}]},review,last]},
+      {...base,waves:[first,{...code,roles:[{...writer,advice_from:null}]},review,last]},
       {...base,approval:"unexpected"},{...base,test_timeout_seconds:0},
       {...base,waves:[code,first,review,last]},{...base,waves:[first,code,review]},
       {...base,attempt_usd:.046,reserved_usd:.046},{...base,review_only:true},

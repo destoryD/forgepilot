@@ -30,6 +30,7 @@
         (p.review_only && (p.approval !== "required" || t.review_retry?.queued !== true))) return false;
     let previous = -1, total = 0, size = 0;
     const seen = [0,0,0];
+    const plans = new Set();
     for (const w of p.waves) {
       const index = stages.indexOf(w?.stage);
       if (index < 0 || index < previous || w.wave !== ++seen[index] ||
@@ -40,21 +41,27 @@
       if (size > 9) return false;
       for (const r of w.roles) {
         if (!modelOK(r) || !label(r.name)) return false;
+        const names = r.advice_from;
+        if (names !== undefined && (!Array.isArray(names) || names.length > plans.size ||
+            new Set(names).size !== names.length || names.some(name=>!plans.has(name)))) return false;
         const b = r.fallback;
         if (b !== undefined && (!modelOK(b) || b.fallback || b.reserved_usd > r.reserved_usd)) return false;
         total += r.reserved_usd;
       }
+      if (w.stage === "plan") for (const r of w.roles) plans.add(r.name);
     }
     return seen[2] > 0 && seen[1] === Number(!p.review_only) &&
       Math.abs(total-p.reserved_usd) <= 1e-10*Math.max(1,p.reserved_usd);
   }
 
   const model = r => `<code>${esc(r.provider === "default" ? "默认" : r.provider)} / ${esc(r.model)}</code>`;
-  function role(r) {
+  function role(r,hasPlans) {
     const b = r.fallback;
+    const names = hasPlans && r.advice_from;
     return `<div class="dp-role">
       <div class="dp-line"><strong>${esc(r.name)}</strong><span class="dp-cost">${esc(preciseMoney(r.reserved_usd))}</span></div>
       <div class="dp-model">${model(r)}<span>${r.timeout_seconds} 秒 · ${esc(window.ForgeAgents.retrySchedule(r))}</span></div>
+      ${names ? `<div class="dp-advice">${names.length ? "规划建议来自 "+esc(names.join("、")) : "不接收规划建议"}</div>` : ""}
       ${b ? `<div class="dp-fallback">备用 ${model(b)} · ${b.timeout_seconds} 秒 · 已含 ${esc(preciseMoney(b.reserved_usd))}</div>` : ""}
     </div>`;
   }
@@ -90,7 +97,7 @@
   }
   function render(p,open,quote) {
     const steps = [];
-    let roles = 0;
+    let roles = 0, hasPlans = false;
     function step(stage,title,note,content="") {
       steps.push(`<li data-stage="${stage}"><div class="dp-step"><strong>${title}</strong>${note ? `<span>${note}</span>` : ""}</div>${content}</li>`);
     }
@@ -100,7 +107,8 @@
       roles += w.roles.length;
       const name = w.stage === "code" && p.repair ? "返修代码" : labels[w.stage];
       const sequence = w.stage !== "code" && p.waves.some(other=>other.stage===w.stage && other.wave>1);
-      step(w.stage,name+(sequence ? " · 第 "+w.wave+" 组" : ""),w.roles.length>1 ? w.roles.length+" 个角色可并行，受可用名额限制" : "",w.roles.map(role).join(""));
+      step(w.stage,name+(sequence ? " · 第 "+w.wave+" 组" : ""),w.roles.length>1 ? w.roles.length+" 个角色可并行，受可用名额限制" : "",w.roles.map(r=>role(r,hasPlans)).join(""));
+      if (w.stage === "plan") hasPlans=true;
       if (w.stage === "code") test();
     }
     const required = p.approval === "required";

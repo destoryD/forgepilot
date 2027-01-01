@@ -315,7 +315,7 @@
   const action = (id,label,title = label) => `<button type="button" class="ag-action" data-action="${id}"
     aria-label="${title}" title="${title}">${label}</button>`;
 
-  function cardFor(role, profile, allowModels) {
+  function cardFor(role, profile, allowModels, source) {
     const card = document.createElement("article");
     card.className = "ag-card";
     card.dataset.role = role;
@@ -400,7 +400,7 @@
       const val=profile.fallback?.[el.dataset.fb] ?? "";
       if (el.dataset.fb==="provider") el.add(new Option(val,val)); else el.value=val;
     }
-    if(specialist(role)) window.ForgeOrchestration.mount(card,profile);
+    if(specialist(role)) window.ForgeOrchestration.mount(card,profile,source);
     return card;
   }
 
@@ -769,7 +769,7 @@
         // Keep the form's exact numbers, including a paused retry delay.
         for (const key of Object.keys(numeric)) profile[key]=control(source,key).value;
       }
-      const card=cardFor("specialist",profile,allowModels);
+      const card=cardFor("specialist",profile,allowModels,source);
       root.querySelector(".ag-custom").append(card);
       expand(card,true);
       return card;
@@ -818,6 +818,7 @@
     // Ordinary setValue (including a full import) starts with a clean slate.
     function applyWorkflow(team) {
       const draft={...team,specialists:[...(team.specialists || [])]};
+      const prior=[];
       let index=0;
       for (const card of cards()) {
         const role=card.dataset.role, custom=specialist(role);
@@ -831,16 +832,23 @@
         if (delay.disabled && !profile.rate_limit_retries && !profile.retry_delay_seconds) {
           next.retry_delay_seconds=delay.value;
         }
-        if (custom && !profile.parallel && !card.querySelector('[data-orch="parallel"]').checked) {
-          next.depends_on=window.ForgeOrchestration.selectedDependencies(card);
+        if (custom) {
+          prior[key]=card;
+          if (!profile.parallel && !card.querySelector('[data-orch="parallel"]').checked) {
+            next.depends_on=window.ForgeOrchestration.selectedDependencies(card);
+          }
+          // Recipes extend a team. Keep any explicit input restriction,
+          // including an intentionally empty list, on existing roles.
+          const advice=readCard(card).advice_from;
+          if (advice!==undefined) next.advice_from=advice;
         }
         target[key]=next;
       }
-      setValue(draft);
+      setValue(draft,prior);
     }
 
     let previewSource = "manual";
-    function setValue(value = {}) {
+    function setValue(value = {},prior=[]) {
       for (const box of find(root,"[data-ag-catalog]")) resetCatalog(box);
       root.innerHTML = `<div class="ag-agents">
         <div class="ag-preview"><div><b>执行路线</b><span class="ag-total"></span></div>
@@ -868,7 +876,9 @@
       for (const role of Object.keys(roles).filter(r=>!specialist(r))) {
         root.querySelector(".ag-fixed").append(cardFor(role,value[role] || {},allowModels));
       }
-      for (const item of value.specialists || []) root.querySelector(".ag-custom").append(cardFor("specialist",item,allowModels));
+      for (const [i,item] of (value.specialists || []).entries()) {
+        root.querySelector(".ag-custom").append(cardFor("specialist",item,allowModels,prior[i]));
+      }
       expand(cards()[0],true);
       refresh();
       validate();

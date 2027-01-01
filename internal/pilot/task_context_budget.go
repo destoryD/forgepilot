@@ -3,6 +3,7 @@ package pilot
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"forgepilot/internal/agent"
 )
@@ -60,6 +61,12 @@ func checkTaskContext(t Task, req agent.Task, patch *agent.Proposal, waves [][]r
 	if t.dispatch.Mode == "demo" {
 		return "", nil
 	}
+	// Project hypothetical future outputs without touching completed waves.
+	var estimate adviceHandoff
+	if t.advice != nil {
+		estimate.parts = slices.Clip(t.advice.parts)
+	}
+	t.advice = &estimate
 	for _, wave := range waves {
 		if len(req.Advice) > agent.MaxAdviceBytes {
 			return "plan", adviceOverflow{}
@@ -69,7 +76,7 @@ func checkTaskContext(t Task, req agent.Task, patch *agent.Proposal, waves [][]r
 			if err != nil {
 				return "", err
 			}
-			if err := profile.CheckTaskContext(r.stage, req, patch); err != nil {
+			if err := profile.CheckTaskContext(r.stage, t.roleInput(r, req), patch); err != nil {
 				stage := map[string]string{"plan": "规划", "code": "编码", "review": "审查"}[r.stage]
 				return r.stage, fmt.Errorf("%s阶段：%w", stage, err)
 			}
@@ -79,7 +86,7 @@ func checkTaskContext(t Task, req agent.Task, patch *agent.Proposal, waves [][]r
 		// the real handoff contains only completed roles' full results.
 		for _, r := range wave {
 			if r.stage == "plan" {
-				req.Advice += adviceLine(r.name, "x")
+				estimate.add(&req, r.name, adviceLine(r.name, "x"))
 			}
 		}
 	}

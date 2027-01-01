@@ -111,6 +111,7 @@
         "stage": "plan",
         "parallel": true,
         "depends_on": ["规划"],
+        "advice_from": ["规划"],
         "when": "first",
         "sources": ["manual", "goal", "issue"],
         "enabled": true,
@@ -120,6 +121,7 @@
       {
         "name": "回归测试复审",
         "stage": "review",
+        "advice_from": [],
         "parallel": true,
         "enabled": true,
         "provider": "quality",

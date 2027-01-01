@@ -246,20 +246,24 @@ def specialist_profiles(values):
         yield from (role for role in roles if isinstance(role, dict))
 
 
-def role_profiles(values):
+def builtin_profiles(values):
     team = values.get("agents") or {}
     if isinstance(team, dict):
         for name in ("main", "reviewer", "planner", "repair"):
             if isinstance(team.get(name), dict):
                 yield team[name]
-        yield from specialist_profiles(values)
+
+
+def role_profiles(values):
+    yield from builtin_profiles(values)
+    yield from specialist_profiles(values)
 
 
 GLOBAL_RATES = ("input_per_million_usd", "output_per_million_usd")
 MODEL_RATES = GLOBAL_RATES + ("cache_read_per_million_usd", "cache_write_per_million_usd")
 
 
-def check_model_settings(values):
+def check_model_settings(values, version=CURRENT_SCHEMA):
     # Only inspect configuration paths. Old receipts and extensions can
     # contain the same keys without controlling pricing or model selection.
     def amount(row, key, kind="budget limit"):
@@ -272,22 +276,29 @@ def check_model_settings(values):
         for key in keys:
             require(key not in row or row[key] is not None, "Null model setting: " + key)
 
-    def target(row):
+    def target(row, *, specialist=False):
         if isinstance(row, dict):
+            require(specialist or not any(key.translate(FIELD_FOLD) == "advice_from" for key in row),
+                    "Invalid specialist advice placement")
             nonnull(row, ("model", "provider"))
             for key in MODEL_RATES:
                 amount(row, key, "model price")
 
+    def profile(role, *, specialist=False):
+        amount(role, "daily_usd")
+        amount(role, "attempt_usd")
+        target(role, specialist=specialist)
+        target(role.get("fallback"))
+
     amount(values, "daily_usd")
     for key in GLOBAL_RATES:
         amount(values, key, "model price")
-    for role in role_profiles(values):
-        amount(role, "daily_usd")
-        amount(role, "attempt_usd")
-        target(role)
-        target(role.get("fallback"))
-    for specialist in specialist_profiles(values):
-        nonnull(specialist, ("when",))
+    for role in builtin_profiles(values):
+        profile(role)
+    for role in specialist_profiles(values):
+        profile(role, specialist=True)
+        nonnull(role, ("when",))
+        check_specialist_filters(role, version)
     if isinstance(values.get("repositories"), list):
         for repo in values["repositories"]:
             if isinstance(repo, dict):
@@ -380,22 +391,33 @@ def unexplained_ci_settings(values):
 SPECIALIST_SOURCES = {"manual", "goal", "issue", "ci", "todo", "fixme", "missing_doc", "duplicate", "missing_test"}
 SPECIALIST_SOURCE_PROBE = (b'{"mode":"demo","agents":{"specialists":['
                            b'{"name":"Audit","stage":"review","enabled":false,"sources":["issue"]}]}}')
+SPECIALIST_ADVICE_PROBE = (b'{"mode":"demo","agents":{"specialists":['
+                           b'{"name":"Audit","stage":"review","enabled":false,"advice_from":[]}]}}')
 
 
-def filtered_specialists(values):
-    return (role for role in specialist_profiles(values) if "sources" in role)
+def has_specialist_filter(state, key):
+    # [] denies all advice. Test for the field, even on retired or disabled roles.
+    return any(key in role for values in settings_overrides(state) for role in specialist_profiles(values))
 
 
-def has_specialist_sources(state):
-    return any(role for values in settings_overrides(state) for role in filtered_specialists(values))
+def valid_advice_name(name):
+    return (isinstance(name, str) and name == name.strip() and 0 < len(name.encode("utf-8")) <= 64
+            and not re.search(r"[\x00-\x1f\x7f-\x9f]", name))
 
 
-def check_specialist_sources(values, version=CURRENT_SCHEMA):
-    for role in filtered_specialists(values):
+def check_specialist_filters(role, version):
+    if "sources" in role:
         sources = role["sources"]
         require(version >= 10 and isinstance(sources, list) and 0 < len(sources) <= len(SPECIALIST_SOURCES)
                 and all(isinstance(name, str) and name in SPECIALIST_SOURCES for name in sources)
                 and len(set(sources)) == len(sources), "Invalid specialist task sources")
+    if "advice_from" in role:
+        # The target checks graph order and applicable upstream roles in each
+        # settings version. Do not apply historical profiles to today's deployment.
+        names = role["advice_from"]
+        require(version >= 10 and role.get("stage") in ("plan", "review")
+                and isinstance(names, list) and len(names) <= 7 and all(map(valid_advice_name, names))
+                and len(set(names)) == len(names), "Invalid specialist advice selection")
 
 
 def check_repo_policies(rows):
@@ -768,8 +790,7 @@ def snapshot(raw, mode):
     version = source_schema(state)
     check_schedule_limits(state, version)
     for values in settings_overrides(state):
-        check_specialist_sources(values, version)
-        check_model_settings(values)
+        check_model_settings(values, version)
         workflow = values.get("workflow") or {}
         check_workflow_limits(workflow)
         if "pause_review_failure" in workflow:
@@ -987,7 +1008,6 @@ def verify_rollback_config(image, config, settings, checked=None):
         base = read_json(config)
         require(isinstance(base, dict) and base.get("mode") == "live", "Configuration mode mismatch")
         check_workflow_limits(base.get("workflow"))
-        check_specialist_sources(base)
         check_model_settings(base)
     except ValueError:
         raise ValueError("Invalid original mounted configuration. Verify the running container's mount "
@@ -1020,7 +1040,6 @@ def validate_image(image, mode, raw, state, config):
     base = read_json(config)
     require(isinstance(base, dict) and base.get("mode", "demo") == mode, "Configuration mode mismatch")
     check_workflow_limits(base.get("workflow"))
-    check_specialist_sources(base)
     check_model_settings(base)
     check_state = "-check-restore-review" if "restore_review" in state else "-check-state"
     probe(image, f"exec forgepilot {check_state} {mode}", raw)
@@ -1091,11 +1110,16 @@ def validate_image(image, mode, raw, state, config):
             probe(image, check, UNEXPLAINED_CI_PROBE)
         except ValueError as exc:
             raise ValueError("Cannot verify manual CI diagnostics policy support in the target image") from exc
-    if has_specialist_sources(state):
+    if has_specialist_filter(state, "sources"):
         try:
             probe(image, check, SPECIALIST_SOURCE_PROBE)
         except ValueError as exc:
             raise ValueError("Cannot verify specialist task source support in the target image") from exc
+    if has_specialist_filter(state, "advice_from"):
+        try:
+            probe(image, check, SPECIALIST_ADVICE_PROBE)
+        except ValueError as exc:
+            raise ValueError("Cannot verify specialist advice support in the target image") from exc
     probe(image, check, config)
     values = (state.get("settings") or {}).get("values") or {}
     if values:
@@ -1511,7 +1535,7 @@ class Deployment:
             image = self.recovery_image(source)
             if ("scan_receipts" in state or any(policy_overrides(state))
                     or any(retry_records(state)) or any(goal_context_records(state))
-                    or has_specialist_sources(state)
+                    or has_specialist_filter(state, "sources") or has_specialist_filter(state, "advice_from")
                     or any(unexplained_ci_settings(values) for values in settings_overrides(state))):
                 image = image_id(image or self.helper)
                 validate_image(image, self.mode, source, state, self.config_bytes())

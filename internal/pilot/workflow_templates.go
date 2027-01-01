@@ -177,6 +177,7 @@ type workflowWave struct {
 	Roles []workflowRole `json:"roles"`
 }
 type workflowRole struct {
+	AdviceFrom        []string      `json:"advice_from,omitzero"`
 	Timeout           int           `json:"timeout_seconds"`
 	RateLimitRetries  int           `json:"rate_limit_retries"`
 	RetryDelaySeconds int           `json:"retry_delay_seconds"`
@@ -221,6 +222,7 @@ func previewStages(c Config, source string, repair, reviewOnly bool, choice Task
 	if reviewOnly {
 		stages = [][]role{path.after}
 	}
+	var completed []string
 	for _, roles := range stages {
 		waves, err := roleWaves(task, roles)
 		if err != nil {
@@ -229,7 +231,20 @@ func previewStages(c Config, source string, repair, reviewOnly bool, choice Task
 		for i, wave := range waves {
 			v := workflowWave{Stage: wave[0].stage, Wave: i + 1}
 			for _, item := range wave {
-				v.Roles = append(v.Roles, previewRole(item, c.Mode == "demo"))
+				projected := previewRole(item, c.Mode == "demo")
+				projected.AdviceFrom = []string{}
+				selected := c.team().adviceFrom(item.name)
+				for _, name := range completed {
+					if selected.includes(name) {
+						projected.AdviceFrom = append(projected.AdviceFrom, name)
+					}
+				}
+				v.Roles = append(v.Roles, projected)
+			}
+			if v.Stage == "plan" {
+				for _, item := range wave {
+					completed = append(completed, item.name)
+				}
 			}
 			out.Waves = append(out.Waves, v)
 		}

@@ -144,6 +144,14 @@ def retry_settings(role, options, history=False):
     return {"history": [entry]} if history else entry
 
 
+def advice_settings(names, history=False, stage="review"):
+    team = {"planner": {"enabled": True}, "specialists": [
+        {"name": "分析", "stage": "plan", "enabled": True},
+        {"name": "Audit", "stage": stage, "enabled": bool(names), "advice_from": names}]}
+    entry = {"values": {"agents": team}}
+    return {"history": [entry]} if history else entry
+
+
 def model_targets(options):
     for role in ("main", "reviewer", "planner", "repair", "specialists"):
         yield retry_settings(role, options)["values"]
@@ -1593,6 +1601,7 @@ class Snapshots(unittest.TestCase):
         self.assertIn("goal_context_files", ops.FIELD_SPECS["pilot.Workflow"])
         self.assertIn("goal_context_files", ops.FIELD_SPECS["pilot.CallRecord"])
         self.assertEqual(ops.FIELD_SPECS["pilot.Specialist"]["sources"], ("sources", "[]"))
+        self.assertEqual(ops.FIELD_SPECS["pilot.Specialist"]["advice_from"], ("advice_from", "[]"))
         self.assertIn("max_new_tasks", ops.FIELD_SPECS["pilot.Schedule"])
         self.assertIn("scan_limit", ops.FIELD_SPECS["pilot.Workflow"])
         self.assertEqual(set(ops.FIELD_SPECS["pilot.PullIdentity"]), {"repo_id", "pr_id"})
@@ -1779,6 +1788,41 @@ class Snapshots(unittest.TestCase):
                 with self.subTest(history=history, options=options), self.assertRaises(ValueError):
                     ops.backup(raw, "demo")
                 with self.subTest(history=history, options=options), self.assertRaises(ValueError):
+                    d.restore(self.external_snapshot(raw))
+        self.assertFalse(self.path.exists())
+
+    def test_specialist_advice_preserves_empty_and_selected_lists(self):
+        for history in (False, True):
+            for stage in ("plan", "review"):
+                for names in ([], ["分析", "规划"]):
+                    settings = advice_settings(names, history, stage)
+                    state = dict(STATE, mode="live", schema_version=10, settings=settings, tasks=[])
+                    raw = json.dumps(state).encode()
+                    path = ops.backup(raw, "live")
+                    restored = ops.snapshot(ops.restore_bytes(ops.verify(path, "live"), raw), "live")
+                    self.assertEqual(restored["settings"], settings)
+                    restored["restore_source_schema"] = 9
+                    with self.assertRaisesRegex(ValueError, "Invalid specialist advice"):
+                        ops.snapshot(json.dumps(restored).encode(), "live")
+
+    def test_invalid_specialist_advice_rejected_before_backup_or_restore(self):
+        d = object.__new__(ops.Deployment)
+        d.mode = "demo"
+        invalid = (None, 0, False, "规划", {}, [None], [[]], [{}], [True], [""], ["  "], [" 规划"], ["规划 "],
+                   ["a\nb"], ["a\x7fb"], ["a\x80b"], ["分"*22], ["分析", "规划", "分析"], list("abcdefgh"))
+        for history in (False, True):
+            cases = [(10, advice_settings(bad, history)) for bad in invalid]
+            cases += [(9, advice_settings([], history)), (10, advice_settings([], history, "code")),
+                      (10, retry_settings("specialists", {"Advice_From": []}, history)),
+                      (10, retry_settings("planner", {"Advice_From": []}, history)),
+                      (10, retry_settings("specialists", {"fallback": {"advice_from": []}}, history))]
+            cases += [(10, retry_settings(key, {"advice_from": []}, history))
+                      for key in ("main", "reviewer", "planner", "repair")]
+            for schema, settings in cases:
+                raw = json.dumps(dict(STATE, schema_version=schema, settings=settings)).encode()
+                with self.subTest(schema=schema, settings=settings), self.assertRaises(ValueError):
+                    ops.backup(raw, "demo")
+                with self.subTest(schema=schema, settings=settings), self.assertRaises(ValueError):
                     d.restore(self.external_snapshot(raw))
         self.assertFalse(self.path.exists())
 
@@ -3036,6 +3080,118 @@ class Compatibility(unittest.TestCase):
         for bad in (None, [], ["unknown"], ["ci", "ci"]):
             base = retry_settings("specialists", {"sources": bad})["values"]
             with self.assertRaisesRegex(ValueError, "Invalid specialist task sources"):
+                ops.validate_image(self.new, "demo", raw, state, json.dumps(base).encode())
+            with self.assertRaisesRegex(ValueError, "Invalid original mounted configuration"):
+                ops.verify_rollback_config(self.old, json.dumps(dict(base, mode="live")).encode(), {})
+
+    def reject_specialist_advice(self, image, command, data=None):
+        if data == ops.SPECIALIST_ADVICE_PROBE:
+            raise ValueError("old image")
+        return self.inspect(image, command, data)
+
+    def test_specialist_advice_restore_requires_support_even_for_retired_empty_list(self):
+        self.d.offline = Mock(return_value=["mock"])
+        self.probe.side_effect = self.reject_specialist_advice
+        for history in (False, True):
+            for names in (["分析"], []):
+                settings = advice_settings(names, history)
+                state = dict(STATE, schema_version=10, tasks=[], settings=settings)
+                path = ops.backup(json.dumps(state).encode(), "demo")
+                with self.assertRaisesRegex(ValueError, "specialist advice support"):
+                    self.d.restore(path)
+                self.probe.assert_called_with(self.new, ops.CONFIG_CHECK, ops.SPECIALIST_ADVICE_PROBE)
+        self.run.assert_not_called()
+        self.d.offline.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.probe.reset_mock()
+        self.d.read_offline.return_value = ops.restore_bytes(state)
+        self.d.restore(path)
+        configs = [c.args[2] for c in self.probe.call_args_list if "-check -config" in c.args[1]]
+        self.assertEqual(configs, [ops.SPECIALIST_ADVICE_PROBE, b'{"mode":"demo"}'])
+        self.assertEqual(json.loads(configs[0])["agents"]["specialists"][0]["advice_from"], [])
+        self.assertEqual(json.loads(self.run.call_args.kwargs["data"])["settings"], settings)
+
+    def test_specialist_advice_restore_checks_historical_graph_with_target(self):
+        self.d.offline = Mock(return_value=["mock"])
+        self.probe.side_effect = ValueError("invalid historical graph")
+        for edit in ("missing", "parallel", "order", "condition"):
+            settings = advice_settings(["分析"], history=True, stage="plan")
+            roles = settings["history"][0]["values"]["agents"]["specialists"]
+            if edit == "missing":
+                roles.pop(0)
+            elif edit == "parallel":
+                roles[1]["parallel"] = True
+            elif edit == "order":
+                roles.reverse()
+            else:
+                roles[0]["when"] = "first"
+            raw = json.dumps(dict(STATE, schema_version=10, tasks=[], settings=settings)).encode()
+            path = ops.backup(raw, "demo")
+            with self.assertRaisesRegex(ValueError, "invalid historical graph"):
+                self.d.restore(path)
+            self.probe.assert_called_with(self.new, "exec forgepilot -check-state demo", raw)
+        self.d.offline.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_specialist_advice_rollback_checks_before_and_after_stop(self):
+        settings = advice_settings([], history=True)
+        before = dict(STATE, mode="live", schema_version=10, tasks=[], settings=settings)
+        path, _ = self.live_checkpoint(before)
+        self.running = self.new
+        self.probe.side_effect = self.reject_specialist_advice
+        self.d.current.return_value = self.d.read_offline.return_value = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "specialist advice support"):
+            self.d.rollback()
+        self.probe.assert_called_with(ops.rollback_tag(self.old), ops.CONFIG_CHECK, ops.SPECIALIST_ADVICE_PROBE)
+        self.run.assert_not_called()
+
+        def reject_after_stop(image, command, data=None):
+            if self.run.called:
+                return self.reject_specialist_advice(image, command, data)
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = reject_after_stop
+        with self.assertRaisesRegex(ValueError, "specialist advice support"):
+            self.d.rollback()
+        self.run.assert_called_once_with(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+
+    def test_specialist_advice_upgrade_rechecks_late_edit(self):
+        self.prebuilt_fixture()
+        self.probe.side_effect = self.reject_specialist_advice
+        raw = json.dumps(dict(STATE, mode="live", schema_version=10, settings=advice_settings([]), tasks=[])).encode()
+        self.d.read_offline.return_value = raw
+        with self.assertRaisesRegex(ValueError, "specialist advice support"):
+            self.d.prebuilt("upgrade")
+        self.run.assert_any_call(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.assertEqual(self.d.upgrade_backup(self.d.read_release())[0], raw)
+
+    def test_specialist_advice_support_required_before_settings_reset(self):
+        settings = dict(advice_settings([]), base="a"*64)
+        state = dict(STATE, mode="live", schema_version=10, settings=settings, tasks=[])
+        raw = json.dumps(state).encode()
+        config = b'{"mode":"live"}'
+        self.probe.side_effect = self.reject_specialist_advice
+        with patch.object(ops, "target_discards_settings", return_value=True) as reset:
+            with self.assertRaisesRegex(ValueError, "specialist advice support"):
+                ops.validate_image(self.old, "live", raw, state, config)
+            reset.assert_not_called()
+        self.probe.side_effect = self.inspect
+        ops.validate_image(self.new, "live", raw, state, config)
+        self.assertEqual(json.loads(self.probe.call_args.args[2]), dict(settings["values"], mode="live"))
+
+    def test_specialist_advice_config_and_legacy_defaults(self):
+        settings = retry_settings("specialists", {"prompt": "advice_from"})
+        state = dict(STATE, settings=settings)
+        raw = json.dumps(state).encode()
+        self.assertEqual(ops.snapshot(raw, "demo"), state)
+        self.probe.side_effect = self.reject_specialist_advice
+        ops.validate_image(self.old, "demo", raw, state, b'{"mode":"demo"}')
+        self.assertFalse(any(c.args[2] == ops.SPECIALIST_ADVICE_PROBE for c in self.probe.call_args_list))
+        for bad in (None, ["分析", "分析"], [""], ["分析 "], [True]):
+            base = advice_settings(bad)["values"]
+            with self.assertRaisesRegex(ValueError, "Invalid specialist advice"):
                 ops.validate_image(self.new, "demo", raw, state, json.dumps(base).encode())
             with self.assertRaisesRegex(ValueError, "Invalid original mounted configuration"):
                 ops.verify_rollback_config(self.old, json.dumps(dict(base, mode="live")).encode(), {})

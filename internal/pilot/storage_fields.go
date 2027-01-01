@@ -2,6 +2,7 @@ package pilot
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
 	"strings"
 	"time"
@@ -13,9 +14,21 @@ import (
 
 var (
 	stateFields  = storageFields()
-	stateObject  = jsoncheck.New("pilot.State", stateFields).WithFieldCheck(validPolicyField)
+	stateObject  = storedPolicySchema()
 	configObject = jsoncheck.New("pilot.Config", configFieldsSchema()).WithFieldCheck(validPolicyField)
 )
+
+// Historical settings tolerate extensions. Reserve advice_from on model
+// records so a misplaced restriction cannot be mistaken for an extension.
+// Keep the manifest limited to fields the application can actually write.
+func storedPolicySchema() *jsoncheck.Schema {
+	spec := maps.Clone(stateFields)
+	for _, record := range []string{"agent.Profile", "pilot.OptionalAgent", "agent.Fallback", "pilot.ModelTarget"} {
+		spec[record] = maps.Clone(spec[record])
+		spec[record]["advice_from"] = "[]"
+	}
+	return jsoncheck.New("pilot.State", spec).WithFieldCheck(validPolicyField)
+}
 
 // Only inspect known policy fields. Receipts and historical extensions may
 // use the same names. Check before null becomes a wildcard or default and
@@ -32,6 +45,8 @@ func validPolicyField(record, field string, token json.Token) bool {
 		}
 	case "agent.Profile", "pilot.OptionalAgent", "pilot.Specialist", "agent.Fallback", "pilot.ModelTarget":
 		switch field {
+		case "advice_from":
+			return record == "pilot.Specialist" && token == json.Delim('[')
 		case "model", "provider", "when":
 			_, ok := token.(string)
 			return ok

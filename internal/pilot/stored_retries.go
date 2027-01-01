@@ -17,10 +17,10 @@ func checkStoredRoles(raw json.RawMessage, schema int) error {
 	profiles := []agent.Profile{team.Main, team.Reviewer, team.Repair.Profile, team.Planner.Profile}
 	hasSources := false
 	for _, s := range team.Specialists {
-		hasSources = hasSources || s.Sources != nil
+		hasSources = hasSources || s.Sources != nil || s.AdviceFrom != nil
 		profiles = append(profiles, s.Profile)
 	}
-	if hasSources && (schema < 10 || validateOrchestration(team) != nil) {
+	if hasSources && (schema < 10 || len(team.Specialists) > 6 || validateOrchestration(team) != nil) {
 		return errors.New("存储的 Agent 来源或依赖无效")
 	}
 	for _, p := range profiles {

@@ -143,7 +143,8 @@ overrides = {"workers": 3, "daily_tasks": 17,
              "agents": {"main": {"model": "writer", "temperature": 0, **retry_profile},
                         "planner": {"enabled": True, "model": "advisor", "rate_limit_retries": 1},
                         "reviewer": {"model": "critic"}, "repair": {"enabled": False},
-                        "specialists": [{"name": "Audit", "stage": "review", "enabled": False, **retry_profile}]},
+                        "specialists": [{"name": "Audit", "stage": "review", "enabled": False,
+                                         "advice_from": [], **retry_profile}]},
              "workflow": {"branch_group":"ci","scan_limit":3,"pause_review_failure":True,"goal_context_files":8}}
 if mode == "demo" and "scan" in sys.argv:
     patch = {"revision": settings["revision"], "values": overrides}
@@ -199,6 +200,14 @@ else:
     roles = {r["model"]: (r["rate_limit_retries"], r["retry_delay_seconds"])
              for wave in preview["first"]["waves"] for r in wave["roles"]}
     assert roles == {"writer": (2, 60), "advisor": (1, 2), "critic": (0, 0)}
+    audit_role, = preview["agents"]["specialists"]
+    assert audit_role["advice_from"] == []
+    team = dict(preview["agents"], specialists=[dict(audit_role, enabled=True, model="audit")])
+    result = request("/api/v1/workflows/preview", auth=True, post={
+        "repo": "demo/checkout", "revision": settings["revision"], "source": "manual", "values": {"agents": team}})
+    for phase in ("first", "repair"):
+        inputs = {r["model"]: r["advice_from"] for w in result[phase]["waves"] for r in w["roles"]}
+        assert inputs == {"advisor": [], "writer": ["规划"], "critic": ["规划"], "audit": []}
     assert state["workers"] == overrides["workers"] and state["daily_limit"] == overrides["daily_tasks"]
     if "scan" in sys.argv:
         assert not state["tasks"]
@@ -425,6 +434,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert "revision" not in schedule and "effective_limit" not in schedule
     agents = snapshot["settings"]["values"]["agents"]
     assert agents["main"]["rate_limit_retries"] == 2 and agents["specialists"][0]["retry_delay_seconds"] == 60
+    assert agents["specialists"][0]["advice_from"] == []
     assert snapshot["settings"]["values"]["workflow"]["goal_context_files"] == 8
     registry = snapshot["access"]
     saved = {u["id"]: u for u in registry["users"]}
@@ -562,6 +572,15 @@ for role in ("main", "reviewer", "repair", "planner", "specialists"):
 for index, data in enumerate(fixtures["invalid_retry_snapshots"]()):
     check(data, 1, ("invalid model retry snapshot", index))
 print("Offline checker validated model retry policies and counts")
+
+for history in (False, True):
+    for names, expected in (([], 0), (["分析", "规划"], 0), (["missing"], 1), (None, 1)):
+        selection = fixtures["advice_settings"](names, history)
+        data = dict(fixtures["retry_snapshot"](), schema_version=10, settings=selection)
+        check(data, expected, ("specialist advice", history, names))
+    misplaced = fixtures["retry_settings"]("planner", {"advice_from": []}, history)
+    check(dict(data, settings=misplaced), 1, ("misplaced advice", history))
+print("Offline checker validated current and historical advice sources")
 
 context = fixtures["goal_context_snapshot"]()
 context["goal_plans"] = [fixtures["context_plan"](0)]

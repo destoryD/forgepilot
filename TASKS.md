@@ -4,6 +4,8 @@
 
 ## 未发布
 
+- [x] P1 [规划建议来源](docs/testing.md#规划建议来源)。角色可按需接收建议，容量校验、主备调用、工作流试算和任务计划按同一规则选择。维护脚本和服务端均拒绝放错位置的字段，历史配置保留显式空列表。已对照 1.101.1 和开发版程序，远端 CI 与容器升级随批次核验。
+
 - [x] P1 长期目标按需展开。在暂停调度的临时实例创建 43 个目标、86 个步骤，Edge 核对三页列表、里程碑检索、目标切换、304 和 320 像素布局。延迟旧响应的独立测试核对快速切换。全量 Go、竞态、vet 与 Linux 双架构启动恢复通过。[两轮对比测试](docs/testing.md#长期目标查询与刷新)覆盖重复和不同标题，远端验证随下一批版本进行。
 
 ## 交付记录
@@ -516,6 +518,7 @@
 | 查询与详情 | 大量历史任务 | 部分 | 摘要、详情和报告分开读 | 游标和条件请求 | 进程版本 | tasks、state | 并发、权限、浏览器 | 看板仍取全部摘要 | P1 | 不可跨授权查阅，失效游标拒绝，旧补丁不可审批 | TestTaskQueryKeysetPagination、TestTaskViewsContentAndScope、scripts/test-ui.cjs |
 | 批量创建 | 多仓库并行维护 | 已有 | 表格与清单导入 | 原子准入、幂等重放 | 256 批回执 | tasks/bulk | 模拟、并发、浏览器 | 恢复较早备份后需人工核对 | P1 | 断网重试返回相同 ID 和计数 | TestBulkTasksPreviewCommitOrderAndRestart、scripts/test-ui.cjs |
 | 仓库策略 | 核心仓库需审批且审查规范不同 | 已有 | 策略、预览、导入及回滚 | 派发隔离、审批复核、反馈分流 | 设置及历史 | settings、两种 preview | 本地模型协议、Edge、恢复 | 不能替换自定义角色或覆盖测试命令 | P1 | 全局约束不放松，热更新不串仓，原审批仍可复核 | TestRepoPolicyRuntimePerRepoIsolation、TestRepoPolicyLegacyAdditionReview、test-repo-policies.cjs |
+| 规划建议来源 | 分析只接收所需建议，复审可独立判断 | 开发分支已验 | 接收模式、依赖提示、试算及任务计划 | 按完成批次过滤并核对输入上限 | 格式 10 保存来源，正文仅在本轮内存中使用 | settings、workflows/preview、tasks/{id} | Go、维护、Edge、离线新旧程序 | 其他输出仍可间接携带内容，未覆盖通用节点映射 | P1 | 遗留配置兼容，空数组重启不丢，主备使用相同范围，重审无建议 | TestAdviceSourcesPersistAndRollback、TestAdviceFromRuntime、test-advice-sources.cjs |
 | 工作流试算 | 选择模板、对比返修 | 已有 | 阶段图和草稿 | 9 个内置模板 | 已有角色版本 | workflows/preview | 模拟、权限、浏览器 | 作用域为全局 | P1 | 预览不写入，模板不能削弱审批与测试 | TestWorkflowTemplateApprovalAndRollback、TestWorkflowTemplatesHTTP |
 | 状态恢复 | 容器重建 | 已有 | 故障提示 | 单写锁与校验 | 旧格式分版备份 | state | 重启 | 整库快照写入 | P0 | 拒绝未知版本并保留原数据 | TestStateUpgradeAndRecovery、TestMigrationPreservesLegacyGlobalToken |
 | 模型路由 | 按来源、复杂度和费用选择主模型与审查模型 | 已有 | 匹配、导入、超限提示 | 领取时冻结，调用前复核 | 在线覆盖与历史 | settings/state/workflows | HTTP、并发、浏览器 | 启发式分类，估价无法限制上游实际账单 | P1 | 超限回到默认模型，仍超限不派发，不消耗尝试次数 | TestModelRouteAdaptiveLiveHTTPAndFrozenPricing、TestModelRouteAdaptiveSettledOverage、scripts/test-ui.cjs |
@@ -537,7 +540,7 @@
 | 缓存计价 | 主备路线按量计费 | 已有 | 角色与报表 | 协议归一化 | 用量与费用 | settings/metrics | 模拟 | 无主动缓存或实账核对 | P0 | 不重复计价 | TestCacheAccountingHistoryAndDiagnostics |
 | 角色限流重试 | 审查服务短暂限流 | 已有 | 设置、向导、试算、历史、服务商 | 共用时限、预算、退避后核对 | 格式 8 配置和调用可选字段 | settings、workflows/preview、tasks、logs、providers、metrics | TCP、重启、竞态、Edge、CLI | 等待占用并发名额，第三方拒绝请求计费待验 | P1 | 不重复规划和编码，不对不确定响应重发，限流次数可追溯 | TestRateLimitRetriesNativeProtocols、TestAgentRateLimitReviewDoesNotReplayPlanningOrCoding、TestAgentRateLimitRecheckBeforePaidRequest、test-rate-limit-retries.cjs |
 | 角色管理 | 组织多角色 | 部分 | 复制、模板、导入导出 | 四个固定槽和六个自定义槽 | 配置历史 | settings | 协议、浏览器 | 模板按阶段执行，非独立工具，费用随槽位 | P1 | 调用使用已保存模型及价格 | TestTeamDispatchReviewVetoAndRepair |
-| 工作流 | 独立质量复核 | 部分 | 依赖和路线预览 | 并行、条件、重试 | 配置和调用记录 | settings | 并发 | 子工作流、任意节点恢复及映射 | P1 | 否决阻断、并发可取消 | TestOrchestrationParallelCallsAndVeto |
+| 工作流 | 独立质量复核 | 部分 | 依赖和路线预览 | 并行、条件、重试 | 配置和调用记录 | settings | 并发 | 子工作流、任意节点恢复和通用变量映射 | P1 | 否决阻断、并发可取消 | TestOrchestrationParallelCallsAndVeto |
 | 审查输入上限 | 审查模型无法容纳补丁 | 已有 | 任务详情区分预算与上下文，提示恢复方法 | 比较当前角色实际可用空间，复测后仍检查实际请求 | 格式 10 可选字节数与候选摘要 | tasks/{id} 的 review_retry.context_blocked、review-retry | 模型替身、重启、维护工具与浏览器 | 未计量的旧补丁仅能提前检查固定内容 | P0 | 不丢原始 CI 意见，无法执行时不收费，调整后须重新确认 | TestReviewContextRetainsEscapedPatchAcrossRestart、TestReviewContextRetiresImpossibleGrant、TestReviewContextRetryPhaseExistingPR、test-review-volume.cjs |
 | 单次重审 | 独立审查服务不可用 | 已有 | 设置、任务详情、历史与审计 | 单次领取、复测、全组重审与人审 | 格式 9，最多 32 份私有补丁 | tasks/{id}/review-retry | 模拟模型、HTTP、Edge、重启、竞态与 AMD64 Docker | 已发布 PR 和其他阶段不能复用 | P1 | 不重复编码，拒绝重复确认，过期、复测失败、收费未知均不能自动发布 | TestReviewRetryDocker、TestReviewRetryRestartsAndRechecksAllReviewers、TestReviewRetryHTTP、TestReviewCandidateCapacityNeverRequeuesPaidWork、test-review-volume.cjs |
 | 云端审查请求被拒 | 复用已经测试的补丁 | 已有 | 管理员确认前核对角色和预留 | 逐分支检查、重新报价与强制人审 | 沿用格式 10 单次候选 | tasks/{id} 的 review_retry.plan | HTTP、权限、重启与浏览器 | 结算后保存候选前强制退出可能没有补丁，云账户未验 | P0 | 禁止混合拒绝、未知账单重用，费用与实际审查路线一致 | TestAgentSDKRejectedReviewRetainsTestedPatch、TestReviewQuotePlanMatchesGrant、TestSDKReviewRetryHTTP、test-review-volume.cjs |

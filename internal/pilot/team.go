@@ -27,10 +27,11 @@ type OptionalAgent struct {
 	Enabled bool `json:"enabled"`
 }
 type Specialist struct {
-	Sources   SpecialistSources `json:"sources,omitempty"`
-	When      string            `json:"when,omitempty"`
-	Parallel  bool              `json:"parallel,omitempty"`
-	DependsOn []string          `json:"depends_on,omitempty"`
+	AdviceFrom AdviceSources     `json:"advice_from,omitzero"`
+	Sources    SpecialistSources `json:"sources,omitempty"`
+	When       string            `json:"when,omitempty"`
+	Parallel   bool              `json:"parallel,omitempty"`
+	DependsOn  []string          `json:"depends_on,omitempty"`
 	OptionalAgent
 	Name  string `json:"name"`
 	Stage string `json:"stage"`
@@ -137,22 +138,13 @@ func (c Config) validateAgents() error {
 			return err
 		}
 	}
-	seen := map[string]bool{"主 agent": true, "审查": true, "规划": true, "返修": true}
+	if err := validateOrchestration(team); err != nil {
+		return err
+	}
 	for _, s := range team.Specialists {
-		k := strings.ToLower(s.Name)
-		if strings.TrimSpace(s.Name) != s.Name || len(s.Name) == 0 || len(s.Name) > 64 || strings.IndexFunc(s.Name, unicode.IsControl) >= 0 || seen[k] {
-			return errors.New("自定义 Agent 名称应唯一，非空且不超过 64 字节")
-		}
-		seen[k] = true
-		if s.Stage != "plan" && s.Stage != "review" {
-			return errors.New("子 Agent 阶段必须是 plan 或 review")
-		}
 		if err := check(s.Name, s.Profile); err != nil {
 			return err
 		}
-	}
-	if err := validateOrchestration(team); err != nil {
-		return err
 	}
 	// Check IDs after model inheritance, including cross-protocol roles.
 	path := c.route(false)
@@ -162,6 +154,10 @@ func (c Config) validateAgents() error {
 		}
 	}
 	return c.validateModelRoutes(check)
+}
+
+func validSpecialistName(name string) bool {
+	return name != "" && len(name) <= 64 && strings.TrimSpace(name) == name && strings.IndexFunc(name, unicode.IsControl) < 0
 }
 
 // Keys are populated once, before the engine is made available to HTTP or Run.

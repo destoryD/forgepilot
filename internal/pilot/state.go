@@ -30,6 +30,7 @@ type Task struct {
 	ReviewStop    reviewStop         `json:"review_stop,omitempty"`
 	ReviewSource  sourceAttempt      `json:"review_source_attempt,omitempty"`
 	goalPaths     []string           // worker-local list of authorized direct dependency paths
+	advice        *adviceHandoff     // one execution only, never persisted or recovered for review
 	reviewDraft   *reviewCandidate   // consumed on dispatch, never a publication journal
 	binding       PullIdentity       // frozen at dispatch or sync, never in the task JSON
 	ManualRepair  bool               `json:"manual_repair,omitempty"`

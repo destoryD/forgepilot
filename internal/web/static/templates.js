@@ -26,6 +26,7 @@
     const test=()=>step(review?"核对基准并复测":"补丁校验与测试",demo ? "演示环境仅解析样例并检查类型" :
       "隔离测试 · 最长 "+data.test.timeout_seconds+" 秒，失败会阻止发布");
     if (review) test();
+    let hasPlans=false;
     for (const wave of flow.waves || []) {
       const label=stageNames[wave.stage] || wave.stage;
       const batch=wave.stage==="code"?"":" · 第 "+wave.wave+" 组";
@@ -37,6 +38,10 @@
         if (role.timeout_seconds>0) {
           node.append(element("small",`主调用 ${role.timeout_seconds} 秒 · ${window.ForgeAgents.retrySchedule(role)}`,"wt-retry"));
         }
+        if (hasPlans && Array.isArray(role.advice_from)) {
+          const names=role.advice_from;
+          node.append(element("small",names.length ? "规划建议来自 "+names.join("、") : "不接收规划建议","wt-advice"));
+        }
         if (role.fallback) {
           const b=role.fallback;
           const timeout=b.timeout_seconds>0 ? ` · ${b.timeout_seconds} 秒` : "";
@@ -44,6 +49,7 @@
         }
         body.append(node);
       }
+      if (wave.stage==="plan") hasPlans=true;
       if (wave.stage==="code") test();
     }
     if (approval) step("人工审批","批准后复用已验证的补丁");
@@ -264,7 +270,7 @@
       const hint=get("review-help");
       hint.hidden=result.mode!=="live" || !(result.review_first || result.review_repair);
       hint.textContent=review ?
-        "单次重审跳过规划和编码，按原轮次选择审查组。人工确认后才单独计费，通过后仍需人工批准发布。" :
+        "单次重审跳过规划和编码，不传入规划建议，按原轮次选择审查组。人工确认后才单独计费，通过后仍需人工批准发布。" :
         (approval ? "常规执行和单次重审均需人工批准发布。" :
           "常规执行默认自动发布草稿。若新 PR 额度用尽或补丁重叠，仍需人工审批。");
       const policy=get("policy");

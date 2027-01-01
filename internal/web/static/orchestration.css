@@ -15,6 +15,12 @@
 .ag-card .orch-box legend {font-size:12px;font-weight:600;padding:0}
 .ag-card .orch-options {display:flex;gap:3px 15px;flex-wrap:wrap}
 .ag-card .orch-options .orch-warning {color:#ad412a}
+.ag-card .orch-advice {display:grid;grid-template-columns:minmax(0,1fr);gap:7px;min-width:0;padding-top:10px;border-top:1px solid var(--line)}
+.ag-card .orch-advice p {margin:0}
+.ag-card .orch-advice .orch-advice-rule {margin-top:3px}
+.ag-card .orch-advice .orch-check {min-width:0;max-width:100%}
+.ag-card .orch-advice .orch-check:has(input:disabled) {color:var(--muted);cursor:not-allowed}
+.ag-card .orch-advice .orch-check input:disabled {cursor:not-allowed}
 .ag-preview .orch-filters {display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:12px}
 .ag-agents .ag-preview .orch-filters label {
   display:flex;align-items:center;gap:8px;font-size:12px;font-weight:500;color:#e3ecf9;min-width:0;max-width:100%
@@ -43,6 +49,7 @@
 .ag-route .orch-node {border-color:#6981a1;color:white;background:#344c6b;flex-shrink:1;unicode-bidi:isolate}
 .ag-route .orch-node:is([data-route-role="main"],[data-route-role="repair"]) {background:#ffe1c3;color:#442b1a;border-color:transparent}
 .ag-route .orch-node:hover {background:white;color:#1c304c;border-color:white}
+.ag-route .orch-node small {display:block;font-weight:400;font-size:11px}
 .ag-route .orch-test {font-size:12px;color:#dde8f5}
 .ag-route .orch-parallel {display:inline-flex;gap:5px;align-items:center;flex-wrap:wrap;min-width:0;padding:3px;border:1px dashed #8ca8ca;border-radius:9px}
 .ag-route .orch-fix {min-width:0;color:#ffe1c3;font-weight:500}
@@ -58,7 +65,7 @@
   .ag-agents .ag-preview {padding:13px}
   .ag-route .orch-route>span {flex-basis:100%}
   .ag-preview .orch-toolbar button,.ag-preview .orch-node,.ag-agents .ag-card .orch-back,
-  .ag-card .orch-sources button,.ag-card .orch-sources label.orch-check {min-height:38px}
+  .ag-card .orch-sources button,.ag-card .orch-box label.orch-check {min-height:38px}
   .ag-agents .ag-preview .orch-filters label {width:100%}
   .ag-route .orch-parallel {gap:4px}
   .ag-card .orch-box {padding:10px}

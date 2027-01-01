@@ -50,6 +50,14 @@ Edge 运行 `scripts/test-overlap-volume.cjs` 时，检查 1360 和 320 像素�
 运行 `scripts/test-maintenance.py` 核对恢复前拦截。`scripts/test-ui.cjs` 中的 `test-role-budget-input.cjs` 和 `test-setup-draft.cjs` 检查角色输入、文件、导出和仓库预算。向导使用模拟校验响应，Go HTTP 用例另行检查服务端状态码。`test-goal-unicode.cjs` 在桌面和 320 像素宽度检查五项输入、粘贴、错误定位、依赖保留和提交内容。另向临时演示服务提交以表情符号填满上限的目标和步骤，检查创建及读回。
 
 
+## 规划建议来源
+
+- 运行 `go test -count=1 ./internal/pilot -run 'TestAdvice(Sources|From)'`。核对首轮、返修、单次重审、并行顺序、主备切换和角色范围。模拟模型读取真实 HTTP 请求体，验证未勾选角色的正文含其他角色标记时也不会被误选。模拟 GitHub 返回原 PR 返修信号，重启后检查输入和计费。
+- `TestAdviceFromMinimumBeforeFirstCall` 和 `TestAdviceFromContext` 分别覆盖派发前的最低容量、收到建议及审查真实补丁时的检查。`TestAdviceFromGlobalLimit` 保证角色过滤不会取消全局 16 KiB 限制。
+- `scripts/test-ui.cjs` 调用 `test-advice-sources.cjs` 和 `test-dispatch-plan.cjs`。临时演示实例检查改名、移动、复制、试算、保存及导入导出。分别检查 1360 和 320 像素布局。排队任务计划用受控的只读响应验证渲染，Go 测试单独核对实际任务详情。
+- `scripts/test-maintenance.py` 覆盖空数组、无效角色位置、存量历史、仅历史带限制、升级中途修改和目标不支持。用 1.101.1 与开发分支分别编译控制面，向 `-check -config` 提交维护脚本中的 `SPECIALIST_ADVICE_PROBE`。旧版应拒绝，新版应接受。此项可离线执行，实际容器升级仍需单独验证。
+
+
 ## 子角色来源条件
 
 运行 `go test ./internal/pilot -run TestSpecialistSources`。同一仓库分别派发 Issue 和手动任务，模拟模型拒绝后返修，核对调用顺序、预留释放、每日支出、审批、重启与单次重审。两种来源共用路由时，验证其中一组被额度拦下或触发模型回退后，另一组仍能独立选路和领取。

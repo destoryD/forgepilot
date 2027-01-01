@@ -297,6 +297,7 @@
     "updated_at": ""
   },
   "pilot.Specialist": {
+    "advice_from": "[]",
     "attempt_usd": "",
     "cache_read_per_million_usd": "",
     "cache_write_per_million_usd": "",
