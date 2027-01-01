@@ -44,7 +44,7 @@ func TestCacheUsageByProtocol(t *testing.T) {
 				b = `{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"output_tokens":5,` + tc.part + `}}`
 			}
 			wire, _ := adapter(tc.protocol)
-			answer, u, err := wire.answer([]byte(b))
+			answer, u, err := wire.answer([]byte(b), promptSpec{})
 			if answer != "ok" || err != nil || u != tc.want {
 				t.Fatalf("usage=%+v, error=%v", u, err)
 			}
@@ -75,7 +75,7 @@ func TestCacheZeroProvenance(t *testing.T) {
 		{"sdk success", agentSDK{}, `{"status":"completed","output":"{}","usage":{"input_tokens":20,"output_tokens":5,"cache_write_tokens":0}}`, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, got, err := tc.wire.answer([]byte(tc.reply))
+			_, got, err := tc.wire.answer([]byte(tc.reply), promptSpec{})
 			if tc.name == "sdk failed" && err != ErrSDKRunFailed || tc.name != "sdk failed" && err != nil {
 				t.Fatal(err)
 			}
@@ -106,7 +106,7 @@ func TestCacheZeroProvenance(t *testing.T) {
 }
 
 func TestCacheUsageOnIncompleteResponse(t *testing.T) {
-	_, u, err := (openAI{}).answer([]byte(`{"choices":[{"finish_reason":"length"}],"usage":{"prompt_tokens":123,"completion_tokens":45,"prompt_tokens_details":{"cached_tokens":25}}}`))
+	_, u, err := (openAI{}).answer([]byte(`{"choices":[{"finish_reason":"length"}],"usage":{"prompt_tokens":123,"completion_tokens":45,"prompt_tokens_details":{"cached_tokens":25}}}`), promptSpec{})
 	if err == nil || u != (Usage{Input: 123, Output: 45, CacheRead: 25}) {
 		t.Fatal("lost usage from incomplete reply")
 	}

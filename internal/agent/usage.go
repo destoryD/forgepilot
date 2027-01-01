@@ -99,7 +99,7 @@ type chatUsage struct {
 	Miss    cacheCount      `json:"prompt_cache_miss_tokens"`
 }
 
-func (m chatUsage) tokens() Usage {
+func (m chatUsage) tokens(spec promptSpec) Usage {
 	u := Usage{Input: m.Input.value, Output: m.Output.value}.Normalized()
 	var d struct {
 		Read  cacheCount `json:"cached_tokens"`
@@ -122,6 +122,13 @@ func (m chatUsage) tokens() Usage {
 	if m.Miss.set && (!d.Read.set || u.Input-d.Read.value != m.Miss.value) {
 		return u
 	}
+	// Once the provider reports output, a missing input total must not
+	// reprice a known write as ordinary input. Without either total, leave
+	// the whole reserve intact. Never override a contradictory input total.
+	if u.Output > 0 && (!m.Input.present || m.Input.value < 0) && d.Write.value > 0 {
+		u.Input = max(spec.inputReserve(), tokenSum(d.Read.value, d.Write.value))
+		u.Estimated = true
+	}
 	u.CacheRead, u.CacheWrite = d.Read.value, d.Write.value
 	return u.reportedCache(d.Read.set, d.Write.set).Normalized()
 }
@@ -137,12 +144,12 @@ func tokenSum(a, b int) int {
 // Anthropic input_tokens excludes both cache categories.
 func messageTokens(input, output, read, created meterCount) Usage {
 	u := Usage{Output: output.value, Input: tokenSum(read.value, created.value)}
-	if input.present {
-		u.Input = tokenSum(u.Input, input.value)
-		if input.value >= 0 && !read.malformed && !created.malformed {
-			u.CacheRead, u.CacheWrite = read.value, created.value
-			u = u.reportedCache(read.present, created.present)
-		}
+	u.Input = tokenSum(u.Input, input.value)
+	// Valid cache components have independent prices. Retain them when
+	// ordinary input is missing or invalid, before estimating the total.
+	if !read.malformed && !created.malformed {
+		u.CacheRead, u.CacheWrite = read.value, created.value
+		u = u.reportedCache(read.present, created.present)
 	}
 	return u.Normalized()
 }

@@ -105,7 +105,7 @@ var sdkRunSchema = jsoncheck.New("run", jsoncheck.Records{
 // (including an automatic full-task retry) would authorize new work.
 var ErrSDKRunFailed = errors.New("agent_sdk run failed after dispatch")
 
-func (agentSDK) answer(raw []byte) (string, Usage, error) {
+func (agentSDK) answer(raw []byte, _ promptSpec) (string, Usage, error) {
 	var run struct {
 		Status string          `json:"status"`
 		Output json.RawMessage `json:"output"`

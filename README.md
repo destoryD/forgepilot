@@ -82,7 +82,7 @@ go run ./cmd/forgepilot
 | [复用已测试的补丁](docs/agents.md#单次重审) | 审查输入超限或网关明确拒绝时，可保留符合条件的补丁。调整配置、核对角色和费用后，单独复测和重审，省去重新编码 |
 | [跟进草稿 PR](docs/github.md) | 跟踪 CI 与审查反馈，返修时更新原分支。[发布登记前中断](docs/call-recovery.md#发布前中断)时先核账，手动重试保留原审查阶段和反馈 |
 | [分析 Token 用量](docs/reports.md#token-用量) | 从调用明细定位消耗最高的模型、角色和任务。用[长期趋势](docs/reports.md#长期趋势)按仓库查看近 366 天内的输入、输出、缓存和费用，按日或月导出。开发版支持联动服务商与模型筛选，数据未变时刷新无需下载报表正文 |
-| [控制费用](docs/allowance.md) | 配置[单价与预算](docs/configuration.md#预算金额)，按仓库、角色和模型查费用。响应超限或中断后，[核对调用](docs/call-recovery.md#非-200-响应报告用量)与[规划记录](docs/goal-planning-ui.md#规划被网关拒绝)，确认费用后再决定是否重试 |
+| [控制费用](docs/allowance.md) | 配置[单价与预算](docs/configuration.md#预算金额)，按仓库、角色和模型查费用。开发版在错误响应仅报告总消耗时也会停止重发。发生中断后，[核对调用](docs/call-recovery.md#非-200-响应报告用量)与[规划记录](docs/goal-planning-ui.md#规划被网关拒绝)，确认费用后再决定是否重试 |
 | [团队协作](docs/access.md) | 给本地账户和委派令牌划分仓库范围与操作权限，记录审批和配置变更 |
 
 ## 接入真实项目

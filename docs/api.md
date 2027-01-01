@@ -6,6 +6,8 @@
 
 自带网关对已确认的截断、内容拒绝和要求续写的结果返回 `failed` 与核实后的用量，不提交下一轮。用量冲突、计数类型错误或字段重复时返回 HTTP 502 和 `unknown`，交由控制面核账。`server.py --check` 仅在部署端检查，不新增 HTTP 管理接口。
 
+`POST /runs` 的 HTTP 502 响应在 `status=unknown` 时允许携带[已校验的用量](providers.md#云端-agent-sdk)。控制面只将计数用于结算。不得从中取得补丁、审批或规划步骤。直连生成请求的[部分计量](call-recovery.md#非-200-响应报告用量)也会阻止自动重发。任务记录的 `estimated` 表示计量是否含估算，独立于调用的成功或失败。
+
 批量提交遇到响应丢失且仓库已停用时，可将冻结的原请求（含 `idempotency_key` 和 `preview_id`）发给 `POST /api/tasks/bulk/preview`。同一身份且仍在访问范围内的匹配回执返回 `replayed: true` 和原 `batch_id`。缺少回执时可能得到新预览。不能据此推断提交从未到达，请先核对任务与审计记录。该预览接口不会创建任务。
 
 实仓的 `POST /api/v1/workflows/preview` 顶层返回 `budget_at`（服务端 UTC 试算时间）和 `budget_day`（实际记账日）。四种执行阶段可以各自返回 `budget_gate`。仓库有效额度不足时为 `repo_budget`，否则全局不足时为 `budget`。该值可以与 `role_budget_slot` 同时出现。已触发固定上限的阶段不重复给出临时判断。返回空值不表示一定有空闲执行器或发布名额。

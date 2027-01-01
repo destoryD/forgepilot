@@ -74,7 +74,7 @@ func TestAgentSDKDeployment(t *testing.T) {
 }
 
 func TestAgentSDKDispatchAndCosts(t *testing.T) {
-	for _, mode := range []string{"ok", "rejected", "failed", "unknown", "billed-429", "async", "extra-tool"} {
+	for _, mode := range []string{"ok", "rejected", "failed", "unknown", "unknown-metered", "billed-429", "async", "extra-tool"} {
 		t.Run(mode, func(t *testing.T) {
 			old, repo := liveHarness(t)
 			cfg := sdkGatewayConfig(old.defaults)
@@ -106,6 +106,8 @@ func TestAgentSDKDispatchAndCosts(t *testing.T) {
 						code, raw = 503, `{"status":"rejected"}`
 					case "unknown":
 						code, raw = 502, `{"status":"unknown"}`
+					case "unknown-metered":
+						code, raw = 502, `{"status":"unknown",`+usage+`}`
 					case "failed":
 						raw = `{"status":"failed","usage":{"input_tokens":7,"output_tokens":0}}`
 					case "billed-429":
@@ -163,6 +165,21 @@ func TestAgentSDKDispatchAndCosts(t *testing.T) {
 			next := open()
 			if next.step(t.Context()) || !slices.Equal(calls, want) || next.find(task.ID).Status != status {
 				t.Fatal("restart resent a run", calls)
+			}
+			if mode == "unknown-metered" {
+				for _, engine := range []*Engine{e, next} {
+					job := engine.find(task.ID)
+					if !job.interruptedCall() || len(job.Calls) != 1 {
+						t.Fatal("unknown SDK outcome must stop the job")
+					}
+					rec := job.Calls[0]
+					if rec.Estimated || rec.Usage != (agent.Usage{Input: 20, Output: 8, CacheRead: 4, CacheWrite: 3}) {
+						t.Fatal("lost SDK error usage", rec)
+					}
+					checkCallSpend(t, .000004, rec.CacheReadUSD)
+					checkCallSpend(t, .000012, rec.CacheWriteUSD)
+					checkCallSpend(t, cost, rec.Cost, job.Cost, engine.db.Spent, engine.db.RepoSpend[job.Repo], engine.db.RoleSpend["main"])
+				}
 			}
 		})
 	}

@@ -209,38 +209,19 @@ func (c *Client) Decompose(ctx context.Context, req GoalBrief) (GoalDraft, error
 		return draft, sendErr
 	}
 	missingInput, missingOutput := draft.Usage.Input == 0, draft.Usage.Output == 0
-	// A nonzero aggregate can still be a partial count. In particular,
-	// cache reads or thinking tokens alone do not establish the total.
-	switch c.Protocol {
-	case ProtocolAgentSDK:
-		if sendErr == nil && err == ErrSDKRunFailed {
-			// Explicit zero output is a valid charge on a failed run.
-			missingOutput = false
-		}
-	case "anthropic":
-		var meta struct {
-			Usage struct {
-				Input *int `json:"input_tokens"`
-			}
-		}
-		_ = json.Unmarshal(raw, &meta)
-		missingInput = missingInput || meta.Usage.Input == nil || *meta.Usage.Input < 0
-	case "gemini":
-		var meta struct {
-			UsageMetadata struct{ CandidatesTokenCount *int }
-		}
-		_ = json.Unmarshal(raw, &meta)
-		missingOutput = missingOutput || meta.UsageMetadata.CandidatesTokenCount == nil || *meta.UsageMetadata.CandidatesTokenCount < 0
+	if c.Protocol == ProtocolAgentSDK && sendErr == nil && err == ErrSDKRunFailed {
+		// Explicit zero output is a valid charge on a failed run.
+		missingOutput = false
 	}
 	// Retain actuals even when the model refuses or the plan is unusable.
 	// Match pilot's input reserve and use the requested output cap whenever
 	// that dimension is missing. Never clamp a higher reported usage.
 	if missingInput {
-		draft.Usage.Input = max(draft.Usage.Input, GoalContextKiB*1024+2656)
+		draft.Usage.Input = spec.inputReserve()
 		draft.Estimated = true
 	}
 	if missingOutput {
-		draft.Usage.Output = max(draft.Usage.Output, spec.maxTokens)
+		draft.Usage.Output = spec.maxTokens
 		draft.Estimated = true
 	}
 	if sendErr != nil {

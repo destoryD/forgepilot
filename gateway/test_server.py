@@ -241,6 +241,16 @@ class GatewayEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.check(await self.submit(), 200, failed)
         self.run_job.assert_awaited_once()
 
+    async def test_unknown_with_usage_remains_a_gateway_error(self):
+        for usage, extra in ((USAGE, {}), ({"input_tokens": 43, "output_tokens": 0},
+                                           {"output": "private result", "error": KEY})):
+            with self.subTest(usage=usage):
+                receipt = {"status": "unknown", "usage": usage}
+                self.run_job.return_value = receipt | extra
+                self.check(await self.submit(), 502, receipt)
+                self.run_job.assert_awaited_once_with(self.targets["writer"], JOB)
+                self.run_job.reset_mock()
+
     async def test_job_shape_types_and_bounds(self):
         invalid = [[], "text", {"model": "writer"}]
         invalid.extend({k: v for k, v in JOB.items() if k != missing} for missing in JOB)

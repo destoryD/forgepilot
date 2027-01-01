@@ -244,7 +244,7 @@ func (c *Client) chat(ctx context.Context, model string, spec promptSpec, input 
 	if err == ErrSDKRunFailed {
 		return u, err // explicit zero output is a valid charge on a failed run
 	}
-	u.Estimated = u.Input <= 0 || u.Output <= 0
+	u.Estimated = u.Estimated || u.Input <= 0 || u.Output <= 0
 	if u.Input <= 0 {
 		u.Input = (len(spec.system) + len(user) + 2) / 3
 	}

@@ -101,12 +101,12 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                         await invoke(target(sdk), JOB, http.MockTransport(handler))
                     self.assertEqual(len(calls), 1)
 
-    async def run_wire(self, sdk, raw, expect_unknown=False):
+    async def run_wire(self, sdk, raw, expect_unknown=False, *, status=200):
         calls = []
 
         async def handler(request):
             calls.append(request.method)
-            return http.Response(200, content=raw.encode())
+            return http.Response(status, content=raw.encode())
 
         if expect_unknown:
             with self.assertRaises(Exception) as caught:
@@ -117,6 +117,47 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             result = await invoke(target(sdk), JOB, http.MockTransport(handler))
         self.assertEqual(calls, ["POST"])
         return result
+
+    async def test_http_error_keeps_only_confirmed_usage(self):
+        for sdk in MODELS:
+            field = "usageMetadata" if sdk == "pydantic-google" else "usage"
+            success = answer(sdk, MODELS[sdk], '{"approved":true,"feedback":"private result"}')
+            error = {"error": {"message": "private diagnostics"}, "status": "rejected", field: success[field]}
+            expected = {"input_tokens": 43, "output_tokens": 10, "cache_read_tokens": 2,
+                        "cache_write_tokens": 3 if sdk == "pydantic-anthropic" else 0}
+            # Neither a request to retry nor an apparently finished answer
+            # authorizes a second dispatch or a verdict on HTTP failure.
+            for status, data in ((429, error), (503, success), (401, success | error)):
+                with self.subTest(sdk=sdk, status=status):
+                    result = await self.run_wire(sdk, json.dumps(data), status=status)
+                    self.assertEqual(result, {"status": "unknown", "usage": expected})
+
+    async def test_http_error_preserves_cache_presence_even_on_explicit_stop(self):
+        for sdk in MODELS:
+            for read in (None, 0):
+                with self.subTest(sdk=sdk, read=read):
+                    data = cache_answer(sdk, read, None, stopped=True)
+                    result = await self.run_wire(sdk, json.dumps(data), status=500)
+                    expected = {"input_tokens": 43, "output_tokens": 10}
+                    if read is not None:
+                        expected.update(cache_read_tokens=0, cache_write_tokens=0)
+                    self.assertEqual(result, {"status": "unknown", "usage": expected})
+
+    async def test_http_error_receipt_scope(self):
+        for sdk in MODELS:
+            data = answer(sdk, MODELS[sdk])
+            raw = json.dumps(data)
+            for status, body in ((200, json.dumps(data | {"error": {"message": "ambiguous"}})),
+                                 (204, raw), (206, raw), (302, raw), (503, ""),
+                                 (429, json.dumps({"error": data})), (503, raw[:-1])):
+                with self.subTest(sdk=sdk, status=status):
+                    await self.run_wire(sdk, body, expect_unknown=True, status=status)
+        # Do not discard a conflicting Gemini alias when extracting the
+        # canonical usage block from an HTTP error.
+        sdk = "pydantic-google"
+        data = answer(sdk, MODELS[sdk])
+        data["usage_metadata"] = {"total_token_count": 999}
+        await self.run_wire(sdk, json.dumps(data), expect_unknown=True, status=503)
 
     async def test_unconfirmed_wire_usage(self):
         cases = {
@@ -140,6 +181,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                     else:
                         usage[key] = value
                     await self.run_wire(sdk, json.dumps(data), expect_unknown=True)
+                    await self.run_wire(sdk, json.dumps(data), expect_unknown=True, status=503)
 
     async def test_duplicate_provider_fields(self):
         fields = {"openai-agents": ["finish_reason", "completion_tokens"],
@@ -150,7 +192,9 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(sdk=sdk, field=name):
                     raw = json.dumps(answer(sdk, MODELS[sdk]))
                     key = json.dumps(name) + ":"
-                    await self.run_wire(sdk, raw.replace(key, key + " null, " + key), expect_unknown=True)
+                    duplicate = raw.replace(key, key + " null, " + key)
+                    await self.run_wire(sdk, duplicate, expect_unknown=True)
+                    await self.run_wire(sdk, duplicate, expect_unknown=True, status=429)
 
     async def test_empty_terminal_failures_preserve_usage(self):
         for sdk in MODELS:
@@ -232,6 +276,8 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         result = await self.run_wire(sdk, json.dumps(data))
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["usage"]["output_tokens"], 0)
+        unknown = await self.run_wire(sdk, json.dumps(data), status=503)
+        self.assertEqual(unknown, {"status": "unknown", "usage": result["usage"]})
 
     async def test_partial_is_not_success(self):
         for sdk in MODELS:

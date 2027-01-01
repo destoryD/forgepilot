@@ -7,6 +7,7 @@
 - [x] P1 [缓存计量覆盖](docs/testing.md#缓存计量覆盖)。区分明确零命中与未提供，计费不变。已验证服务商协议、SDK 网关、重启、授权和浏览器显示。
 - [x] P1 [服务商用量分组](docs/testing.md#服务商用量分组)。已验证真实控制面、模拟模型、目录响应、旧绑定隐藏、分组切换与失效、重启、权限、延迟分位数及窄屏布局。
 - [x] P0 [报表授权与读取](docs/testing.md#分析页筛选与条件读取)。在同一份状态下复核资格与验证标识。校验退出与撤销、压缩与原文切换、独立规划可见性和同名模型。
+- [x] P0 [错误响应与部分计量](docs/testing.md#错误响应与部分计量)。覆盖直连、三个 SDK、任务与独立规划的计费、重试判断和重启后的预算。
 
 ## 1.103.0 批次验收
 
@@ -531,6 +532,7 @@
 | 服务商中心 | 排查密钥轮换和模型分配 | 已有 | 只读汇总、目录核对、筛选 | 协议识别与计量 | 调用在卷中，检查和轮换统计在内存 | providers、providers/check | 协议、并发、HTTP、Edge、基准 | 目录无法证明生成权限，静默截断不可判定 | P1 | 浏览不联网，跨角色隔离，部分目录不推断缺失，归档及独立规划不重复计费 | TestProviderCenterHTTP、TestInspectCatalogBounds、TestProviderCatalogChangeOfPreferredKey、scripts/test-providers.cjs |
 | 服务商用量分组 | 核对单模型消耗与缓存上报缺口 | 本地已验 | 已绑定模型与历史分组、覆盖、错误、费用与延迟 | 分组复用同一份授权调用快照 | 沿用调用明细，无新字段入卷 | providers、providers/check | Go、HTTP、Edge、并发、10 万条基准 | 只有留存明细有模型标识，已解绑型号无法单查 | P1 | 多个角色共用模型只计一次，已解绑名称不回显，缺失和零值分开，保留服务商原总额 | [验收](docs/testing.md#服务商用量分组) |
 | 分析页筛选与条件读取 | 按授权复核大批调用 | 本地已验 | 服务商与模型联动、刷新和失效清空 | 锁内复核身份、按需压缩 | 沿用原账本，页面内存短暂保留一份结果 | state 报告与 tokens/history | 权限、竞态、HTTP、Edge、8 千条调用基准 | 首次查询仍生成全部可见明细 | P0 | 撤权后不返回数据或 304，同名模型不误配，数据未变时省略正文 | [验收](docs/testing.md#分析页筛选与条件读取) |
+| 失败请求核账 | 限流和上游错误后决定是否重发 | 本地已验 | 既有调用详情和费用分析 | 识别总量、保留部分分价与 SDK 回执 | 沿用账本，重启不重计 | 502 可带已核实用量 | Go、竞态、三个 SDK 回环 | 不追补旧账，线上计费未验 | P0 | 已有消耗信号时不重发或采纳结果，重启各级预算一致 | [验收](docs/testing.md#错误响应与部分计量) |
 | 密钥与配置 | 避免误把模型密钥写入可导出字段 | 已有 | 原表单显示错误 | 载入、预览、保存、回滚校验 | 拒绝错误写入 | settings、config/validate、预览 | 启动、HTTP、历史读取 | 仅核对已载入模型密钥 | P0 | 错误、目录和导出无已识别密钥，拒绝覆盖旧状态 | TestConfigCredentialGuardValidationEndpoint、TestConfigCredentialGuardStartupAndHistoricalRotation、TestProviderCatalogCrossPoolFiltering |
 | 取消去重 | 停止返修后保留既有 PR | 已有 | 提示、重试、同步、复制防重 | 限定去重范围并核对 PR | 复用任务、PR、调用和费用 | tasks、tasks/bulk、batch、sync | 取消竞态、中断、归档、重启、Edge | 旧版已生成的重复任务须人工核对 | P0 | 已发布或已计费任务不重复建单，取消后的合并经核实才解锁目标 | TestCancelledPublishedCorrectionRetainsBranch、TestCancelledAmbiguousGenerationSurvivesRescan、TestCancelledGoalWaitsForVerifiedMerge、scripts/test-ui.cjs |
 | 并发预算 | 等待期间其他任务结算超额 | 已有 | 沿用任务失败提示 | 记账前二次检查 | 拒绝超额登记 | 任务详情 | 双任务顺序控制 | 已发出的请求仍可被上游扣款 | P0 | 取得并发名额后的超额结算阻止登记 | TestBudgetAfterSeatBeforeIntent |

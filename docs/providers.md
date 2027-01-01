@@ -120,6 +120,8 @@ writer=$(docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/ven
 
 已执行但没有合格输出时，返回 `{"status":"failed","usage":{"input_tokens":43,"output_tokens":0}}`，控制面按用量结算并停止自动重发。只有确定未执行的请求才可用 4xx 或 5xx 返回单字段 `{"status":"rejected"}`，接下来按原有状态码策略判断是否换钥、重试或切备用。结果未知时返回 502 和 `{"status":"unknown"}`，控制面停止自动重发并要求核账。不要返回 202、轮询地址、流式片段或未经确认的成功。
 
+开发版自带网关在上游 HTTP 4xx 或 5xx 时也会检查顶层 `usage` 或 `usageMetadata`。输入、输出及适用的总量和缓存拆分校验通过时，网关可返回 HTTP 502 和 `{"status":"unknown","usage":{"input_tokens":43,"output_tokens":10,"cache_read_tokens":2,"cache_write_tokens":0}}`。即使上游附带批准意见，网关也只保留用量。计数缺失、字段重复或总数矛盾时仍只返回 `unknown`。详见[失败请求核账](call-recovery.md#非-200-响应报告用量)。
+
 ## 选择服务地址
 
 把完整 API 基础地址填入 `model_endpoint`，把对应协议填入 `model_protocol`。额外服务商分别使用 `model_providers[].endpoint` 与 `model_providers[].protocol`。省略协议时沿用 OpenAI Chat Completions。地址中应保留 API 版本号或网关前缀，由 ForgePilot 自动追加生成路径或 `/models`。

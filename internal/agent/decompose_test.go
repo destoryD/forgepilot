@@ -305,7 +305,7 @@ func TestDecomposeUsageOnBadOrMissingResponses(t *testing.T) {
 		{"openai", `{"usage":{"prompt_tokens":99999,"completion_tokens":9000},"choices":[{"finish_reason":"length","message":{"content":"DO_NOT_LEAK"}}]}`, Usage{Input: 99999, Output: 9000}, false},
 		{"anthropic", `{"usage":{"input_tokens":8,"output_tokens":9},"content":[{"type":"tool_use"}]}`, Usage{Input: 8, Output: 9}, false},
 		{"anthropic", `{"usage":{"input_tokens":8,"output_tokens":9},"content":[{"type":"text","text":123}]}`, Usage{Input: 8, Output: 9}, false},
-		{"anthropic", `{"usage":{"cache_read_input_tokens":100,"output_tokens":9},"content":[]}`, Usage{Input: GoalContextKiB*1024 + 2656, Output: 9}, true},
+		{"anthropic", `{"usage":{"cache_read_input_tokens":100,"output_tokens":9},"content":[]}`, Usage{Input: GoalContextKiB*1024 + 2656, CacheRead: 100, Output: 9}, true},
 		{"gemini", `{"usageMetadata":{"promptTokenCount":8,"thoughtsTokenCount":50},"candidates":[]}`, Usage{Input: 8, Output: 700}, true},
 		{"gemini", `{"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":9},"candidates":[{"finishReason":"STOP","content":{"parts":[{"functionCall":{}}]}}]}`, Usage{Input: 8, Output: 9}, false},
 		{"gemini", `{"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":9},"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":false}]}}]}`, Usage{Input: 8, Output: 9}, false},

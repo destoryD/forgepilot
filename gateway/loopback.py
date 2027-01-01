@@ -36,6 +36,11 @@ async def once(pinned):
             if calls.count(sdk) == 2:
                 # Successful, metered model run, but no review decision.
                 return JSONResponse(answer(sdk, MODELS[sdk], '{"feedback":"unclear"}'))
+            if calls.count(sdk) == 3:
+                # A valid-looking approval must not survive an HTTP failure.
+                body = answer(sdk, MODELS[sdk])
+                body["error"] = {"message": "private-upstream"}
+                return JSONResponse(body, status_code=429 if sdk == "openai-agents" else 503)
             return JSONResponse(answer(sdk, MODELS[sdk]))
 
         service.routes.append(Route("/{alias}/{rest:path}", provider, methods=["POST"]))
@@ -55,7 +60,7 @@ async def once(pinned):
                 "go", "test", "-tags=sdkloopback", "-count=1", "-v", "-run",
                 "^TestSDKGatewayLoopback$", "./internal/pilot", env=env,
                 cwd=Path(__file__).resolve().parents[1])
-            if await proc.wait() != 0 or calls != [sdk for sdk in MODELS for _ in range(2)]:
+            if await proc.wait() != 0 or calls != [sdk for sdk in MODELS for _ in range(3)]:
                 raise SystemExit("gateway integration failed")
         finally:
             server.should_exit = True

@@ -136,7 +136,12 @@ def app_for(token, targets, run=invoke, concurrency=4):
             # broken upstream reply must never authorize another generation.
             try:
                 async with asyncio.timeout(180):
-                    return reply(await run(targets[data["model"]], data))
+                    result = await run(targets[data["model"]], data)
+                    if result.get("status") == "unknown":
+                        # A verified meter does not establish a run result.
+                        # Retain the existing 502 contract and omit all text.
+                        return reply({"status": "unknown", "usage": result["usage"]}, 502)
+                    return reply(result)
             except UnsupportedSettings:
                 return reply({"status": "rejected"}, 400)
             except Exception:

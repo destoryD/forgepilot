@@ -60,9 +60,9 @@ def count(obj, key, default=None):
     return value
 
 
-def wire_usage(sdk, body):
+def wire_usage(sdk, body, *, error_response=False):
     """Reject coercions and missing totals before the SDK can replace them with zero."""
-    if not isinstance(body, dict) or "error" in body:
+    if not isinstance(body, dict) or ("error" in body and not error_response):
         raise ValueError("invalid provider response")
     if sdk == "openai-agents":
         u = body["usage"]
@@ -140,6 +140,7 @@ class OneCall(http.AsyncBaseTransport):
         self.complete = False
         self.receipt = None
         self.failed = False
+        self.error_usage = None
 
     async def aclose(self):
         await self.inner.aclose()
@@ -169,6 +170,12 @@ class OneCall(http.AsyncBaseTransport):
                     raise ValueError("response too large")
                 buf.extend(chunk)
             # Never honor an upstream redirect, including SDK-level redirects.
+            if 400 <= response.status_code < 600:
+                # Only the canonical top-level meter can survive an HTTP
+                # error. Do not give the SDK a message, verdict or redirect.
+                result = json.loads(buf.decode("utf-8"), object_pairs_hook=unique)
+                self.error_usage = wire_usage(self.target.sdk, result, error_response=True)
+                raise ValueError("provider returned no confirmed result")
             if response.status_code != 200:
                 raise ValueError("provider returned no confirmed result")
             answer = http.Response(200, content=bytes(buf), headers={"content-type": "application/json"})
@@ -207,6 +214,8 @@ async def invoke(target, job, transport=None):
     try:
         return await _run(target, job, guard)
     except Exception:
+        if guard.error_usage is not None:
+            return {"status": "unknown", "usage": guard.error_usage}
         if guard.failed:
             return {"status": "failed", "usage": guard.receipt}
         if guard.unsupported and not guard.sent:

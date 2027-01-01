@@ -115,8 +115,15 @@ func TestSDKGatewayLoopback(t *testing.T) {
 		if !errors.Is(err, agent.ErrInvalidReview) || invalid != (agent.Review{Usage: want}) {
 			t.Fatalf("%s invalid review returned a decision or lost usage: %v", alias, err)
 		}
-		expected = append(expected, alias, alias)
 		t.Logf("POST /runs alias=%s missing verdict stopped with recorded usage", alias)
+		uncertain, err := c.Review(t.Context(), task, proposal)
+		if !agent.UncertainResult(err) || agent.IsTransient(err) || agent.IsAuthError(err) ||
+			uncertain != (agent.Review{Usage: want}) || strings.Contains(err.Error(), "private-upstream") {
+			t.Fatalf("%s metered upstream error returned a verdict or lost usage: %+v, %v", alias, uncertain, err)
+		}
+		checkCallSpend(t, total, r.cost(uncertain.Usage))
+		expected = append(expected, alias, alias, alias)
+		t.Logf("POST /runs alias=%s metered upstream error stopped without automatic replay", alias)
 	}
 	if pinned {
 		for _, missing := range []string{"oa", "oa@" + strings.Repeat("f", 64)} {

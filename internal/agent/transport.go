@@ -165,7 +165,7 @@ func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, qu
 			}
 			if c.Protocol == ProtocolAgentSDK {
 				if readErr == nil && resp.StatusCode >= 400 && resp.StatusCode < 600 {
-					if _, _, resultErr := wire.answer(raw); resultErr == ErrSDKRunFailed {
+					if _, _, resultErr := wire.answer(raw, promptSpec{}); resultErr == ErrSDKRunFailed {
 						// A billed, terminal failure supersedes the HTTP
 						// status. Let the normal decoder settle its usage.
 						return raw, nil
@@ -196,8 +196,8 @@ func (c *Client) send(ctx context.Context, wire protocolAdapter, path string, qu
 				return raw, &uncertainResultError{transportError(ctx, readErr)}
 			}
 			if len(raw) > 0 {
-				_, usage, _ := wire.answer(raw)
-				if usage.Input > 0 || usage.Output > 0 {
+				_, usage, _ := wire.answer(raw, promptSpec{})
+				if usage.Input > 0 || usage.Output > 0 || reportedSubset(wire, raw) {
 					return raw, &uncertainResultError{errors.New("model error response reported token usage")}
 				}
 			}

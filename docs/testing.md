@@ -1,5 +1,11 @@
 # 测试与验收
 
+## 错误响应与部分计量
+
+- `go test -count=1 -run 'Test(ChargedSignal|PartialMeter|PartialCachePrice|AgentSDKDispatch)' ./internal/agent ./internal/pilot`。模拟拒绝、限流和上游故障，检查同钥退避、轮换、备用与任务重试均不会重复发送可能已计费的请求。对照明确零值、其他协议、嵌套错误与目录查询。重启后核对单次费用、尝试、任务、仓库、角色及全局预算。
+- 保留 16,000 个缓存写入时，普通输入缺省、负数和文本三种回执的[示例费用](configuration.md#预算金额)应一致。独立规划报告 7 个输出、8,000 个缓存写入而未提供总输入时，按 10,848 个输入估算，费用为 0.802855 美元。已知写入超过预留时不截断。重复提交同一请求不得重发。
+- 在已安装网关依赖的环境中，从 `gateway` 运行 `python -B -m unittest test_providers test_server`，再从仓库根目录运行 `python -B gateway/loopback.py`。使用三个真实 SDK 与本机模拟服务，对普通和固定别名核对正常、终止和 HTTP 错误三种响应。错误中即使带批准结果也只能结算 43 个输入和 10 个输出。缺失、重复、类型或总数异常时不得将回执视为已核实。以上不验证生产账单。
+
 ## 目标基准分支
 
 - `go test -count=2 -run 'Test(CreateGoalAtBase|GoalRepositoryBasesHTTP|GoalExpectedBaseHTTP)' ./internal/pilot ./internal/web`。覆盖同分支恢复、大小写、切换与切回、权限、摘要与完整视图、条件请求、格式校验和旧客户端。变更分支后旧请求应返回 409，任务数、配额和既有目标不变。

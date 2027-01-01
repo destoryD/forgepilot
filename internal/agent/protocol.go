@@ -15,7 +15,7 @@ import (
 type protocolAdapter interface {
 	authorize(http.Header, string)
 	generate(Profile, promptSpec, string) (string, any)
-	answer([]byte) (string, Usage, error)
+	answer([]byte, promptSpec) (string, Usage, error)
 	catalogQuery(cursor string) url.Values
 }
 
@@ -106,7 +106,7 @@ func (openAI) generate(p Profile, spec promptSpec, user string) (string, any) {
 	return "chat/completions", out
 }
 
-func (openAI) answer(b []byte) (string, Usage, error) {
+func (openAI) answer(b []byte, spec promptSpec) (string, Usage, error) {
 	var wire struct {
 		Usage   chatUsage
 		Choices []struct {
@@ -120,7 +120,7 @@ func (openAI) answer(b []byte) (string, Usage, error) {
 		}
 	}
 	err := json.Unmarshal(b, &wire)
-	u := wire.Usage.tokens()
+	u := wire.Usage.tokens(spec)
 	if countErr := checkCounts(wire.Usage.Input, wire.Usage.Output); countErr != nil {
 		return "", u, countErr
 	}
@@ -159,7 +159,7 @@ func (anthropic) generate(p Profile, spec promptSpec, user string) (string, any)
 	return "messages", out
 }
 
-func (anthropic) answer(b []byte) (string, Usage, error) {
+func (anthropic) answer(b []byte, spec promptSpec) (string, Usage, error) {
 	var wire struct {
 		Stop    string `json:"stop_reason"`
 		Content []struct{ Type, Text string }
@@ -173,6 +173,12 @@ func (anthropic) answer(b []byte) (string, Usage, error) {
 	decodeErr := json.Unmarshal(b, &wire)
 	m := wire.Usage
 	u := messageTokens(m.Input, m.Output, m.Read, m.Created)
+	// Read and creation counts are additive. They cannot establish the
+	// missing ordinary input, even when their sum happens to be positive.
+	if u.Input > 0 && (!m.Input.present || m.Input.value < 0) {
+		u.Input = max(u.Input, spec.inputReserve())
+		u.Estimated = true
+	}
 	// Cache reads and writes are additive input counters on Messages.
 	m.Input.repeated = m.Input.repeated || m.Read.repeated || m.Created.repeated
 	if countErr := checkCounts(m.Input, m.Output); countErr != nil {
@@ -231,7 +237,7 @@ func (gemini) generate(p Profile, spec promptSpec, user string) (string, any) {
 	}
 }
 
-func (gemini) answer(b []byte) (string, Usage, error) {
+func (gemini) answer(b []byte, spec promptSpec) (string, Usage, error) {
 	var wire struct {
 		Candidates []struct {
 			FinishReason string
@@ -253,6 +259,12 @@ func (gemini) answer(b []byte) (string, Usage, error) {
 	decodeErr := json.Unmarshal(b, &wire)
 	m := wire.UsageMetadata
 	u := Usage{Input: m.PromptTokenCount.value, Output: tokenSum(m.CandidatesTokenCount.value, m.ThoughtsTokenCount.value)}
+	// A reported thought count alone is only a lower bound. Differentiate
+	// a missing candidate count from an explicit zero.
+	if u.Output > 0 && (!m.CandidatesTokenCount.present || m.CandidatesTokenCount.value < 0) {
+		u.Output = max(u.Output, spec.maxTokens)
+		u.Estimated = true
+	}
 	if !m.CachedContentTokenCount.invalid {
 		u.CacheRead = m.CachedContentTokenCount.value
 		u = u.reportedCache(m.CachedContentTokenCount.set, false).Normalized()
