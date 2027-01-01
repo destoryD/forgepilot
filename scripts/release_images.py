@@ -15,8 +15,9 @@ PLATFORMS = ("linux/amd64", "linux/arm64")
 
 
 def version(source, tag):
-    match = re.search(r'^const SoftwareVersion = "([0-9]+\.[0-9]+\.[0-9]+)"$', source, re.M)
-    if not match or tag not in ("", match[1], "v" + match[1]):
+    # Match the deployment wizard's canonical numeric release tags.
+    match = re.search(r'^const SoftwareVersion = "((?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2})"$', source, re.M)
+    if not match or len(match[1]) > 128 or tag not in ("", match[1], "v" + match[1]):
         raise ValueError("Release tag must match SoftwareVersion (X.Y.Z or vX.Y.Z)")
     return match[1]
 
@@ -114,19 +115,57 @@ def smoke(directory, release, digests):
         installer["check_prebuilt_release"](pair)
 
 
+def build_receipt(directory, release, digests):
+    # Keep this output separate from the artifact. The index identifies what
+    # Docker pulls. Hashing the whole archive also covers each stored layer.
+    archives = {}
+    for name in IMAGES:
+        checksum = hashlib.sha256()
+        with (directory / (name + ".tar")).open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                checksum.update(chunk)
+        archives[name] = {"index": digests[name], "tar": checksum.hexdigest()}
+    return json.dumps({
+        "repository": os.environ["GITHUB_REPOSITORY"],
+        "revision": os.environ["GITHUB_SHA"],
+        "version": release,
+        "images": archives,
+    }, sort_keys=True, separators=(",", ":"))
+
+
+def verify_archives(directory, release):
+    expected = os.environ.get("FORGEPILOT_VERIFIED_IMAGES")
+    if not expected:
+        raise ValueError("Missing verified image metadata from the build job")
+    digests = {name: inspect(archive(directory, name)) for name in IMAGES}
+    if build_receipt(directory, release, digests) != expected:
+        raise ValueError("Release archives do not match the tested build. Re-run the complete workflow.")
+    print(f"Verified all three release archives for {release}", flush=True)
+    return digests
+
+
 def publish(directory, release, release_id):
     repo = os.environ["GITHUB_REPOSITORY"]
     root = "ghcr.io/" + repo.lower()
     # Validate the complete set again before changing any registry tags.
-    digests = {name: inspect(archive(directory, name)) for name in IMAGES}
+    digests = verify_archives(directory, release)
 
     def upload(tag):
         for name, digest in digests.items():
             image = f"{root}-{name}"
             destination = f"docker://{image}:{tag}"
             copy_verified(archive(directory, name), destination, digest)
-            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-                print(f"- `docker pull {image}:{tag}` · `{digest}`", file=summary)
+        # List a tag only once all components have passed remote inspection.
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            print(f"### Verified images for `{tag}`\n", file=summary)
+            for name, digest in digests.items():
+                image = f"{root}-{name}"
+                package = image.rsplit("/", 1)[1]
+                page = f"https://github.com/{repo}/pkgs/container/{package}"
+                print(f"- [{package}]({page}) · `docker pull {image}:{tag}` · `{digest}`", file=summary)
+                if tag == release:
+                    print(f"  - `docker pull {image}@{digest}`", file=summary)
+            print(file=summary)
 
     upload(release)
     # Re-running an older release must not move the rolling tag backwards.
@@ -148,17 +187,23 @@ def main(command):
         tag = release["tag_name"]
         if event["action"] != "published" or release["draft"] or release["prerelease"] or not tag:
             raise ValueError("Expected a published stable release")
-    elif name not in ("workflow_dispatch", "push") or command != "build":
+    elif name not in ("workflow_dispatch", "push") or command not in ("build", "verify"):
         raise ValueError("Only a published release can push images")
     source = Path("internal/pilot/settings.go").read_text(encoding="utf-8")
     number = version(source, tag)
     if command == "build":
         digests = build(directory, number)
+        receipt = build_receipt(directory, number, digests)
         smoke(directory, number, digests)
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                print("verified_images=" + receipt, file=output)
+    elif command == "verify":
+        verify_archives(directory, number)
     elif command == "publish":
         publish(directory, number, release["id"])
     else:
-        raise ValueError("Expected build or publish")
+        raise ValueError("Expected build, verify or publish")
 
 
 if __name__ == "__main__":

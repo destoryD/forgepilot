@@ -31,6 +31,8 @@ Choose one of the following setups. The dashboard and detailed guides are in Chi
 
 Stable releases publish [GHCR images](docs/docker.md#从-ghcr-拉取镜像) for Linux AMD64 and ARM64. Use the server and runner from the same release. The `--prebuilt` installer checks the pair before starting either service. See [offline installation](docs/docker.md#使用预构建镜像) for isolated servers. To copy both pull commands, choose **从 GHCR 拉取** in the last step of the deployment wizard and enter a published version.
 
+The [release workflow](docs/deployment.md#发布-docker-镜像) lists `docker pull` commands by version and digest after verifying all three images in GHCR.
+
 To build from source, use a local Linux Docker Engine with BuildKit, the Compose plugin supporting `up --wait` and `--wait-timeout`, Git, and `flock` from util-linux. The first build needs network access.
 
 ```sh

@@ -2,12 +2,14 @@
 
 ## 发布 Docker 镜像
 
-维护者在 GitHub 发布正式 Release 后，[发版工作流](../.github/workflows/release-images.yml)会从该版本提交构建并验证控制面、执行器和 SDK 网关。每个镜像同时包含 Linux AMD64 和 ARM64。服务器可[直接拉取](docker.md#从-ghcr-拉取镜像)，升级前需确认已有备份。
+维护者在 GitHub 发布正式 Release 后，[发版工作流](../.github/workflows/release-images.yml)会从该版本提交构建并验证控制面、执行器和 SDK 网关。通过后由 **Upload Docker images to GitHub Packages (GHCR)** 作业[发布到 GitHub Packages](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images)。每个镜像同时包含 Linux AMD64 和 ARM64。在 Actions 运行摘要中点击包名查看版本，或在 Linux 服务器[直接拉取](docker.md#从-ghcr-拉取镜像)。升级前需确认已有备份。
 
 1. 先确认发布提交包含工作流，`internal/pilot/settings.go` 中的 `SoftwareVersion` 与标签一致。例如 `v1.88.0` 或 `1.88.0` 对应镜像标签 `1.88.0`。先在 Actions 选择 **Release Docker images → Run workflow** 可以只构建和验证。
 2. 在 GitHub **Releases** 选择对应提交，发布正式版。单独推送 Git 标签、保存草稿、发布预发布版均不会推送镜像。工作流用内置 `GITHUB_TOKEN`，仅发布任务需要 `packages: write`。若同名包已存在，请先在包设置中确认此仓库拥有写入权限。
-3. 在工作流摘要核对三个镜像的拉取命令和 SHA-256 摘要。不同正式版排队写入 GHCR。全部版本标签通过远端校验后，仅当前 GitHub Latest 正式版会更新 `latest`。任一标签失败时检查运行日志，确认三个包一致后再部署。修复外部问题后可重跑，若中间归档已过期，请重跑全部任务。
+3. 发布作业先对照构建作业的[独立输出](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/pass-job-outputs)核验下载的三份归档。全部匹配后才开始写 GHCR。每个标签的三个组件通过远端核对后，运行摘要才会列出拉取命令。正式版本提供版本标签和固定摘要两种命令。仅当前 GitHub Latest 正式版会更新 `latest`。
 4. GHCR 首次创建的包默认私有。需要匿名拉取时，包管理员在 [Packages](https://github.com/destoryD?tab=packages) 分别打开 `forgepilot-server`、`forgepilot-runner` 和 `forgepilot-gateway`，选择 **Package settings → Change visibility → Public**。GitHub 说明[转为公开后不能再转回私有](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)。后续版本沿用各包的可见性。
+
+**发布失败时。** 若提示构建记录缺失、归档核对失败或中间文件过期，请重跑整个工作流。三个镜像需要分别写入，发布中途失败时可能只有部分标签已更新。请在工作流完整通过后再部署，勿混用不同次发布的组件。
 
 ## 云端 Agent 部署
 

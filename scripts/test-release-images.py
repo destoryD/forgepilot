@@ -24,6 +24,28 @@ def index(*platforms):
 
 
 INDEX = index("linux/arm64", "unknown/unknown", "linux/amd64")
+INDEXES = {name: INDEX + b" " * i for i, name in enumerate(images.IMAGES)}
+
+
+def archive_set(directory):
+    directory.mkdir(exist_ok=True)
+    for name in images.IMAGES:
+        (directory / (name + ".tar")).write_bytes(b"archive-" + name.encode())
+    return {name: "sha256:" + hashlib.sha256(raw).hexdigest() for name, raw in INDEXES.items()}
+
+
+def raw_index(reference):
+    return next(raw for name, raw in INDEXES.items()
+                if reference.endswith(name + ".tar") or f"-{name}:" in reference)
+
+
+def workflow(command, directory, number="1.88.0"):
+    env = {"RUNNER_TEMP": str(directory), "GITHUB_EVENT_PATH": "event.json",
+           "GITHUB_EVENT_NAME": "workflow_dispatch"}
+    with patch.dict(os.environ, env), patch.object(Path, "read_text", side_effect=[
+        "{}", SOURCE.replace("1.88.0", number),
+    ]):
+        images.main(command)
 
 
 class ReleaseImagesTest(unittest.TestCase):
@@ -36,7 +58,8 @@ class ReleaseImagesTest(unittest.TestCase):
         for tag in ("v1.87.0", "1.88.0-rc.1", "latest", "v1.88.0\n", "refs/tags/v1.88.0"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 images.version(SOURCE, tag)
-        for source in ("", SOURCE.replace("1.88.0", "1.88")):
+        for source in ("", SOURCE.replace("1.88.0", "1.88"), SOURCE.replace("1.88.0", "01.88.0"),
+                       SOURCE.replace("1.88.0", "1.８８.0"), SOURCE.replace("1.88.0", "1" * 125 + ".0.0")):
             with self.subTest(source=source), self.assertRaises(ValueError):
                 images.version(source, "")
 
@@ -139,14 +162,99 @@ class ReleaseImagesTest(unittest.TestCase):
 
     @patch.dict(os.environ, ENV)
     @patch("subprocess.run")
+    def test_build_emits_receipt_only_after_smoke_and_verify_never_publishes(self, run):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory, output = root / "release-images", root / "output"
+            os.environ["GITHUB_OUTPUT"] = str(output)
+            digests = archive_set(directory)
+            receipt = images.build_receipt(directory, "1.88.0", digests)
+            self.assertEqual(receipt.splitlines(), [receipt])
+            with patch.object(images, "build", return_value=digests), patch.object(images, "smoke") as smoke:
+                smoke.side_effect = ValueError("smoke failed")
+                with self.assertRaisesRegex(ValueError, "smoke failed"):
+                    workflow("build", root)
+                self.assertFalse(output.exists() and output.stat().st_size)
+                smoke.side_effect = None
+                workflow("build", root)
+                smoke.assert_called_with(directory, "1.88.0", digests)
+            self.assertEqual(output.read_text(encoding="utf-8"), "verified_images=" + receipt + "\n")
+            os.environ["FORGEPILOT_VERIFIED_IMAGES"] = receipt
+            # A separate job receives identical bytes under a different runner path.
+            publisher = root / "publisher"
+            publisher.mkdir()
+            downloaded = publisher / "release-images"
+            archive_set(downloaded)
+            run.side_effect = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=raw_index(cmd[-1]))
+            workflow("verify", publisher)
+            self.assertCountEqual([c.args[0] for c in run.call_args_list], [
+                ["skopeo", "inspect", "--raw", images.archive(downloaded, name)] for name in images.IMAGES
+            ])
+
+    @patch.dict(os.environ, ENV)
+    @patch("subprocess.run")
+    def test_verify_and_publish_refuse_mismatched_build_before_first_copy(self, run):
+        for case in ("missing", "empty", "newline", "missing tar", "swapped", "layer",
+                     "index", "version", "commit", "repo"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, ENV):
+                root = Path(tmp)
+                directory, summary = root / "release-images", root / "summary"
+                os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+                receipt = images.build_receipt(directory, "1.88.0", archive_set(directory))
+                os.environ["FORGEPILOT_VERIFIED_IMAGES"] = receipt
+                number = "1.88.0"
+                if case == "missing":
+                    del os.environ["FORGEPILOT_VERIFIED_IMAGES"]
+                elif case == "empty":
+                    os.environ["FORGEPILOT_VERIFIED_IMAGES"] = ""
+                elif case == "newline":
+                    os.environ["FORGEPILOT_VERIFIED_IMAGES"] += "\n"
+                elif case == "missing tar":
+                    (directory / "gateway.tar").unlink()
+                elif case == "swapped":
+                    a, b = directory / "server.tar", directory / "runner.tar"
+                    first = a.read_bytes()
+                    a.write_bytes(b.read_bytes())
+                    b.write_bytes(first)
+                elif case == "layer":
+                    # Keep the reported index unchanged, even for the final archive.
+                    last = directory / "gateway.tar"
+                    last.write_bytes(last.read_bytes()[:-1] + b"!")
+                elif case == "version":
+                    number = "1.89.0"
+                elif case == "commit":
+                    os.environ["GITHUB_SHA"] = "b" * 40
+                elif case == "repo":
+                    os.environ["GITHUB_REPOSITORY"] = "other/forgepilot"
+
+                def inspect(cmd, **kwargs):
+                    raw = raw_index(cmd[-1])
+                    if case == "index" and cmd[-1].endswith("gateway.tar"):
+                        raw += b" "
+                    return subprocess.CompletedProcess(cmd, 0, stdout=raw)
+
+                run.reset_mock()
+                run.side_effect = inspect
+                failure = (ValueError, FileNotFoundError) if case == "missing tar" else ValueError
+                with self.assertRaises(failure):
+                    workflow("verify", root, number)
+                with self.assertRaises(failure):
+                    images.publish(directory, number, 42)
+                self.assertFalse(any("copy" in c.args[0] for c in run.call_args_list))
+                self.assertFalse(summary.exists() and summary.stat().st_size)
+
+    @patch.dict(os.environ, ENV)
+    @patch("subprocess.run")
     def test_versioned_publication_and_latest_guard(self, run):
         for latest in ("42", "43"):
             with self.subTest(latest=latest), tempfile.TemporaryDirectory() as directory:
                 summary = Path(directory) / "summary"
                 os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+                digests = archive_set(Path(directory))
+                os.environ["FORGEPILOT_VERIFIED_IMAGES"] = images.build_receipt(Path(directory), "1.88.0", digests)
                 run.reset_mock()
                 run.side_effect = lambda cmd, **kw: subprocess.CompletedProcess(
-                    cmd, 0, stdout=latest if cmd[0] == "gh" else INDEX)
+                    cmd, 0, stdout=latest if cmd[0] == "gh" else raw_index(cmd[-1]))
                 images.publish(Path(directory), "1.88.0", 42)
                 copies = [call.args[0] for call in run.call_args_list if call.args[0][1] == "copy"]
                 tags = ["1.88.0", "latest"] if latest == "42" else ["1.88.0"]
@@ -157,23 +265,60 @@ class ReleaseImagesTest(unittest.TestCase):
                     self.assertIn("--all", cmd)
                     self.assertIn("--preserve-digests", cmd)
                     self.assertIn("docker pull " + ref, summary.read_text(encoding="utf-8"))
+                for name, digest in digests.items():
+                    self.assertIn(f"https://github.com/destoryD/forgepilot/pkgs/container/forgepilot-{name}",
+                                  summary.read_text(encoding="utf-8"))
+                    self.assertIn(f"docker pull ghcr.io/destoryd/forgepilot-{name}@{digest}",
+                                  summary.read_text(encoding="utf-8"))
 
     @patch.dict(os.environ, ENV)
     @patch("subprocess.run")
     def test_reject_partial_archive_set_and_changed_remote_digest(self, run):
         for broken in ("gateway.tar", "docker://"):
             def reply(cmd, **kwargs):
-                data = INDEX
+                data = raw_index(cmd[-1])
                 if cmd[1] == "inspect" and broken in cmd[-1]:
-                    data = INDEX + b" " if broken == "docker://" else index("linux/amd64")
+                    data = data + b" " if broken == "docker://" else index("linux/amd64")
                 return subprocess.CompletedProcess(cmd, 0, stdout=data)
 
             run.reset_mock()
             run.side_effect = reply
-            with self.subTest(broken=broken), self.assertRaises(ValueError):
-                images.publish(Path("archives"), "1.88.0", 42)
+            with self.subTest(broken=broken), tempfile.TemporaryDirectory() as tmp:
+                directory, summary = Path(tmp), Path(tmp) / "summary"
+                os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+                os.environ["FORGEPILOT_VERIFIED_IMAGES"] = images.build_receipt(
+                    directory, "1.88.0", archive_set(directory))
+                with self.assertRaises(ValueError):
+                    images.publish(directory, "1.88.0", 42)
+                self.assertFalse(summary.exists() and summary.stat().st_size)
             copies = [call for call in run.call_args_list if call.args[0][1] == "copy"]
             self.assertEqual(len(copies), int(broken == "docker://"))
+
+    @patch.dict(os.environ, {"RUNNER_TEMP": ".", "GITHUB_EVENT_PATH": "event.json"})
+    @patch("subprocess.run")
+    def test_published_release_uploads_only_downloaded_packages(self, run):
+        event = {"action": "published", "release": {
+            "id": 42, "tag_name": "v1.88.0", "draft": False, "prerelease": False,
+        }}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, ENV):
+            root = Path(tmp)
+            directory = root / "release-images"
+            summary = root / "summary"
+            os.environ.update(RUNNER_TEMP=tmp, GITHUB_EVENT_NAME="release",
+                              GITHUB_STEP_SUMMARY=str(summary))
+            digests = archive_set(directory)
+            os.environ["FORGEPILOT_VERIFIED_IMAGES"] = images.build_receipt(directory, "1.88.0", digests)
+            run.side_effect = lambda cmd, **kw: subprocess.CompletedProcess(
+                cmd, 0, stdout="43" if cmd[0] == "gh" else raw_index(cmd[-1]))
+            with patch.object(Path, "read_text", side_effect=[json.dumps(event), SOURCE]):
+                images.main("publish")
+            commands = [c.args[0] for c in run.call_args_list]
+            self.assertFalse(any(cmd[0] == "docker" for cmd in commands))
+            copies = [cmd[-2:] for cmd in commands if cmd[1] == "copy"]
+            self.assertEqual(copies, [[images.archive(directory, name),
+                                       f"docker://ghcr.io/destoryd/forgepilot-{name}:1.88.0"]
+                                      for name in images.IMAGES])
+            self.assertEqual(summary.read_text(encoding="utf-8").count("docker pull "), 6)
 
     @patch.dict(os.environ, {"RUNNER_TEMP": ".", "GITHUB_EVENT_PATH": "event.json"})
     @patch("subprocess.run")
