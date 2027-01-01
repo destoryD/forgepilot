@@ -154,7 +154,12 @@ func TestGoalSummaryHTTP(t *testing.T) {
 	}
 	get(reader, "goals?focus="+oldest+"&view=summary", prior, 304)
 	get(reader, "v1/goals", prior, 200)
-	get("admin", path+"&focus="+oldest, prior, 200)
+	edit := get("admin", path+"&focus="+oldest, prior, 200)
+	for _, field := range []string{`"queue_revision":`, `"queue_actions":`} {
+		if strings.Contains(focused.Body.String(), field) || strings.Count(edit.Body.String(), field) != 1 {
+			t.Fatal("queue controls must be limited to the expanded, editable goal")
+		}
+	}
 	get("", path, prior, 401)
 	for _, invalid := range []string{
 		"view=", "view=full", "view=SUMMARY", "focus=" + oldest, "view=summary&focus=", "view=summary&focus=1",

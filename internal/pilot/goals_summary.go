@@ -55,7 +55,7 @@ func (e *Engine) goalSummaryLocked(actor AccessEntry, focus string) *goalSummary
 			continue
 		}
 		if i == selected {
-			b.Goals = append(b.Goals, e.goalProgressLocked(g))
+			b.Goals = append(b.Goals, e.goalProgressLocked(g, e.goalQueueScopeLocked(actor)))
 			continue
 		}
 		row := &b.rows[next]

@@ -8,6 +8,7 @@
 
 - [x] P1 长期目标按需展开。在暂停调度的临时实例创建 43 个目标、86 个步骤，Edge 核对三页列表、里程碑检索、目标切换、304 和 320 像素布局。延迟旧响应的独立测试核对快速切换。全量 Go、竞态、vet 与 Linux 双架构启动恢复通过。[两轮对比测试](docs/testing.md#长期目标查询与刷新)覆盖重复和不同标题，远端验证随下一批版本进行。
 - [x] P1 [看板摘要传输](docs/testing.md#看板摘要传输)。按客户端能力压缩大摘要，浏览器核对首次请求、未变更与任务新增。全量状态、报告、任务详情保持原协议。看板仍需在浏览器中处理全部可见行。
+- [x] P1 [管理目标排队步骤](docs/testing.md#目标排队步骤验收)。Edge 验证里程碑加选、操作切换、冲突处理、权限、审计和重启。已检查 1.101.1 的回退限制。
 
 ## 交付记录
 
@@ -404,6 +405,7 @@
 | 模型价格与路由条件 | 导入多服务商的角色和选择规则 | 本地及 CI 已验 | 主备单价、导入、向导、错误定位 | 检查原始数字与显式空值 | 格式 10 当前和历史设置 | config/validate、settings、workflows/preview | Go、HTTP、维护、Edge | 已丢失的原始价格和选择条件无法重建 | P0 | 不误继承，不扩大范围，保留合法零值和默认服务商 | TestBudgetJSON、test-role-budget-input.cjs、test-review-budget.cjs、test-maintenance.py |
 | 定时扫描每日名额 | 剩余任务数少于扫描候选数 | 本地已验 | 显示 UTC 记账日与全局余量 | 领取后核对名额，入队时复查 | 沿用格式 10 与整组分钟记录 | GET schedules | Go、HTTP、Edge、真实分钟与重启 | 历史零新增不能区分跳过和无候选 | P0 | 满额不读仓库或打断预览，最后一项入队不误报，真实错误可见 | TestScheduleDailyAdmission、TestScheduleDailyConcurrentAdmission、test-goal-quota-volume.cjs |
 | 长期目标检索 | 在多个仓库中找出受阻里程碑 | 开发分支已验 | 关键词、进度、仓库、分页和按需展开 | 按授权读取摘要，当前目标返回完整步骤 | 复用格式 10，按顺序重建步骤索引 | GET goals、view=summary、focus | Go、HTTP、竞态、Edge、基准 | 切换目标仍会下载全部可见标题 | P1 | 无匹配不泄露旧详情，仓库移除不扩大选择，迟到结果不覆盖新目标 | TestGoalSummaryProjection、TestGoalSummaryHTTP、test-goal-filters.cjs、test-goal-summary.cjs |
+| 目标队列 | 按里程碑调整执行顺序 | 本地已验 | 勾选、核对、发布提示、失败恢复 | 锁内校验权限和队列版本 | 状态、顺序、日志和审计一起写入 | POST goals/queue | Go、Edge、维护脚本、旧版对照 | 旧版拒绝含新审计的卷 | P1 | 过期整批拒绝，优先不跳过依赖，重启保持队列 | [验收](docs/testing.md#目标排队步骤验收) |
 | 目标刷新与提交 | 在等待审批或网络恢复时跟踪进度 | 本地已验 | 条件轮询、草稿与提交保护 | 先核对身份和记账日再验证标识 | 沿用格式 10 | 目标接口、ETag | 身份变化、重启、跨日和模拟响应 | 其他任务变化可能使标识失效 | P0 | 旧响应不能解锁新提交，找回草稿后读取真实额度 | TestGoalView、test-goal-recovery.cjs、test-goal-stale.cjs |
 | 预算数字校验 | 极小预算不得变为无上限 | 本地已验 | 角色、向导、文件导入 | 按字段检查原始数值 | 部署及格式 10 当前和历史设置 | 配置校验、设置、试算 | Go、HTTP、Edge、维护 | 旧版已保存为 0 的原值无法获知 | P0 | 拒绝下溢或空值，真正的 0 遵守各层规则 | TestBudgetJSON、test-role-budget-input.cjs、test-maintenance.py |
 | 长期目标手动输入 | 多语言任务和里程碑说明 | 本地已验 | 五个字段计数、定位和纠错 | 沿用码点长度校验 | 成功创建时保存 | POST /api/goals | Edge 与临时演示服务 | 组合字形可含多个码点 | P0 | 粘贴不丢字，修正后依赖保留 | test-goal-unicode.cjs |

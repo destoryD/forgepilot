@@ -172,6 +172,7 @@ async function resource(path, body, signal, cache) {
   // summary it was opened from. The server enforces the same restrictions.
   if (state?.restore_required && body && (["scan","scan/preview","scan/selected","sync","decide","goals/plan"].includes(path) ||
     path==="pause" && !body.paused || path==="batch" && ["retry","resume"].includes(body.action) ||
+    path==="goals/queue" && body.action==="resume" ||
     /^tasks\/[^/]+\/review-retry$/.test(path))) {
     throw Object.assign(new Error("请先由管理员在看板核对还原记录。"),{status:409});
   }

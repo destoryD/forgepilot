@@ -212,6 +212,7 @@
 | GET /api/settings/versions/{id} | 管理员预览历史版本。ID 来自 settings.versions，返回当前 revision 与 changes，只有差异字段 |
 | POST /api/settings（回滚） | `{"revision":"预览时版本","rollback":"历史版本 ID"}`，不能同时提交 reset 或 values。受影响的排队授权也需要先预览和确认。 |
 | GET /api/goals | [目标和进度](goals.md)，包含仓库、剩余任务数、等待依赖、费用、步骤状态 |
+| POST /api/goals/queue | 管理员或操作员在单个目标内[调整排队步骤](#调整目标排队步骤)。一次请求执行一种操作，全部选中项一起生效 |
 | POST /api/goals/preview | `{"repo":"demo/checkout","outline":"- 核对接口\n- 补充文档","order":"serial"}` 返回 steps、skipped、remaining。只供操作员与管理员预览，支持 phase、serial、independent。不写入任务 |
 | POST /api/goals | `{"repo":"demo/checkout","title":"结算","steps":[{"title":"确认边界"},{"title":"补充测试","depends_on":[1]}]}`。返回 id 和 created，重复提交相同计划不扣额度 |
 | GET /api/knowledge | 参数 repo 必填，q、kind、page 可选。kind 可选 all、files、tasks、prs、failures、lessons。lessons 仅返回有证据的返修记录。返回文件、符号、历史和分页，见 [项目知识库](knowledge.md) |
@@ -345,6 +346,29 @@ Content-Type: application/json
 
 未指定、已不存在和超出访问范围的目标统一回退到第一个可见目标。没有可见目标时返回空列表。未知、重复或无效参数返回 400。无参数请求继续返回完整目标。
 
+
+## 调整目标排队步骤
+
+开发分支支持 `POST /api/v1/goals/queue` 和 `POST /api/goals/queue`。先用同一身份和会话读取 `GET /api/v1/goals`，或读取[目标摘要](#长期目标条件请求)中已展开的目标。提交前核对以下可选字段。
+
+| 字段 | 用法 |
+| --- | --- |
+| `goals[].queue_revision` | 64 位小写十六进制队列版本，原样传入 `revision`。不能用 `ETag`、`X-State-Tag` 或设置版本替代 |
+| `steps[].queue_actions` | 该步骤当前允许的操作数组。`pause` 暂停，`resume` 恢复，`prioritize` 按计划编号移到队首。只有未暂停且尚未优先的步骤才可设为优先 |
+| `steps[].queue_publication` | 为 `true` 表示已保留待发布补丁。恢复或设为优先后可能直接发布或更新 PR。即使字段缺省，正式任务仍可能产生费用并写入 GitHub |
+
+没有队列版本时隐藏该目标的管理入口。只选 `queue_actions` 包含所需操作的步骤。用实际目标 ID、版本和步骤的任务 ID 替换示例值。`goal_id` 与每个任务 ID 都是 16 位小写十六进制字符串，`ids` 接受同一目标的 1–24 个不同任务 ID。列表顺序不影响调度顺序。
+
+```json
+{
+  "goal_id": "0123456789abcdef",
+  "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "action": "pause",
+  "ids": ["1111111111111111", "2222222222222222"]
+}
+```
+
+成功返回 200 和 `{"updated":2,"message":"已更新 2 个排队步骤"}`。请求格式错误返回 400，登录失效返回 401，缺少权限或选中其他目标的任务返回 403，版本过期或操作已不适用返回 409，存储故障返回 503。冲突后重新读取并确认选择。超时、连接中断或更新数与所选数量不符时，先核对最新步骤和[审计记录](database.md#目标队列审计)，不要自动重发。
 
 ## 长期目标上下文
 

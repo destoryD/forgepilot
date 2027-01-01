@@ -95,12 +95,21 @@ func (a *AccessState) validate() error {
 	}
 	for _, event := range a.Audit {
 		if event.At.IsZero() || !validAccessName(event.Name) || !auditAction.MatchString(event.Action) ||
-			event.Target != "" && !accessID.MatchString(event.Target) ||
+			!event.validAuditTarget() ||
 			!(event.Actor == "root" && event.Role == "admin" || accessID.MatchString(event.Actor) && validDelegatedRole(event.Role)) {
 			return errors.New("invalid access event")
 		}
 	}
 	return nil
+}
+
+func (event AccessEvent) validAuditTarget() bool {
+	switch event.Action {
+	case "goals.pause", "goals.resume", "goals.prioritize":
+		return goalQueueID(event.Target) && (event.Role == "operator" || event.Role == "admin")
+	default:
+		return event.Target == "" || accessID.MatchString(event.Target)
+	}
 }
 
 func (e *Engine) AccessList() ([]AccessEntry, []AccessEvent) {

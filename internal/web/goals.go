@@ -2,6 +2,8 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -9,6 +11,29 @@ import (
 )
 
 func goalRoutes(mux *http.ServeMux, e *pilot.Engine) {
+	mux.HandleFunc("POST /api/goals/queue", func(w http.ResponseWriter, r *http.Request) {
+		var req pilot.GoalQueueRequest
+		if !decode(w, r, &req) {
+			return
+		}
+		// Recheck the actor, goal and every selected step under the queue
+		// lock. The engine commits one audit event with the whole change.
+		updated, err := e.UpdateGoalQueue(identity(r), req)
+		switch {
+		case errors.Is(err, pilot.ErrAccountCredentials):
+			reply(w, http.StatusUnauthorized, "error", "登录状态已变化，请重新登录")
+		case errors.Is(err, pilot.ErrGoalQueueForbidden):
+			reply(w, http.StatusForbidden, "error", pilot.ErrGoalQueueForbidden.Error())
+		case errors.Is(err, pilot.ErrGoalQueueFormat):
+			reply(w, http.StatusBadRequest, "error", pilot.ErrGoalQueueFormat.Error())
+		case errors.Is(err, pilot.ErrGoalQueueUnavailable):
+			reply(w, http.StatusServiceUnavailable, "error", pilot.ErrGoalQueueUnavailable.Error())
+		case err != nil:
+			reply(w, http.StatusConflict, "error", err.Error())
+		default:
+			send(w, map[string]any{"updated": updated, "message": fmt.Sprintf("已更新 %d 个排队步骤", updated)})
+		}
+	})
 	mux.HandleFunc("POST /api/goals/plan/lookup", func(w http.ResponseWriter, r *http.Request) {
 		var input pilot.PlanInput
 		if !decode(w, r, &input) {

@@ -16,6 +16,7 @@
     "account.activate":"激活账户","account.login":"账户登录","account.logout":"退出会话",
     "account.logout_all":"退出全部会话","account.password":"修改密码",
     "tasks.bulk":"批量创建任务",
+    "goals.pause":"暂停目标步骤", "goals.resume":"恢复目标步骤排队", "goals.prioritize":"优先执行目标步骤",
     "tasks.review-retry":"提交单次重审",
     "tasks.cancel":"取消任务", "tasks.retry":"重新执行", "tasks.prioritize":"调整优先级",
     "tasks.pause":"暂停单项", "tasks.resume":"恢复排队", "tasks.labels":"编辑任务标签",

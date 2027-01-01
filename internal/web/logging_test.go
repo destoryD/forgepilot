@@ -41,6 +41,8 @@ func TestHTTPTracePrivacyAndAuthorization(t *testing.T) {
 		{"GET", "/api/v1/tasks/private-id?token=private", viewer, "", "/api/tasks/{id}", 403},
 		{"GET", "/api/v1/tasks/0123456789abcdef", viewer, "", "/api/tasks/{id}", 404},
 		{"POST", "/api/tasks/private-id/private-action", viewer, "{}", "/api/tasks/{id}/{action}", 403},
+		{"POST", "/api/v1/goals/queue?private=private", viewer, `{"revision":"private"}`, "/api/goals/queue", 403},
+		{"POST", "/api/goals/queue", admin, `{"goal_id":"private","ids":["private"]}`, "/api/goals/queue", 400},
 		{"POST", "/api/tasks", admin, `{"repo":"demo/checkout","title":"private title","description":"private code"}`, "/api/tasks", 200},
 		{"GET", "/api/state?view=report", viewer, "", "/api/state", 200},
 		{"GET", "/api/private/missing", admin, "", "unmatched", 404},

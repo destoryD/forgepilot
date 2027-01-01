@@ -510,6 +510,17 @@ for index, data in enumerate(fixtures["invalid_account_snapshots"]()):
     check(data, 1, ("invalid account fixture", index))
 print("Offline checker validated account fixtures")
 
+for mode in ("demo", "live"):
+    for legacy in (False, True):
+        data = fixtures["goal_queue_audit_snapshot"](mode, legacy=legacy)
+        check(data, 0, ("goal queue audit", mode, legacy))
+        clean = json.loads(fixtures["ops"].restore_bytes(data, json.dumps(data).encode()))
+        check(clean, 0, ("restored goal queue audit", mode, legacy),
+              "-check-restore-review" if mode == "live" else "-check-state")
+for index, data in enumerate(fixtures["invalid_goal_queue_audits"]()):
+    check(data, 1, ("invalid goal queue audit", index))
+print("Offline checker verified goal queue audit targets before and after restore")
+
 schedule = fixtures["schedule_snapshot"]
 for mode in ("demo", "live"):
     for version in (9, 10):

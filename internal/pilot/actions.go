@@ -52,11 +52,15 @@ func (e *Engine) Batch(ids []string, action string) error {
 	if len(changes) == 0 {
 		return nil
 	}
-	ids = changes
 	if action == "retry" && e.retryConflict(selected) {
 		return duplicate
 	}
+	return e.commitBatchLocked(changes, action, selected, e.save)
+}
 
+// The caller validates every transition under the claim lock. Queue changes
+// and any associated audit event share one durable state replacement.
+func (e *Engine) commitBatchLocked(ids []string, action string, selected map[string]*Task, save func() error) error {
 	original := e.db.Tasks
 	originalDrafts := e.db.ReviewCandidates
 	if len(originalDrafts) != 0 && (action == "cancel" || action == "archive" || action == "retry") {
@@ -133,7 +137,7 @@ func (e *Engine) Batch(ids []string, action string) error {
 		}
 		e.db.Tasks = reordered
 	}
-	if err := e.save(); err != nil {
+	if err := save(); err != nil {
 		e.db.Tasks = original
 		e.db.ReviewCandidates = originalDrafts
 		for i, id := range ids {

@@ -10,31 +10,34 @@ import (
 
 type GoalStepProgress struct {
 	GoalStep
-	ID             string `json:"id"`
-	Status         string `json:"status"`
-	Completed      bool   `json:"completed"`
-	Waiting        bool   `json:"waiting"`
-	WaitingOn      []int  `json:"waiting_on,omitempty"`
-	Blocked        bool   `json:"blocked"`
-	BlockedBy      []int  `json:"blocked_by,omitempty"`
-	Archived       bool   `json:"archived"`
-	Paused         bool   `json:"paused,omitempty"`
-	StatusPriority bool   `json:"prioritized"`
+	QueueActions     []string `json:"queue_actions,omitempty"`
+	QueuePublication bool     `json:"queue_publication,omitempty"`
+	ID               string   `json:"id"`
+	Status           string   `json:"status"`
+	Completed        bool     `json:"completed"`
+	Waiting          bool     `json:"waiting"`
+	WaitingOn        []int    `json:"waiting_on,omitempty"`
+	Blocked          bool     `json:"blocked"`
+	BlockedBy        []int    `json:"blocked_by,omitempty"`
+	Archived         bool     `json:"archived"`
+	Paused           bool     `json:"paused,omitempty"`
+	StatusPriority   bool     `json:"prioritized"`
 }
 
 type GoalProgress struct {
-	ID          string             `json:"id"`
-	Repo        string             `json:"repo"`
-	Base        string             `json:"base"`
-	Title       string             `json:"title"`
-	Description string             `json:"description,omitempty"`
-	Created     time.Time          `json:"created_at"`
-	Steps       []GoalStepProgress `json:"steps"`
-	Completed   int                `json:"completed"`
-	Blocked     int                `json:"blocked"`
-	Waiting     int                `json:"waiting"`
-	Cost        float64            `json:"cost_usd"`
-	Disabled    bool               `json:"disabled"`
+	QueueRevision string             `json:"queue_revision,omitempty"`
+	ID            string             `json:"id"`
+	Repo          string             `json:"repo"`
+	Base          string             `json:"base"`
+	Title         string             `json:"title"`
+	Description   string             `json:"description,omitempty"`
+	Created       time.Time          `json:"created_at"`
+	Steps         []GoalStepProgress `json:"steps"`
+	Completed     int                `json:"completed"`
+	Blocked       int                `json:"blocked"`
+	Waiting       int                `json:"waiting"`
+	Cost          float64            `json:"cost_usd"`
+	Disabled      bool               `json:"disabled"`
 }
 type GoalBoard struct {
 	Mode         string         `json:"mode"`
@@ -123,10 +126,11 @@ func (e *Engine) goalHeaderLocked(actor AccessEntry) GoalBoard {
 
 func (e *Engine) goalsLocked(actor AccessEntry) GoalBoard {
 	b := e.goalHeaderLocked(actor)
+	scope := e.goalQueueScopeLocked(actor)
 	b.Goals = make([]GoalProgress, 0, len(e.db.Goals))
 	for _, g := range e.db.Goals {
 		if actor.AllowsRepo(g.Repo) {
-			b.Goals = append(b.Goals, e.goalProgressLocked(g))
+			b.Goals = append(b.Goals, e.goalProgressLocked(g, scope))
 		}
 	}
 	return b
@@ -134,7 +138,7 @@ func (e *Engine) goalsLocked(actor AccessEntry) GoalBoard {
 
 const hiddenGoalTitle = "旧目标 · 路径范围已变更"
 
-func (e *Engine) goalProgressLocked(g Goal) GoalProgress {
+func (e *Engine) goalProgressLocked(g Goal, scope string) GoalProgress {
 	r, ok := e.cfg.repo(g.Repo)
 	tasks := e.goalSteps[g.ID]
 	hidden := slices.ContainsFunc(tasks, e.outsideTaskScope)
@@ -157,6 +161,9 @@ func (e *Engine) goalProgressLocked(g Goal) GoalProgress {
 		p.Cost += t.Cost
 	}
 	p.Completed, p.Blocked, p.Waiting = e.goalCounts(g, tasks, p.Steps)
+	if !p.Disabled && scope != "" && len(tasks) > 0 {
+		p.QueueRevision = e.goalQueueLocked(tasks, scope, p.Steps)
+	}
 	return p
 }
 

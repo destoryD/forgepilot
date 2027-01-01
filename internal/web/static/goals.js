@@ -582,6 +582,7 @@
     dialog.close();
   }
   function reset() {
+    queueEdit=queueResult=queuePending=undefined;
     layered = false;
     setLookupOnly(false);
     index.reset();
@@ -663,6 +664,229 @@
     </div>`;
   }
 
+  // Queue changes apply to an exact snapshot of a single expanded goal.
+  // Never derive actionable IDs from the separate dashboard task cache.
+  const queueActions = {pause:"暂停",resume:"恢复",prioritize:"设为优先"};
+  const queueGoal = () => board?.goals.find(g=>g.id===selected);
+  const queueStep = (task,action) => task.status==="queued" && !task.archived && !task.completed &&
+    Array.isArray(task.queue_actions) && task.queue_actions.includes(action) &&
+    (action==="resume" ? task.paused : !task.paused && (action!=="prioritize" || !task.prioritized));
+  const queueStamp = g => JSON.stringify([g.queue_revision,board.mode,g.repo,g.base,
+    g.steps.map(t=>[t.id,t.title,t.milestone,t.status,t.paused,t.prioritized,t.archived,t.completed,t.queue_actions,t.queue_publication])]);
+  const queueNumbers = rows => rows.map(({n})=>"#"+n).join("、");
+  let queueEdit, queuePending, queueResult;
+
+  function queueAvailable(g) {
+    return boardCache && operate() && g && !g.summary && !g.disabled &&
+      typeof g.id==="string" && /^[0-9a-f]{16}$/.test(g.id) &&
+      typeof g.queue_revision==="string" && /^[0-9a-f]{64}$/.test(g.queue_revision) &&
+      g.steps.every(t=>typeof t.id==="string" && /^[0-9a-f]{16}$/.test(t.id)) &&
+      new Set(g.steps.map(t=>t.id)).size===g.steps.length &&
+      g.steps.some(t=>Object.keys(queueActions).some(action=>queueStep(t,action)));
+  }
+  function queueBlock(action) {
+    if (board.storage_fault || state?.storage_fault) return "存储异常，暂时不能调整队列。";
+    if (action==="resume" && state?.restore_required) return "请先由管理员核对还原记录，再恢复排队步骤。";
+    return "";
+  }
+  function newQueue(g) {
+    return {goal:g.id,stamp:queueStamp(g),action:Object.keys(queueActions).find(a=>g.steps.some(t=>queueStep(t,a))),
+      milestone:"",chosen:new Set(),review:false,collapsed:false,top:0};
+  }
+  function queueRows(g,q) {
+    return g.steps.map((task,i)=>({task,n:i+1,selected:q.chosen.has(task.id),eligible:queueStep(task,q.action)}));
+  }
+  function queuePanel(g,q) {
+    const rows=queueRows(g,q), label=queueActions[q.action];
+    const available=rows.filter(r=>r.eligible);
+    const included=available.filter(r=>r.selected);
+    const excluded=rows.filter(r=>r.selected && !r.eligible);
+    const group=available.filter(r=>!q.milestone || r.task.milestone===q.milestone);
+    const blocked=queueBlock(q.action);
+    const summary=`将${label} ${included.length} 项${included.length?" · "+queueNumbers(included):""}`;
+    const scope="仅调整本次选中的排队步骤。运行中的任务和后续重试不受影响，依赖关系与等待时间仍然生效。";
+    const note=q.action==="prioritize"?"按原计划编号顺序设为优先。":q.action==="resume" && board.paused?
+      "调度已暂停，恢复步骤后仍需等待调度开启。":"";
+    const rowLabel=({n,task:t})=>`<span><strong>#${n} ${escape(t.title)}</strong><small>${escape([
+      t.milestone,t.paused?"已暂停":stateText[t.status] || t.status,t.prioritized?"优先":"",
+      t.queue_publication?"已保留发布补丁":"",t.waiting?"等待依赖":t.blocked?"受阻":""
+    ].filter(Boolean).join(" · "))}</small></span>`;
+    if (q.review) {
+      const publish=included.filter(r=>r.task.queue_publication);
+      const risk=board.mode==="demo" ? "本地演示不产生费用，也不会写入 GitHub。" :
+        q.action==="pause" ? "已经启动的任务仍可能产生费用或写入 GitHub。" :
+        "调度后可能立即调用模型、产生费用，并创建或更新 GitHub 草稿 PR。";
+      return `<h4 id="goal-queue-review" tabindex="-1">${escape(g.title)} · 核对${label} ${included.length} 项</h4>
+        <small>${escape(g.repo)} · ${escape(g.base)}</small>
+        <ol class="gq-list" id="goal-queue-list" tabindex="0" aria-label="本次提交的步骤">${included.map(r=>`<li>${rowLabel(r)}</li>`).join("")}</ol>
+        <p>${scope}${note}</p>
+        <div class="goal-warning" id="goal-queue-risk">${risk}${publish.length && q.action!=="pause" ?
+          `<strong>${queueNumbers(publish)} 已保留经批准的补丁，正式环境调度后可能直接发布或继续写入 PR。</strong>` : ""}</div>
+        ${blocked?`<p class="gq-error">${blocked}</p>`:""}
+        <div class="gq-footer"><button id="goal-queue-back" class="btn" type="button">返回修改</button>
+          <button id="goal-queue-confirm" type="button" class="btn primary" aria-describedby="goal-queue-risk" ${blocked || !included.length?"disabled":""}>确认${label} ${included.length} 项</button></div>`;
+    }
+    const milestones=new Set(rows.map(r=>r.task.milestone).filter(Boolean));
+    return `<div class="gq-fields">
+        <label>队列操作<select id="goal-queue-action">${Object.entries(queueActions).map(([a,name])=>
+          `<option value="${a}" ${q.action===a?"selected":""}>${name} · ${rows.filter(r=>queueStep(r.task,a)).length} 项</option>`).join("")}</select></label>
+        <label>里程碑<select id="goal-queue-milestone"><option value="">全部步骤</option>${[...milestones].map(name=>
+          `<option value="${escape(name)}" ${name===q.milestone?"selected":""}>${escape(name)}</option>`).join("")}</select></label>
+      </div>
+      <div class="gq-buttons">
+        <button id="goal-queue-select" type="button" class="btn" ${group.every(r=>r.selected)?"disabled":""}>加选${q.milestone?"本组":"全部"}可用项（${group.length}）</button>
+        <button id="goal-queue-clear" type="button" class="plain" ${q.chosen.size?"":"disabled"}>清空选择</button>
+      </div>
+      <div class="gq-list" id="goal-queue-list" tabindex="0" role="group" aria-label="按原计划编号选择排队步骤">${rows.map(r=>
+        `<label class="${r.eligible?"":"gq-muted"}"><input type="checkbox" id="goal-queue-step-${r.n}" data-goal-queue-step="${r.n}" value="${escape(r.task.id)}"
+          ${r.selected?"checked":""} ${r.eligible || r.selected?"":"disabled"}>${rowLabel(r)}${r.eligible?"":"<small>不适用</small>"}</label>`).join("")}</div>
+      <p>${scope}${note}</p>
+      ${blocked?`<p class="gq-error">${blocked}</p>`:""}
+      <div class="gq-footer"><span role="status" id="goal-queue-count">${summary}${excluded.length ?
+        `<strong>已排除不适用的 ${queueNumbers(excluded)}，保留原勾选。</strong>`:""}</span>
+        <button id="goal-queue-preview" type="button" class="btn primary" ${blocked || !included.length?"disabled":""}>核对步骤</button></div>`;
+  }
+
+  function drawQueue(focus, scroll) {
+    const box=byId("goal-queue-box"), g=queueGoal();
+    if (queueEdit?.goal!==selected) queueEdit=undefined;
+    if (queueResult?.goal!==selected) queueResult=undefined;
+    if (!operate()) queueEdit=queueResult=undefined;
+    if (!box || !g || g.summary) return;
+    const previous=box.contains(document.activeElement) ? document.activeElement : null;
+    const top=scroll ?? byId("goal-queue-list")?.scrollTop ?? 0;
+    const available=queueAvailable(g);
+    const q=queueEdit;
+    if (q && (!available || q.stamp!==queueStamp(g))) q.stale=true;
+    const pending=queuePending && q===queuePending;
+    const message=pending ? "正在提交，请勿重复操作。" :
+      q?.stale ? "排队状态已变化。原选择未提交，请重新读取后再勾选。" : queueResult?.message;
+    const canOpen=available && !queueResult?.blocked && !queuePending && !q?.stale;
+    const expanded=!!q && !q.collapsed;
+    const reload=(q?.stale || queueResult?.blocked) && !queuePending && available;
+    box.innerHTML=`${canOpen?`<button type="button" id="goal-queue-open" class="btn" aria-expanded="${expanded}" aria-controls="goal-queue">
+        ${expanded?"收起排队管理":"管理排队步骤"}</button>`:""}
+      ${message?`<p tabindex="-1" role="status" id="goal-queue-status" class="${q?.stale || queueResult?.blocked?"gq-error":""}">${escape(message)}</p>`:""}
+      ${reload?'<button id="goal-queue-reload" class="btn" type="button">重新读取并重选</button>':""}
+      ${canOpen?`<section id="goal-queue" aria-label="管理排队步骤" ${expanded?"":"hidden"}>${expanded?queuePanel(g,q):""}</section>`:""}`;
+    if (byId("goal-queue-list")) byId("goal-queue-list").scrollTop=top;
+    const target=byId(focus || previous?.id);
+    if (focus || previous) {
+      const next=target && !target.disabled ? target :
+        byId("goal-queue-status") || byId("goal-queue-open") || byId("goal-selected");
+      next?.focus({preventScroll:true});
+      if (focus) next?.scrollIntoView({block:"nearest"});
+    }
+  }
+
+  function currentQueue() {
+    const q=queueEdit, g=queueGoal();
+    return !queuePending && dialog.open && form.hidden && q && !q.stale && !q.collapsed && q.goal===selected &&
+      queueAvailable(g) && q.stamp===queueStamp(g) ? q : undefined;
+  }
+  content.onchange=event=>{
+    const target=event.target;
+    if (!target.closest("#goal-queue")) return;
+    const q=currentQueue(), g=queueGoal();
+    if (!q || q.review) return drawQueue();
+    if (target.id==="goal-queue-action" && Object.hasOwn(queueActions,target.value)) q.action=target.value;
+    else if (target.id==="goal-queue-milestone") q.milestone=target.value;
+    else if (target.hasAttribute("data-goal-queue-step")) {
+      const task=g.steps[Number(target.dataset.goalQueueStep)-1];
+      if (task?.id===target.value) {
+        if (!target.checked) q.chosen.delete(task.id);
+        else if (queueStep(task,q.action)) q.chosen.add(task.id);
+      }
+    }
+    drawQueue();
+  };
+
+  async function submitQueue(q,ids) {
+    const goal=q.goal, revision=queueGoal().queue_revision;
+    queuePending=q;
+    drawQueue("goal-queue-status");
+    let outcome;
+    try {
+      const response=await window.pilotAPI("goals/queue",{goal_id:goal,revision,action:q.action,ids});
+      if (response?.updated!==ids.length || typeof response.message!=="string" || !response.message.trim()) {
+        throw new Error("未收到完整的更新结果");
+      }
+      outcome={goal,message:response.message};
+    } catch (error) {
+      const reason=error.status===409 ? "排队状态已变化，请重新读取并核对。" :
+        error.status===403 ? "当前权限不足，请刷新并核对操作权限。" :
+        "操作结果未确认。请先刷新并核对任务状态，避免重复提交。";
+      outcome={goal,message:reason,blocked:true};
+    }
+    // A page or session change invalidates the completion, not the write.
+    if (queuePending!==q) return;
+    queuePending=undefined;
+    const same=dialog.open && form.hidden && queueEdit===q && goal===selected && operate();
+    if (same) {
+      queueEdit=undefined;
+      queueResult=outcome;
+      cancelBoardRequest();
+      boardCache=undefined;
+      drawQueue();
+      void load(true);
+    } else drawQueue();
+    // A failed dashboard read must never be reported as a failed POST.
+    try { await window.refreshPilot(); } catch { /* The goal refresh is independent. */ }
+  }
+
+  async function queueClick(id) {
+    taskChoice++;
+    const g=queueGoal();
+    if (!dialog.open || !form.hidden || queuePending || !queueAvailable(g)) return drawQueue();
+    if (id==="goal-queue-reload") {
+      const marker=queueResult={goal:g.id,message:"正在重新读取排队步骤…",blocked:true};
+      queueEdit=undefined;
+      cancelBoardRequest();
+      boardCache=undefined;
+      drawQueue("goal-queue-status");
+      await load(true);
+      if (queueResult!==marker || selected!==g.id || !dialog.open || !form.hidden) return;
+      queueResult=undefined;
+      if (queueAvailable(queueGoal())) queueEdit=newQueue(queueGoal());
+      return drawQueue(queueEdit?"goal-queue-action":"goal-selected",0);
+    }
+    if (id==="goal-queue-open" && !queueResult?.blocked && !queueEdit?.stale) {
+      queueResult=undefined;
+      if (queueEdit && !queueEdit.collapsed) {
+        if (!queueEdit.review) queueEdit.top=byId("goal-queue-list").scrollTop;
+        queueEdit.review=false;
+        queueEdit.collapsed=true;
+        return drawQueue("goal-queue-open");
+      }
+      queueEdit ??= newQueue(g);
+      queueEdit.collapsed=false;
+      return drawQueue("goal-queue-action",queueEdit.top);
+    }
+    const q=currentQueue();
+    if (!q) return drawQueue();
+    const eligible=queueRows(g,q).filter(r=>r.eligible);
+    if (q.review) {
+      if (id==="goal-queue-back") {
+        q.review=false;
+        return drawQueue("goal-queue-preview",q.top);
+      }
+      const ids=eligible.filter(r=>r.selected).map(r=>r.task.id);
+      if (id==="goal-queue-confirm" && !queueBlock(q.action) && ids.length) return submitQueue(q,ids);
+      return;
+    }
+    if (id==="goal-queue-clear") q.chosen.clear();
+    else if (id==="goal-queue-select") {
+      for (const {task} of eligible) if (!q.milestone || q.milestone===task.milestone) q.chosen.add(task.id);
+    } else if (id==="goal-queue-preview" && !queueBlock(q.action) && eligible.some(r=>r.selected)) {
+      q.top=byId("goal-queue-list").scrollTop;
+      q.review=true;
+      return drawQueue("goal-queue-review",0);
+    }
+    drawQueue("goal-queue-list");
+  }
+
+  window.addEventListener("forgepilot:restore",()=>{if (dialog.open && form.hidden) drawQueue();});
+
   function detail(g) {
     const count = g.steps.length, done = g.completed === count;
     const milestoneCounts = new Map();
@@ -709,6 +933,7 @@
       ${milestones ? `<div class="goal-milestones">${milestones}</div>` : ""}
       ${g.disabled && !done ? '<p class="goal-warning">仓库已停用、已移除或目标分支已变更，请检查设置。</p>' : ""}
       ${guide(plan)}
+      <div id="goal-queue-box"></div>
       ${canLayer ? `<div id="goal-layout" role="group" aria-label="任务排列方式">
         <button type="button" id="goal-by-list" aria-controls="goal-tasks" aria-pressed="${!layered}">编号列表</button>
         <button type="button" id="goal-by-layer" aria-controls="goal-tasks" aria-pressed="${layered}">依赖分层</button>
@@ -731,6 +956,7 @@
     loading=byId("goal-refresh").disabled=false;
   }
   function clearBoard() {
+    queueEdit=queueResult=undefined;
     cancelBoardRequest();
     board=lastRender=boardCache=undefined;
     taskChoice++;
@@ -824,9 +1050,14 @@
     if (active?.summary && !loading) {
       focusTimer=setTimeout(()=>load(),120);
     }
-    const key = JSON.stringify([active,board.mode,layered,filters.hidden,page.map(g=>
+    if (queueEdit?.goal!==selected) queueEdit=undefined;
+    if (queueResult?.goal!==selected) queueResult=undefined;
+    const key = JSON.stringify([active,board.mode,layered,filters.hidden,operate(),!!boardCache,storage_fault,paused,page.map(g=>
       [g.id,g.repo,g.title,g.steps.length,g.completed,g.blocked])]);
-    if (key === lastRender) return;
+    if (key === lastRender) {
+      if (queueResult) drawQueue();
+      return;
+    }
     lastRender = key;
     if (!active) {
       content.innerHTML = !filters.hidden ? `<section class="goal-empty">${icon("tasks")}<h3>没有符合条件的目标</h3>
@@ -837,6 +1068,7 @@
     }
     const focus = content.contains(document.activeElement) ? document.activeElement : null;
     const row = focus?.closest(".goal-node")?.querySelector("[data-goal-task]");
+    const queueTop=byId("goal-queue-list")?.scrollTop;
     const list = page.map(g=>`<button data-goal-id="${escape(g.id)}" aria-pressed="${selected===g.id}" type="button">
       <strong>${escape(g.title)}</strong><small>${escape(g.repo)}</small>
       <progress max="${g.steps.length}" value="${g.completed}" aria-label="完成任务数"></progress>
@@ -846,6 +1078,7 @@
         <h3 id="goal-selected-title">${escape(active.title)}</h3>
         <p class="goal-help" role="status">正在读取目标步骤…</p></section>` : detail(active);
     content.innerHTML = `<nav aria-label="选择目标">${list}</nav>${panel}`;
+    drawQueue(undefined,queueTop);
     if (focus) {
       const replacement = focus.dataset.goalId ?
         [...content.querySelectorAll("[data-goal-id]")].find(b=>b.dataset.goalId===focus.dataset.goalId) :
@@ -867,7 +1100,10 @@
       const cache=!force && boardCache?.path===path ? boardCache : undefined;
       const next=await resource(path,undefined,controller.signal,cache);
       if (request !== serial || !dialog.open || !form.hidden) return;
-      if (next.data===board && boardCache) return;
+      if (next.data===board && boardCache) {
+        if (!operate() && byId("goal-queue-box")?.childElementCount) drawQueue();
+        return;
+      }
       const rows=next.data.goals;
       const chosen=rows.find(g=>g.id===focus) || rows[0];
       if (chosen?.summary) throw new Error("未收到所选目标的完整步骤。");
@@ -880,10 +1116,12 @@
       render();
     } catch (error) {
       if (request === serial && dialog.open && form.hidden) {
+        const prior=queueResult?.message || (queuePending ? "排队操作可能已经提交，请先核对结果。" :
+          queueEdit ? "目标同步中断，请重新核对排队步骤。" : "");
         clearBoard();
-        resetFilters();
+        if (!prior) resetFilters();
         status("");
-        explain("目标同步失败，请刷新重试。" + error.message);
+        explain(prior+"目标同步失败，请刷新重试。" + error.message);
       }
     } finally {
       if (request === serial) {
@@ -938,6 +1176,7 @@
   function start(recover=false) {
     if (!board || !operate() || saving || !form.hidden) return;
     if (recover ? !canRecover() || byId("goal-recover").hidden : byId("goal-new").disabled) return;
+    queueEdit=queueResult=undefined;
     setLookupOnly(recover);
     taskChoice++;
     closeHistory();
@@ -1058,6 +1297,7 @@
   content.onclick = async event => {
     const target = event.target.closest("button");
     if (!target) return;
+    if (target.closest("#goal-queue-box")) return queueClick(target.id);
     if (target.id==="goal-by-layer" || target.id==="goal-by-list") {
       taskChoice++;
       layered = target.id==="goal-by-layer";

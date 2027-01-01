@@ -640,6 +640,37 @@ def account_snapshot():
                 access={"users": [active, invited, disabled], "tokens": [token], "audit": audit})
 
 
+def goal_queue_audit_snapshot(mode="live", *, legacy=False):
+    """Same schema, goal, tasks and credentials. Only the audit differs."""
+    state = dict(goal_context_snapshot(), mode=mode, schema_version=10, access=account_snapshot()["access"])
+    parent, child = state["tasks"]
+    for field in ("pr_number", "pr_url", "head"):
+        del parent[field]
+    del child["agent_calls"]
+    for task in state["tasks"]:
+        task.update(status="queued", attempt=0, prioritized=True)
+    token, = state["access"]["tokens"]
+    token.update(role="operator", name="Operator")
+    if not legacy:
+        target = state["goals"][0]["id"]
+        admin = dict(at=token["created_at"], actor_id="root", name="Admin", role="admin", target_id=target)
+        operator = dict(admin, actor_id=token["id"], name=token["name"], role=token["role"])
+        state["access"]["audit"][:0] = [
+            dict(operator, action="goals.prioritize"), dict(admin, action="goals.resume"),
+            dict(operator, action="goals.pause")]
+    return state
+
+
+def invalid_goal_queue_audits():
+    # Keep exactly one suspect event so an unrelated failure cannot mask it.
+    for change in ({"target_id": ""}, {"target_id": "a"*24}, {"target_id": "A"*16},
+                   {"role": "viewer"}, {"role": "approver"}, {"action": "tasks.pause"}):
+        state = goal_queue_audit_snapshot()
+        audit = state["access"]["audit"]
+        audit[:] = [dict(audit[0], **change)]
+        yield state
+
+
 def live_upgrade_snapshot(*, manual_repair=True):
     # 1.17 introduced these two fields within schema 6. Preserve the source
     # through preflight. Startup is responsible for isolating a manual repair.
@@ -1220,6 +1251,19 @@ class Snapshots(unittest.TestCase):
             self.assertEqual(restored["inbox"], {"root": state["inbox"]["root"]})
             self.assertEqual(ops.verify(path, "demo"), state)
             self.assertEqual(run.call_args.args[-2:], ("5", str(ops.CURRENT_SCHEMA)))
+
+    def test_goal_queue_audit_survives_backup_and_sanitized_restore(self):
+        for mode in ("demo", "live"):
+            state = goal_queue_audit_snapshot(mode)
+            raw = json.dumps(state).encode()
+            path = ops.backup(raw, mode)
+            restored = ops.snapshot(ops.restore_bytes(ops.verify(path, mode), raw), mode)
+            self.assertEqual(path.read_bytes(), raw)
+            self.assertEqual(restored["access"], {"tokens": [], "audit": state["access"]["audit"]})
+            self.assertEqual(restored["goals"], state["goals"])
+            self.assertEqual(restored["tasks"], state["tasks"])
+            self.assertTrue(restored["paused"])
+            self.assertEqual("restore_review" in restored, mode == "live")
 
     def test_restore_preserves_inflight_calls_without_allowing_an_upgrade(self):
         state = inflight_snapshot()
@@ -2439,6 +2483,58 @@ class Compatibility(unittest.TestCase):
         self.d.start.assert_called_once()
         for path in self.path.glob("demo-*.json"):
             self.assertEqual(ops.verify(path, "demo")["access"], self.original["access"])
+
+    def test_goal_queue_audit_live_restore_checks_source_and_sanitized_review(self):
+        state = goal_queue_audit_snapshot()
+        path, _ = self.live_checkpoint(state)
+        raw = path.read_bytes()
+        for flag in ("-check-state", "-check-restore-review"):
+            def reject(image, command, data=None):
+                if flag in command:
+                    self.assertEqual(json.loads(data)["access"]["audit"], state["access"]["audit"])
+                    raise ValueError("unsupported audit target")
+                return self.inspect(image, command, data)
+
+            self.probe.side_effect = reject
+            with self.assertRaises(ValueError):
+                self.d.restore(path)
+            self.assertEqual(self.probe.call_args.args[:2], (self.new, f"exec forgepilot {flag} live"))
+            self.d.offline.assert_not_called()
+            self.run.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.d.restore(path)
+        restored = self.run.call_args.kwargs["data"]
+        self.probe.assert_any_call(self.new, "exec forgepilot -check-state live", raw)
+        self.probe.assert_called_with(self.new, "exec forgepilot -check-restore-review live", restored)
+        self.assertEqual(json.loads(restored)["access"], {"tokens": [], "audit": state["access"]["audit"]})
+
+    def test_goal_queue_audit_blocks_incompatible_rollback_even_after_stop(self):
+        path, _ = self.live_checkpoint(goal_queue_audit_snapshot(legacy=True))
+        original = path.read_bytes()
+        current = json.dumps(goal_queue_audit_snapshot()).encode()
+        self.running = self.new
+
+        def reject(image, command, data=None):
+            # Older schema-10 readers require 24-character audit targets.
+            if command == "exec forgepilot -check-state live" and data == current:
+                raise ValueError("unsupported audit target")
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = reject
+        self.d.current.return_value = self.d.read_offline.return_value = current
+        with self.assertRaisesRegex(ValueError, "unsupported audit target"):
+            self.d.rollback()
+        self.probe.assert_called_with(ops.rollback_tag(self.old), "exec forgepilot -check-state live", current)
+        self.run.assert_not_called()
+        self.d.current.return_value = original
+        with self.assertRaisesRegex(ValueError, "unsupported audit target"):
+            self.d.rollback()
+        self.run.assert_called_once_with(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.assertEqual(path.read_bytes(), original)
+        self.d.read_offline.return_value = original
+        self.d.rollback()
+        self.d.start.assert_called_once()
 
     def test_schema_five_rollback_blocks_new_policy_and_explicit_clear_before_stop(self):
         self.original["schema_version"] = 5

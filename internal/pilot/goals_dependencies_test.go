@@ -68,7 +68,12 @@ func TestGoalDependencyDiamond(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer x.Close()
-	if digest(x.GoalBoard().Goals[0]) != digest(before) {
+	after := x.GoalBoard().Goals[0]
+	if after.QueueRevision == before.QueueRevision || !accessDigest.MatchString(after.QueueRevision) || !accessDigest.MatchString(before.QueueRevision) {
+		t.Fatal("queue confirmation survived restart")
+	}
+	after.QueueRevision = before.QueueRevision
+	if digest(after) != digest(before) {
 		t.Fatal("restart changed dependency projection")
 	}
 	if x.Action(steps[3].ID, "restore") != nil || x.Batch([]string{steps[3].ID, steps[1].ID}, "retry") != nil {

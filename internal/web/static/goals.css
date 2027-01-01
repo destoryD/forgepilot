@@ -63,6 +63,48 @@
 #goal-guide.blocked small:first-child,#goals-dialog .goal-refs.roots {color:var(--nav-active)}
 #goal-next {padding:0 10px;height:36px;font-size:13px;gap:4px}
 #goal-guide .goal-refs {grid-column:1/-1}
+#goal-queue-box {
+  display:grid;grid-template-columns:minmax(0,1fr);justify-items:start;gap:9px;
+  font-size:13px;line-height:1.55;overflow-wrap:anywhere
+}
+#goal-queue-box:has(>*) {margin-top:16px}
+#goal-queue-box button {font-size:13px;min-height:36px;height:auto;padding:6px 12px;max-width:100%;white-space:normal}
+#goal-queue-open[aria-expanded=true] {color:var(--nav-active);background:var(--goal-soft)}
+#goal-queue {
+  width:100%;min-width:0;padding:14px;display:grid;gap:11px;grid-template-columns:minmax(0,1fr);
+  border-radius:10px;border:1px solid var(--line);background:var(--goal-soft)
+}
+#goal-queue h4 {font-size:15px;margin:0}
+#goal-queue p {margin:0;font-size:12px;color:var(--muted)}
+#goal-queue-box .gq-error,#goal-queue-count strong {color:#a83228}
+#goal-queue-status {color:#116e54;margin:0}
+#goal-queue .goal-warning {margin:0;padding:10px 12px;border:1px solid #f0d7a7}
+#goal-queue .goal-warning strong,#goal-queue-count strong {display:block;margin-top:4px;font-weight:620}
+.gq-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(174px,100%),1fr));gap:8px 12px}
+.gq-fields label {display:grid;min-width:0;gap:4px;font-weight:560}
+.gq-fields select {
+  min-width:0;width:100%;text-overflow:ellipsis;font-size:13px;background:var(--goal-paper);
+  border:1px solid var(--line);color:var(--ink);border-radius:7px;padding:8px;min-height:38px
+}
+.gq-buttons,.gq-footer {display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+.gq-footer {justify-content:space-between}
+#goal-queue-count {flex:1 1 130px;min-width:0;font-weight:570}
+.gq-list {
+  margin:0;padding:0;list-style:none;background:var(--goal-paper);border:1px solid var(--line);
+  border-radius:8px;overflow:auto;max-height:min(38dvh,310px);scrollbar-gutter:stable
+}
+.gq-list :is(label,li) {display:flex;gap:9px;align-items:center;min-height:48px;padding:9px 11px}
+.gq-list :is(label,li)+* {border-top:1px solid var(--line)}
+.gq-list label {cursor:pointer}
+.gq-list label:has(input:checked) {background:#fff3eb}
+.gq-list .gq-muted {color:var(--muted)}
+.gq-list label:has(input:disabled) {cursor:not-allowed;background:var(--goal-soft)}
+.gq-list span {flex:1;min-width:0}
+.gq-list strong,.gq-list small {display:block}
+.gq-list strong {font-weight:580}
+.gq-list input {margin:0;flex:none;width:17px;height:17px;accent-color:var(--brand)}
+#goal-queue-box :is(select,input,button):focus-visible {outline:2px solid var(--nav-active);outline-offset:2px}
+#goal-queue-box :is(h4,p) {scroll-margin-top:calc(var(--page-top,0px) + 16px)}
 #goal-layout {
   display:inline-flex;gap:3px;padding:3px;margin-top:16px;
   border-radius:9px;background:var(--goal-soft);border:1px solid var(--line)
@@ -224,6 +266,13 @@
   .goal-controls:has(#goal-recover:not([hidden])) #goal-summary {flex-basis:100%}
   #goal-recover {margin-left:auto}
   #goal-guide {padding:10px;gap:7px}
+  #goal-queue {padding:10px;gap:9px}
+  #goal-queue-box button {min-height:40px;padding-inline:9px}
+  .gq-fields select {font-size:16px}
+  .gq-list :is(label,li) {padding:9px;gap:7px}
+  .gq-list {scrollbar-gutter:auto}
+  .gq-footer button {flex:1 1 auto}
+  #goal-queue-count {flex-basis:100%}
   #goal-next {height:40px;padding-inline:8px}
   #goal-layout button,.goal-refs button {min-height:38px}
   .goal-refs button {min-width:38px}

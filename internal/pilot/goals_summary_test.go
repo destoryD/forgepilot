@@ -104,7 +104,14 @@ func TestGoalSummaryProjection(t *testing.T) {
 	x := accessDemo(t, e.defaults)
 	defer x.Close()
 	restored, err := x.GoalSummaryView(root, first, expanded.ETag)
-	if err != nil || !bytes.Equal(restored.Body, expanded.Body) {
+	before := fullBoard.Goals[1].QueueRevision
+	after := x.GoalBoard().Goals[1].QueueRevision
+	if !accessDigest.MatchString(before) || !accessDigest.MatchString(after) || before == after ||
+		bytes.Count(restored.Body, []byte(after)) != 1 || bytes.Count(expanded.Body, []byte(before)) != 1 {
+		t.Fatal("only the expanded goal should have a new queue revision")
+	}
+	same := bytes.Replace(restored.Body, []byte(after), []byte(before), 1)
+	if err != nil || !bytes.Equal(same, expanded.Body) {
 		t.Fatal("restart changed projection", err)
 	}
 	if x.Action(cancelled, "restore") != nil || x.Action(cancelled, "retry") != nil {
@@ -144,8 +151,17 @@ func TestGoalSummaryValidators(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := e.GoalSummaryView(second, focus, a.ETag)
-	if err != nil || !bytes.Equal(a.Body, b.Body) || a.ETag == b.ETag {
+	var x, y GoalBoard
+	if err != nil || a.ETag == b.ETag || json.Unmarshal(a.Body, &x) != nil || json.Unmarshal(b.Body, &y) != nil || len(x.Goals) != 1 || len(y.Goals) != 1 {
 		t.Fatal("summary shared across sessions")
+	}
+	from, to := x.Goals[0].QueueRevision, y.Goals[0].QueueRevision
+	if !accessDigest.MatchString(from) || !accessDigest.MatchString(to) || from == to ||
+		!bytes.Equal(bytes.Replace(a.Body, []byte(from), []byte(to), 1), b.Body) {
+		t.Fatal("sessions must have identical data but independent queue confirmations")
+	}
+	if _, err := e.UpdateGoalQueue(second, GoalQueueRequest{GoalID: focus, Revision: from, Action: "pause", IDs: []string{x.Goals[0].Steps[0].ID}}); !errors.Is(err, ErrGoalQueueStale) {
+		t.Fatal("accepted a different session's confirmation", err)
 	}
 	// A 304 must not inspect even the selected goal's tasks.
 	index := e.goalSteps
