@@ -342,12 +342,12 @@ Content-Type: application/json
 
 `rows` 按 `day`、`repo` 和 `kind` 升序。每行都是一天内一个仓库和一种来源（`task` 或 `planning`）的合计，包含仍可查到的调用及已移出明细的用量。`calls` 含 `archived` 次归档。`missing`、`estimated`、`failed` 分别记录无用量、带估算、失败或中断的次数，三者可重叠。Token 总数为 `input + output`，缓存读写 `read`、`write` 均已计入输入。`cost_usd` 为账本记录的美元费用。下例中的归档次数和缓存无需再相加。
 
-开发版的行可带 `cache_coverage`。`known` 是有用量且可检查拆分的调用数，`reported` 是其中保留有效拆分的次数，包括正输入时明确上报的零。整个对象缺省时两个计数按零处理。旧行仍可含正数读写。下例中 65 次都有用量，均未见有效拆分。
+1.105.0 的行可带 `cache_coverage`。`known` 是有用量且可检查拆分的调用数，`reported` 是其中保留有效拆分的次数，包括正输入时明确上报的零。整个对象缺省时两个计数按零处理。旧行仍可含正数读写。下例中 65 次都有用量，均未见有效拆分。
 
 - 未见拆分为 `known - reported`，无法核对为 `calls - missing - known`。后者主要来自旧归档。
 - 跨期时分别累加计数，以 `sum(reported) / sum(known)` 计算覆盖率。分母为零时比例未知。页面导出的 `total` 与 `series` 各项在 `cache_coverage` 中额外给出 `unknown`，接口和数据卷只存两项计数。
 
-开发版长期趋势导出的 `metric` 表示当前图表，取值为 `tokens`、`cost_usd`，无可绘制数值时为 `null`。切换图表不会改变 `total` 和按时间升序排列的 `series`。所有费用都取自已记录的 `cost_usd`，无须追加估算或归档金额。此字段仅存在于下载文件中。
+1.105.0 长期趋势导出的 `metric` 表示当前图表，取值为 `tokens`、`cost_usd`，无可绘制数值时为 `null`。切换图表不会改变 `total` 和按时间升序排列的 `series`。所有费用都取自已记录的 `cost_usd`，无须追加估算或归档金额。此字段仅存在于下载文件中。
 
 ```json
 {"view":"token_history","mode":"live","day":"2027-01-01","from":"2026-01-01","planning":true,"partial":false,"rows":[{"day":"2027-01-01","repo":"demo/checkout","kind":"planning","calls":65,"missing":0,"estimated":0,"failed":0,"input":22100,"output":5330,"read":0,"write":0,"cost_usd":0.03276,"cache_coverage":{"known":65,"reported":0},"archived":1}]}
@@ -446,7 +446,7 @@ POST 成功返回 200 和 message，审计动作 `tasks.review-retry`。请求�
 
 每个服务商返回 id、protocol、host（主机和可选端口）、anonymous、keys、bindings、usage、checking 和可选的 last_check、check_blocked。keys 给出 total、preferred、rejected、limited、switches，编号从 1 开始，0 表示没有凭据。bindings 每项包含 name、stage（code、plan、review、goal）、model、fallback、route（0 表示默认配置）。仅在检查对当前绑定和首选密钥仍有效时提供 matched。缺省表示未确认。check_blocked 表示标识已隐藏且不能检查。
 
-开发版的 `GET /api/providers` 和 `POST /api/providers/check` 及 v1 别名在可见的 SDK 绑定上返回 `requested_output_tokens`，表示当前角色请求的输出上限。任务规划采用任务参数，独立目标拆解沿用报价逻辑，最多 4096。只有有效目录中 `matched:true` 且明确提供上限的别名才返回 `max_output_tokens`。两项都是 1–65536 的整数。请求量大于网关上限表示超限。目录未列出、上限未声明或检查失效时请按未知处理，不能把缺省值当成零。
+1.105.0 的 `GET /api/providers` 和 `POST /api/providers/check` 及 v1 别名在可见的 SDK 绑定上返回 `requested_output_tokens`，表示当前角色请求的输出上限。任务规划采用任务参数，独立目标拆解沿用报价逻辑，最多 4096。只有有效目录中 `matched:true` 且明确提供上限的别名才返回 `max_output_tokens`。两项都是 1–65536 的整数。请求量大于网关上限表示超限。目录未列出、上限未声明或检查失效时请按未知处理，不能把缺省值当成零。
 
 从 1.101.0 起，`bindings[]` 可含 `when`（`first` 或 `repair`）、`sources`（原任务来源数组）、`complexity`（`simple`、`standard`、`complex`）和 `repo_scoped: true`。未指定的条件省略。路由来源存在时以单元素数组返回。该接口不提供仓库名或其摘要。主备模型共享作用条件，独立目标拆解只用规划主选。
 

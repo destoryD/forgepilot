@@ -81,7 +81,7 @@ go run ./cmd/forgepilot
 | [核对退回意见](docs/task-controls.md#人工退回与重试) | 已有 PR 的返修会合并最新 PR 反馈与人工意见。审查模型未给出有效结论时停止自动重发，人工可先核对费用和原审查角色 |
 | [复用已测试的补丁](docs/agents.md#单次重审) | 审查输入超限或网关明确拒绝时，可保留符合条件的补丁。调整配置、核对角色和费用后，单独复测和重审，省去重新编码 |
 | [跟进草稿 PR](docs/github.md) | 跟踪 CI 与审查反馈，返修时更新原分支。[发布登记前中断](docs/call-recovery.md#发布前中断)时先核账，手动重试保留原审查阶段和反馈 |
-| [分析 Token 用量](docs/reports.md#token-用量) | 从调用明细定位消耗最高的模型、角色和任务。用[长期趋势](docs/reports.md#长期趋势)按仓库查看近 366 天内的输入、输出、缓存和费用，按日或月导出。1.104.0 支持联动服务商与模型筛选，数据未变时刷新无需下载报表正文。开发版可对照[费用峰值](docs/reports.md#对照费用峰值开发版)和[缓存拆分覆盖](docs/reports.md#缓存拆分覆盖开发版) |
+| [分析 Token 用量](docs/reports.md#token-用量) | 按服务商、模型、角色、仓库和任务排查消耗。用[长期趋势](docs/reports.md#长期趋势)查看近 366 天的记录，按日或月导出。1.105.0 可对照[费用峰值](docs/reports.md#对照费用峰值11050)与用量峰值，核对[缓存拆分覆盖](docs/reports.md#缓存拆分覆盖11050)。升级前请[备份实仓卷](docs/deployment.md#token-用量页面) |
 | [控制费用](docs/allowance.md) | 配置[单价与预算](docs/configuration.md#预算金额)，按仓库、角色和模型查费用。错误响应仅报告总消耗时也会停止重发。发生中断后，[核对调用](docs/call-recovery.md#非-200-响应报告用量)与[规划记录](docs/goal-planning-ui.md#规划被网关拒绝)，确认费用后再决定是否重试 |
 | [团队协作](docs/access.md) | 给本地账户和委派令牌划分仓库范围与操作权限，记录审批和配置变更 |
 
@@ -115,7 +115,7 @@ curl -fsS http://127.0.0.1:8080/readyz
 | OpenAI Agents SDK、Pydantic AI 对接 Anthropic 或 Google | [部署可选网关](docs/providers.md#linux-部署-sdk-网关) · [角色别名](gateway/agents.example.json) · [控制面配置](gateway/forgepilot.example.json) |
 | 自有 SDK 服务 | 按[同步网关协议](docs/providers.md#自建-sdk-网关协议)提供 `GET /models` 与 `POST /runs` |
 
-网关每次只运行一个角色的一轮模型请求。厂商密钥放在网关侧。需要防止旧任务误用改绑后的模型时，可启用[固定别名](docs/providers.md#固定云端-agent)。可[按别名限制输出 Token](docs/providers.md#别名输出上限)。开发版可在[模型服务商](docs/provider-center-ui.md#核对-sdk-输出上限开发版)核对编码、审查、规划和独立拆解的请求量与网关上限。
+网关每次只运行一个角色的一轮模型请求。厂商密钥放在网关侧。需要防止旧任务误用改绑后的模型时，可启用[固定别名](docs/providers.md#固定云端-agent)。可[按别名限制输出 Token](docs/providers.md#别名输出上限)。1.105.0 可在[模型服务商](docs/provider-center-ui.md#核对-sdk-输出上限11050)核对编码、审查、规划和独立拆解的请求量与网关上限。
 
 在[模型服务商](docs/provider-center-ui.md)中，可按「仅返修」「CI 失败」等条件筛选角色和备用模型。首选密钥发生切换后，重新读取目录即可核对当前密钥能看到的模型。在[留存调用](docs/provider-center-ui.md#按模型查看用量)中可按模型核对 Token、缓存覆盖、延迟和费用。
 
