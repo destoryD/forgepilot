@@ -1,0 +1,119 @@
+<p align="center">
+  <img src="internal/web/static/mark.svg" width="72" height="72" alt="">
+</p>
+<h1 align="center">ForgePilot</h1>
+<p align="center"><strong>Self-hosted AI agents for turning GitHub issues into tested, reviewed draft pull requests.</strong></p>
+<p align="center">
+  <a href="https://github.com/destoryD/forgepilot/actions/workflows/ci.yml"><img src="https://github.com/destoryD/forgepilot/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/destoryD/forgepilot/actions/workflows/compose.yml"><img src="https://github.com/destoryD/forgepilot/actions/workflows/compose.yml/badge.svg?branch=main" alt="Compose"></a>
+</p>
+<p align="center">
+  <a href="README.md">简体中文</a> · English<br>
+  <a href="#quick-start">Start</a> ·
+  <a href="#connect-a-repository">Deploy</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
+</p>
+
+Label an issue, choose the files the agent can change, and set a test command and budget. ForgePilot checks each patch in an offline container and passes it to a separate reviewer. You can inspect the diff, request changes, or approve a draft PR. **Maintainers decide what to merge on GitHub.**
+
+[![ForgePilot demo dashboard showing a test in progress, pending approvals and a simulated pull request](docs/images/dashboard.png)](docs/images/dashboard.png)
+
+<p align="center">
+  Local demo · <a href="docs/images/task-review.png">Review a patch</a> · <a href="docs/images/dashboard-mobile.png">Mobile dashboard</a>
+</p>
+
+## Quick start
+
+Choose one of the following setups. The dashboard and detailed guides are in Chinese. The demo runs offline with sample code and fixed patches. It requires no model key or GitHub credentials.
+
+### Linux with Docker Compose
+
+Use a local Linux Docker Engine with BuildKit, the Compose plugin supporting `up --wait` and `--wait-timeout`, Git, and `flock` from util-linux. The first build needs network access. For isolated servers, see [prebuilt images](docs/docker.md#使用预构建镜像).
+
+```sh
+git clone https://github.com/destoryD/forgepilot.git
+cd forgepilot
+sh scripts/deploy.sh demo
+curl -fsS http://127.0.0.1:8080/readyz
+```
+
+On a fresh install without a preconfigured token, let the script create `.env` with mode `0600`. Once the readiness check returns HTTP 200, open a tunnel from your computer, replacing `user@server` with your SSH destination.
+
+```sh
+ssh -N -L 18080:127.0.0.1:8080 user@server
+```
+
+Open [the dashboard](http://127.0.0.1:18080), choose **令牌登录** and enter the value of `FORGEPILOT_TOKEN` from the server's `.env` file. Keep the token private. Run `sh scripts/deploy.sh demo down` to stop the demo and keep its volume.
+
+### Local development
+
+With Go 1.24 or later installed, run the following commands.
+
+```sh
+git clone https://github.com/destoryD/forgepilot.git
+cd forgepilot
+go run ./cmd/forgepilot
+```
+
+Open [localhost](http://127.0.0.1:8080). Without an explicit process token the local demo allows administrative access without signing in. Keep it on loopback. Press Ctrl+C to stop. State persists in `data/demo.json`.
+
+### Check the first patch
+
+1. Select **扫描仓库 → 代码待办 · 修正负库存 → 开始扫描** to scan for the negative inventory example.
+2. Open the task ID. The diff for `checkout/limit.go` should now return `max(0, n)`.
+3. Look for **已提 PR** and **模拟**. To try manual approval, enable **系统设置 → 发布策略 → 发布前人工批准** before scanning another example.
+
+The demo exercises scheduling, policy checks, Go parsing, type checking of non-test files and persistence. Model calls, project tests and GitHub publication are simulated.
+
+## What you can run
+
+- [Discover work](docs/discovery.md) from labelled issues, failing CI, TODO and FIXME markers, and missing Go tests or docs. Preview candidates and schedule scans across repositories.
+- [Plan larger changes](docs/goals.md) as dependent tasks and track progress through review and merge.
+- [Configure agents](docs/agents.md) for planning, coding, repair, review and up to six custom roles. Select providers, fallbacks, execution order and parallel groups.
+- [Follow each PR](docs/github.md) and update its branch after an actionable check failure or review request.
+- [Track costs](docs/allowance.md) by repository, role and model. Inspect reservations and unresolved calls before retrying.
+- [Delegate access](docs/access.md) through local accounts or repository-scoped tokens.
+
+## Connect a repository
+
+> Live mode can send source and task context to a model provider, incur charges and write to GitHub. Start with a dedicated test repository and manual approval.
+
+1. [Install a GitHub App](docs/github.md) with access limited to the selected repository. Check branch protections and the workflows that run on draft branches.
+2. While the demo is running, open **部署与服务商 → 打开向导**. Configure the base branch, allowed paths, test image, test command, model and actual rates. Download `config.json` to the server directory containing `compose.yaml`. Start with one worker, one daily PR, only the `issue` scanner, no interval scans and `require_approval` enabled.
+3. Pull the configured test images on the host. Include `/bin/sh`, `tar` and all offline dependencies. After exporting your configuration, stop the demo with `sh scripts/deploy.sh demo down`.
+4. Follow the [file credential setup](docs/docker.md#选择一种凭证方式). Replace the demo's inline `FORGEPILOT_TOKEN` with `FORGEPILOT_TOKEN_FILE` and use `FORGEPILOT_MODEL_KEY_FILE` for the model or gateway credential. Mount the GitHub App private key separately. Make sure UID 10001 can read the configuration and credential files.
+
+The first command checks deployment requirements. Confirm GitHub access, model permissions and budget separately before you start a task.
+
+```sh
+sh scripts/deploy.sh live doctor --secrets
+sh scripts/deploy.sh live up --secrets
+sh scripts/deploy.sh live status --secrets
+curl -fsS http://127.0.0.1:8080/readyz
+```
+
+Once both services are healthy, label one open issue with the configured label (default `forgepilot`), run a manual scan and inspect **待审批**. Check the diff, tests and cost before approving the draft on ForgePilot. Review the resulting PR on GitHub.
+
+### Models and SDKs
+
+- [Direct protocols](docs/providers.md#选择服务地址) support OpenAI-compatible endpoints, Anthropic and Gemini. See the [basic](config.example.json) and [multi-agent](examples/multi-agent.json) configurations.
+- The optional [SDK gateway](docs/providers.md#linux-部署-sdk-网关) runs OpenAI Agents SDK or Pydantic AI for Anthropic and Google. Each request runs one turn for one role. Keep vendor keys on the gateway and optionally [pin aliases](docs/providers.md#固定云端-agent) to a specific deployment.
+- A custom service can implement [the synchronous SDK contract](docs/providers.md#自建-sdk-网关协议) using `GET /models` and `POST /runs`.
+
+## Operating boundaries
+
+Run one Go control plane per persistent data volume. In live Compose deployments, only the runner mounts the Docker socket. Tests run without network access as a non-root user. Keep full repository CI in place. Treat issues, feedback, logs and backups as potentially sensitive even with [path filters](docs/path-policy.md) enabled.
+
+[Architecture](docs/architecture.md) · [Deployment and recovery](docs/deployment.md) · [Configuration](docs/configuration.md) · [API](docs/api.md) · [Monitoring](docs/monitoring.md) · [Troubleshooting](docs/how-to.md)
+
+## Contributing
+
+Read the [contribution guide](CONTRIBUTING.md) and [commit template](.gitmessage). Use `type(scope): summary` and the three section headings `背景` (context), `改动` (changes) and `验证` (verification).
+
+```sh
+go vet ./...
+go test ./...
+```
+
+[Issues](https://github.com/destoryD/forgepilot/issues) · [Testing](docs/testing.md) · [Roadmap](ROADMAP.md) · [Version history](docs/versions.md) · [Changelog](CHANGELOG.md)

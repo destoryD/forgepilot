@@ -13,7 +13,7 @@
 | 演示 `demo` | forgepilot | 无 | 无 GitHub 和模型调用 |
 | 实仓 `live` | forgepilot + runner | 只有 runner | 按配置调用 GitHub 和模型，可能产生费用 |
 
-使用 Docker Engine 的 Linux 容器、BuildKit 和支持 [`up --wait`](https://docs.docker.com/reference/cli/docker/compose/up/) 的 Compose 插件。部署脚本使用 util-linux 的 `flock` 避免重复启动。备份、校验、恢复、升级和回滚另需主机 Python 3.8 以上标准库。构建需能拉取基础镜像。示例使用普通 Linux Docker Engine 及本地 Unix 套接字。不要使用远程 Docker 上下文，挂载路径与套接字组号必须对应部署主机。宿主机无需安装 Go。
+使用 Docker Engine 的 Linux 容器、BuildKit 和支持 `--wait-timeout` 和 [`up --wait`](https://docs.docker.com/reference/cli/docker/compose/up/) 的 Compose 插件。部署脚本使用 util-linux 的 `flock` 避免重复启动。备份、校验、恢复、升级和回滚另需主机 Python 3.8 以上标准库。构建需能拉取基础镜像。示例使用普通 Linux Docker Engine 及本地 Unix 套接字。不要使用远程 Docker 上下文，挂载路径与套接字组号必须对应部署主机。宿主机无需安装 Go。
 
 ```sh
 docker version
@@ -25,7 +25,7 @@ git clone https://github.com/destoryD/forgepilot.git
 cd forgepilot
 ```
 
-私有仓库需要已授权的 Git 凭证。也可以直接解压源码包，进入包含 `compose.yaml` 的目录。
+也可以直接解压源码包，进入包含 `compose.yaml` 的目录。
 
 ## 1. 启动演示
 
@@ -61,7 +61,7 @@ docker compose logs --tail 100
 
 接入云端 Agent SDK 时先完成[网关预检和令牌配置](providers.md#linux-部署-sdk-网关)，使用 `gateway/forgepilot.example.json` 作为初始配置。下方 `cp -n` 会保留已生成的 `config.json`。
 
-如果演示正在运行，可先打开 **系统设置 → 部署信息 → 打开向导**，逐步添加仓库并下载 `config.json`。将它放到服务器的部署目录、与 `compose.yaml` 同级。再用 `sh scripts/deploy.sh demo down` 停止演示。保留同一项目目录与项目名称，数据卷会继续使用。下方的 `cp -n` 会保留已有文件。
+如果演示正在运行，可先打开 **部署与服务商 → 打开向导**，逐步添加仓库并下载 `config.json`。将它放到服务器的部署目录、与 `compose.yaml` 同级。再用 `sh scripts/deploy.sh demo down` 停止演示。保留同一项目目录与项目名称，数据卷会继续使用。下方的 `cp -n` 会保留已有文件。
 
 ```sh
 cp -n config.example.json config.json
@@ -233,7 +233,7 @@ sh scripts/deploy.sh live status --secrets
 
 数据保存在 [Docker 命名卷](https://docs.docker.com/engine/storage/volumes/) `data` 中，演示和实仓分别写入 `demo.json`、`live.json`。部署目录改名时保持 `COMPOSE_PROJECT_NAME` 不变。普通 down 保留卷，**不要使用 down -v**。备份命令导出指定模式的状态快照至 `backups/`，包括在线设置、审批记录、源码片段、失败日志和待恢复的发布请求。请妥善加密保存，单独保存配置和密钥。若部署策略变化且有在线覆盖，启动时会清除覆盖并暂停，按 [设置指南](console.md) 核对后再恢复。
 
-升级成功后核对任务和分支再恢复调度。镜像回滚使用 `rollback`，数据恢复使用 `restore`。实仓普通还原后须由部署管理员核对 GitHub、账单和队列，确认后仍暂停。旧版回退另有[限制和操作顺序](deployment.md#退回格式-7-以前的实仓版本)。单机快照使用独占文件锁，不要给服务增加副本。
+升级成功后核对任务和分支再恢复调度。镜像回滚使用 `rollback`，数据恢复使用 `restore`。实仓普通还原后须由部署管理员核对 GitHub、账单和队列，确认后仍暂停。旧版回退另有[限制和操作顺序](deployment.md#退回格式-10-以前的实仓版本)。单机快照使用独占文件锁，不要给服务增加副本。
 
 ## 5. 隔离边界与 CI
 
