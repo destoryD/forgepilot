@@ -25,8 +25,7 @@ def target(sdk):
     return Target(sdk, MODELS[sdk], BASES[sdk], "test-upstream-credential")
 
 
-def answer(sdk, model):
-    val='{"approved":true,"feedback":"ok"}'
+def answer(sdk, model, val='{"approved":true,"feedback":"ok"}'):
     if sdk=="openai-agents": data=dict(id="chatcmpl-1",object="chat.completion",created=1000000,model=model,choices=[dict(index=0,message=dict(role="assistant",content=val),finish_reason="stop")],usage=dict(prompt_tokens=43,completion_tokens=10,total_tokens=53,prompt_tokens_details=dict(cached_tokens=2)))
     if sdk=="pydantic-anthropic": data=dict(type="message",id="msg_1",role="assistant",model=model,content=[dict(type="text",text=val)],stop_reason="end_turn",usage=dict(input_tokens=38,output_tokens=10,cache_read_input_tokens=2,cache_creation_input_tokens=3))
     if sdk=="pydantic-google": data=dict(candidates=[dict(index=0,content=dict(role="model",parts=[dict(text=val)]),finishReason="STOP")],usageMetadata=dict(promptTokenCount=43,candidatesTokenCount=8,thoughtsTokenCount=2,cachedContentTokenCount=2,totalTokenCount=53),modelVersion=model)

@@ -14,8 +14,8 @@ type reviewStop string
 const (
 	reviewCapacity reviewStop = "capacity"
 	reviewService  reviewStop = "service"
-	// This transient marker is persisted with a settled, terminal SDK
-	// failure. It closes the crash window before the worker finalizes.
+	// Keep the historical wire value for terminal SDK failures and
+	// invalid review results. Persist alongside the call until finalization.
 	sdkSettledStop reviewStop = "sdk"
 )
 

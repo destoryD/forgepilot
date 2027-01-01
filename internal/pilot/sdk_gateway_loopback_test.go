@@ -89,6 +89,7 @@ func TestSDKGatewayLoopback(t *testing.T) {
 		aliases[name] = id
 	}
 	t.Logf("GET /models aliases=%v", catalog.IDs)
+	expected := []string{"models"}
 	for _, name := range []string{"oa", "claude", "gemini"} {
 		alias = aliases[name]
 		r := role{name: "审查", stage: "review", profile: agent.Profile{Model: alias,
@@ -110,8 +111,13 @@ func TestSDKGatewayLoopback(t *testing.T) {
 		}
 		t.Logf("POST /runs alias=%s approved=true input=%d output=%d cache_read=%d cache_write=%d cost_usd=%.6f read_usd=%.6f write_usd=%.6f",
 			alias, got.Usage.Input, got.Usage.Output, got.Usage.CacheRead, got.Usage.CacheWrite, cost, cacheRead, cacheWrite)
+		invalid, err := c.Review(t.Context(), task, proposal)
+		if !errors.Is(err, agent.ErrInvalidReview) || invalid != (agent.Review{Usage: want}) {
+			t.Fatalf("%s invalid review returned a decision or lost usage: %v", alias, err)
+		}
+		expected = append(expected, alias, alias)
+		t.Logf("POST /runs alias=%s missing verdict stopped with recorded usage", alias)
 	}
-	want := []string{"models", aliases["oa"], aliases["claude"], aliases["gemini"]}
 	if pinned {
 		for _, missing := range []string{"oa", "oa@" + strings.Repeat("f", 64)} {
 			alias, c.ReviewModel, c.Options.Model = missing, missing, missing
@@ -119,11 +125,11 @@ func TestSDKGatewayLoopback(t *testing.T) {
 			if !errors.Is(err, agent.ErrSDKBindingMismatch) || got.Approved || got.Usage != (agent.Usage{}) {
 				t.Fatal("stale binding reached the upstream", got, err)
 			}
-			want = append(want, missing)
+			expected = append(expected, missing)
 		}
 		t.Log("bare and stale IDs rejected before SDK dispatch")
 	}
-	if !slices.Equal(sent, want) {
+	if !slices.Equal(sent, expected) {
 		t.Fatal("unexpected request sequence", sent)
 	}
 }

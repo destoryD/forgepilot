@@ -349,17 +349,18 @@ func (e *Engine) step(ctx context.Context) bool {
 	return true
 }
 
-func terminalSDKFailure(err error) bool {
-	return errors.Is(err, agent.ErrSDKBindingMismatch) || errors.Is(err, agent.ErrSDKRejected) || errors.Is(err, agent.ErrSDKRunFailed)
+func terminalModelFailure(err error) bool {
+	return errors.Is(err, agent.ErrInvalidReview) || errors.Is(err, agent.ErrSDKBindingMismatch) ||
+		errors.Is(err, agent.ErrSDKRejected) || errors.Is(err, agent.ErrSDKRunFailed)
 }
 
 func (e *Engine) work(ctx, sub context.Context, t Task) {
 	var res result
 	err := e.execute(sub, t, &res)
 	bindingStop := errors.Is(err, agent.ErrSDKBindingMismatch) || errors.Is(err, errSDKCatalog)
-	sdkStop := terminalSDKFailure(err) || errors.Is(err, errSDKCatalog)
+	modelStop := terminalModelFailure(err) || errors.Is(err, errSDKCatalog)
 	sdkUnavailable := errors.Is(err, agent.ErrSDKUnavailable)
-	if sdkStop {
+	if modelStop {
 		// Permanent rejections and billed failures require operator attention.
 		// Replaying the whole task could charge earlier roles twice.
 		res.permanent = true
@@ -464,7 +465,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		// The worker was still live at settlement. Shutdown after release
 		// cannot invalidate the observed preflight limit or renew consent.
 		current.fail("GitHub 限流，本轮尚未复测或调用模型。已保留原补丁，请重新确认复测与审查费用")
-	case res.review != nil && (contextStop || sdkStop || res.reviewWait || current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
+	case res.review != nil && (contextStop || modelStop || res.reviewWait || current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
 		// A storage or policy limit must never turn a manual stop into a
 		// new paid coding attempt, even when the patch cannot be retained.
 		reason := "独立审查服务暂不可用"
@@ -486,8 +487,8 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		} else {
 			current.fail(reason + "，已保留通过测试的补丁。可确认费用后重新测试并审查")
 		}
-	case contextStop || refusal == nil && (sdkStop || sdkUnavailable && !stopping && (res.permanent || current.Attempt >= current.Max)):
-		// Local input limits and gateway diagnostics are not patch
+	case contextStop || refusal == nil && (modelStop || sdkUnavailable && !stopping && (res.permanent || current.Attempt >= current.Max)):
+		// Local input limits and model diagnostics are not patch
 		// feedback. Even an existing PR with no candidate must keep
 		// its original repair instructions on an explicit retry.
 		current.ReviewStop = reviewService

@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -48,6 +49,10 @@ type Review struct {
 	Feedback string
 	Usage    Usage
 }
+
+// ErrInvalidReview marks a completed response without a usable verdict.
+// A diagnostic must never supply instructions for a repair attempt.
+var ErrInvalidReview = errors.New("审查结果缺少有效结论或反馈")
 
 type Usage struct {
 	// Internal provenance, persisted separately on the call and attempt.
@@ -160,13 +165,19 @@ func (c *Client) Review(ctx context.Context, t Task, p Proposal) (Review, error)
 	u, err := c.chat(ctx, model, spec, data, &reply)
 	r := Review{Usage: u}
 	if err != nil {
+		// Direct protocols can report usage with an undecodable answer.
+		// Keep transport failures and uncertain or terminal SDK receipts
+		// on their existing settlement paths.
+		if c.Protocol != ProtocolAgentSDK && !UncertainResult(err) && (u.Input > 0 || u.Output > 0) {
+			return r, fmt.Errorf("%w: %w", ErrInvalidReview, err)
+		}
 		return r, err
 	}
-	r.Feedback = strings.TrimSpace(reply.Feedback)
-	if reply.Approved == nil || (!*reply.Approved && r.Feedback == "") || len(r.Feedback) > 4096 || !text(r.Feedback) {
-		return r, fmt.Errorf("invalid reviewer verdict or feedback")
+	feedback := strings.TrimSpace(reply.Feedback)
+	if reply.Approved == nil || (!*reply.Approved && feedback == "") || len(feedback) > 4096 || !text(feedback) {
+		return r, ErrInvalidReview
 	}
-	r.Approved = *reply.Approved
+	r.Approved, r.Feedback = *reply.Approved, feedback
 	return r, nil
 }
 

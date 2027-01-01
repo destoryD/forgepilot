@@ -33,6 +33,9 @@ async def once(pinned):
             assert b"offline-gateway-test-key" not in body
             assert any("test-upstream-credential" in value for value in request.headers.values())
             calls.append(sdk)
+            if calls.count(sdk) == 2:
+                # Successful, metered model run, but no review decision.
+                return JSONResponse(answer(sdk, MODELS[sdk], '{"feedback":"unclear"}'))
             return JSONResponse(answer(sdk, MODELS[sdk]))
 
         service.routes.append(Route("/{alias}/{rest:path}", provider, methods=["POST"]))
@@ -52,7 +55,7 @@ async def once(pinned):
                 "go", "test", "-tags=sdkloopback", "-count=1", "-v", "-run",
                 "^TestSDKGatewayLoopback$", "./internal/pilot", env=env,
                 cwd=Path(__file__).resolve().parents[1])
-            if await proc.wait() != 0 or calls != list(MODELS):
+            if await proc.wait() != 0 or calls != [sdk for sdk in MODELS for _ in range(2)]:
                 raise SystemExit("gateway integration failed")
         finally:
             server.should_exit = True

@@ -373,8 +373,11 @@ func TestReviewCandidateRequiresOnlyTemporaryFailures(t *testing.T) {
 				t.Fatal("no run")
 			}
 			held := mode == "last" || mode == "ok" || mode == "rate"
-			if held != (len(e.db.ReviewCandidates) > 0) || (held || mode == "empty-sha" || mode == "sensitive") != (task.Status == "failed") || len(e.db.Pending) != 0 || len(repo.publications) != 0 || m.tests != 1 {
+			if held != (len(e.db.ReviewCandidates) > 0) || (held || mode == "empty-sha" || mode == "sensitive" || mode == "format") != (task.Status == "failed") || len(e.db.Pending) != 0 || len(repo.publications) != 0 || m.tests != 1 {
 				t.Fatal(task.Status, task.Error, len(e.db.ReviewCandidates))
+			}
+			if mode == "format" && (task.ReviewStop != reviewService || task.Feedback != "" || e.step(t.Context())) {
+				t.Fatal("invalid parallel verdict changed the review phase")
 			}
 			callSnapshot(t, e)
 		})
