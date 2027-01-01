@@ -66,6 +66,15 @@ func IsTransient(err error) bool {
 	return errors.Is(err, errTransport) || errors.Is(err, context.DeadlineExceeded)
 }
 
+// IsRequestFailure identifies transport and HTTP failures before the caller
+// has a patch to evaluate. Unlike IsTransient, it grants no permission to
+// retry or switch models. A lost response still requires reconciliation.
+func IsRequestFailure(err error) bool {
+	var status statusError
+	return errors.As(err, &status) || errors.Is(err, errTransport) ||
+		errors.Is(err, context.DeadlineExceeded) || UncertainResult(err)
+}
+
 func IsAuthError(err error) bool {
 	var status statusError
 	return errors.As(err, &status) && (status == 401 || status == 403)

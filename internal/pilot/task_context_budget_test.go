@@ -44,6 +44,22 @@ func TestManualContextBudgetBeforeAnyRole(t *testing.T) {
 			if x.step(t.Context()) || len(xf.requested) != 0 {
 				t.Fatal("context stop automatically retried")
 			}
+			if tc.name == "expert" {
+				// The task still exceeds the first-only reviewer's limit. A
+				// manual retry cannot convert that diagnostic into a repair.
+				if err := x.Action(job.ID, "retry"); err != nil {
+					t.Fatal(err)
+				}
+				retried := x.find(job.ID)
+				next := readDispatchPlan(t, requireQueueDetail(t, x, retried, "ready"))
+				if next.Repair || next.ContextLimitStage != "review" || retried.Feedback != "" {
+					t.Fatalf("retry bypassed first-only review: repair=%t limit=%q feedback=%q", next.Repair, next.ContextLimitStage, retried.Feedback)
+				}
+				if !x.step(t.Context()) || retried.Status != "failed" || len(retried.Calls) != 0 ||
+					len(xf.requested) != 0 || len(xf.publications) != 0 || x.db.Spent != 0 {
+					t.Fatal("unchanged context limit allowed paid work", retried.Status, retried.Error)
+				}
+			}
 		})
 	}
 }

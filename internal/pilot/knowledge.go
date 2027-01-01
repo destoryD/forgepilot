@@ -41,9 +41,16 @@ type KnowledgePage struct {
 	Pages          int                `json:"pages"`
 }
 
+const snapshotFailurePrefix = "获取仓库失败: "
+
 func failureGroup(t *Task) string {
 	if t.Status != "failed" {
 		return ""
+	}
+	// A snapshot outage preserves the original phase like a model outage.
+	// Classify it by the engine's prefix before inspecting remote text.
+	if strings.HasPrefix(t.Error, snapshotFailurePrefix) {
+		return "仓库与发布"
 	}
 	// A retained patch passed its tests. The operator guidance mentions
 	// both tests and review, but neither supplied a negative verdict.

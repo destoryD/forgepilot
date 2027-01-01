@@ -122,7 +122,14 @@ type roleHold struct {
 	remaining, charged float64
 }
 
-var errRouteCap = errors.New("本轮已结算费用与剩余预留超出模型路由上限，已停止新的模型调用，请核对后手动重试")
+// A budget gate does not supply new instructions to a repair writer.
+// The route ceiling additionally requires a manual retry.
+type callBudgetError string
+
+func (e callBudgetError) Error() string { return string(e) }
+
+const errRouteCap callBudgetError = "本轮已结算费用与剩余预留超出模型路由上限，已停止新的模型调用，请核对后手动重试"
+
 var errModelSeatTimeout = errors.New("等待模型并发名额超时")
 
 // Match both checks at dispatch. Existing callers can copy the original
@@ -412,18 +419,18 @@ func (e *Engine) checkCallBudgetLocked(t Task, r role) error {
 		return spent >= cap || spent+max(reserved, estimate) > cap*(1+1e-12)
 	}
 	if over(e.db.Spent, e.reserved, cfg.Budget) {
-		return errors.New("已结算与预留费用超出全局每日预算，停止本轮模型调用")
+		return callBudgetError("已结算与预留费用超出全局每日预算，停止本轮模型调用")
 	}
 	if repo, ok := cfg.repo(t.Repo); ok && repo.DailyUSD > 0 {
 		load := e.currentRepoLoad()[t.Repo]
 		if over(load.Spent, load.Reserved, repo.DailyUSD) {
-			return errors.New("已结算与预留费用超出仓库每日预算，停止本轮模型调用")
+			return callBudgetError("已结算与预留费用超出仓库每日预算，停止本轮模型调用")
 		}
 	}
 	// The primary can report more than its estimate. In that case a
 	// backup request must still fit the role's daily and attempt caps.
 	if limit := r.profile.AttemptUSD; limit > 0 && (hold.charged >= limit || exceedsCostCeiling(hold.charged+estimate, limit)) {
-		return fmt.Errorf("%s 的费用已超出单次或每日预算", r.name)
+		return callBudgetError(r.name + " 的费用已超出单次或每日预算")
 	}
 	if limit := r.profile.DailyUSD; limit > 0 {
 		// A very small fallback estimate can round away when added to a
@@ -431,7 +438,7 @@ func (e *Engine) checkCallBudgetLocked(t Task, r role) error {
 		paid := e.db.RoleSpend[hold.slot] + e.unattributedSpend()
 		reserved, _ := e.roleReserved(hold.slot)
 		if !canReserveDaily(paid, max(reserved, estimate), limit) {
-			return fmt.Errorf("%s 的费用已超出单次或每日预算", r.name)
+			return callBudgetError(r.name + " 的费用已超出单次或每日预算")
 		}
 	}
 	return nil

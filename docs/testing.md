@@ -80,6 +80,13 @@
 - `scripts/test-workflow-source.cjs` 通过 `node scripts/test-ui.cjs` 运行。Edge 桌面及 320 像素下核对来源、费用与应用确认，模拟旧服务端忽略范围与伪回显。切换来源、修改后还原草稿都要求重新试算。仅预览时没有设置写入。
 
 
+## 生成补丁前的重试
+
+- `TestPrePatchSnapshotRetryPhase` 覆盖首次执行、测试返修、审查返修各自的自动重试、重启恢复、耗尽次数后手动重试。快照故障没有调用或费用，历史只记录「仓库与发布」。恢复后对照任务预览、实际调用列表、输入建议、原反馈和人工审批。
+- `TestPrePatchModelRetry` 在内存 HTTP 传输层模拟 400、401、403、429 和 503，分别走规划和编码，检查首次及返修。另用连接失败验证首次编码。重启后按原阶段执行，已计费的规划保留一次结算，核对总费用与发布次数。
+- `TestManualContextBudgetBeforeAnyRole` 让仅首轮执行的审查专家使用 8 KiB 上下文，重启后手动重试仍提示超限，零次模型调用。`TestRoleCapBoundaryStopsUnfundedFallback` 核对备用预留不足时没有新反馈。`TestModelErrorsAndRedaction` 区分类型化错误和相同文本，保留不确定响应的计费与重试约束。
+
+
 ## 审查故障重试
 
 `go test -count=2 -run '^TestReviewRetry(PhaseAfterAuthError|RoleBudgetAfterClaim|PhaseAfterRouteCap)$' ./internal/pilot`。模拟首轮 401、并行 401 与 503、返修 401 和次数耗尽后的手动重试。另让两个任务共同预留 0.14 美元角色额度，首个复核实报 0.08002 美元，第二个任务暂停派发。重启后仍不能省略仅首轮启用的 QA。调高至 0.20 美元后恢复完整复核。路由超支停止后，手动重试也必须经过 QA。

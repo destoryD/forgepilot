@@ -266,12 +266,20 @@ func TestModelErrorsAndRedaction(t *testing.T) {
 			t.Fatal(status, err, calls)
 		}
 		wrapped := fmt.Errorf("provider: %w", err)
+		if !IsRequestFailure(wrapped) || IsRequestFailure(errors.New(wrapped.Error())) {
+			t.Fatal("request failure must be identified by type, not diagnostic text", status)
+		}
 		if IsTransient(wrapped) != slices.Contains([]int{0, 408, 429, 500, 529}, status) || IsAuthError(wrapped) != (status == 401 || status == 403) {
 			t.Fatal(status, err)
 		}
 	}
 	if IsTransient(context.Canceled) || !IsTransient(context.DeadlineExceeded) {
 		t.Fatal("cancellation handling")
+	}
+	lost := &uncertainResultError{cause: errTooLarge}
+	if !IsRequestFailure(errors.Join(errEditCount, lost)) || IsTransient(lost) ||
+		!IsRequestFailure(context.DeadlineExceeded) || IsRequestFailure(errEditCount) || IsRequestFailure(context.Canceled) {
+		t.Fatal("a service failure cannot grant a retry or mask an edit conflict")
 	}
 }
 

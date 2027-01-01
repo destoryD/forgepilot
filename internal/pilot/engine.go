@@ -330,7 +330,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 type result struct {
 	review          *reviewCandidate
 	reviewWait      bool
-	reviewFailed    bool
+	preservePhase   bool
 	completedCheck  bool
 	unsent          *unsentCorrection
 	observed        string
@@ -360,9 +360,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	err := e.execute(sub, t, &res)
 	bindingStop := errors.Is(err, agent.ErrSDKBindingMismatch) || errors.Is(err, errSDKCatalog) || errors.Is(err, errSDKLimit)
 	modelStop := terminalModelFailure(err) || bindingStop
-	// An unsuccessful review is not a repair instruction, even when the
-	// failure is ineligible for patch reuse (e.g. HTTP 401 or a budget gate).
-	preservePhase := errors.Is(err, agent.ErrSDKUnavailable) || res.reviewFailed
+	// Service failures supply no new patch instructions. Phase selection
+	// and the eligibility of a patch for a one-shot review are independent.
+	preservePhase := errors.Is(err, agent.ErrSDKUnavailable) || res.preservePhase
 	if modelStop {
 		// Permanent rejections and billed failures require operator attention.
 		// Replaying the whole task could charge earlier roles twice.
@@ -567,9 +567,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 			current.Next = retryAt
 		}
 	}
-	// A separate policy gate can stop a review before any verdict. Preserve
-	// the same phase for a later explicit retry without granting patch reuse.
-	if res.reviewFailed && current.Status == "failed" && current.ReviewStop == "" {
+	// An independent policy stop or shutdown may have taken precedence.
+	// Preserve the phase for a later explicit retry without granting reuse.
+	if res.preservePhase && current.Status == "failed" && current.ReviewStop == "" {
 		current.ReviewStop = reviewService
 	}
 	if feedback != "" && (current.Status == "queued" || current.Status == "failed") {
@@ -708,7 +708,8 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 				res.permanent = true
 				return errReviewSnapshotLimit
 			}
-			return fmt.Errorf("获取仓库失败: %w", err)
+			res.preservePhase = true
+			return fmt.Errorf(snapshotFailurePrefix+"%w", err)
 		}
 	}
 	if err = wait(); err != nil {
@@ -754,7 +755,13 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		p, err = e.draft(ctx, t, path, &req)
 		req.DependencyPaths = nil // independent review uses only the proposed changes
 		if err != nil {
-			if errors.Is(err, agent.ErrTaskContext) {
+			// Keep diagnostics out of the next prompt without hiding
+			// actionable edit failures from the repair writer.
+			contextLimit := errors.Is(err, agent.ErrTaskContext)
+			var budget callBudgetError
+			res.preservePhase = !demo && (contextLimit || agent.IsRequestFailure(err) ||
+				errors.As(err, &budget) || errors.Is(err, errModelSeatTimeout))
+			if contextLimit {
 				res.permanent = true
 			}
 			return fmt.Errorf("生成补丁失败: %w", err)
@@ -823,7 +830,7 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		var refusal *reviewRefusal
 		noVerdict := !demo && !errors.As(err, &refusal) && err != errUnpublishedReview
 		res.reviewWait = noVerdict && errors.Is(err, errModelSeatTimeout)
-		res.reviewFailed = noVerdict && !res.reviewWait
+		res.preservePhase = noVerdict && !res.reviewWait
 		if errors.Is(err, agent.ErrTaskContext) || err == errUnpublishedReview || res.reviewWait {
 			res.permanent = true
 		}

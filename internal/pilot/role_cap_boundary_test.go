@@ -110,6 +110,9 @@ func TestRoleCapBoundaryStopsUnfundedFallback(t *testing.T) {
 				t.Fatal("unfunded fallback or incorrect settlement", task.Status, task.Error, task.Calls)
 			}
 			checkCallSpend(t, .06+float64(tc.extraInput)/1e6, task.Cost, e.db.Spent, e.db.RoleSpend["main"])
+			if task.Feedback != "" {
+				t.Fatal("a rejected fallback must not turn a first attempt into a repair", task.Feedback)
+			}
 		})
 	}
 }
