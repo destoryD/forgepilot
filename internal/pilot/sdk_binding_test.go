@@ -108,6 +108,112 @@ func TestAgentSDKBindingSnapshotAndCatalog(t *testing.T) {
 	callSnapshot(t, e)
 }
 
+func TestAgentSDKMixedAliasOutputLimits(t *testing.T) {
+	writer := "writer@" + strings.Repeat("a", 64)
+	reviewer := "reviewer@" + strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name, writer, reviewer, reviewProvider, limited, blocked string
+		gets                                                     int
+	}{
+		{"plain reviewer", writer, "reviewer", "", "reviewer", "审查", 1},
+		{"plain writer first", "writer", reviewer, "", "writer", "主 Agent", 1},
+		{"plain only", "writer", "reviewer", "", "", "", 0},
+		{"different provider", writer, "reviewer", "partner", "reviewer", "", 1},
+		{"unknown limit", writer, "reviewer", "", "", "", 1},
+		{"partial missing", writer, "reviewer", "", "", "", 1},
+		{"partial listed", writer, "reviewer", "", "reviewer", "审查", 1},
+		{"unused fallback", writer, "reviewer", "", "backup", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old, repo := liveHarness(t)
+			cfg := sdkGatewayConfig(old.defaults)
+			cfg.Data, cfg.Approval, cfg.Retries = t.TempDir(), true, 2
+			cfg.Model, cfg.Reviewer = tc.writer, tc.reviewer
+			cfg.Team.Reviewer.Provider = tc.reviewProvider
+			cfg.Team.Main.Fallback = &agent.Fallback{Model: "backup"}
+			entry := func(id string) string {
+				if id == tc.limited {
+					return fmt.Sprintf(`{"id":%q,"max_output_tokens":1024}`, id)
+				}
+				return fmt.Sprintf(`{"id":%q}`, id)
+			}
+			gets := 0
+			var calls []string
+			rt := settingsTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method == "GET" && r.URL.String() == cfg.Endpoint+"/models" && r.Body == nil {
+					gets++
+					// An invalid SDK alias marks an otherwise usable page
+					// incomplete. Only the limits actually seen can stop work.
+					switch tc.name {
+					case "partial missing":
+						return catalogResponse(200, fmt.Sprintf(`{"data":[%s,{"id":"invalid/alias"}]}`, entry(tc.writer))), nil
+					case "partial listed":
+						return catalogResponse(200, fmt.Sprintf(`{"data":[%s,%s,{"id":"invalid/alias"}]}`, entry(tc.writer), entry(tc.reviewer))), nil
+					}
+					return catalogResponse(200, fmt.Sprintf(`{"data":[%s,%s,%s]}`, entry(tc.writer), entry(tc.reviewer), entry("backup"))), nil
+				}
+				if r.Method != "POST" || r.URL.Path != "/gateway/v1/runs" {
+					t.Fatal("unexpected SDK operation", r.Method, r.URL)
+				}
+				defer r.Body.Close()
+				var job struct {
+					Model string
+					Limit int `json:"max_output_tokens"`
+				}
+				if json.NewDecoder(r.Body).Decode(&job) != nil || job.Limit <= 0 {
+					t.Fatal("invalid SDK request")
+				}
+				calls = append(calls, job.Model)
+				host := "main.invalid"
+				reply := `{"summary":"fix","edits":[{"path":"src/y","before":"old","after":"new"}]}`
+				if job.Model == tc.reviewer {
+					reply = `{"approved":true,"feedback":"ok"}`
+					if tc.reviewProvider == "partner" {
+						host = "partner.invalid"
+					}
+				}
+				if r.URL.Host != host {
+					t.Fatal("wrong provider", r.URL.Host)
+				}
+				// A late 422 saves only this role's charge. The writer may
+				// already have been billed by the time a reviewer is rejected.
+				if host == "main.invalid" && job.Model == tc.limited && job.Limit > 1024 {
+					return catalogResponse(422, `{"status":"rejected"}`), nil
+				}
+				return catalogResponse(200, fmt.Sprintf(`{"status":"completed","output":%q,"usage":{"input_tokens":20,"output_tokens":8}}`, reply)), nil
+			})
+			client := &agent.Client{APIKey: "primary-secret", HTTPClient: &http.Client{Transport: rt}}
+			e, err := OpenWithProviderKeys(cfg, repo, client, old.test, map[string]string{"partner": "partner-secret"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.Close()
+			if n, err := e.Scan(t.Context(), "issue"); err != nil || n != 1 || !e.step(t.Context()) {
+				t.Fatal(n, err)
+			}
+			task := e.db.Tasks[0]
+			want, status, cost := []string{tc.writer, tc.reviewer}, "awaiting_approval", .000092
+			if tc.blocked != "" {
+				want, status, cost = nil, "failed", 0
+				request := "1536"
+				if tc.blocked == "主 Agent" {
+					request = "8192"
+				}
+				if !strings.Contains(task.Error, tc.blocked) || !strings.Contains(task.Error, "网关上限") ||
+					!strings.Contains(task.Error, request) || !strings.Contains(task.Error, "1024") {
+					t.Error("missing role or limit reason", task.Error)
+				}
+			}
+			if gets != tc.gets || !slices.Equal(calls, want) || len(task.Calls) != len(want) || task.Status != status ||
+				len(repo.publications) != 0 || len(e.db.Inflight) != 0 || e.step(t.Context()) {
+				t.Fatalf("GET=%d POST=%v status=%s spent=$%.6f error=%s", gets, calls, task.Status, e.db.Spent, task.Error)
+			}
+			checkCallSpend(t, cost, task.Cost, e.db.Spent)
+			checkCallSpend(t, 0, e.reserved)
+		})
+	}
+}
+
 // The reviewer is billed later than the writer. A stale reviewer known
 // before dispatch must not consume the earlier role's allowance.
 func TestAgentSDKBindingDispatch(t *testing.T) {

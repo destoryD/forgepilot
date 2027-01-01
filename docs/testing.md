@@ -1,5 +1,9 @@
 # 测试与验收
 
+## 混合别名输出检查
+
+`go test -race -count=3 -run '^TestAgentSDK(MixedAliasOutputLimits|BindingDispatch)$' ./internal/pilot`。用内存传输模拟网关，不连接外部模型。修复前，固定编码和普通审查共用目录，上限为 1024 的审查在编码后被拒，模拟账面已有 0.000064 美元费用。修复后，普通主用别名不论排在固定别名前还是后，输出超限时均只读取一次目录，生成、费用、剩余预留和发布数均为零。检查部分目录中的已知与缺失条目、未知上限、备用模型和跨服务商同名对照。
+
 ## 长期费用趋势
 
 - `go test -count=3 -run '^TestTokenHistoryCostWithoutUsageHTTP$' ./internal/web`。使用内存传输返回 503 空响应，管理员账面、无版本接口和 v1 接口的费用等于报价，失败、估算、缺用量各 1 次。重启后用原键再次提交，模型请求总计 1 次。限定仓库的查看者只能看到历史成功任务的 19 个 Token 和零费用。
