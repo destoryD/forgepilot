@@ -1,4 +1,4 @@
-"""Build checked multi-platform OCI archives and publish the same bytes on a release."""
+"""Verify multi-platform OCI archives and publish the tested bytes for previews and releases."""
 
 import hashlib
 import json
@@ -12,6 +12,7 @@ import sys
 
 IMAGES = ("server", "runner", "gateway")
 PLATFORMS = ("linux/amd64", "linux/arm64")
+VERSION_FILE = "internal/pilot/settings.go"
 
 
 def version(source, tag):
@@ -20,6 +21,24 @@ def version(source, tag):
     if not match or len(match[1]) > 128 or tag not in ("", match[1], "v" + match[1]):
         raise ValueError("Release tag must match SoftwareVersion (X.Y.Z or vX.Y.Z)")
     return match[1]
+
+
+def preview_tag(event, number):
+    """Only a version change across a normal main push can create a preview."""
+    before = event.get("before", "")
+    after = event.get("after", "")
+    if (event.get("ref") != "refs/heads/main" or os.environ.get("GITHUB_REF") != event["ref"]
+            or event.get("created") or event.get("deleted") or event.get("forced")
+            or not re.fullmatch("[a-f0-9]{40}", before) or before == "0" * 40
+            or not re.fullmatch("[a-f0-9]{40}", after) or after != os.environ["GITHUB_SHA"]):
+        return ""
+    previous = subprocess.check_output(["git", "show", f"{before}:{VERSION_FILE}"], encoding="utf-8")
+    if version(previous, "") == number:
+        return ""
+    tag = f"{number}-preview-{after[:12]}"
+    if len(tag) > 128:
+        raise ValueError("Preview tag exceeds the Docker tag length limit")
+    return tag
 
 
 def check_index(raw):
@@ -144,7 +163,9 @@ def verify_archives(directory, release):
     return digests
 
 
-def publish(directory, release, release_id):
+def publish(directory, release, release_id, preview=""):
+    if bool(release_id) == bool(preview):
+        raise ValueError("Expected exactly one publication target")
     repo = os.environ["GITHUB_REPOSITORY"]
     root = "ghcr.io/" + repo.lower()
     # Validate the complete set again before changing any registry tags.
@@ -155,6 +176,11 @@ def publish(directory, release, release_id):
             image = f"{root}-{name}"
             destination = f"docker://{image}:{tag}"
             copy_verified(archive(directory, name), destination, digest)
+        if tag != "latest":
+            for name, digest in digests.items():
+                ref = f"{root}-{name}@{digest}"
+                subprocess.run(["docker", "pull", ref], check=True)
+                print(f"Verified Docker pull for {root}-{name}:{tag} at {digest}", flush=True)
         # List a tag only once all components have passed remote inspection.
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
             print(f"### Verified images for `{tag}`\n", file=summary)
@@ -163,10 +189,13 @@ def publish(directory, release, release_id):
                 package = image.rsplit("/", 1)[1]
                 page = f"https://github.com/{repo}/pkgs/container/{package}"
                 print(f"- [{package}]({page}) · `docker pull {image}:{tag}` · `{digest}`", file=summary)
-                if tag == release:
+                if tag != "latest":
                     print(f"  - `docker pull {image}@{digest}`", file=summary)
             print(file=summary)
 
+    if preview:
+        upload(preview)
+        return
     upload(release)
     # Re-running an older release must not move the rolling tag backwards.
     latest = subprocess.run(
@@ -182,26 +211,35 @@ def main(command):
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
     name = os.environ["GITHUB_EVENT_NAME"]
     tag = ""
+    release_id = None
     if name == "release":
         release = event["release"]
         tag = release["tag_name"]
         if event["action"] != "published" or release["draft"] or release["prerelease"] or not tag:
             raise ValueError("Expected a published stable release")
-    elif name not in ("workflow_dispatch", "push") or command not in ("build", "verify"):
-        raise ValueError("Only a published release can push images")
-    source = Path("internal/pilot/settings.go").read_text(encoding="utf-8")
+        release_id = release["id"]
+    elif name not in ("workflow_dispatch", "push"):
+        raise ValueError("Unsupported event")
+    source = Path(VERSION_FILE).read_text(encoding="utf-8")
     number = version(source, tag)
+    preview = preview_tag(event, number) if name == "push" else ""
+    should_publish = bool(release_id or preview)
     if command == "build":
+        print(f"Publication target: {preview or tag or 'verification only'}", flush=True)
         digests = build(directory, number)
         receipt = build_receipt(directory, number, digests)
         smoke(directory, number, digests)
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 print("verified_images=" + receipt, file=output)
+                if should_publish:
+                    print("publish=true", file=output)
     elif command == "verify":
         verify_archives(directory, number)
     elif command == "publish":
-        publish(directory, number, release["id"])
+        if not should_publish:
+            raise ValueError("Expected a main version change or a published stable release")
+        publish(directory, number, release_id, preview)
     else:
         raise ValueError("Expected build, verify or publish")
 

@@ -31,7 +31,7 @@ Choose one of the following setups. The dashboard and detailed guides are in Chi
 
 Stable releases publish [GHCR images](docs/docker.md#从-ghcr-拉取镜像) for Linux AMD64 and ARM64. Use the server and runner from the same release. The `--prebuilt` installer checks the pair before starting either service. See [offline installation](docs/docker.md#使用预构建镜像) for isolated servers. To copy both pull commands, choose **从 GHCR 拉取** in the last step of the deployment wizard and enter a published version.
 
-The [release workflow](docs/deployment.md#发布-docker-镜像) lists `docker pull` commands by version and digest after verifying all three images in GHCR.
+When the version changes on `main`, [GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) uploads `X.Y.Z-preview-<12-character-commit>` to GitHub Packages. Copy the tag or digest pull commands from the successful run summary. Only [stable releases](docs/deployment.md#发布-docker-镜像) publish `X.Y.Z`. Only the release marked Latest updates `latest`.
 
 To build from source, use a local Linux Docker Engine with BuildKit, the Compose plugin supporting `up --wait` and `--wait-timeout`, Git, and `flock` from util-linux. The first build needs network access.
 
@@ -75,7 +75,7 @@ The demo exercises scheduling, policy checks, Go parsing, type checking of non-t
 - [Discover work](docs/discovery.md) from labelled issues, failing CI, TODO and FIXME markers, and missing Go tests or docs. Preview candidates and schedule scans across repositories.
 - [Filter and copy tasks](docs/navigation.md) without losing your place in the list. If a filter becomes unavailable, choose a replacement or clear the filters.
 - [Plan larger changes](docs/goals.md) as dependent tasks and track progress through review and merge.
-- [Configure agents](docs/agents.md) for planning, coding, repair, review and up to six custom roles. Select providers, fallbacks, execution order and parallel groups.
+- [Configure agents](docs/agents.md) for planning, coding, repair, review and up to six custom roles. Select providers, fallbacks, execution order and parallel groups. Applying a workflow keeps temporarily disabled dependencies and retry delays on existing roles.
 - [Retry a review](docs/agents.md#单次重审) when the input exceeds a reviewer's context limit or the gateway declines the request. Adjust the configuration and confirm the cost to retest and review a retained patch without repeating the coding pass.
 - [Follow each PR](docs/github.md) and update its branch after an actionable check failure or review request.
 - If work [stops before publication](docs/call-recovery.md#发布前中断), check the branch and charges first. Manual retries preserve the first-pass or repair workflow and the original feedback. Running the task again may incur new charges.

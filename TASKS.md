@@ -46,6 +46,8 @@
 - [x] P1 汇总已结束、返修中与状态待核对的 PR，提供按仓库及状态的检索。
 - [x] P0 付费前核对 Issue 开放状态、标签、任务用到的文案，覆盖并发、换钥、备用模型、重审及返修。
 - [x] P0 复核全新 Linux AMD64 本地镜像安装、项目名和端口保留，验证容器重启与健康检查。更新与回退另由 Compose 作业检查。
+- [x] P0 在 `main` 版本变化时单独上传双架构预览镜像，校验远端摘要并用 Docker 回拉。
+- [ ] P0 记录首次 GitHub Packages 预览运行、实际拉取和包可见性。
 - [ ] P0 在首次正式发布后，验证新主机匿名拉取 GHCR 三个组件、配套脚本及文件密钥预检。
 - [x] P0 对照构建作业输出复核三个发行归档，发现错包时停止发布。
 - [ ] P2 扩展项目级身份、索引存储、Worker 租约和跨节点恢复。P3 扩展语言、可访问性、插件和高可用。
@@ -127,7 +129,7 @@
 - [ ] P1 在可用仓库变化后只读核对原批次，避免重新提交。
 - [x] P0 核对并行审查意见、无调用预检失败、中断恢复和回退保护。
 - [x] P0 验证 UTC 跨日时的任务保留、名额重置与浏览器预算试算。
-- [ ] P1 复制角色时保留暂存的依赖和限流等待时间，恢复开关后重新校验。
+- [x] P1 复制角色、套用工作流时保留暂存的依赖和限流等待时间，恢复开关后重新校验。
 - [x] P0 保护首次升级中断后的回退清单，验证同格式回退和跨格式恢复。
 - [x] P0 阻止复核通过后发布登记前的重复调用，核对正常停服、突然退出、配置变化、镜像回退和手动重试。
 - [ ] P1 从执行路线定位角色并返回，支持单次重审、条件分支和并行依赖。
@@ -330,6 +332,8 @@
 
 1.96.0 的[发版镜像验收](docs/testing.md#发版镜像验收)检查多架构索引、完整归档、提交和版本一致性。另复核[1.95.0 全新 Linux 安装](docs/testing.md#ghcr-部署向导)，使用本地导入镜像，不涉及真实发布。
 
+1.97.0 用 15 项[发版测试](docs/testing.md#发版镜像验收)核对预览与正式标签隔离。对照 [1.96 双架构构建](https://github.com/destoryD/forgepilot/actions/runs/53103754217)和[停机检查失败记录](https://github.com/destoryD/forgepilot/actions/runs/53103754209)，补充下一次探测的验收。Edge 在桌面与 320 像素下验证[角色暂存](docs/testing.md#角色草稿编辑)，全量 Go 测试、竞态检测与 Linux 双架构离线启动通过。
+
 ### 历史运行注释核对
 
 上方各版本的 CI 与 Compose 链接对应原提交。对 1.39.0 至 1.54.0 的 16 个版本逐一复核，32 次首次运行中，每版 CI 的 3 个作业和 Compose 的 5 个作业都未获分配运行器。公开摘要的 128 条注释均提示账户计费或消费限额问题，未指明具体是哪一种。每个作业均无执行步骤，不能据此判断代码是否通过测试。
@@ -354,7 +358,7 @@
 | 执行路线编辑 | 核对首轮、返修和重审分别由谁执行 | 验收中 | 设置与向导共用角色卡片 | 沿用角色调度与复测逻辑 | 只保存角色配置 | 沿用设置检查与保存接口 | Edge、Go | 预览不能预测实时可用名额 | P1 | 切换预览不写入，点选后展开实际角色并能返回 | test-route-editor.cjs、test-ui.cjs |
 | 发布登记前中断 | 复核通过后停服或进程退出 | 本地已验 | 执行记录与重试计划 | 重启核对派发设置，保留首轮或返修条件 | 沿用调用和发布登记，历史清理后仍可判断 | 原任务和批量重试 | Go、Edge、CLI、Python | 回执无法重建未保存的补丁 | P0 | 无登记不自动重发，手动重试保持阶段和意见，有登记只重放已审补丁 | TestUnpublishedReviewManualRetry、TestReviewSuccessSnapshot、test-review-volume.cjs、test-maintenance.py |
 | 首次升级中断 | 新服务已启动但等待命令失败 | 验收中 | 命令行操作提示 | 维护脚本启动前持久化切换状态 | 原回退清单与切换记录 | 沿用维护命令 | Python、Linux Docker | 无法补建旧脚本已覆盖的回退点 | P0 | 保留原卷快照和旧镜像，未确认前不能再次升级 | test-maintenance.py、部署手册 |
-| 角色草稿编辑 | 临时关闭并行和重试后复制子 Agent | 验收中 | 角色卡和模板 | 现有配置校验 | 只保留在当前编辑页面 | 既有设置提交 | Edge、角色导出 | 放弃、刷新或整组导入会清除暂存项 | P1 | 恢复原值、独立编辑、禁用值不提交 | test-role-drafts.cjs、test-inactive-agents.cjs |
+| 角色草稿编辑 | 临时关闭并行和重试后复制子 Agent 或应用工作流 | 本地已验 | 角色卡和模板 | 现有配置校验 | 只保留在当前编辑页面 | 既有设置提交 | Edge、角色导出 | 放弃、刷新或整组导入会清除暂存项 | P1 | 恢复原值、独立编辑、禁用值不提交 | test-role-drafts.cjs、test-inactive-agents.cjs |
 | 跨日部署和预算验证 | 防止长时间检查跨过午夜后误报 | 本地已验 | 浏览器验收 | 运行逻辑不变 | 只用一次性卷 | 现有状态及试算接口 | Python、Edge、Docker | 要求测试主机和控制器 UTC 日一致 | P0 | 同日保留原任务和计数，次日只清零日配额，历史与补丁不变 | test-prebuilt.sh、test-review-volume.cjs、test-workflow-role-budget.cjs |
 | 审查意见与返修 | 多人拒绝后修复同一补丁 | 本地已验 | 原任务详情和执行记录显示停止原因 | 客户端、模型调度、启动恢复 | 格式 10 反馈、调用和历史 | 任务、离线校验 | Go、模拟模型、CLI 和维护脚本 | 超过 16 KiB 无法自动交接，原先丢失的文本不能补回 | P0 | 保留修改要求，超限不续费，无法确认完整反馈时不自动返修 | TestParallelReviewFeedback、TestInterruptedRejectedReview、TestReviewFeedbackCLI |
 | 批量任务回执 | 响应丢失后仓库被停用 | 验收中 | 看板恢复入口和仅核对原批次 | 沿用批量预览与原回执匹配 | 只读，最近 256 个成功批次 | tasks/bulk/preview | Go、浏览器 | 需要保留本页和原身份 | P1 | 同一请求找回回执，缺失时不提交，撤销权限清空原结果 | TestBulkTasksReadOnlyRecovery、test-bulk-recovery.cjs |
@@ -470,7 +474,7 @@
 | 发布 | 维护一个 PR | 部分 | 详情 | App/PAT 与重放 | 完整发布日志 | sync | 丢响应 | 签名提交分支和实仓未验 | P0 | 保留人工编辑，复用原 PR | TestPublicationRecovery、TestManagedBodyKeepsHumanEdits |
 | 审批 | 核对差异 | 已有 | 退回和批准 | 独立权限 | 待发布内容 | decide | 模拟与浏览器 | 实仓待验 | P0 | 旧审批失效，批准不重调模型 | TestApprovalReplayAndPRRevision |
 | Linux | 独立服务器 | 部分 | 向导 | 控制面和执行器 | 命名卷 | 就绪 | 离线双架构启动、Docker 与 Compose | ARM64 实机待验 | P0 | 重建与回滚后保留任务 | scripts/test-linux.sh、scripts/test-prebuilt.sh、.github/workflows/compose.yml |
-| 镜像发布 | 正式版免编译部署 | 部分 | Actions 摘要 | Buildx、Skopeo | GHCR 版本与摘要 | GitHub Release | 离线发布规则、双架构试构建工作流 | 首次正式发布与匿名拉取待验 | P1 | 三镜像双架构摘要一致，试跑无写入，旧版重跑保留最新标签 | scripts/test-release-images.py、.github/workflows/release-images.yml |
+| 镜像发布 | 预览指定提交或安装正式版 | 部分 | Actions 摘要 | Buildx、Skopeo、Docker 回拉 | GHCR 版本与摘要 | push、GitHub Release | 离线发布规则、双架构试构建 | 首次预览上传、正式发布与匿名拉取待验 | P1 | 三镜像双架构摘要一致，试跑无写入，预览与旧版重跑保留最新标签 | scripts/test-release-images.py、.github/workflows/release-images.yml |
 | 缓存计价 | 主备路线按量计费 | 已有 | 角色与报表 | 协议归一化 | 用量与费用 | settings/metrics | 模拟 | 无主动缓存或实账核对 | P0 | 不重复计价 | TestCacheAccountingHistoryAndDiagnostics |
 | 角色限流重试 | 审查服务短暂限流 | 已有 | 设置、向导、试算、历史、服务商 | 共用时限、预算、退避后核对 | 格式 8 配置和调用可选字段 | settings、workflows/preview、tasks、logs、providers、metrics | TCP、重启、竞态、Edge、CLI | 等待占用并发名额，第三方拒绝请求计费待验 | P1 | 不重复规划和编码，不对不确定响应重发，限流次数可追溯 | TestRateLimitRetriesNativeProtocols、TestAgentRateLimitReviewDoesNotReplayPlanningOrCoding、TestAgentRateLimitRecheckBeforePaidRequest、test-rate-limit-retries.cjs |
 | 角色管理 | 组织多角色 | 部分 | 复制、模板、导入导出 | 四个固定槽和六个自定义槽 | 配置历史 | settings | 协议、浏览器 | 模板按阶段执行，非独立工具，费用随槽位 | P1 | 调用使用已保存模型及价格 | TestTeamDispatchReviewVetoAndRepair |

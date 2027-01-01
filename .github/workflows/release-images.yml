@@ -4,10 +4,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
-  # Test changes to this pipeline without publishing a release.
+  # Publish a preview only if this push changes SoftwareVersion on main.
   push:
     branches: [main]
     paths:
+      - internal/pilot/settings.go
       - .github/workflows/release-images.yml
       - scripts/release_images.py
       - scripts/test-release-images.py
@@ -22,12 +23,15 @@ jobs:
     timeout-minutes: 45
     outputs:
       verified_images: ${{ steps.images.outputs.verified_images }}
+      publish: ${{ steps.images.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Compare with the tip before the entire push, not just HEAD^.
+          fetch-depth: 0
       - name: Test image selection and publication rules offline
-        run: python3 -I -B scripts/test-release-images.py
+        run: python3 -I -B scripts/test-release-images.py -b
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
         with:
           platforms: arm64
@@ -36,12 +40,12 @@ jobs:
         id: images
         run: python3 -I -B scripts/release_images.py build
       - name: Recheck the tested archives without publishing
-        if: github.event_name != 'release'
+        if: steps.images.outputs.publish != 'true'
         env:
           FORGEPILOT_VERIFIED_IMAGES: ${{ steps.images.outputs.verified_images }}
         run: python3 -I -B scripts/release_images.py verify
       - name: Pass verified OCI archives to the publisher
-        if: github.event_name == 'release'
+        if: steps.images.outputs.publish == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-images
@@ -54,7 +58,10 @@ jobs:
   publish:
     name: Upload Docker images to GitHub Packages (GHCR)
     needs: build
-    if: github.event_name == 'release' && github.event.action == 'published' && github.event.release.prerelease == false
+    if: >-
+      needs.build.outputs.publish == 'true' &&
+      ((github.event_name == 'release' && github.event.action == 'published' && github.event.release.prerelease == false) ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -68,18 +75,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release-images
           path: ${{ runner.temp }}/release-images
-      - name: Upload verified packages and check remote digests
+      - name: Upload verified packages, check remote digests and pull with Docker
         env:
           FORGEPILOT_VERIFIED_IMAGES: ${{ needs.build.outputs.verified_images }}
           GH_TOKEN: ${{ github.token }}
-          REGISTRY_AUTH_FILE: ${{ runner.temp }}/ghcr-auth.json
+          DOCKER_CONFIG: ${{ runner.temp }}/ghcr
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -m 700 "$DOCKER_CONFIG"
+          export REGISTRY_AUTH_FILE="$DOCKER_CONFIG/config.json"
           trap 'rm -f -- "$REGISTRY_AUTH_FILE"' EXIT
-          printf '%s' "$GH_TOKEN" | skopeo login --authfile "$REGISTRY_AUTH_FILE" --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          printf '%s' "$GH_TOKEN" | docker login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
           python3 -I -B scripts/release_images.py publish

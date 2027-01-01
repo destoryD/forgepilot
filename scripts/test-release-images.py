@@ -15,6 +15,9 @@ spec.loader.exec_module(images)
 
 SOURCE = 'package pilot\n\nconst SoftwareVersion = "1.88.0"\n'
 ENV = {"GITHUB_REPOSITORY": "destoryD/forgepilot", "GITHUB_SHA": "a" * 40}
+PUSH = {"ref": "refs/heads/main", "before": "b" * 40, "after": ENV["GITHUB_SHA"],
+        "created": False, "deleted": False, "forced": False}
+PUSH_ENV = dict(ENV, GITHUB_REF=PUSH["ref"], GITHUB_EVENT_NAME="push", GITHUB_EVENT_PATH="event.json")
 
 
 def index(*platforms):
@@ -36,7 +39,7 @@ def archive_set(directory):
 
 def raw_index(reference):
     return next(raw for name, raw in INDEXES.items()
-                if reference.endswith(name + ".tar") or f"-{name}:" in reference)
+                if reference.endswith(name + ".tar") or f"-{name}:" in reference or f"-{name}@" in reference)
 
 
 def workflow(command, directory, number="1.88.0"):
@@ -313,7 +316,10 @@ class ReleaseImagesTest(unittest.TestCase):
             with patch.object(Path, "read_text", side_effect=[json.dumps(event), SOURCE]):
                 images.main("publish")
             commands = [c.args[0] for c in run.call_args_list]
-            self.assertFalse(any(cmd[0] == "docker" for cmd in commands))
+            self.assertEqual([cmd for cmd in commands if cmd[0] == "docker"], [
+                ["docker", "pull", f"ghcr.io/destoryd/forgepilot-{name}@{digest}"]
+                for name, digest in digests.items()
+            ])
             copies = [cmd[-2:] for cmd in commands if cmd[1] == "copy"]
             self.assertEqual(copies, [[images.archive(directory, name),
                                        f"docker://ghcr.io/destoryd/forgepilot-{name}:1.88.0"]
@@ -322,7 +328,7 @@ class ReleaseImagesTest(unittest.TestCase):
 
     @patch.dict(os.environ, {"RUNNER_TEMP": ".", "GITHUB_EVENT_PATH": "event.json"})
     @patch("subprocess.run")
-    def test_only_published_stable_releases_can_push(self, run):
+    def test_reject_unqualified_publication_events(self, run):
         for name, action, draft, prerelease in (
             ("workflow_dispatch", "", False, False), ("push", "", False, False),
             ("release", "edited", False, False), ("release", "published", True, False),
@@ -332,9 +338,79 @@ class ReleaseImagesTest(unittest.TestCase):
             event = {"action": action, "release": {
                 "draft": draft, "prerelease": prerelease, "tag_name": "v1.88.0",
             }}
-            with patch.object(Path, "read_text", return_value=json.dumps(event)), self.assertRaises(ValueError):
+            with patch.object(Path, "read_text", side_effect=[json.dumps(event), SOURCE]), self.assertRaises(ValueError):
                 images.main("publish")
         run.assert_not_called()
+
+    @patch.dict(os.environ, PUSH_ENV)
+    @patch("subprocess.check_output")
+    @patch("subprocess.run")
+    def test_main_version_change_uploads_only_a_commit_specific_preview(self, run, git):
+        git.return_value = SOURCE.replace("1.88.0", "1.87.0")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory, output, summary = root / "release-images", root / "output", root / "summary"
+            os.environ.update(RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
+            digests = archive_set(directory)
+            with patch.object(images, "build", return_value=digests), patch.object(images, "smoke"), \
+                    patch.object(Path, "read_text", side_effect=[json.dumps(PUSH), SOURCE]):
+                images.main("build")
+            result = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+            self.assertEqual(result["publish"], "true")
+            os.environ["FORGEPILOT_VERIFIED_IMAGES"] = result["verified_images"]
+            run.side_effect = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout=raw_index(cmd[-1]))
+            with patch.object(Path, "read_text", side_effect=[json.dumps(PUSH), SOURCE]):
+                images.main("publish")
+            self.assertEqual(git.call_count, 2)
+            git.assert_called_with(["git", "show", PUSH["before"] + ":internal/pilot/settings.go"], encoding="utf-8")
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertFalse(any(cmd[0] == "gh" for cmd in commands))
+            tag = "1.88.0-preview-aaaaaaaaaaaa"
+            self.assertEqual([cmd[-1] for cmd in commands if cmd[1] == "copy"], [
+                f"docker://ghcr.io/destoryd/forgepilot-{name}:{tag}" for name in images.IMAGES
+            ])
+            self.assertEqual([cmd for cmd in commands if cmd[0] == "docker"], [
+                ["docker", "pull", f"ghcr.io/destoryd/forgepilot-{name}@{digest}"]
+                for name, digest in digests.items()
+            ])
+            text = summary.read_text(encoding="utf-8")
+            self.assertNotIn("latest", text)
+            self.assertEqual(text.count("docker pull "), 6)
+            self.assertEqual(text.count(":" + tag), 3)
+
+    @patch.dict(os.environ, dict(PUSH_ENV, RUNNER_TEMP="."))
+    @patch("subprocess.check_output", return_value=SOURCE)
+    @patch("subprocess.run")
+    def test_unchanged_version_invalid_push_and_wrong_ref_cannot_publish(self, run, git):
+        for change in ({}, {"ref": "refs/heads/test"}, {"created": True}, {"deleted": True},
+                       {"forced": True}, {"before": "0" * 40}, {"before": "HEAD^"}, {"after": "c" * 40}):
+            with self.subTest(change=change), patch.object(Path, "read_text", side_effect=[
+                json.dumps(dict(PUSH, **change)), SOURCE,
+            ]), self.assertRaisesRegex(ValueError, "main version change"):
+                images.main("publish")
+        os.environ["GITHUB_REF"] = "refs/tags/v1.88.0"
+        self.assertEqual(images.preview_tag(PUSH, "1.89.0"), "")
+        git.assert_called_once()
+        run.assert_not_called()
+
+    @patch.dict(os.environ, PUSH_ENV)
+    @patch("subprocess.run")
+    def test_failed_pull_suppresses_summary_and_latest(self, run):
+        def reply(cmd, **kwargs):
+            if cmd[:2] == ["docker", "pull"]:
+                raise subprocess.CalledProcessError(1, cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout=raw_index(cmd[-1]))
+
+        run.side_effect = reply
+        with tempfile.TemporaryDirectory() as tmp:
+            directory, summary = Path(tmp), Path(tmp) / "summary"
+            os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+            os.environ["FORGEPILOT_VERIFIED_IMAGES"] = images.build_receipt(
+                directory, "1.88.0", archive_set(directory))
+            with self.assertRaises(subprocess.CalledProcessError):
+                images.publish(directory, "1.88.0", 42)
+            self.assertFalse(summary.exists())
+            self.assertFalse(any(c.args[0][0] == "gh" for c in run.call_args_list))
 
 
 if __name__ == "__main__":
