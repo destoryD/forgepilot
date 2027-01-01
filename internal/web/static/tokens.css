@@ -110,7 +110,7 @@
 .tu-group meter::-webkit-meter-optimum-value {background:var(--tu-in);border-radius:5px}
 .tu-group meter::-moz-meter-bar {background:var(--tu-in);border-radius:5px}
 #tokens-name {scroll-margin-top:calc(var(--page-top) + 18px)}
-#tokens-page #tokens-detail-summary {margin:6px 0 12px}
+#tokens-page :is(#tokens-detail-summary,#tokens-cost-basis) {margin:6px 0 12px}
 #tokens-calls {padding:0;list-style:none}
 #tokens-calls li {border-top:var(--page-rule);display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:12px 0}
 #tokens-calls li:last-child {padding-bottom:0}

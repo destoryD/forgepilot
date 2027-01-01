@@ -5,6 +5,15 @@
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const number=n=>n.toLocaleString("zh-CN");
   const percent=(a,b)=>b?(100*a/b).toFixed(1)+"%":"—";
+  // Fees can span many orders of magnitude. A tiny positive charge can
+  // even disappear from the total when added to a much larger amount.
+  function costShare(cost,total,split) {
+    if(!total) return "—";
+    if(!cost) return "0.0%";
+    if(!split) return "100.0%";
+    const fraction=cost/total;
+    return fraction<.001?"＜0.1%":fraction>.999?"＞99.9%":percent(cost,total);
+  }
   const value=(row,field="total")=>row.reported?number(row[field]):"—";
   const interval=b=>b.start===b.end?date(b.start):date(b.start)+" 至 "+date(b.end);
   const rangeLabel=b=>interval(b)+" · "+(b.reported?
@@ -116,8 +125,10 @@
                 <select id="tokens-sort" aria-label="排行依据">
                   <option value="total">总 Token</option><option value="input">输入</option>
                   <option value="output">输出</option><option value="read">缓存读取</option><option value="calls">调用次数</option>
+                  <option value="cost">记账费用</option>
                 </select>
               </div>
+              <p id="tokens-cost-basis" hidden></p>
               <div id="tokens-groups"></div>
               <nav id="tokens-group-pager" aria-label="用量排行翻页"></nav>
             </section>
@@ -174,7 +185,8 @@
       const r=result.ranked[selected];
       if(!r) return;
       set("name",r.name);
-      set("detail-summary",number(r.calls)+" 次调用 · "+(r.reported?number(r.total)+" Token":"用量未记录")+" · "+usd(r.cost)+" · 按用量降序");
+      const order=el("sort").value==="cost"?"按费用降序":"按用量降序";
+      set("detail-summary",number(r.calls)+" 次调用 · "+(r.reported?number(r.total)+" Token":"用量未记录")+" · "+usd(r.cost)+" · "+order);
       el("calls").replaceChildren(...r.rows.slice(callStart,callStart+size).map(c=>{
         const li=node("li"),top=node("div","tu-line"),meta=node("div","tu-meta");
         const used=c.input+c.output;
@@ -202,7 +214,9 @@
     function choose(index,jump) {
       selected=index;
       callStart=0;
-      result.ranked[index].rows.sort((a,b)=>(b.input+b.output)-(a.input+a.output) || b.at-a.at);
+      const byCost=el("sort").value==="cost";
+      result.ranked[index].rows.sort((a,b)=>
+        (byCost ? b.cost_usd-a.cost_usd : (b.input+b.output)-(a.input+a.output)) || b.at-a.at);
       for(const item of el("groups").children) item.setAttribute("aria-pressed",String(+item.dataset.tokenGroup===index));
       showCalls();
       if(jump && matchMedia("(max-width:820px)").matches) el("name").focus();
@@ -210,6 +224,15 @@
     function groups(start=0) {
       groupStart=start;
       const field=el("sort").value;
+      const byCost=field==="cost";
+      // Cost order is descending, so the second group tells us whether
+      // more than one group contributed a nonzero charge across all pages.
+      const split=byCost && result.ranked[1]?.cost>0;
+      set("rank",byCost?"费用排行":"用量排行");
+      el("cost-basis").hidden=!byCost;
+      set("cost-basis",byCost?"筛选后留存费用 "+usd(result.total.cost)+
+        (result.total.cost?" · 占比按此金额计算":" · 合计为零，无费用占比")+
+        (result.total.estimated?" · 含 "+number(result.total.estimated)+" 次估算":""):"");
       el("groups").replaceChildren(...result.ranked.slice(start,start+size).map((r,i)=>{
         const index=start+i;
         const b=button("tu-group","",()=>choose(index,true));
@@ -217,13 +240,15 @@
         b.setAttribute("aria-controls","tokens-detail");
         const line=node("div","tu-line"),bar=node("meter");
         const known=hasMetric(r,field);
-        line.append(node("strong","",r.name),node("b","",known?number(r[field]):"—"));
+        line.append(node("strong","",r.name),node("b","",byCost?usd(r.cost):known?number(r[field]):"—"));
         bar.min=0;bar.max=result.total[field]||1;bar.value=r[field];
         bar.hidden=!known || !result.total[field];
         bar.setAttribute("aria-label",el("sort").selectedOptions[0].textContent+"占比");
-        const share=known?percent(r[field],result.total[field]):"—";
+        const share=byCost?costShare(r.cost,result.total.cost,split):known?percent(r[field],result.total[field]):"—";
+        if(!bar.hidden) bar.setAttribute("aria-valuetext",share);
         const sub=node("div","tu-line");
-        sub.append(node("span","","输入 "+value(r,"input")+" · 输出 "+value(r,"output")),
+        const usage=byCost && !r.reported?"用量未记录":"输入 "+value(r,"input")+" · 输出 "+value(r,"output");
+        sub.append(node("span","",usage+(byCost && r.estimated?" · 含估算":"")),
           node("span","",number(r.calls)+" 次 · "+share));
         b.append(line,bar,sub);
         return b;
@@ -287,7 +312,7 @@
       el("results").hidden=true;
       el("warning").hidden=true;
       for(const id of ["groups","calls","chart","name","detail-summary","warning","point","coverage",
-        "group-pager","call-pager","period-label","total","input","output","average","compare","input-share",
+        "group-pager","call-pager","period-label","total","input","output","average","compare","input-share","cost-basis",
         "output-share","cost","read","write","share","cache-note","empty","notes","trend-title"]) el(id).replaceChildren();
     }
     function showTrace(tag) {
@@ -379,6 +404,10 @@
         el(key).replaceChildren();
       }
     }
+    function resetRanking() {
+      el("group").selectedIndex=0;
+      el("sort").value=trace?.metric==="cost_usd"?"cost":"total";
+    }
     function resetScope() {
       choices.clear();
       for(const key of dimensions) el(key).replaceChildren();
@@ -395,7 +424,8 @@
         option.disabled=!!fixed && (["task","planning","all"].includes(option.value) && option.value!==trace.kind ||
           trace.kind==="planning" && option.value==="fallback");
       }
-      for(const key of ["group","sort","meter"]) el(key).selectedIndex=0;
+      el("meter").selectedIndex=0;
+      resetRanking();
       el("extra").hidden=true;
       back=undefined;
     }
@@ -472,7 +502,8 @@
     function details() {
       if(!result || !result.total.calls) return;
       return {from:date(result.start),to:date(result.end),timezone:"UTC",snapshot:s.snapshot,
-        ...(trace?{trace:{from:trace.from,to:trace.to,repo:trace.repo?s.repos.get(trace.repo.toLowerCase()):"",kind:trace.kind}}:{}),
+        ...(trace?{trace:{from:trace.from,to:trace.to,repo:trace.repo?s.repos.get(trace.repo.toLowerCase()):"",kind:trace.kind},
+          trace_note:"追加筛选前，"+el("trace-note").textContent+"导出统计仅包含筛选后的留存调用。"}:{}),
         group:el("group").value,sort:el("sort").value,kind:el("kind").value,meter:el("meter").value,filters:filters(),warnings:el("warning").textContent,
         metrics:result.total,trend:result.bins.map(({start,end,...m})=>({from:date(start),to:date(end),...m})),
         groups:result.ranked.map(({key,rows,...entry})=>entry)};
@@ -492,7 +523,8 @@
       render();
     };
     el("reset").onclick=()=>{
-      for(const id of [...dimensions,"period","kind","meter","group","sort"]) el(id).selectedIndex=0;
+      for(const id of [...dimensions,"period","kind","meter"]) el(id).selectedIndex=0;
+      resetRanking();
       if(trace) {
         el("period").value="custom";
         el("from").value=trace.from;

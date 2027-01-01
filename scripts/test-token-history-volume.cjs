@@ -166,17 +166,21 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
         return p.repo===trace.repo && from<=date && date<=to;
       });
       assert.equal(receipts.length,retained);
-      for(const [id,value] of Object.entries({period:"custom",from,to,repo:":"+trace.repo,kind:trace.kind})) {
+      for(const [id,value] of Object.entries({period:"custom",from,to,repo:":"+trace.repo,kind:trace.kind,sort:"cost"})) {
         assert.equal(await page.inputValue("#tokens-"+id),value,id);
       }
       assert.equal(await page.innerText("#tokens-total"),(retained*422).toLocaleString("zh-CN"));
       const [download]=await Promise.all([page.waitForEvent("download"),page.click("#tokens-export")]);
       const detail=JSON.parse(fs.readFileSync(await download.path(),"utf8"));
       assert.deepEqual(detail.trace,trace);
+      assert.equal(detail.sort,"cost");
+      assert.match(await page.innerText("#tokens-detail-summary"),/按费用降序/);
+      assert.ok(Math.abs(detail.groups.reduce((sum,g)=>sum+g.cost,0)-detail.metrics.cost)<1e-9);
       assert.deepEqual([detail.from,detail.to,detail.kind,detail.filters.repo],[from,to,trace.kind,trace.repo]);
       assert.equal(detail.metrics.calls,retained);
       assert.equal(detail.metrics.total,retained*422);
       assert.ok(Math.abs(detail.metrics.cost-receipts.reduce((sum,p)=>sum+p.call.cost_usd,0))<1e-9);
+      console.log("Planning cost ranking reconciled against retained receipts only");
       for(const [width,height,name] of [[1360,880,"token-history-volume-trace"],[320,760,"mobile-token-history-volume-trace"]]) {
         await page.setViewportSize({width,height});
         await page.locator("#tokens-trace").evaluate(async node=>{

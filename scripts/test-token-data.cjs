@@ -6,7 +6,7 @@ global.window ??= {};
 require("../internal/web/static/report-data.js");
 require("../internal/web/static/token-data.js");
 const {snapshotOf,day,date,malformed}=window.ForgeReportData;
-const {analyze,bounds,dimensions,retained}=window.ForgeTokenData;
+const {analyze,bounds,dimensions,hasMetric,retained}=window.ForgeTokenData;
 
 const shop="Shop/App",lib="Sample/Lib",end="2028-03-02";
 const report={view:"report",mode:"live",day:end,spent_usd:47,repositories:[shop,lib],tasks:[]};
@@ -208,6 +208,40 @@ assert.equal(select(traced).previous.calls,0);
 const justPlans=retained(s,{...scope,kind:"planning"});
 assert.equal(select(justPlans,{kind:"failed"}).total.cost,.125);
 assert.equal(select(justPlans,{kind:"task"}).total.calls,0);
+// The cost peak may come from a failed call with no token counts. Keep it
+// visible ahead of the six token-bearing models on the first ranking page.
+{
+  const work=Array.from({length:6},(_,i)=>task("work-"+i,shop,
+    call(end,(i+1)*1000,40,.125,{model:"writer-"+i,cache_read_usd:.01},{cache_read_tokens:500})));
+  const paid=call(end,0,0,12,{model:"lost",status:"failed",estimated:true});
+  const source={...report,tasks:[...work,task("lost",shop,paid),task("other",lib,paid)],
+    planning_calls:[plan({...paid,status:"interrupted"},true)]};
+  const compact=window.ForgeReportData.usageSnapshotOf(require("./usage-fixture.cjs")(source));
+  const scoped=retained(compact,scope);
+  const byCost=select(scoped,{sort:"cost"});
+  // Only the full report carries cache charge components. They are already
+  // included in each receipt's cost and must not change the ranked totals.
+  const groups=result=>result.ranked.map(({rows,...metrics})=>metrics);
+  assert.deepEqual(groups(byCost),groups(select(retained(snapshotOf(source),scope),{sort:"cost"})));
+  assert.deepEqual(byCost.total,select(scoped).total);
+  assert.deepEqual([byCost.total.calls,byCost.total.total,byCost.total.cost],[7,21240,12.75]);
+  assert.deepEqual(byCost.ranked.map(r=>JSON.parse(r.key)[1]),
+    ["lost","writer-5","writer-4","writer-3","writer-2","writer-1","writer-0"]);
+  const top=byCost.ranked[0];
+  assert.deepEqual([top.cost,top.missing,top.estimated,top.failed],[12,1,1,1]);
+  assert.ok(hasMetric(top,"cost") && !hasMetric(top,"total"));
+  assert.equal(select(scoped).ranked[6].key,top.key);
+  assert.equal(select(scoped,{sort:"cost",meter:"measured"}).total.cost,.75);
+  assert.equal(select(scoped,{sort:"cost",kind:"failed"}).total.cost,12);
+  assert.equal(select(retained(compact,{...scope,kind:"planning"}),{sort:"cost"}).total.cost,12);
+
+  // A settled zero is a valid cost, including an unmetered rejection.
+  const zero=snapshotOf({...report,tasks:[task("free",shop,call(end,10,5,0))],
+    planning_calls:[plan(call(end,0,0,0,{status:"failed"}))]});
+  const free=select(zero,{sort:"cost",group:"task"});
+  assert.deepEqual(free.ranked.map(r=>[r.key,r.cost,hasMetric(r,"cost")]),[["free",0,true],[null,0,true]]);
+  assert.equal(free.total.cost,0);
+}
 assert.equal(retained(s,{...scope,kind:"all",repo:""}).calls.length,5);
 assert.equal(retained(s,{...scope,from:first,to:first}).calls.length,1);
 assert.equal(retained(s,{...scope,from:"2028-02-29",to:"2028-02-29"}).calls.length,1);
@@ -300,7 +334,7 @@ for (const partial of [
   const sample=select(snapshotOf({...report,tasks:[partial]}));
   assert.deepEqual([sample.incomplete,sample.total.reported,sample.total.missing],[true,1,0]);
 }
-for (const options of [{group:"stage"},{kind:"unknown"},{sort:"cost"},{start:s.end+1},
+for (const options of [{group:"stage"},{kind:"unknown"},{sort:"cost_usd"},{sort:"unknown"},{start:s.end+1},
   {end:s.end+1},{start:NaN},{end:1.5}]) reject(()=>query(options));
 for (const invalid of [call(end,-1,0,0),call(end,2.5,1,0),call(end,1,Number.MAX_SAFE_INTEGER+1,0)]) {
   reject(()=>snapshotOf({...report,tasks:[task("invalid",shop,invalid)]}));

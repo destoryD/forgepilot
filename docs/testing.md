@@ -1,5 +1,12 @@
 # 测试与验收
 
+## 按记账费用追溯
+
+- `node scripts/test-token-data.cjs` 以两种用量快照比对 7 个模型。未报 Token 的失败调用占 12 / 12.75 美元，费用排名从第七升为第一。检查仅实报 0.75 美元、全零金额、同价次序、非法字段以及隔离仓库和独立规划。
+- `scripts/test-token-trace.cjs` 使用本机 Edge 和模拟只读数据。核对按日、按月、峰值与分期、明细排序、费用同价时按时间、筛选重置、归档范围和导出。对照 12、0.000125 和 0 美元三个模型的占比文字及无障碍值。快照更新后不得导出旧归档数。撤权后清空明细并禁用导出。
+- `scripts/test-token-history-volume.cjs` 使用临时控制服务，重启后以 65 次回环规划验证留存窗口，导出分组总额必须等于时段内的留存回执。返回趋势不再触发模型调用。两份浏览器用例均由 `node scripts/test-ui.cjs` 执行。
+
+
 ## 趋势追溯
 
 运行 `node scripts/test-report-data.cjs` 和完整的 `node scripts/test-ui.cjs`，浏览器测试需按下文配置临时控制面和 Chromium。分两种方式核对数据。

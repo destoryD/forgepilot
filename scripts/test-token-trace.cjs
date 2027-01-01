@@ -27,6 +27,23 @@ const report={view:"report",mode:"live",day,spent_usd:.125,repositories:[repo,ot
   tasks:[task("a",repo,call("2026-01-14",700,"failed"),call(from,1400,"failed"),call(to,900),
     call("2026-02-01",400),call(day,300)),task("b",other,call(from,5000,"failed"))]};
 
+// The failed model would be on page two by tokens. Among equal charges
+// the most recent paid writer has the fewest tokens.
+const freeDay="2027-01-14";
+const splitDay="2027-01-13";
+const expenseHistory={...history,rows:[
+  row(splitDay,300,{calls:3,cost_usd:12.000125}),
+  row(freeDay,30000,{cost_usd:0}),
+  row(day,21000,{calls:7,missing:1,failed:1,estimated:1,cost_usd:12.75})
+]};
+const expenseReport={...report,spent_usd:12.75,planning_calls:[],tasks:[
+  ...Array.from({length:6},(_,i)=>({...call(day,(6-i)*1000),model:"writer-"+(6-i),
+    time:day+"T"+(10+i)+":00:00Z"})),
+  {...call(day,0,"failed"),model:"retry",estimated:true,cost_usd:12},
+  {...call(freeDay,30000),model:"free",cost_usd:0},
+  ...[12,.000125,0].map((cost_usd,i)=>({...call(splitDay,100),model:"partial-"+i,cost_usd}))
+].map((c,i)=>({...task((i+1).toString(16),repo,c),cost_usd:c.cost_usd,status:c.status==="failed"?"failed":"merged"}))};
+
 module.exports=async ({page,url,snap})=>{
   assert.match(url,/^http:\/\/127\.0\.0\.1:\d+$/);
   assert.equal(new URL(page.url()).origin,url);
@@ -51,7 +68,7 @@ module.exports=async ({page,url,snap})=>{
     return route.fulfill({status:409,json:{error:"意外请求"}});
   };
   async function load(button,json=report,tag='"trace-fixture"',status=200) {
-    const endpoint=json===history?trend:calls;
+    const endpoint=json.view==="token_history"?trend:calls;
     next={endpoint,json:status===200?json:{error:"暂时无法读取"},tag,status};
     const [response]=await Promise.all([page.waitForResponse(endpoint),button?button.click():open("tokens")]);
     assert.equal(response.status(),status);
@@ -61,6 +78,10 @@ module.exports=async ({page,url,snap})=>{
   }
   const selected=async (get,fields)=>{
     for(const [id,value] of Object.entries(fields)) assert.equal(await get(id).inputValue(),value,id);
+  };
+  const download=async()=>{
+    const [file]=await Promise.all([page.waitForEvent("download"),el("export").click()]);
+    return JSON.parse(fs.readFileSync(await file.path(),"utf8"));
   };
   const traced=async (kind,total)=>{
     assert.ok(await el("trace").isVisible());
@@ -91,6 +112,7 @@ module.exports=async ({page,url,snap})=>{
     await snap("token-trace-peak");
     await load(h("peak-detail"));
     await traced("task","2,300");
+    await selected(el,{sort:"cost"});
     assert.match(await el("trace-note").innerText(),/2 次调用.*1 次已归档/);
     const lastDay=el("chart").locator("button").last();
     await lastDay.press("Enter");
@@ -101,9 +123,10 @@ module.exports=async ({page,url,snap})=>{
     await el("kind").selectOption("failed");
     await traced("failed","1,400");
     assert.equal(await el("calls").locator("li").count(),1);
-    const [file]=await Promise.all([page.waitForEvent("download"),el("export").click()]);
-    const data=JSON.parse(fs.readFileSync(await file.path(),"utf8"));
+    const data=await download();
     assert.deepEqual(data.trace,{from,to,kind:"task",repo});
+    assert.match(data.trace_note,/追加筛选前.*2 次调用.*1 次已归档.*筛选后的留存调用/);
+    assert.equal(data.metrics.cost,.125);
     assert.deepEqual([data.kind,data.metrics.calls,data.metrics.failed,data.metrics.total],["failed",1,1,1400]);
     await el("reset").click();
     await traced("task","2,300");
@@ -129,7 +152,11 @@ module.exports=async ({page,url,snap})=>{
     // Matching totals do not prove that an earlier archive count is current.
     await load(detail(from),report,'"newer"');
     await traced("task","2,300");
+    await selected(el,{sort:"cost"});
     assert.doesNotMatch(await el("trace-note").innerText(),/1 次已归档/);
+    const changed=await download();
+    assert.doesNotMatch(changed.trace_note,/1 次已归档/);
+    assert.match(changed.trace_note,/归档数量请返回趋势核对/);
     await denied({...report,repositories:[other],planning_calls:[],tasks:[report.tasks[1]]});
 
     await load(el("trace-back"),history);
@@ -149,6 +176,86 @@ module.exports=async ({page,url,snap})=>{
     await selected(el,{period:"week",repo:"",kind:"all"});
     await el("period").selectOption("today");
     assert.equal(await el("total").innerText(),"300");
+
+    const groups=el("groups").locator("button[data-token-group]"),items=el("calls").locator("li");
+    const mostExpensive=async()=>{
+      await selected(el,{period:"custom",from:day,to:day,repo:":"+repo,kind:"task",group:"model",sort:"cost"});
+      assert.equal(await el("sort").locator("option:checked").innerText(),"记账费用");
+      assert.equal(await el("rank").innerText(),"费用排行");
+      assert.match(await el("cost-basis").innerText(),/留存费用 \$12\.75.*占比.*1 次估算/);
+      assert.equal(await groups.count(),6);
+      assert.match(await groups.first().innerText(),/local \/ retry[\s\S]*\$12\.00[\s\S]*94\.1%/);
+      assert.match(await groups.first().innerText(),/用量未记录.*含估算/);
+      assert.equal(await groups.first().locator("meter").getAttribute("aria-valuetext"),"94.1%");
+      assert.match(await groups.nth(1).innerText(),/\$0\.125/);
+      assert.match(await el("detail-summary").innerText(),/用量未记录.*\$12\.00.*按费用降序/);
+      assert.match(await items.first().innerText(),/失败/);
+      assert.match(await el("cost").innerText(),/\$12\.75/);
+    };
+    await load(el("tab-history"),expenseHistory);
+    for(const [id,value] of Object.entries({...filters,period:"30",unit:"day"})) await h(id).selectOption(value);
+    assert.match(await h("peak").innerText(),/\$12\.75.*2027-01-15/);
+    await load(h("peak-detail"),expenseReport);
+    await mostExpensive();
+    try {
+      for(const width of [1360,320]) {
+        await page.setViewportSize({width,height:width===320?760:880});
+        await el("breakdown").evaluate(node=>{
+          node.scrollIntoView({block:"start",behavior:"instant"});
+          window.scrollBy({top:-84,behavior:"instant"});
+        });
+        for(const css of ["html","#tokens-breakdown","#tokens-groups","#tokens-detail","#tokens-calls"]) {
+          assert.ok(await page.locator(css).evaluate(n=>n.clientWidth>0 && n.scrollWidth<=n.clientWidth+1),
+            css+" overflow at "+width);
+        }
+        await snap((width===320?"mobile-":"")+"token-trace-cost");
+      }
+    } finally {await page.setViewportSize(previousSize);}
+    const paid=await download();
+    assert.deepEqual(paid.trace,{from:day,to:day,repo,kind:"task"});
+    assert.deepEqual([paid.sort,paid.metrics.calls,paid.metrics.total,paid.metrics.cost],["cost",7,21000,12.75]);
+    assert.deepEqual(paid.groups.map(g=>g.cost),[12,...Array(6).fill(.125)]);
+    const top=paid.groups[0];
+    assert.deepEqual([top.name,top.missing,top.failed,top.estimated],["local / retry",1,1,1]);
+
+    await el("group").selectOption("repo");
+    assert.match(await el("detail-summary").innerText(),/7 次调用.*\$12\.75.*按费用降序/);
+    assert.match(await items.first().innerText(),/local \/ retry/);
+    assert.match(await items.nth(1).innerText(),/local \/ writer-1/);
+    assert.match(await items.nth(2).innerText(),/local \/ writer-2/);
+    await el("sort").selectOption("total");
+    assert.ok(await el("cost-basis").isHidden());
+    assert.match(await items.first().innerText(),/local \/ writer-6/);
+    await el("group").selectOption("model");
+    assert.match(await groups.first().innerText(),/local \/ writer-6/);
+    assert.doesNotMatch(await el("groups").innerText(),/local \/ retry/);
+    await el("reset").click();
+    await mostExpensive();
+    await load(el("trace-back"),expenseHistory);
+    await load(detail(day),expenseReport);
+    await mostExpensive();
+    await load(el("trace-back"),expenseHistory);
+    await load(detail(freeDay),expenseReport);
+    await selected(el,{from:freeDay,to:freeDay,sort:"cost"});
+    assert.match(await groups.first().innerText(),/local \/ free[\s\S]*\$0\.00/);
+    assert.doesNotMatch(await groups.first().innerText(),/NaN|Infinity|%/);
+    assert.match(await el("cost-basis").innerText(),/合计为零.*无费用占比/);
+    assert.ok(await groups.first().locator("meter").isHidden());
+    const free=await download();
+    assert.deepEqual([free.sort,free.metrics.cost,free.groups[0].cost],["cost",0,0]);
+    await load(el("trace-back"),expenseHistory);
+    await load(detail(splitDay),expenseReport);
+    for(const [i,label] of ["＞99.9%","＜0.1%","0.0%"].entries()) {
+      assert.ok((await groups.nth(i).innerText()).includes(label));
+      assert.equal(await groups.nth(i).locator("meter").getAttribute("aria-valuetext"),label);
+    }
+    await el("group").selectOption("repo");
+    assert.equal(await groups.first().locator("meter").getAttribute("aria-valuetext"),"100.0%");
+    await load(el("trace-clear"),expenseReport);
+    await selected(el,{period:"week",kind:"all",sort:"total"});
+    assert.ok(await el("cost-basis").isHidden());
+    assert.ok(!Object.hasOwn(await download(),"trace_note"));
+    console.log("Token expense peak and date traces, zero fees and ranked detail exports verified");
   } finally {
     try { await open("tasks"); }
     finally { await page.unroute(api,guard); }

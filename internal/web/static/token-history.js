@@ -299,11 +299,11 @@
       else button.dataset.historyDetail=b.from;
       bind(button,"onclick",()=>{
         if(!report?.series.includes(b)) return;
-        const {repo,kind,planning}=report;
+        const {repo,kind,planning,metric}=report;
         const {from,to,archived,calls}=b;
         // The chart need not peak on the currently visible list page.
         returnTo={peak,from:peak?el("rows").firstElementChild?.dataset.historyFrom:from};
-        onTrace({from,to,repo,kind,archived,calls,planning});
+        onTrace({from,to,repo,kind,archived,calls,planning,metric});
       });
       parent.append(button);
     }

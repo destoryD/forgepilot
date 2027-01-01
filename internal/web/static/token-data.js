@@ -3,8 +3,8 @@
   const {day,date,malformed}=window.ForgeReportData;
   const dimensions=["repo","provider","model","agent"];
   // The read count is meaningful only if at least one call supplied a split.
-  // Missing groups still have a valid call count.
-  const hasMetric=(row,field)=>field==="calls" || (field==="read"?row.cacheReported:row.reported)>0;
+  // Every settled call has a booked cost (including zero), even without usage.
+  const hasMetric=(row,field)=>field==="calls" || field==="cost" || (field==="read"?row.cacheReported:row.reported)>0;
   const kinds={
     all:()=>true, task:c=>c.task!==null, planning:c=>c.task===null,
     fallback:c=>c.fallback, failed:c=>c.status==="failed" || c.status==="interrupted",
@@ -78,7 +78,7 @@
     if (!Number.isInteger(start)||!Number.isInteger(end)||start>end||end>s.end ||
         ![...dimensions,"task"].includes(group) || !Object.hasOwn(kinds,kind) ||
         !["all","measured","estimated"].includes(meter) ||
-        !["total","input","output","read","calls"].includes(sort)) throw malformed;
+        !["total","input","output","read","calls","cost"].includes(sort)) throw malformed;
     const span=end-start+1, width=Math.ceil(span/31);
     const bins=Array.from({length:Math.ceil(span/width)},(_,i)=>({
       start:start+i*width,end:Math.min(end,start+(i+1)*width-1),...empty()
