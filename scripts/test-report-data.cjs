@@ -15,6 +15,21 @@ const task = {id:"abc",repo:"sample/app",source:"goal",status:"pr_open",archived
 const data = {view:"report",mode:"live",day:"2028-03-01",spent_usd:.8,
   repositories:["Sample/App"],repo_limits:{"sample/app":{spent_usd:.7}},tasks:[]};
 const withCalls = (...calls) => ({...data,tasks:[{...task,agent_calls:calls}]});
+{
+  // A small change can move a total across a display boundary.
+  const retained=50.000000499, billed=50.000000501;
+  const snapshot=withCalls({...call,cost_usd:retained});
+  snapshot.tasks[0].cost_usd=billed;
+  assert.equal(usd(billed),"$50.000001");
+  assert.equal(usd(retained),"$50.00");
+  assert.equal(snapshotOf(snapshot).issues.some(i=>i.mismatch),true);
+  const {costMismatch}=window.ForgeReportData;
+  for (const [a,b,different] of [[retained,billed,true],[0,1e-12,true],[.1+.2,.3,false],
+    [50,50+1e-12,false],[.1,.1+1e-9,true],[0,0,false],[1e-8,1e-8+1e-12,false]]) {
+    assert.equal(costMismatch(a,b),different);
+    assert.equal(costMismatch(b,a),different);
+  }
+}
 const plan = {repo:"Sample/App",estimated:true,estimate_usd:99,
   call:{...call,stage:"goal",status:"interrupted",cost_usd:.125,usage:empty}};
 

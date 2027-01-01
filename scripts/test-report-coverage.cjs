@@ -72,7 +72,7 @@ module.exports=async ({page,url,id,snap})=>{
     const [file]=await Promise.all([page.waitForEvent("download"),field("export").click()]);
     const text=fs.readFileSync(await file.path(),"utf8");
     assert.doesNotMatch(text,/writer|legacy|outliner|agent_calls|primary/);
-    return JSON.parse(text).metrics;
+    return JSON.parse(text);
   };
   const shot=async name=>{
     await field("body").locator(".rp-stats").first().evaluate(el=>{
@@ -102,7 +102,8 @@ module.exports=async ({page,url,id,snap})=>{
     await field("usage").click();
     await exact({tokens:"103 / 23","cache-tokens":"12 / 2","cache-cost":"$0.046875",cost:"$0.875",errors:"40.0%",
       "token-coverage":"用量已记录 3 / 6 次","cache-coverage":"拆分已上报 2 / 3 次"});
-    const m=await download();
+    const {metrics:m,coverage}=await download();
+    assert.equal(coverage.daily_mismatch,false);
     assert.deepEqual([m.usage_calls,m.cache_reported_calls,m.no_tokens,m.failed,m.planning_interrupted],[3,2,3,2,1]);
     assert.deepEqual([m.input_tokens,m.output_tokens,m.cache_read_tokens,m.cache_write_tokens,m.cost_usd],[103,23,12,2,.875]);
     for(const [key,name] of [["model","writer"],["agent","编码 / 编码"]]) {
@@ -122,7 +123,7 @@ module.exports=async ({page,url,id,snap})=>{
     await exact({"cache-tokens":"0 / 0","cache-coverage":"拆分已上报 1 / 1 次","cache-cost":"$0.00",cost:"$0.125"});
     await choose("outliner");
     await exact({tokens:"—","token-coverage":"用量已记录 0 / 1 次","cache-tokens":"—",cost:"$0.25",errors:"—"});
-    const lost=await download();
+    const {metrics:lost}=await download();
     assert.deepEqual([lost.input_tokens,lost.output_tokens,lost.usage_calls,lost.cache_reported_calls,lost.no_tokens,
       lost.planning_estimated_usd,lost.cost_usd],[0,0,0,0,1,.25,.25]);
     await field("close").click();
@@ -133,6 +134,28 @@ module.exports=async ({page,url,id,snap})=>{
     assert.match(await page.innerText("#tokens-coverage"),/3 \/ 6/);
     assert.match(await page.innerText("#tokens-cache-note"),/2 \/ 3/);
     await page.click("#tokens-close");
+    await page.waitForSelector("#task-workspace");
+    // A tiny unassigned charge changes the displayed daily amount. The
+    // reports and cost breakdown must agree even across a rounding tie.
+    const retained=50.000000499, billed=50.000000501;
+    records[1].cost_usd=retained-.875;
+    report.tasks[0].cost_usd=sum(records);
+    report.spent_usd=billed;
+    await open("reports");
+    await field("usage").click();
+    await exact({today:"$50.00"});
+    assert.match(await field("coverage").innerText(),/当日调度计费存在差额/);
+    const exported=await download();
+    assert.equal(exported.coverage.daily_mismatch,true);
+    assert.equal(exported.period.daily_ledger_usd,billed);
+    assert.equal(exported.period.today_usd,retained);
+    await field("close").click();
+    await page.waitForSelector("#task-workspace");
+    await open("costs");
+    await page.selectOption("#costs-period","today");
+    await page.waitForSelector("#costs-ledger");
+    assert.match(await page.innerText("#costs-ledger"),/\$50\.000001 · 比留存费用多 ＜\$0\.000001/);
+    await page.click("#costs-close");
     assert.deepEqual(blocked,[]);
   } finally {
     await page.unroute(api,inject);

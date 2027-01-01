@@ -16,6 +16,10 @@
     if (micros<Number.MAX_SAFE_INTEGER && gap>=0 && gap<=tolerance) n=Math.ceil(micros)/1e6;
     return "$"+dollars.format(n || 0);
   }
+  // Allow summation noise, but never call visibly different charges equal.
+  function costMismatch(a,b) {
+    return a!==b && (Math.abs(a-b)>1e-10*Math.max(1,a,b) || usd(a)!==usd(b));
+  }
   const stages = new Map([["code","编码"],["review","审查"],["plan","规划"],["goal","目标规划"]]);
   const pullKey = t => t.repo.toLowerCase()+"#"+t.pr_number;
   // A completed request and a positive review are independent outcomes.
@@ -152,7 +156,7 @@
         else tracked+=cost;
       }
       const capped = records.length >= 100;
-      const mismatch = Math.abs(tracked-summary.cost_usd) > 1e-10 * Math.max(1,tracked);
+      const mismatch = costMismatch(tracked,summary.cost_usd);
       if (capped || omitted || mismatch) issues.push({repo,capped,omitted,mismatch});
     }
     const planning=!demo && Object.hasOwn(state,"planning_calls");
@@ -185,5 +189,5 @@
     const entries=Array.from(models);
     return provider===undefined?entries:entries.filter(([key])=>JSON.parse(key)[0]===provider);
   }
-  window.ForgeReportData = Object.freeze({snapshotOf,usageSnapshotOf,readReport,readUsage,modelOptions,malformed,usd,date,day,pullKey,reviewRejected});
+  window.ForgeReportData = Object.freeze({snapshotOf,usageSnapshotOf,readReport,readUsage,modelOptions,malformed,usd,costMismatch,date,day,pullKey,reviewRejected});
 })();

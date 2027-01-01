@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const {readUsage,modelOptions,malformed,usd,date}=window.ForgeReportData;
+  const {readUsage,modelOptions,malformed,usd,costMismatch,date}=window.ForgeReportData;
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const states={ok:"成功",failed:"失败",interrupted:"中断",simulated:"模拟"};
   const failed=c=>c.status==="failed" || c.status==="interrupted";
@@ -274,7 +274,7 @@
         const value=s.ledger.get(repo);
         const diff=value-totals.total;
         ledger.textContent="当日调度账本 "+usd(value)+" · "+
-          (Math.abs(diff)<1e-10?"与留存费用一致":"比留存费用"+(diff>0?"多 ":"少 ")+usd(Math.abs(diff))+"。差额不分配给具体调用。");
+          (costMismatch(value,totals.total)?"比留存费用"+(diff>0?"多 ":"少 ")+usd(Math.abs(diff))+"。差额不分配给具体调用。":"与留存费用一致");
       }
       el("empty").hidden=ranking.length>0;
       el("empty").textContent=unavailable?"请先更新筛选条件。":"该范围暂无调用记录。";

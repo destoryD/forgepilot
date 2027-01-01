@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const {readReport,malformed,usd,date,pullKey} = window.ForgeReportData;
+  const {readReport,malformed,usd,costMismatch,date,pullKey} = window.ForgeReportData;
   const pct = (n,total) => total ? (100*n/total).toFixed(1)+"%" : "—";
   const count = n => n.toLocaleString("en-US");
   const latency = ms => ms == null ? "—" : ms < 1000 ? Math.round(ms)+" ms" : (ms/1000).toFixed(2)+" s";
@@ -382,8 +382,7 @@
           period.month_planning_estimated_usd=sumCost(eligible.filter(c=>c.task===null && c.estimated && c.day>=month));
         }
         const metrics = summarizeCalls(rows,s.planning);
-        bounds.daily_mismatch = period.daily_ledger_usd != null &&
-          Math.abs(period.daily_ledger_usd-period.today_usd)>1e-10*Math.max(1,period.today_usd);
+        bounds.daily_mismatch = period.daily_ledger_usd != null && costMismatch(period.daily_ledger_usd,period.today_usd);
         // A custom model or agent name can be sensitive. The aggregate export
         // records the applied dimensions without serializing those identifiers.
         data.filter.model_filtered = !!model.value;
