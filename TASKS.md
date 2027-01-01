@@ -144,7 +144,9 @@
 - [x] P0 阻止复核通过后发布登记前的重复调用，核对正常停服、突然退出、配置变化、镜像回退和手动重试。
 - [x] P1 从执行路线定位角色并返回，支持单次重审、条件分支和并行依赖。
 - [x] P0 防止审查等待名额超时导致重复编码，整单重试保留原审查条件。
-- [ ] P1 模型服务商首选密钥换回原编号后仍应隐藏旧目录结论。显示角色来源、轮次与模型路由条件，明确历史费用归属。
+- [x] P1 模型服务商按轮次、来源和路由筛选主备模型，首选密钥切回原编号时仍隐藏旧结果，页面标明费用汇总范围。
+- [ ] P0 已有 PR 的人工退回意见在引用原反馈或含长中文时，重试仍需完整传入模型。
+- [ ] P0 审查缺少有效结论时阻止自动换成返修角色，保留实际用量和原审查阶段。
 - [ ] P1 接入多种云端 Agent SDK，按角色选别名并沿用预算、权限和审批。
 - [x] P0 SDK 网关离线预检、解析原始用量、保留明确失败的费用。真实账户和账单另验。
 - [x] P0 可选固定别名、任务预检、拦截失效绑定、目标拆解拒绝计费修复与主备目录切换回归。实际云账户仍待授权验证。
@@ -367,6 +369,10 @@
 
 1.100.2 用 6 份临时配置核对命令行预检，显式空仓库、空来源、空服务商和下溢单价被拒绝，默认服务商空串及省略服务商均可通过。另运行 225 项维护测试，在 Edge 桌面和 320 像素核对[模型价格与路由校验](docs/testing.md#预算设置差异与目标输入)。
 
+1.100.2 的 [CI](https://github.com/destoryD/forgepilot/actions/runs/53122002006)、[Compose](https://github.com/destoryD/forgepilot/actions/runs/53122002011) 和 [镜像上传](https://github.com/destoryD/forgepilot/actions/runs/53122002017/job/164500814146) 均通过。匿名核对三个组件的 `1.100.2-preview-c81318d6a2f5` 标签、双架构与摘要，未生成 `latest`。
+
+1.101.0 完成[服务商绑定和轮换](docs/testing.md#服务商绑定和轮换)本地验证。Go 全量、竞态、vet、示例配置和 Edge 全流程通过。无网卡 Linux 虚拟机中 AMD64、ARM64 均验证控制面启动、演示任务、状态锁和重启恢复。真实密钥和付费调用未验证。
+
 ### 历史运行注释核对
 
 上方各版本的 CI 与 Compose 链接对应原提交。对 1.39.0 至 1.54.0 的 16 个版本逐一复核，32 次首次运行中，每版 CI 的 3 个作业和 Compose 的 5 个作业都未获分配运行器。公开摘要的 128 条注释均提示账户计费或消费限额问题，未指明具体是哪一种。每个作业均无执行步骤，不能据此判断代码是否通过测试。
@@ -379,7 +385,8 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 模型价格与路由条件 | 导入多服务商的角色和选择规则 | 本地已验 | 主备单价、导入、向导、错误定位 | 检查原始数字与显式空值 | 格式 10 当前和历史设置 | config/validate、settings、workflows/preview | Go、HTTP、维护、Edge | 已丢失的原始价格和选择条件无法重建 | P0 | 不误继承，不扩大范围，保留合法零值和默认服务商 | TestBudgetJSON、test-role-budget-input.cjs、test-review-budget.cjs、test-maintenance.py |
+| 服务商条件与密钥切换 | 查找会执行的主备角色 | 本地已验 | 条件筛选、失效提示 | 轮换和绑定分别核对 | 配置入卷，检查仅在内存 | providers、providers/check | Go、竞态、Edge | 复用 ID 的历史费用无法按地址拆分 | P1 | 首选换回原编号和并发晚到均不恢复旧命中，不公开仓库名 | TestProviderCatalogReturningKey、TestProviderBindingConditions、test-provider-conditions.cjs |
+| 模型价格与路由条件 | 导入多服务商的角色和选择规则 | 本地及 CI 已验 | 主备单价、导入、向导、错误定位 | 检查原始数字与显式空值 | 格式 10 当前和历史设置 | config/validate、settings、workflows/preview | Go、HTTP、维护、Edge | 已丢失的原始价格和选择条件无法重建 | P0 | 不误继承，不扩大范围，保留合法零值和默认服务商 | TestBudgetJSON、test-role-budget-input.cjs、test-review-budget.cjs、test-maintenance.py |
 | 定时扫描每日名额 | 剩余任务数少于扫描候选数 | 本地已验 | 显示 UTC 记账日与全局余量 | 领取后核对名额，入队时复查 | 沿用格式 10 与整组分钟记录 | GET schedules | Go、HTTP、Edge、真实分钟与重启 | 历史零新增不能区分跳过和无候选 | P0 | 满额不读仓库或打断预览，最后一项入队不误报，真实错误可见 | TestScheduleDailyAdmission、TestScheduleDailyConcurrentAdmission、test-goal-quota-volume.cjs |
 | 长期目标检索 | 在多个仓库中找出受阻里程碑 | 本地已验 | 关键词、进度、仓库和分页 | 复用可见目标与依赖 | 仅页内筛选，不改目标 | GET goals | Go、HTTP、Edge | 首次下载仍含全部可见目标 | P1 | 无匹配不泄露旧详情，仓库移除不扩大选择 | test-goal-filters.cjs |
 | 目标刷新与提交 | 在等待审批或网络恢复时跟踪进度 | 本地已验 | 条件轮询、草稿与提交保护 | 先核对身份和记账日再验证标识 | 沿用格式 10 | 目标接口、ETag | 身份变化、重启、跨日和模拟响应 | 其他任务变化可能使标识失效 | P0 | 旧响应不能解锁新提交，找回草稿后读取真实额度 | TestGoalView、test-goal-recovery.cjs、test-goal-stale.cjs |

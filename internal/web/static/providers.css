@@ -92,6 +92,7 @@
 #provider-bindings li strong {font-weight:580}
 #provider-bindings li code {font:13px var(--mono)}
 #provider-bindings li small {display:block;margin-top:3px}
+#provider-bindings li .pv-conditions {display:block;margin:5px 0 0;color:var(--nav-active);line-height:1.6;overflow-wrap:anywhere}
 @media(max-width:940px) {
   #providers-panel {grid-template-columns:200px minmax(0,1fr)}
   #providers-panel aside {padding-inline:8px}

@@ -28,10 +28,11 @@ var (
 // identifies the credential used for this result, independent of concurrent
 // changes to the preferred key. Zero means anonymous or no request.
 type CatalogResult struct {
-	IDs       []string
-	Supported bool
-	Limited   bool
-	KeyNumber int
+	IDs           []string
+	Supported     bool
+	Limited       bool
+	KeyNumber     int
+	KeyGeneration uint64 `json:"-"`
 }
 
 // ProbeModels is an optional catalog lookup. It never sends a chat prompt,
@@ -77,7 +78,8 @@ func (c *Client) inspectCatalog(ctx context.Context) (CatalogResult, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	err = c.withKey(ctx, func(key string) error {
+	var generation uint64
+	_, err = c.withKey(ctx, Profile{}, &generation, func(key string) error {
 		// A provider cursor can be scoped to one credential. A changed
 		// key restarts the entire lookup, including the completeness flag.
 		result = CatalogResult{IDs: []string{}}
@@ -88,6 +90,7 @@ func (c *Client) inspectCatalog(ctx context.Context) (CatalogResult, error) {
 		}
 		return c.catalogWithKey(ctx, wire, key, &result)
 	})
+	result.KeyGeneration = generation
 	switch err {
 	case nil, errEmptyCatalog:
 		err = nil

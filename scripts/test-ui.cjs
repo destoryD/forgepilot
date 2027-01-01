@@ -284,6 +284,7 @@ async function liveCatalog(page,config,data,token,snap) {
   const standbyKey=randomBytes(25).toString("hex");
   const native=config.model_providers[0].protocol==="anthropic";
   const catalogPath=native?"/secondary/models?limit=100":"/secondary/models";
+  let rotationStart;
   const catalog=http.createServer((req,res)=>{
     if(req.method==="POST" && req.url==="/primary/chat/completions" && req.headers.authorization==="Bearer fake-model"){
       let payload="";
@@ -299,6 +300,20 @@ async function liveCatalog(page,config,data,token,snap) {
     }
     requests.push(req.url);
     const matches=key=>native ? req.headers['x-api-key']===key && !req.headers.authorization : req.headers.authorization==="Bearer "+key;
+    if (rotationStart!==undefined) {
+      // One successful read, then two independent requests which each
+      // reject the preferred credential and select the other one.
+      const i=requests.length-rotationStart-1;
+      const expected=[providerKey,providerKey,standbyKey,standbyKey,providerKey];
+      if (req.method!=="GET" || req.url!==catalogPath || !expected[i] || !matches(expected[i])) {
+        res.writeHead(400).end();
+        return;
+      }
+      if (i===1 || i===3) { res.writeHead(401).end(); return; }
+      res.setHeader("Content-Type","application/json");
+      res.end(JSON.stringify({data:[{id:i===0?"reviewer-v2":"new-model"}]}));
+      return;
+    }
     if(matches(providerKey) && (requests.length===1 || !native && requests.length===3)){
       res.writeHead(401).end();
       return;
@@ -555,6 +570,11 @@ async function liveCatalog(page,config,data,token,snap) {
         headers,plans,startControl:()=>startControl(planData),stopControl:()=>stop(live),snap});
       await require("./test-allowance.cjs")({page,url,headers,snap});
       assert.deepEqual(requests,Array(3).fill(catalogPath));
+      const beforeRotation=plans.length;
+      rotationStart=requests.length;
+      await require("./test-provider-conditions.cjs")({page,url,headers,snap,repo:config.repositories[0].name});
+      assert.deepEqual(requests.slice(rotationStart),Array(5).fill(catalogPath));
+      assert.equal(plans.length,beforeRotation);
     }
     if (!native) {
       const read=async()=> (await fetch(url+"/api/state",{headers})).json();

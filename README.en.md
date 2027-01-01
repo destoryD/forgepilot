@@ -108,6 +108,8 @@ Once both services are healthy, label one open issue with the configured label (
 - The optional [SDK gateway](docs/providers.md#linux-部署-sdk-网关) runs OpenAI Agents SDK or Pydantic AI for Anthropic and Google. Each request runs one turn for one role. Keep vendor keys on the gateway and optionally [pin aliases](docs/providers.md#固定云端-agent) to a specific deployment.
 - A custom service can implement [the synchronous SDK contract](docs/providers.md#自建-sdk-网关协议) using `GET /models` and `POST /runs`.
 
+In the [provider view](docs/provider-center-ui.md), filter primary and fallback bindings by task source, round or route. If the preferred key changes, refresh the catalog to check the models listed for the current key.
+
 ## Operating boundaries
 
 Run one Go control plane per persistent data volume. In live Compose deployments, only the runner mounts the Docker socket. Tests run without network access as a non-root user. Keep full repository CI in place. Treat issues, feedback, logs and backups as potentially sensitive even with [path filters](docs/path-policy.md) enabled.

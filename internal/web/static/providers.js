@@ -13,7 +13,24 @@
   // as a check target, and must never be sent back to the server.
   const rowID=(p,i)=>p.check_blocked?"_blocked"+i:p.id;
   const rowName=(p,i)=>p.check_blocked?"服务商 "+(i+1)+"（ID 已隐藏）":p.id;
-  const changedKey=p=>!p.anonymous && p.last_check?.key_number!=null && p.last_check.key_number!==p.keys.preferred;
+  const changedKey=p=>p.last_check?.stale===true ||
+    !p.anonymous && p.last_check?.key_number!=null && p.last_check.key_number!==p.keys.preferred;
+  const {routeSources,complexities}=window.ForgeAgents;
+  const rounds={first:"仅首轮",repair:"仅返修"};
+  const known=(table,key)=>typeof key==="string" && Object.hasOwn(table,key);
+  function validConditions(b) {
+    return (b.when===undefined || known(rounds,b.when)) &&
+      (b.sources===undefined || Array.isArray(b.sources) && b.sources.length>0 &&
+        b.sources.length<=Object.keys(routeSources).length && new Set(b.sources).size===b.sources.length &&
+        b.sources.every(s=>known(routeSources,s))) &&
+      (b.complexity===undefined || known(complexities,b.complexity)) &&
+      (b.repo_scoped===undefined || typeof b.repo_scoped==="boolean");
+  }
+  function conditions(b) {
+    return [b.when && rounds[b.when], b.repo_scoped && "仅指定仓库",
+      b.sources?.map(s=>routeSources[s]).join("、"), b.complexity && complexities[b.complexity]+"任务"]
+      .filter(Boolean).join(" · ");
+  }
   const node=(tag,text,cls)=>{
     const e=document.createElement(tag);
     if (cls) e.className=cls;
@@ -36,8 +53,9 @@
       label(p.host) && !/[\\/@?#\s]/.test(p.host) && typeof p.anonymous==="boolean" &&
       counts(p.keys,["total","preferred","rejected","limited","switches"]) && validUsage(p.usage) &&
       Array.isArray(p.bindings) && p.bindings.every(b=>label(b?.name) && label(b.model) && stages.has(b.stage) &&
-        counts(b,["route"]) && typeof b.fallback==="boolean") &&
+        counts(b,["route"]) && typeof b.fallback==="boolean" && validConditions(b)) &&
       (!c || ["ok","failed","unsupported"].includes(c.status) && counts(c,["model_count","duration_ms"]) &&
+        (c.stale===undefined || typeof c.stale==="boolean") &&
         (c.key_number===undefined || counts(c,["key_number"])) &&
         Number.isFinite(Date.parse(c.at)) && Number.isFinite(Date.parse(c.retry_at)));
   }
@@ -48,6 +66,7 @@
     if (!check) return ["尚未检查",""];
     if (check.status==="failed") return ["读取失败","bad"];
     if (check.status==="unsupported") return ["目录不可用","warn"];
+    if (changedKey(p)) return ["需重新核对","warn"];
     if (check.limited) return ["部分目录","warn"];
     return check.model_count?["已读取目录","ok"]:["目录为空","warn"];
   }
@@ -64,12 +83,13 @@
     if (kind) tag.dataset.tone=kind;
     return tag;
   }
-  function renderUsage(root,u) {
+  function renderUsage(root,u,archived=false) {
     root.replaceChildren(node("h4","留存调用"));
     if (!u.calls) {
       root.append(node("p","暂无留存的任务或目标拆解调用。","pv-note"));
       return;
     }
+    if (!archived) root.append(node("p","按服务商 ID 汇总。更换地址或协议后，同一 ID 的历史记录仍计入。","pv-note"));
     const stats=node("dl",null,"pv-stats");
     const metric=(name,value,hint)=>{
       const item=node("div");
@@ -107,14 +127,16 @@
       const route=b.route?"路由 #"+b.route:"默认配置";
       const pinned=p.protocol==="agent_sdk" && window.ForgeAgents.agentSDK.pinned(b.model);
       model.append(node("code",b.model),node("small",route+" · "+(b.fallback?"备用":"主选")+(pinned?" · 固定别名":"")));
+      const limits=conditions(b);
+      if (limits) model.append(node("small",limits,"pv-conditions"));
       item.append(role,model,badge(match(p,b)));
       return item;
     });
-    if (rows.length>8) {
+    if (rows.length>8 || p.bindings.some(conditions)) {
       const input=node("input"),empty=node("p","没有匹配的绑定。","pv-note");
       input.type="search";
       input.id="provider-filter";
-      input.placeholder="筛选角色、模型或路由…";
+      input.placeholder="筛选角色、模型、路由或条件…";
       input.autocomplete="off";
       input.setAttribute("aria-label","筛选模型绑定");
       empty.hidden=true;
@@ -238,7 +260,7 @@
           extra.push(count(c.model_count)+" 个模型");
           if (c.limited) extra.push("部分条目被过滤或超出上限，未确认项请手动核对。");
         }
-        if (changedKey(p) && c.key_number>0) extra.push("与当前首选密钥不同，暂不显示绑定匹配结果。");
+        if (changedKey(p) && c.key_number>0) extra.push("首选密钥已变更，请重新读取目录以核对模型绑定。");
       }
       const info=by("provider-check-info");
       info.hidden=!extra.length;
@@ -257,7 +279,7 @@
       for (const part of ["provider-protocol","provider-keys","provider-directory","provider-bindings"]) by(part).hidden=historical;
       if (historical) {
         by("provider-host").textContent="服务商已移除或记录缺少可识别的服务商信息。";
-        renderUsage(by("provider-usage"),data.unassigned);
+        renderUsage(by("provider-usage"),data.unassigned,true);
         return;
       }
       const p=data.providers[i],k=p.keys;

@@ -36,16 +36,17 @@ type ProviderOverview struct {
 }
 
 type ProviderSummary struct {
-	CheckBlocked bool              `json:"check_blocked,omitempty"`
-	ID           string            `json:"id"`
-	Protocol     string            `json:"protocol"`
-	Host         string            `json:"host"`
-	Anonymous    bool              `json:"anonymous"`
-	Keys         ProviderKeys      `json:"keys"`
-	Bindings     []ProviderBinding `json:"bindings"`
-	Usage        ProviderUsage     `json:"usage"`
-	Checking     bool              `json:"checking"`
-	LastCheck    *ProviderCheck    `json:"last_check,omitempty"`
+	CheckBlocked  bool              `json:"check_blocked,omitempty"`
+	ID            string            `json:"id"`
+	Protocol      string            `json:"protocol"`
+	Host          string            `json:"host"`
+	Anonymous     bool              `json:"anonymous"`
+	Keys          ProviderKeys      `json:"keys"`
+	Bindings      []ProviderBinding `json:"bindings"`
+	Usage         ProviderUsage     `json:"usage"`
+	Checking      bool              `json:"checking"`
+	LastCheck     *ProviderCheck    `json:"last_check,omitempty"`
+	keyGeneration uint64
 }
 
 type ProviderKeys struct {
@@ -57,15 +58,29 @@ type ProviderKeys struct {
 }
 
 type ProviderBinding struct {
-	Name     string `json:"name"`
-	Stage    string `json:"stage"`
-	Model    string `json:"model"`
-	Fallback bool   `json:"fallback"`
-	Route    int    `json:"route"`
-	Matched  *bool  `json:"matched,omitempty"`
+	Name       string   `json:"name"`
+	Stage      string   `json:"stage"`
+	Model      string   `json:"model"`
+	Fallback   bool     `json:"fallback"`
+	Route      int      `json:"route"`
+	When       string   `json:"when,omitempty"`
+	Sources    []string `json:"sources,omitempty"`
+	Complexity string   `json:"complexity,omitempty"`
+	RepoScoped bool     `json:"repo_scoped,omitempty"`
+	Matched    *bool    `json:"matched,omitempty"`
+
+	// Distinguish changes between two scoped repositories without
+	// including either the name or its digest in the API response.
+	repoDigest string
+}
+
+func (b ProviderBinding) matchKey() string {
+	b.Matched = nil
+	return digest(b) + b.repoDigest
 }
 
 type ProviderCheck struct {
+	Stale      bool      `json:"stale,omitempty"`
 	KeyNumber  int       `json:"key_number"`
 	At         time.Time `json:"at"`
 	RetryAt    time.Time `json:"retry_at"`
@@ -96,10 +111,11 @@ type ProviderUsage struct {
 // Only immutable, bounded results indexed by deployed ID. Matching keys
 // are hashes of configured bindings, never entries from the remote catalog.
 type providerCheckState struct {
-	checking bool
-	until    time.Time
-	last     ProviderCheck
-	matches  map[string]bool
+	checking      bool
+	until         time.Time
+	last          ProviderCheck
+	matches       map[string]bool
+	keyGeneration uint64
 }
 
 type providerTotals struct {
@@ -222,13 +238,14 @@ func (e *Engine) ProviderOverview() ProviderOverview {
 		p.Checking = check.checking
 		if !check.last.At.IsZero() {
 			p.LastCheck = &check.last
-			// A later credential switch invalidates the evidence about model access.
-			if check.last.KeyNumber != p.Keys.Preferred {
+			// A return to the same ordinal cannot revive earlier matches.
+			if check.last.KeyNumber != p.Keys.Preferred || check.keyGeneration != p.keyGeneration {
+				p.LastCheck.Stale = check.last.Status == "ok" && check.last.ModelCount > 0
 				continue
 			}
 			for j := range p.Bindings {
 				binding := &p.Bindings[j]
-				if ok, known := check.matches[digest(*binding)]; known {
+				if ok, known := check.matches[binding.matchKey()]; known {
 					binding.Matched = &ok
 				}
 			}
@@ -267,7 +284,8 @@ func (e *Engine) configuredProviders(cfg Config) []ProviderSummary {
 		}
 		if !row.Anonymous {
 			if pool := e.providerPools[id]; pool != nil {
-				h := pool.Health()
+				h, generation := pool.HealthWithGeneration()
+				row.keyGeneration = generation
 				row.Keys = ProviderKeys{Total: h.Total, Preferred: h.Preferred, Rejected: h.Rejected, Limited: h.Limited, Switches: h.Switches}
 			} else if hasKey {
 				row.Keys = ProviderKeys{Total: 1, Preferred: 1}
@@ -282,44 +300,68 @@ func (e *Engine) configuredProviders(cfg Config) []ProviderSummary {
 	for _, p := range cfg.Providers {
 		add(p, e.providerKeys[p.ID] != "")
 	}
-	appendBinding := func(r role, route int, fallback bool) {
+	appendBinding := func(r role, b ProviderBinding) {
 		i, ok := indices[r.profile.Provider]
 		if !ok {
 			return
 		}
-		rows[i].Bindings = append(rows[i].Bindings, ProviderBinding{Name: e.providerLabel(r.name), Stage: r.stage,
-			Model: e.providerLabel(r.profile.Model), Fallback: fallback, Route: route})
+		b.Name = e.providerLabel(r.name)
+		b.Stage = r.stage
+		b.Model = e.providerLabel(r.profile.Model)
+		b.Sources = slices.Clone(b.Sources)
+		rows[i].Bindings = append(rows[i].Bindings, b)
 	}
-	bind := func(r role, route int) {
-		appendBinding(r, route, false)
+	bind := func(r role, b ProviderBinding) {
+		appendBinding(r, b)
 		if r.profile.Fallback != nil {
-			appendBinding(r.fallback(), route, true)
+			b.Fallback = true
+			appendBinding(r.fallback(), b)
 		}
 	}
+	team := cfg.team()
+	specialists := make(map[string]ProviderBinding, len(team.Specialists))
+	for _, s := range team.Specialists {
+		if s.Enabled {
+			specialists[s.Name] = ProviderBinding{When: s.When, Sources: s.Sources}
+		}
+	}
+	var writer ProviderBinding
+	if team.Repair.Enabled {
+		writer.When = "first"
+	}
 	path := cfg.route(false)
-	bind(path.writer, 0)
+	bind(path.writer, writer)
 	for _, r := range path.before {
-		bind(r, 0)
+		bind(r, specialists[r.name])
 	}
 	for _, r := range path.after {
-		bind(r, 0)
+		bind(r, specialists[r.name])
 	}
-	if cfg.team().Repair.Enabled {
-		bind(cfg.route(true).writer, 0)
+	if team.Repair.Enabled {
+		bind(cfg.route(true).writer, ProviderBinding{When: "repair"})
 	}
-	if cfg.team().Planner.Enabled {
+	if team.Planner.Enabled {
 		// Standalone goal planning uses only the planner's primary model.
 		r := path.before[0]
 		r.stage = "goal"
-		appendBinding(r, 0, false)
+		appendBinding(r, ProviderBinding{})
 	}
 	for i, rule := range cfg.ModelRoutes {
+		b := ProviderBinding{Route: i + 1, Complexity: rule.Complexity, RepoScoped: rule.Repo != ""}
+		if b.RepoScoped {
+			b.repoDigest = digest(rule.Repo)
+		}
+		if rule.Source != "" {
+			b.Sources = []string{rule.Source}
+		}
 		routed := cfg.withModelRoute(i + 1).route(false)
 		if rule.Main != nil {
-			bind(routed.writer, i+1)
+			main := b
+			main.When = writer.When
+			bind(routed.writer, main)
 		}
 		if rule.Reviewer != nil {
-			bind(routed.after[0], i+1)
+			bind(routed.after[0], b)
 		}
 	}
 	return rows
@@ -376,7 +418,7 @@ func (c *providerCheckState) compare(p ProviderSummary, ids []string) {
 		}
 		found := keep[agent.ModelID(p.Protocol, b.Model)]
 		if found || !c.last.Limited {
-			c.matches[digest(b)] = found
+			c.matches[b.matchKey()] = found
 		}
 	}
 }
@@ -406,6 +448,7 @@ func (e *Engine) runProviderCheck(ctx context.Context, cfg Config, id string) {
 	}
 	catalog, err := ai.InspectCatalog(ctx)
 	result.last.KeyNumber = catalog.KeyNumber
+	result.keyGeneration = catalog.KeyGeneration
 	if err != nil || ctx.Err() != nil {
 		return
 	}

@@ -7,6 +7,14 @@
 运行 `go test ./internal/pilot -run '^$' -bench '^BenchmarkGoalView$' -benchmem -benchtime=15x -count=2`。Windows AMD64、`GOMAXPROCS=3`，1,000 个模拟目标各有 10 个串行步骤，完整构造和编码平均每次约 110 至 131 毫秒。未变化时检查标识平均每次约 4.3 至 4.8 微秒。这是同一环境下两次本地测量的范围，不包含网络、浏览器与部署代理开销。持续有任务变动时仍会重新计算。
 
 
+## 服务商绑定和轮换
+
+`TestProviderBindingConditions` 核对 18 条主备绑定、独立目标拆解、跨服务商备用和条件切片隔离。`TestProviderCatalogInvalidatesChangedConditions` 只改来源、轮次、复杂度或指定仓库，验证旧结论失效、未变绑定保留，结果不带仓库名或摘要。
+
+`TestProviderCatalogReturningKey`、`TestInspectCatalogGenerationAtSelection` 及 `TestInspectCatalogGenerationIgnoresUnsuccessfulSwitches` 覆盖换回相同编号、并发请求晚到、当前目录请求选用备用密钥、失败但首选未变及重新核对。
+
+`scripts/test-ui.cjs` 在临时卷中调用 `test-provider-conditions.cjs`。Edge 通过真实控制面保存设置，按条件检索，读取回环 Anthropic 目录，再用模型选择接口让首选从 1 切到 2 又切回 1。核对 5 次目录 GET、已列出和未确认的区别、无额外生成或扣费，并检查 1360 和 320 像素布局。未使用真实厂商账户。
+
 ## 预算、设置差异与目标输入
 
 1.100.2 在 `TestBudgetJSONRejectsSilentRemoval`、`TestBudgetJSONExplicitZeroAndLegacyRestore` 和 `TestBudgetJSONWizardAndSettings` 中核对单价下溢、显式空值、角色轮次和路由条件。用原始配置确认省略服务商和选择默认服务商仍可区分。`test-review-budget.cjs` 在有仓库额度限制的场景检查单价错误定位，`test-role-budget-input.cjs` 覆盖主备模型、停用角色、转义字段和零值导入导出。`test-setup-draft.cjs` 检查向导生成前的输入。

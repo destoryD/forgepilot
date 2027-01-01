@@ -370,6 +370,10 @@ POST 成功返回 200 和 message，审计动作 `tasks.review-retry`。请求�
 
 每个服务商返回 id、protocol、host（主机和可选端口）、anonymous、keys、bindings、usage、checking 和可选的 last_check、check_blocked。keys 给出 total、preferred、rejected、limited、switches，编号从 1 开始，0 表示没有凭据。bindings 每项包含 name、stage（code、plan、review、goal）、model、fallback、route（0 表示默认配置）。仅在检查对当前绑定和首选密钥仍有效时提供 matched。缺省表示未确认。check_blocked 表示标识已隐藏且不能检查。
 
+从 1.101.0 起，`bindings[]` 可含 `when`（`first` 或 `repair`）、`sources`（原任务来源数组）、`complexity`（`simple`、`standard`、`complex`）和 `repo_scoped: true`。未指定的条件省略。路由来源存在时以单元素数组返回。该接口不提供仓库名或其摘要。主备模型共享作用条件，独立目标拆解只用规划主选。
+
+若非空目录对应的首选密钥已变更，`last_check.stale` 为 `true`，省略所有 `matched`，即使密钥编号已切回。保留检查时间、数量和冷却信息。绑定条件变化时仅省略不再匹配的绑定结论。刷新列表和读取目录是两个独立操作。
+
 usage 与未归属的 unassigned 都包含 calls、errors、estimated、planning_calls、prompt_tokens、completion_tokens、cache_read_tokens、cache_write_tokens、cost_usd、cache_read_usd、cache_write_usd、duration_samples、p50_ms 和 p95_ms。样本数为 0 时请隐藏延迟。缓存金额已包含在 cost_usd。[统计口径](provider-center-ui.md)
 
 HTTP 200 表示检查已执行。请读取 last_check 的 status（ok、failed 或 unsupported）、at、retry_at、duration_ms、model_count、limited 与 key_number。目录为空、不可用或不完整时不推断缺失。请求格式错误返回 400，未知服务商 404，演示或正在检查返回 409。检查结束后同一服务商 30 秒内返回 429 和 Retry-After。客户端不要提交 URL 或密钥。此入口独立于角色编辑器的模型选择器和系统诊断。

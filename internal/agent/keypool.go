@@ -11,9 +11,10 @@ import (
 // A pool belongs to one deployed provider. Keys never leave the agent
 // transport and the client can be copied safely across concurrent requests.
 type KeyPool struct {
-	mu     sync.Mutex
-	keys   []string
-	health KeyHealth
+	mu         sync.Mutex
+	keys       []string
+	health     KeyHealth
+	generation uint64
 }
 
 // KeyHealth contains only ordinals and counters, never a credential,
@@ -40,16 +41,35 @@ func NewKeyPool(primary string, extra []string) (*KeyPool, error) {
 }
 
 func (p *KeyPool) Health() KeyHealth {
+	h, _ := p.HealthWithGeneration()
+	return h
+}
+
+// HealthWithGeneration pairs the preferred ordinal with its current tenure.
+// Switches counts attempts, including unsuccessful ones, and cannot do this.
+func (p *KeyPool) HealthWithGeneration() (KeyHealth, uint64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.health
+	return p.health, p.generation
 }
 
 func (p *KeyPool) observe(index int, err error, more bool) bool {
+	return p.observeSelection(index, err, more, nil)
+}
+
+func (p *KeyPool) observeSelection(index int, err error, more bool, selected *uint64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err == nil {
-		p.health.Preferred = index + 1
+		if p.health.Preferred != index+1 {
+			// A successful fallback can promote its own credential. Never
+			// refresh evidence if another caller rotated during this read.
+			if selected != nil && *selected == p.generation {
+				*selected = p.generation + 1
+			}
+			p.generation++
+			p.health.Preferred = index + 1
+		}
 		return false
 	}
 	if IsAuthError(err) {
@@ -67,15 +87,14 @@ func (p *KeyPool) observe(index int, err error, more bool) bool {
 // Retry only explicit pre-generation rejections. Network failures, 5xx,
 // incomplete output and JSON errors can represent billable work. They must
 // never trigger an extra same-provider generation under the same reserve.
-func (c *Client) withKey(ctx context.Context, call func(key string) error) error {
-	_, err := c.withKeyRetries(ctx, Profile{}, call)
-	return err
+func (c *Client) withKeyRetries(ctx context.Context, p Profile, call func(key string) error) (RetryCount, error) {
+	return c.withKey(ctx, p, nil, call)
 }
 
 // Complete normal rotation exactly once. Only a final explicit 429 can
 // authorize additional sends, using that same credential. Keep the selected
 // index local even if another task changes the preferred key while we wait.
-func (c *Client) withKeyRetries(ctx context.Context, p Profile, call func(key string) error) (RetryCount, error) {
+func (c *Client) withKey(ctx context.Context, p Profile, selected *uint64, call func(key string) error) (RetryCount, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -85,7 +104,11 @@ func (c *Client) withKeyRetries(ctx context.Context, p Profile, call func(key st
 		if len(pool.keys) == 0 || pool.keys[0] != c.APIKey {
 			return 0, errors.New("model credential set is unavailable")
 		}
-		keys, first = pool.keys, pool.Health().Preferred-1
+		h, generation := pool.HealthWithGeneration()
+		keys, first = pool.keys, h.Preferred-1
+		if selected != nil {
+			*selected = generation
+		}
 	}
 	var err error
 	var index int
@@ -104,10 +127,13 @@ func (c *Client) withKeyRetries(ctx context.Context, p Profile, call func(key st
 		if n > 0 {
 			pool.mu.Lock()
 			pool.health.Switches++
+			if selected != nil {
+				*selected = pool.generation
+			}
 			pool.mu.Unlock()
 		}
 		err = call(keys[index])
-		if pool == nil || !pool.observe(index, err, n+1 < len(keys) && ctx.Err() == nil) {
+		if pool == nil || !pool.observeSelection(index, err, n+1 < len(keys) && ctx.Err() == nil, selected) {
 			break
 		}
 	}
