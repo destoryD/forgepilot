@@ -69,6 +69,7 @@
 - [x] P0 统一估算且无输入输出 Token 的调用在监控与报告中的耗时样本口径。
 - [x] P0 在 ARM64 Linux 断网虚拟机实际运行 Docker Compose，验证非特权服务、沙箱和维护恢复。
 - [x] P0 显式使用本机可信镜像初装和升级，不拉取或构建，不绕过暂停与旧卷校验。
+- [x] P0 双架构构建写入并检查组件标记，预构建安装和升级在启动候选容器前排除控制面与执行器混版。
 - [x] P0 原 PR 合并或关闭后，不把未发布返修当作已发布内容，仍保护历史和日志。
 - [x] P1 修正搜索框退出、手机返回、报告翻页和目标详情异步切换。
 - [x] P0 缩短一万条任务生成看板摘要时对调度锁的占用，保留权限和脱敏。
@@ -311,12 +312,15 @@
 
 1.90.0 的[审查输入验收](docs/testing.md#审查输入上限与补丁恢复)核对转义、裁剪、角色指令、确认、复测与旧候选。使用 1.89 和 1.90 控制面的 `-check-state live` 交叉检查。两版都接受旧候选，仅新版接受新增字节数的候选，两版都拒绝字节数与摘要不一致的样本。
 
+1.91.0 的[镜像配对验收](docs/testing.md#发布镜像与配对验收)包含 9 项离线发版测试与 213 项维护测试。断网 Linux AMD64 上用真实 Docker 复核正常配对、无标签兼容和四种误配。正式版上传和外部拉取需在正式发布后核验。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 发版镜像配对 | 服务器导入或拉取正式版镜像 | 本地已验 | 运维命令与发版工作流 | 按镜像 ID 比对组件、来源、版本、提交 | OCI 镜像标签，不改数据卷 | Docker CLI | 离线构建命令、预检与回退 | 旧标签无法识别组件对调，仓库实际发布待验 | P0 | 混版时不启动候选、不停服、不覆盖回退记录 | test-release-images.py、test_prebuilt_mixed_release_stops_before_doctors_tags_or_downtime、test_prebuilt_release_check_follows_rollback_pins_but_checks_staged_upgrade |
 | 执行器启动 | Docker 响应缓慢时仍要检查完毕再监听，失败可排查 | 本地已验 | 沿用执行器状态页面 | Compose 直接查询引擎，启动检查超时最多复查一次 | 仅服务日志 | 日常就绪检查保持单次 | Linux 进程、Unix 套接字、日志 | 旧版没有错误分类 | P0 | 未就绪时不监听，不重叠执行，不记录底层输出 | TestServeStartupLinux、TestRunnerFailureLog、TestCheckEngineDocker |
 | 规划拒绝与费用 | 规划失败后确认是否调用模型、能否重试 | 本地已验 | 原因、费用和恢复提示 | 明确拒绝释放预留 | Schema 10 幂等回执及目标兼容性校验 | 管理员规划历史 | Go、HTTP、Edge、维护脚本 | 云端实账待授权验证 | P0 | 仅明确未执行且零用量才显示免计费，重放不再派发 | TestGoalPlanSDKReceiptsHTTP、TestPlanRejectionsCLI、test-goal-plan-history.cjs |
 | 固定云端 Agent | 防止同一别名改绑后沿用旧价格和授权 | 验收中 | 主备目录、向导、路由、切换取消与核价提示 | 预检当前任务使用的主用绑定，网关派发前复核 | 使用完整模型标识，已有版本、报价与费用记录保留 | GET /models、POST /runs、离线解析 | Go、Python、Edge、回环模拟 | 无法感知厂商对同一型号的内部更新、账户或定价变化 | P0 | 旧部署不得执行，重启不重放，明确的拒绝结算零费用 | TestAgentSDKBindingDispatch、TestGoalPlanningSDKBindingRejection、TestAgentSDKBindingRecovery、TestAgentSDKReceiptKeepsReviewPhase、test-maintenance.py、test-agent-sdk.cjs |

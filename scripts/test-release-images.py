@@ -68,6 +68,8 @@ class ReleaseImagesTest(unittest.TestCase):
             self.assertIn("org.opencontainers.image.revision=" + ENV["GITHUB_SHA"], cmd)
             self.assertIn("org.opencontainers.image.source=https://github.com/" + ENV["GITHUB_REPOSITORY"], cmd)
             target = cmd[cmd.index("--target") + 1] if "--target" in cmd else None
+            self.assertIn("io.forgepilot.component=" + (target or "gateway"), cmd)
+            self.assertEqual(cmd.count("--label"), 4)
             targets.append((target, cmd[-1]))
             output = cmd[cmd.index("--output") + 1]
             self.assertTrue(output.startswith("type=oci,dest="))
@@ -83,11 +85,27 @@ class ReleaseImagesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, self.assertRaises(ValueError):
             images.build(Path(directory), "1.88.0")
 
+    @patch.dict(os.environ, ENV)
     @patch("subprocess.run")
     def test_smoke_checks_binaries_and_gateway_without_network(self, run):
+        metadata = {}
+        label_version = "1.88.0"
+        corrupt = False
+
         def command(cmd, **kwargs):
             if cmd[:2] == ["skopeo", "inspect"]:
                 return subprocess.CompletedProcess(cmd, 0, stdout=INDEX)
+            if list(cmd[:3]) == ["docker", "image", "inspect"]:
+                if cmd[-2] == "{{.Id}}":
+                    tag = cmd[-1]
+                    image = "sha256:" + hashlib.sha256(tag.encode()).hexdigest()
+                    component = tag.split(":")[0].split("-")[-1]
+                    metadata[image] = dict(images.release_labels(component, label_version), id=image)
+                    if corrupt and tag == "forgepilot-check-gateway:arm64":
+                        metadata[image]["io.forgepilot.component"] = "server"
+                    return subprocess.CompletedProcess(cmd, 0, stdout=image + "\n")
+                self.assertIn("io.forgepilot.component", cmd[-2])
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(metadata[cmd[-1]]).encode())
             program = "forgepilot-runner" if "runner" in cmd[-2] else "forgepilot"
             return subprocess.CompletedProcess(cmd, 0, stdout=program + " 1.88.0\n")
 
@@ -101,11 +119,21 @@ class ReleaseImagesTest(unittest.TestCase):
             self.assertTrue(cmd[-1].startswith("oci:"))
             self.assertIn("--all", cmd)
             self.assertIn("--preserve-digests", cmd)
-        commands = [call.args[0] for call in run.call_args_list if call.args[0][0] == "docker"]
+        self.assertEqual(len(metadata), 6)
+        label_reads = [call.args[0][-1] for call in run.call_args_list if call.args[0][-1] in metadata]
+        for image, labels in metadata.items():
+            expected = 1 if labels["io.forgepilot.component"] == "gateway" else 2
+            self.assertEqual(label_reads.count(image), expected)
+        commands = [call.args[0] for call in run.call_args_list if call.args[0][:2] == ["docker", "run"]]
         self.assertEqual(len(commands), 6)
         for cmd in commands:
             self.assertIn("--network=none", cmd)
             self.assertIn("--pull=never", cmd)
+        corrupt = True
+        with patch("builtins.print"), self.assertRaisesRegex(ValueError, "Unexpected gateway release labels on linux/arm64"):
+            images.smoke(Path("archives"), "1.88.0", digests)
+        corrupt = False
+        label_version = "1.89.0"
         with patch("builtins.print"), self.assertRaisesRegex(ValueError, "Unexpected forgepilot version"):
             images.smoke(Path("archives"), "1.89.0", digests)
 

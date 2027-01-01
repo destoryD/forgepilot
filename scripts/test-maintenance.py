@@ -1805,6 +1805,8 @@ class Compatibility(unittest.TestCase):
         self.fake("BACKUPS", self.path)
         self.old = "sha256:" + "1" * 64
         self.new = "sha256:" + "2" * 64
+        self.labels = {}
+        self.label_reads = []
         self.running = self.old
         self.stopped = b""
         self.previous_hash = "a" * 64
@@ -1835,6 +1837,12 @@ class Compatibility(unittest.TestCase):
         return value
 
     def output(self, *args, stderr=None):
+        if args[:-1] == ("docker", "image", "inspect", "-f", ops.RELEASE_FORMAT):
+            image = args[-1]
+            self.assertRegex(image, r"^sha256:[0-9a-f]{64}$")
+            self.assertEqual(stderr, ops.subprocess.PIPE)
+            self.label_reads.append(image)
+            return json.dumps({"id": image, **self.labels.get(image, {})}).encode()
         if args[-3:] == ("config", "--format", "json"):
             self.assertEqual(stderr, ops.subprocess.PIPE)
             self.assertEqual(args[:-3], tuple(self.d.compose))
@@ -3030,6 +3038,137 @@ class Compatibility(unittest.TestCase):
                                Mock(returncode=0, stdout=json.dumps(self.merged).encode()))
         self.addCleanup(patcher.stop)
         return patcher.start()
+
+    @staticmethod
+    def release_pair(source="https://github.com/destoryD/forgepilot", *, marked=True):
+        common = {ops.SOURCE: source, ops.VERSION: "1.91.0", ops.REVISION: "a" * 40}
+        if not marked:
+            return common.copy(), common.copy()
+        return ({**common, ops.COMPONENT: "server"}, {**common, ops.COMPONENT: "runner"})
+
+    def test_prebuilt_matching_published_and_unmarked_local_images(self):
+        self.prebuilt_fixture()
+        legacy = self.release_pair(marked=False)
+        legacy[1][ops.SOURCE] = legacy[1][ops.SOURCE].upper()
+        for server, runner in (self.release_pair(), legacy, self.release_pair("https://github.com/team-1/repo.2"),
+                               ({ops.SOURCE: "https://github.com/base/image"}, {ops.VERSION: "base"})):
+            self.labels = {self.new: server, self.candidate_runner: runner}
+            self.label_reads.clear()
+            self.run.reset_mock()
+            self.d.prebuilt("doctor")
+            self.assertEqual(self.label_reads, [self.new, self.candidate_runner])
+            self.assertEqual(self.run.call_count, 2)
+            self.assertTrue(all("-doctor" in c.args for c in self.run.call_args_list))
+
+    def test_prebuilt_mixed_release_stops_before_doctors_tags_or_downtime(self):
+        self.prebuilt_fixture()
+        server, runner = self.release_pair()
+        a, b = self.release_pair(marked=False)
+        cases = [
+            ("mixed-markers", server, b), ("missing-server", {}, runner),
+            ("missing-legacy-runner", a, {}), ("missing-legacy-server", {}, b),
+            ("swapped", runner, server), ("duplicate-role", server, server),
+            ("gateway", server, {**runner, ops.COMPONENT: "gateway"}),
+            ("empty-marker", {**a, ops.COMPONENT: ""}, b),
+            ("version", server, {**runner, ops.VERSION: "1.90.0"}),
+            ("revision", server, {**runner, ops.REVISION: "b"*40}),
+            ("source", server, {**runner, ops.SOURCE: "https://github.com/other/forgepilot"}),
+            ("legacy-version", a, {**b, ops.VERSION: "1.90.0"}),
+            ("legacy-revision", a, {**b, ops.REVISION: "b"*40}),
+        ]
+        for key, value in ((ops.VERSION, "v1.91.0"), (ops.REVISION, "private-marker"),
+                           (ops.REVISION, "0"*40), (ops.SOURCE, "https://github.com/user/repo/private-marker")):
+            cases.append((key, {**server, key: value}, {**runner, key: value}))
+            cases.append(("missing-" + key, {k:v for k,v in server.items() if k != key},
+                          {k:v for k,v in runner.items() if k != key}))
+        for name, control, worker in cases:
+            self.labels = {self.new: control, self.candidate_runner: worker}
+            for action in ("doctor", "up", "upgrade"):
+                with self.subTest(case=name, action=action), self.assertRaisesRegex(ValueError, "runner") as exc:
+                    self.d.prebuilt(action)
+                self.assertNotIn("private-marker", str(exc.exception))
+        self.labels = {self.new: a}
+        self.candidate_runner = self.new
+        with self.assertRaisesRegex(ValueError, "distinct images"):
+            self.d.prebuilt("upgrade")
+        self.render.assert_not_called()
+        self.run.assert_not_called()
+        self.probe.assert_not_called()
+        self.d.initial_state.assert_not_called()
+        self.d.start.assert_not_called()
+        self.assertFalse(self.path.exists())
+
+    def test_prebuilt_label_lookup_exposes_only_selected_fields_and_fails_closed(self):
+        self.prebuilt_fixture()
+        self.assertEqual(set(ops.RELEASE_LABELS), {"io.forgepilot.component", "org.opencontainers.image.source",
+                                                  "org.opencontainers.image.version", "org.opencontainers.image.revision"})
+        for field in ops.RELEASE_LABELS:
+            self.assertIn(json.dumps(field), ops.RELEASE_FORMAT)
+        # Docker's raw metadata map may omit the Labels key entirely.
+        self.assertIn('(index .Config "Labels")', ops.RELEASE_FORMAT)
+        self.assertNotIn("json .Config", ops.RELEASE_FORMAT)
+        self.assertNotIn(".Env", ops.RELEASE_FORMAT)
+        inspect = ops.output
+        for raw in (b"private-marker", b"{}", b"null", json.dumps({"id":self.old}).encode(),
+                    json.dumps({"id":self.new, ops.COMPONENT:None}).encode(),
+                    json.dumps({"id":self.new, "private-marker":"unexpected"}).encode(), None):
+            def error(*args, stderr=None):
+                if args[-1] != self.new:
+                    return inspect(*args, stderr=stderr)
+                self.assertEqual(stderr, ops.subprocess.PIPE)
+                if raw is None:
+                    raise ops.subprocess.CalledProcessError(1, args, stderr=b"private-marker")
+                return raw
+            with patch.object(ops, "output", error), self.assertRaisesRegex(ValueError, "release labels") as exc:
+                self.d.prebuilt("up")
+            self.assertNotIn("private-marker", str(exc.exception))
+        self.render.assert_not_called()
+        self.run.assert_not_called()
+
+    def test_prebuilt_demo_checks_marked_component_without_requiring_runner(self):
+        self.prebuilt_fixture(live=False)
+        server, _ = self.release_pair()
+        for role in ("", "runner", "gateway"):
+            self.labels = {self.new: {**server, ops.COMPONENT: role}}
+            with self.assertRaisesRegex(ValueError, "server image"):
+                self.d.prebuilt("up")
+        self.run.assert_not_called()
+        self.labels = {self.new: server}
+        self.d.prebuilt("up")
+        self.d.start.assert_called_once()
+
+    def test_prebuilt_rechecks_image_ids_before_each_mounted_doctor(self):
+        self.prebuilt_fixture()
+        server, runner = self.release_pair()
+        self.labels = {self.new: server, self.candidate_runner: runner}
+        def switch(*args, **kwargs):
+            if "-doctor" in args:
+                self.candidate_runner = self.old
+        self.run.side_effect = switch
+        with self.assertRaisesRegex(ValueError, "images changed before preflight"):
+            self.d.prebuilt("up")
+        self.assertEqual(self.run.call_count, 1)
+        self.assertIn("forgepilot", self.run.call_args.args)
+        self.d.initial_state.assert_not_called()
+        self.d.start.assert_not_called()
+
+    def test_prebuilt_release_check_follows_rollback_pins_but_checks_staged_upgrade(self):
+        previous = self.active_pair()
+        d = self.d
+        before = {p: p.read_bytes() for p in self.path.iterdir()}
+        server, runner = self.release_pair()
+        self.labels = {previous["forgepilot"]: server, previous["runner"]: runner,
+                       self.new: server, self.candidate_runner: {**runner, ops.REVISION:"b"*40}}
+        for name, image in previous.items():
+            self.merged["services"][name]["image"] = ops.rollback_tag(image)
+        self.label_reads.clear()
+        d.prebuilt("doctor")
+        self.assertEqual(self.label_reads, [previous["forgepilot"], previous["runner"]])
+        self.run.reset_mock()
+        with self.assertRaisesRegex(ValueError, "same repository"):
+            d.prebuilt("upgrade")
+        self.run.assert_not_called()
+        self.assertEqual({p: p.read_bytes() for p in self.path.iterdir()}, before)
 
     def test_prebuilt_demo_doctor_and_clean_install(self):
         self.prebuilt_fixture(live=False)

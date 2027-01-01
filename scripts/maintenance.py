@@ -1594,10 +1594,11 @@ class Deployment:
         self.check_volume(config)
         return data
 
-    def preflight(self, *, prebuilt=False):
+    def preflight(self, *, prebuilt_images=None):
         # Unlike the offline state probes, these one-off services need the
         # deployment's real mounts and environment. Doctor never opens state.
         # Do not restart dependencies or fetch replacements for built images.
+        prebuilt = prebuilt_images is not None
         if self.mode == "live" and not prebuilt:
             self.check_volume()
         opts = {"data": self.doctor_overlay()} if prebuilt else {}
@@ -1605,9 +1606,16 @@ class Deployment:
         control = ["forgepilot", "-doctor", "-listen", ":8080"]
         if self.mode == "live":
             control += ["-config", CONFIG, "-runner-socket", "/run/forgepilot/runner.sock"]
-        run(*once, *control, **opts)
+
+        def doctor(*command):
+            # Compose can resolve project tags again for each one-off service.
+            if prebuilt:
+                require(self.local_images() == prebuilt_images, "Local images changed before preflight")
+            run(*once, *command, **opts)
+
+        doctor(*control)
         if self.mode == "live":
-            run(*once, "runner", "-doctor", "-config", CONFIG, **opts)
+            doctor("runner", "-doctor", "-config", CONFIG)
 
     def require_data_volume(self, controller):
         # One inspect. Effective mounts cover legacy Binds. A volume subpath
@@ -1756,8 +1764,9 @@ class Deployment:
         if action == "up":
             self.require_unused_project()
         images = self.local_images()
+        check_prebuilt_release(images)
         config = self.config_bytes()
-        self.preflight(prebuilt=True)
+        self.preflight(prebuilt_images=images)
         require(self.local_images() == images and self.config_bytes() == config,
                 "Local images or configuration changed during preflight")
         if action == "doctor":
@@ -1792,7 +1801,7 @@ class Deployment:
         state = snapshot(raw, self.mode)
         idle(state)
         config = self.config_bytes()
-        self.preflight(prebuilt=self.restart_images is not None)
+        self.preflight(prebuilt_images=self.restart_images)
         validate_image(images["forgepilot"], self.mode, raw, state, config)
         require(self.current() == raw and self.containers() == containers,
                 "Running deployment or state changed during preflight. Recheck pause and retry.")
@@ -1834,6 +1843,7 @@ class Deployment:
         containers = self.containers()
         if prebuilt:
             local = self.local_images()
+            check_prebuilt_release(local)
         if prebuilt or active is not None:
             images = self.attached_images(containers)
             require(active is None or images == active["images"],
@@ -1862,7 +1872,7 @@ class Deployment:
         target = pinned_image(images["forgepilot"])
         controller = controller_hash(target)
         config = self.config_bytes()
-        self.preflight(prebuilt=prebuilt)
+        self.preflight(prebuilt_images=local if prebuilt else None)
         current = self.current()
         state = snapshot(current, self.mode)
         idle(state)
@@ -2022,6 +2032,59 @@ def image_id(tag):
     value = output("docker", "image", "inspect", "-f", "{{.Id}}", tag).decode().strip()
     require(re.fullmatch(r"sha256:[0-9a-f]{64}", value), "Invalid image ID")
     return value
+
+
+COMPONENT = "io.forgepilot.component"
+SOURCE = "org.opencontainers.image.source"
+VERSION = "org.opencontainers.image.version"
+REVISION = "org.opencontainers.image.revision"
+RELEASE_LABELS = (COMPONENT, SOURCE, VERSION, REVISION)
+# Emit only the immutable ID and the four known labels. A missing component
+# is a legacy build, whereas an explicitly empty component is malformed.
+# Docker can omit Labels on an unlabelled image. Using index avoids a
+# missing-key template failure without suppressing real inspect errors.
+RELEASE_FORMAT = ('{"id":{{json .Id}}{{range $k, $v := (index .Config "Labels")}}{{if eq $k '
+                  + " ".join(json.dumps(k) for k in RELEASE_LABELS)
+                  + '}},{{json $k}}:{{json $v}}{{end}}{{end}}}')
+
+
+def release_labels(image):
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", image), "Invalid image ID")
+    message = "Cannot verify local image release labels. Check Docker access and the imported images."
+    try:
+        fields = read_json(output("docker", "image", "inspect", "-f", RELEASE_FORMAT, image, stderr=subprocess.PIPE))
+    except (subprocess.CalledProcessError, ValueError):
+        raise ValueError(message) from None
+    require(isinstance(fields, dict) and fields.pop("id", None) == image and
+            all(k in RELEASE_LABELS and isinstance(v, str) for k, v in fields.items()), message)
+    return fields
+
+
+def check_prebuilt_release(images):
+    """Detect accidental cross-release pairing, not image authenticity."""
+    server = release_labels(images["forgepilot"])
+    if "runner" not in images:
+        require(COMPONENT not in server or server[COMPONENT] == "server",
+                "Expected a ForgePilot server image. Check the demo project tag.")
+        return
+    runner = release_labels(images["runner"])
+    if COMPONENT in server or COMPONENT in runner:
+        require(server.get(COMPONENT) == "server" and runner.get(COMPONENT) == "runner",
+                "Expected matching ForgePilot server and runner components. Check both project tags.")
+    elif not any(labels.get(SOURCE, "").lower() == "https://github.com/destoryd/forgepilot"
+                 for labels in (server, runner)):
+        # Untagged local builds may inherit unrelated base image metadata.
+        return
+
+    source = server.get(SOURCE, "").lower()
+    version, revision = server.get(VERSION, ""), server.get(REVISION, "")
+    require(images["forgepilot"] != images["runner"] and
+            re.fullmatch(r"https://github\.com/[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+", source) and
+            source.rsplit("/", 1)[1] not in (".", "..") and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) and
+            re.fullmatch(r"[0-9a-f]{40}", revision) and revision != "0" * 40 and
+            (source, version, revision) == (runner.get(SOURCE, "").lower(), runner.get(VERSION), runner.get(REVISION)),
+            "Server and runner must be distinct images from the same repository, version and commit. "
+            "Import both images from one release and check the project tags.")
 
 
 def pinned_image(image):

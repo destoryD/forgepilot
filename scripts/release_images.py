@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 
@@ -48,16 +49,26 @@ def copy_verified(source, destination, digest):
         raise ValueError(f"Unexpected digest for {destination}")
 
 
+def release_labels(component, release):
+    return {
+        "io.forgepilot.component": component,
+        "org.opencontainers.image.source": "https://github.com/" + os.environ["GITHUB_REPOSITORY"],
+        "org.opencontainers.image.revision": os.environ["GITHUB_SHA"],
+        "org.opencontainers.image.version": release,
+    }
+
+
 def build(directory, release):
     directory.mkdir(parents=True, exist_ok=True)
     digests = {}
     for name in IMAGES:
         target = ["gateway"] if name == "gateway" else ["--target", name, "."]
+        labels = []
+        for key, value in release_labels(name, release).items():
+            labels.extend(("--label", f"{key}={value}"))
         subprocess.run([
             "docker", "buildx", "build", "--platform", ",".join(PLATFORMS),
-            "--label", "org.opencontainers.image.source=https://github.com/" + os.environ["GITHUB_REPOSITORY"],
-            "--label", "org.opencontainers.image.revision=" + os.environ["GITHUB_SHA"],
-            "--label", "org.opencontainers.image.version=" + release,
+            *labels,
             "--output", f"type=oci,dest={directory / (name + '.tar')}", *target,
         ], check=True)
         digests[name] = inspect(archive(directory, name))
@@ -66,6 +77,10 @@ def build(directory, release):
 
 
 def smoke(directory, release, digests):
+    # Read back just the deployment metadata with the offline installer's
+    # inspect template. This also catches lost labels in either OCI copy.
+    installer = runpy.run_path(str(Path(__file__).with_name("maintenance.py")))
+    pairs = {platform: {} for platform in PLATFORMS}
     for name, digest in digests.items():
         # Exercise the same full-index copy as GHCR, entirely on the build host.
         layout = f"oci:{directory / name}"
@@ -78,6 +93,11 @@ def smoke(directory, release, digests):
                 "skopeo", "--override-arch", arch, "copy",
                 layout, f"docker-daemon:{local}",
             ], check=True)
+            image = subprocess.check_output(["docker", "image", "inspect", "-f", "{{.Id}}", local], text=True).strip()
+            if installer["release_labels"](image) != release_labels(name, release):
+                raise ValueError(f"Unexpected {name} release labels on {platform}")
+            if name in ("server", "runner"):
+                pairs[platform]["forgepilot" if name == "server" else "runner"] = image
             command = [
                 "docker", "run", "--rm", "--pull=never", "--network=none",
                 "--read-only", "--platform", platform, local,
@@ -89,6 +109,9 @@ def smoke(directory, release, digests):
                 result = subprocess.run(command + ["-version"], check=True, stdout=subprocess.PIPE, text=True)
                 if result.stdout.strip() != f"{program} {release}":
                     raise ValueError(f"Unexpected {program} version on {platform}")
+    for platform, pair in pairs.items():
+        print(f"Verifying the prebuilt server and runner pair on {platform}", flush=True)
+        installer["check_prebuilt_release"](pair)
 
 
 def publish(directory, release, release_id):

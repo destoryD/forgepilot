@@ -151,13 +151,15 @@ sh scripts/deploy.sh live logs --secrets
 
 ## 从 GHCR 拉取镜像
 
+**实仓请固定同一版本。** 控制面和执行器分两个包发布，连续拉取两次 `latest` 可能跨过一次更新。1.91 起，`doctor`、`up` 和 `upgrade` 使用 `--prebuilt` 时会检查本地镜像的组件、来源、版本和提交。若提示组件或版本不一致，请重新拉取同一正式版的两个包，核对摘要和项目标签，重新运行预检。维护期间不要同时改动标签。
+
 选择[正式版](https://github.com/destoryD/forgepilot/releases)，确认对应的 [Release Docker images](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 已成功发布。进入同一版本的项目目录，使用支持 `!reset` 和 `up --wait` 的 Compose 插件、Python 3.8 以上、`sh` 和 `flock`。Docker 根据宿主机自动选择 Linux AMD64 或 ARM64。生产环境建议固定版本，按工作流摘要核对镜像摘要。
 
-以下用 `v1.90.0` 举例。将 `version` 换成已发布的版本号，去掉开头的 `v`。演示只需控制面，实仓还需执行器，使用独立 SDK 网关时再拉第三个镜像。
+以下用 `v1.91.0` 举例。将 `version` 换成已发布的版本号，去掉开头的 `v`。演示只需控制面，实仓还需执行器，使用独立 SDK 网关时再拉第三个镜像。
 
 ```sh
 set -e
-version=1.90.0
+version=1.91.0
 docker pull "ghcr.io/destoryd/forgepilot-server:$version"
 docker pull "ghcr.io/destoryd/forgepilot-runner:$version"
 docker pull "ghcr.io/destoryd/forgepilot-gateway:$version"
@@ -192,20 +194,20 @@ sh scripts/deploy.sh live up --prebuilt --secrets
 
 ```sh
 set -e
-docker build --target server -t forgepilot-server:1.90.0 .
-docker build --target runner -t forgepilot-runner:1.90.0 .
-docker image save -o ../forgepilot-1.90.0.tar forgepilot-server:1.90.0 forgepilot-runner:1.90.0
-(cd .. && sha256sum forgepilot-1.90.0.tar > forgepilot-1.90.0.tar.sha256)
+docker build --target server -t forgepilot-server:1.91.0 .
+docker build --target runner -t forgepilot-runner:1.91.0 .
+docker image save -o ../forgepilot-1.91.0.tar forgepilot-server:1.91.0 forgepilot-runner:1.91.0
+(cd .. && sha256sum forgepilot-1.91.0.tar > forgepilot-1.91.0.tar.sha256)
 ```
 
 将镜像归档和对应版本的项目文件传到目标机，独立核实来源及校验值。项目的 Linux 源码压缩包与 `docker image load` 所需的镜像归档格式不同。以下假设镜像与校验文件位于项目上一级目录。**已有部署沿用原项目名**，否则 Compose 会使用不同的数据卷。新环境为演示和实仓各用独立目录及项目名，之后的每次操作保持一致。
 
 ```sh
 set -e
-(cd .. && sha256sum -c forgepilot-1.90.0.tar.sha256)
-docker image load -i ../forgepilot-1.90.0.tar
+(cd .. && sha256sum -c forgepilot-1.91.0.tar.sha256)
+docker image load -i ../forgepilot-1.91.0.tar
 export COMPOSE_PROJECT_NAME=fp-demo
-docker image tag forgepilot-server:1.90.0 fp-demo-forgepilot:latest
+docker image tag forgepilot-server:1.91.0 fp-demo-forgepilot:latest
 sh scripts/deploy.sh demo up --prebuilt
 sh scripts/deploy.sh demo status
 ```
@@ -223,8 +225,8 @@ sh scripts/deploy.sh demo status
 ```sh
 set -e
 export COMPOSE_PROJECT_NAME=fp-prod
-docker image tag forgepilot-server:1.90.0 fp-prod-forgepilot:latest
-docker image tag forgepilot-runner:1.90.0 fp-prod-runner:latest
+docker image tag forgepilot-server:1.91.0 fp-prod-forgepilot:latest
+docker image tag forgepilot-runner:1.91.0 fp-prod-runner:latest
 sh scripts/deploy.sh live doctor --prebuilt --secrets
 sh scripts/deploy.sh live up --prebuilt --secrets
 sh scripts/deploy.sh live status --secrets
