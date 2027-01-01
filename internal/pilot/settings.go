@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"math"
 	"slices"
@@ -18,7 +17,7 @@ import (
 )
 
 // SoftwareVersion identifies both offline executables and the dashboard.
-const SoftwareVersion = "1.99.0"
+const SoftwareVersion = "1.99.1"
 
 // Only policy values can be overridden. Endpoints, commands, credentials,
 // repository scopes and listener settings remain under deployment control.
@@ -145,17 +144,16 @@ func applyOverlay(base Config, patch fields, validate func(Config) error) (Confi
 	if _, ok := patch["workflow"]; ok {
 		out.Workflow = nil
 	}
-	b, err := json.Marshal(patch)
-	if err != nil {
-		return base, err
-	}
-	if len(patch) != 0 && !configObject.Object(b, 128) {
-		return base, errors.New("设置中存在重复或大小写不规范的字段，请按配置示例填写")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(b))
-	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&out); err != nil || decoder.Decode(new(any)) != io.EOF {
-		return base, errors.New("设置类型不正确，请检查数值和选项")
+	if len(patch) != 0 {
+		b, err := json.Marshal(patch)
+		if err != nil {
+			return base, err
+		}
+		if err = json.Unmarshal(b, &out); errors.Is(err, errConfigObject) {
+			return base, errors.New("设置中存在无效预算、重复或大小写不规范的字段，请按配置示例填写")
+		} else if err != nil {
+			return base, errors.New("设置类型不正确，请检查数值和选项")
+		}
 	}
 	if err := validate(out); err != nil {
 		return Config{}, err
@@ -229,6 +227,11 @@ func (e *Engine) Settings(auth bool) SettingsView {
 }
 
 func configFields(c Config) fields {
+	// Both nil and [] enable every repository. Compare clears as arrays
+	// without changing the original config used for deployment and version IDs.
+	if c.Disabled == nil {
+		c.Disabled = []string{}
+	}
 	b, _ := json.Marshal(c)
 	var f fields
 	_ = json.Unmarshal(b, &f)
@@ -353,6 +356,11 @@ func (e *Engine) prepareSettingsLocked(req SettingsPatch) (settingsChange, error
 	// requires one label. Keep the volume readable so it can be corrected.
 	if candidate.Mode == "live" && candidate.Label != e.cfg.Label && strings.Contains(candidate.Label, ",") {
 		return settingsChange{}, errors.New("请填写单个 Issue 标签，不支持英文逗号")
+	}
+	// A redundant empty list will not be saved as an override. Match the
+	// representation restored from the deployment so the revision survives restart.
+	if len(candidate.Disabled) == 0 && len(e.defaults.Disabled) == 0 {
+		candidate.Disabled = slices.Clone(e.defaults.Disabled)
 	}
 	old, base, next := configFields(e.cfg), configFields(e.defaults), configFields(candidate)
 	change := settingsChange{candidate: candidate, values: fields{}}

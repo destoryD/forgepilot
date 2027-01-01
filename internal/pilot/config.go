@@ -69,6 +69,21 @@ type Config struct {
 func Defaults() Config {
 	return Config{Mode: "demo", Listen: "127.0.0.1:8080", Data: "data", Label: "forgepilot", Workers: 2, Daily: 20, PRs: 5, Retries: 2, Timeout: 20, PollEvery: 5, Files: 5, Lines: 300, Budget: 10, Scanners: []string{"issue", "todo", "duplicate", "missing_test"}}
 }
+
+var errConfigObject = errors.New("invalid configuration JSON, budget, duplicate fields or noncanonical field names")
+
+// The wizard, deployment and settings overlays all decode into a config
+// with defaults. Check budget tokens before float64 conversion loses them.
+func (c *Config) UnmarshalJSON(raw []byte) error {
+	if !configObject.Object(raw, 128) {
+		return errConfigObject
+	}
+	type plain Config
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	return dec.Decode((*plain)(c))
+}
+
 func ReadConfig(path string) (Config, error) {
 	c := Defaults()
 	if path != "" {
@@ -76,12 +91,7 @@ func ReadConfig(path string) (Config, error) {
 		if err != nil {
 			return c, err
 		}
-		if !configObject.Object(raw, 128) {
-			return c, errors.New("invalid configuration JSON, duplicate fields or noncanonical field names")
-		}
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&c); err != nil {
+		if err := json.Unmarshal(raw, &c); err != nil {
 			return c, err
 		}
 	}

@@ -21,6 +21,14 @@ type Schema struct {
 	root   string
 	fields Records
 	names  Records
+	check  func(record, field string, token json.Token) bool
+}
+
+// WithFieldCheck returns a schema that also checks the original JSON tokens
+// of known fields. Numbers still contain their exact spelling at this point.
+func (s Schema) WithFieldCheck(check func(record, field string, token json.Token) bool) *Schema {
+	s.check = check
+	return &s
 }
 
 func New(root string, fields Records) *Schema {
@@ -151,11 +159,12 @@ func (s *Schema) value(d *json.Decoder, kind string, depth, limit, index int, on
 				return nil, false
 			}
 			child := element
+			var known bool
 			if s == nil {
 				key = fold(key)
 			} else if fields != nil {
-				child, ok = fields[key]
-				if !ok && names[fold(key)] != "" {
+				child, known = fields[key]
+				if !known && names[fold(key)] != "" {
 					return nil, false
 				}
 			}
@@ -163,7 +172,7 @@ func (s *Schema) value(d *json.Decoder, kind string, depth, limit, index int, on
 				return nil, false
 			}
 			value, valid := s.value(d, child, depth+1, limit, -1, onNull)
-			if !valid {
+			if !valid || known && s.check != nil && !s.check(kind, key, value) {
 				return nil, false
 			}
 			if value == nil && onNull != nil {

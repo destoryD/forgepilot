@@ -26,6 +26,13 @@
 
 1.62 的任务、批量及工作流报价保持原字段。命中的规则或默认组因浮点舍入略高而按等额通过时，`attempt_usd` 等于 `max_attempt_usd`。旧批次回执不会重新计算。 对受影响的已排队重审，重启后任务回到 `failed`，原补丁仍保留。重新读取任务详情中的 `review_retry`，向用户展示最新费用并获得确认后再提交。旧确认值会失效。
 
+## 预算与仓库开关校验
+
+`POST /api/config/validate` 对无效的预算数字返回 400。`POST /api/settings` 和工作流试算拒绝将 `null` 或转换为 0 的非零数作为上限。提交金额请使用 JSON 数字。角色 `attempt_usd`、`daily_usd`，仓库 `daily_usd` 和路由 `max_attempt_usd` 的零值规则见[配置说明](configuration.md#预算金额)。
+
+`values.disabled_repos` 可填空数组来启用全部仓库，不接受 `null`。当前没有停用仓库时重复提交空数组不会生成新版本。若没有其他实际改动，设置影响预览不会列出待撤销的重审授权，执行历史对比也不会把等效列表列为差异。
+
+
 ## 子 Agent 的任务来源
 
 管理员向 `POST /api/v1/settings` 或 `POST /api/v1/workflows/preview` 提交最新 `revision` 和完整的 `values.agents`。在每个自定义角色里可指定 `"sources":["issue","ci"]`。取值与约束见[来源条件](orchestration.md#按来源选择角色)。内置角色不接受该字段。角色停用时仍要通过校验。

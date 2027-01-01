@@ -43,9 +43,9 @@ func (r *ModelRoute) UnmarshalJSON(b []byte) error {
 		return errors.New("invalid model route complexity")
 	}
 	if input.Limit != nil {
-		mantissa, _, _ := strings.Cut(strings.ToLower(string(input.Limit)), "e")
-		if string(input.Limit) == "null" || json.Unmarshal(input.Limit, &input.MaxAttemptUSD) != nil ||
-			input.MaxAttemptUSD == 0 && strings.ContainsAny(mantissa, "123456789") {
+		var valid bool
+		input.MaxAttemptUSD, valid = budgetNumber(json.Number(input.Limit))
+		if !valid {
 			return errors.New("invalid model route max_attempt_usd")
 		}
 	}

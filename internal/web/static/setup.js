@@ -389,6 +389,13 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     return args;
   }
 
+  function repoBudget(input) {
+    if (!input.validity.valid) return NaN;
+    if (!input.value) return 0;
+    // Do not let the live estimate or export fall back to a shared budget.
+    return window.ForgeAgents.losesAmount(input.value) ? NaN : Number(input.value);
+  }
+
   function readRepo(row, seen) {
     const input = name => row.querySelector(`[name="${name}"]`);
     const name = input('name').value.trim();
@@ -421,11 +428,12 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     if (paths.every(p=>excluded.some(x=>x===p || x.endsWith('/') && p.startsWith(x))))
       problem(input('exclude_paths'), '请至少保留一项允许路径。');
     if (excluded.length) result.exclude_paths=excluded;
-    for (const [field,key] of [['repo_workers','workers'],['repo_budget','daily_usd']]) {
-      const el=input(field);
-      if(!el.validity.valid) problem(el,'请检查仓库并发数和预算。');
-      if(el.valueAsNumber>0) result[key]=el.valueAsNumber;
-    }
+    const workers=input('repo_workers'), budget=input('repo_budget');
+    if (!workers.validity.valid) problem(workers,'请检查仓库并发数。');
+    if (workers.valueAsNumber>0) result.workers=workers.valueAsNumber;
+    const daily=repoBudget(budget);
+    if (!Number.isFinite(daily)) problem(budget,'仓库每日预算无效或过小。请检查金额，若要共享全局预算请留空或明确填 0。');
+    if (daily>0) result.daily_usd=daily;
     return result;
   }
 
@@ -769,7 +777,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     }
     function workflowConfig(strict=false) {
       const cfg={...optionsConfig(),agents:agentValue(),repositories:all('.setup-repo').map(row=>({
-        name:row.querySelector('[name="name"]').value.trim(),daily_usd:Number(row.querySelector('[name="repo_budget"]').value)
+        name:row.querySelector('[name="name"]').value.trim(),daily_usd:repoBudget(row.querySelector('[name="repo_budget"]'))
       }))};
       if (strict===true && cfg.invalidPrompts) problem(get('prompts'),cfg.invalidPrompts);
       if (value('routes')) {
@@ -815,7 +823,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       const cfg=workflowConfig();
       const hint=get('review-limit');
       hint.hidden=true;
-      if (cfg.invalidRoutes) return null;
+      if (cfg.invalidRoutes || cfg.repositories.some(repo=>!Number.isFinite(repo.daily_usd))) return null;
       if (window.ForgeAgents) {
         const costs=window.ForgeAgents.budget(cfg);
         hint.textContent=costs.warning;
@@ -971,6 +979,10 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       if (!dlg.open) return;
       error.textContent = err.message || '操作未完成，请重试。';
       error.hidden = false;
+      // The alert reduces the space available after the input first gains
+      // focus. Keep the entire invalid control visible in the resized body.
+      const control=dlg.querySelector('.body [aria-invalid="true"]:focus');
+      if (control) control.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
     }
     async function load() {
       get('loading').textContent = '正在读取当前配置…';

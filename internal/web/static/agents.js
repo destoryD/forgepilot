@@ -41,6 +41,11 @@
   const find = (el,selector) => [...el.querySelectorAll(selector)];
   const specialist = role => role === "specialist";
   const optional = role => !["main","reviewer"].includes(role);
+  const roleBudget = key => key==="daily_usd" || key==="attempt_usd";
+
+  // Role and route limits use zero for "unlimited". Check the original
+  // significand before accepting a possibly underflowed number as zero.
+  const losesAmount = raw => Number(raw)===0 && /[1-9]/.test(raw.split(/[eE]/,1)[0]);
 
   function inheritedModel(config, role, profile) {
     if (role === "main") return config.model || "";
@@ -290,7 +295,7 @@
   function number(key) {
     const [title,max,integer] = numeric[key];
     return `<label>${title}<input type="number" data-key="${key}" min="0" max="${max}"
-      step="${integer?"1":"any"}" placeholder="模型默认" inputmode="${integer?"numeric":"decimal"}"></label>`;
+      step="${integer?"1":"any"}" placeholder="${roleBudget(key)?"留空或 0 表示不限":"模型默认"}" inputmode="${integer?"numeric":"decimal"}"></label>`;
   }
   function retrySchedule(p) {
     const count = p.rate_limit_retries || 0, delay = p.retry_delay_seconds || 2;
@@ -402,7 +407,11 @@
       const key = el.dataset.key;
       if (key === "enabled") data.enabled = el.checked;
       else if (key==="prompt" && originalPrompts.has(el)) data.prompt=originalPrompts.get(el);
-      else if (numeric[key]) {
+      else if (roleBudget(key) && el.value!=="") {
+        // Keep invalid input distinct from an intentional zero or an omitted
+        // limit in the draft. Validation blocks saving, copying and export.
+        data[key]=losesAmount(el.value) ? el.value : Number(el.value);
+      } else if (numeric[key]) {
         const value = Number(el.value);
         // Preserve explicit zeroes in role files. A disabled delay stays in
         // this draft only, so temporarily clearing the count does not lose it.
@@ -629,6 +638,8 @@
             if (el.validity.badInput || !Number.isFinite(n) || n<0 || n>max || integer && !Number.isInteger(n) ||
                 retryField && raw!=="" && !/^-?\d+$/.test(raw)) {
               problem(el,`${title}应为 0 到 ${max} 之间的${integer?"整数":"数字"}。`);
+            } else if (roleBudget(key) && losesAmount(raw)) {
+              problem(el,title+"过小，会被读作 0。请提高预算，或明确填 0 取消该限制。");
             } else if (key==="context_kib" && n>0 && n<8) problem(el,"上下文为 0 或 8–256 KiB。");
           }
         }
@@ -912,5 +923,5 @@
     setValue(initial || {});
     return {getValue, setValue, applyWorkflow, validate, refresh, focusError,setPromptTemplate};
   }
-  window.ForgeAgents = {mount,validationModel,protocol,agentSDK,reservation,budget,reviewLimit,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
+  window.ForgeAgents = {mount,validationModel,protocol,agentSDK,reservation,budget,losesAmount,reviewLimit,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
 })();

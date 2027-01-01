@@ -47,6 +47,21 @@ func TestObjectWithNulls(t *testing.T) {
 	}
 }
 
+func TestSchemaChecksKnownFieldTokens(t *testing.T) {
+	base := New("record", Records{"record": {"limit": "", "children": "[]record"}})
+	checked := base.WithFieldCheck(func(record, field string, token json.Token) bool {
+		if record != "record" || field != "limit" {
+			return true
+		}
+		return token == json.Number("1e-999")
+	})
+	good := []byte(`{"children":[{"limit":1e-999}],"extra":{"limit":null}}`)
+	bad := []byte(`{"children":[{"limit":null}]}`)
+	if !checked.Object(good, 32) || checked.Object(bad, 32) || !base.Object(bad, 32) {
+		t.Fatal("unexpected validation scope or numeric conversion")
+	}
+}
+
 func FuzzRequest(f *testing.F) {
 	for _, s := range []string{`{}`, `{"a":"\ud800"}`, `{"n":1,"N":2}`, `{"a":[[1]]}`, `{"a":1e+100}`} {
 		f.Add(s)

@@ -1,5 +1,12 @@
 # 测试与验收
 
+## 预算、设置差异与目标输入
+
+运行 `go test ./internal/jsoncheck ./internal/pilot ./internal/web -run 'TestBudgetJSON|TestDisabledRepos|TestAttemptComparison|TestAttemptSettings|TestSchema'`。核对部署、向导、在线设置、停用角色、当前及历史快照。非零金额下溢时拒绝写入，真正的零沿用原规则。重启和历史回滚后仍可按原 ID 对比设置。空列表不影响已有重审授权，明确清空部署停用列表仍生效。
+
+运行 `scripts/test-maintenance.py` 核对恢复前拦截。`scripts/test-ui.cjs` 中的 `test-role-budget-input.cjs` 和 `test-setup-draft.cjs` 检查角色输入、文件、导出和仓库预算。向导使用模拟校验响应，Go HTTP 用例另行检查服务端状态码。`test-goal-unicode.cjs` 在桌面和 320 像素宽度检查五项输入、粘贴、错误定位、依赖保留和提交内容。另向临时演示服务提交以表情符号填满上限的目标和步骤，检查创建及读回。
+
+
 ## 子角色来源条件
 
 运行 `go test ./internal/pilot -run TestSpecialistSources`。同一仓库分别派发 Issue 和手动任务，模拟模型拒绝后返修，核对调用顺序、预留释放、每日支出、审批、重启与单次重审。两种来源共用路由时，验证其中一组被额度拦下或触发模型回退后，另一组仍能独立选路和领取。

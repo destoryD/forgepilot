@@ -2,7 +2,7 @@
   "use strict";
 
   const schema = "forgepilot.model_routes.v1", maxBytes = 96*1024;
-  const {projected,budget,reviewLimit,routeSources:sources,complexities,previewComplexity,routeEstimate,describeRoute} = window.ForgeAgents;
+  const {projected,budget,losesAmount,reviewLimit,routeSources:sources,complexities,previewComplexity,routeEstimate,describeRoute} = window.ForgeAgents;
   const roles = {main:"主 Agent",reviewer:"审查 Agent"};
   const prices = {input_per_million_usd:"输入",output_per_million_usd:"输出",
     cache_read_per_million_usd:"缓存读取", cache_write_per_million_usd:"缓存写入"};
@@ -96,8 +96,6 @@
     return inspect(rules,cfg)[0]?.message || "";
   }
 
-  // An underflowed nonzero cap must never become the "unlimited" sentinel.
-  const losesAmount = raw => Number(raw)===0 && /[1-9]/.test(raw.split(/[eE]/,1)[0]);
   function readAmount(input) {
     return input.validity.badInput || losesAmount(input.value) ? NaN : Number(input.value);
   }

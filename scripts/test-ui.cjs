@@ -1288,6 +1288,7 @@ async function main() {
     await page.selectOption("#pref-mobile","agents");
     assert.equal(await page.locator(field("main","model")).inputValue(),"");
     await require("./test-inactive-agents.cjs").demo({page,url,saved});
+    await require("./test-role-budget-input.cjs")({page,snap});
     await require("./test-role-drafts.cjs")({page,snap});
     await require("./test-specialist-sources.cjs")({page,snap});
     await require("./test-route-editor.cjs")({page,snap});

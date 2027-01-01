@@ -43,9 +43,20 @@ def unique_fields(pairs):
     return result
 
 
+class RoundedToZero(float):
+    """A nonzero JSON number that would lose its meaning in a budget."""
+
+
+def read_float(raw):
+    value = float(raw)
+    if value == 0 and re.search("[1-9]", raw.lower().split("e", 1)[0]):
+        return RoundedToZero(value)
+    return value
+
+
 def read_json(raw):
     try:
-        value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields, parse_float=read_float)
         # Reject non-finite numbers and lone escaped surrogates. Go replaces
         # the latter with U+FFFD, which can silently merge distinct map keys.
         json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -228,14 +239,39 @@ def has_attempt_settings(state):
     return any("settings_at_claim" in row for rows in (state.get("history") or {}).values() for row in rows or [])
 
 
+def role_profiles(values):
+    team = values.get("agents") or {}
+    if isinstance(team, dict):
+        for name in ("main", "reviewer", "planner", "repair"):
+            if isinstance(team.get(name), dict):
+                yield team[name]
+        if isinstance(team.get("specialists"), list):
+            yield from (role for role in team["specialists"] if isinstance(role, dict))
+
+
+def check_budget_limits(values):
+    # Preserve ordinary JSON handling for unrelated historical extensions.
+    # Check before re-encoding a restored snapshot or merged configuration.
+    def check(row, key):
+        if isinstance(row, dict) and key in row:
+            require(type(row[key]) in (int, float) and row[key] >= 0, "Invalid budget limit: " + key)
+
+    check(values, "daily_usd")
+    for role in role_profiles(values):
+        check(role, "daily_usd")
+        check(role, "attempt_usd")
+    for group, key in (("repositories", "daily_usd"), ("model_routes", "max_attempt_usd")):
+        if isinstance(values.get(group), list):
+            for row in values[group]:
+                check(row, key)
+
+
 def retry_records(state):
     # Profiles are embedded in optional roles and specialists. The workflow's
     # retry_delay_seconds controls task scheduling and has different bounds.
     for values in settings_overrides(state):
-        team = values.get("agents") or {}
-        roles = (team.get(name) for name in ("main", "reviewer", "planner", "repair"))
-        for profile in (*roles, *(team.get("specialists") or [])):
-            if profile and ("rate_limit_retries" in profile or "retry_delay_seconds" in profile):
+        for profile in role_profiles(values):
+            if "rate_limit_retries" in profile or "retry_delay_seconds" in profile:
                 yield "profile", profile
     for task, call in model_calls(state):
         if "rate_limit_retries" in call:
@@ -703,6 +739,7 @@ def snapshot(raw, mode):
     check_schedule_limits(state, version)
     for values in settings_overrides(state):
         check_specialist_sources(values, version)
+        check_budget_limits(values)
         workflow = values.get("workflow") or {}
         check_workflow_limits(workflow)
         if "pause_review_failure" in workflow:
@@ -920,6 +957,7 @@ def verify_rollback_config(image, config, settings, checked=None):
         require(isinstance(base, dict) and base.get("mode") == "live", "Configuration mode mismatch")
         check_workflow_limits(base.get("workflow"))
         check_specialist_sources(base)
+        check_budget_limits(base)
     except ValueError:
         raise ValueError("Invalid original mounted configuration. Verify the running container's mount "
                          "and restore its exact original live configuration before upgrading.") from None
@@ -952,6 +990,7 @@ def validate_image(image, mode, raw, state, config):
     require(isinstance(base, dict) and base.get("mode", "demo") == mode, "Configuration mode mismatch")
     check_workflow_limits(base.get("workflow"))
     check_specialist_sources(base)
+    check_budget_limits(base)
     check_state = "-check-restore-review" if "restore_review" in state else "-check-state"
     probe(image, f"exec forgepilot {check_state} {mode}", raw)
     if mode == "live" and any("rejection" in plan for plan in state.get("goal_plans", [])):

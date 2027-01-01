@@ -1639,6 +1639,36 @@ class Snapshots(unittest.TestCase):
                 d.restore(self.external_snapshot(raw))
         self.assertFalse(self.path.exists())
 
+    def test_budget_limits_never_turn_into_unlimited_on_restore(self):
+        d = object.__new__(ops.Deployment)
+        d.mode = "demo"
+        for history in (False, True):
+            teams = [retry_settings(role, {key: "LIMIT"}, history)
+                     for role in ("main", "reviewer", "planner", "repair", "specialists")
+                     for key in ("daily_usd", "attempt_usd")]
+            for values in ({"daily_usd": "LIMIT"}, {"model_routes": [{"max_attempt_usd": "LIMIT"}]}):
+                entry = {"values": values}
+                teams.append({"history": [entry]} if history else entry)
+            for settings in teams:
+                doc = json.dumps(dict(STATE, schema_version=10, settings=settings)).encode()
+                for bad in (b"null", b"true", b"1e-900", b"-2E-324", b'"0"'):
+                    raw = doc.replace(b'"LIMIT"', bad)
+                    with self.subTest(settings=settings, bad=bad), self.assertRaisesRegex(ValueError, "Invalid budget limit"):
+                        ops.backup(raw, d.mode)
+                    with self.assertRaises(ValueError):
+                        d.restore(self.external_snapshot(raw))
+                for ok in (b"0", b"0.0e-600", b"5e-324", b"0.04"):
+                    raw = doc.replace(b'"LIMIT"', ok)
+                    state = ops.snapshot(raw, d.mode)
+                    self.assertEqual(state["settings"], json.loads(raw)["settings"])
+        self.assertFalse(self.path.exists())
+
+    def test_mounted_budget_checked_before_image_probe(self):
+        for config in (b'{"daily_usd":null}', b'{"repositories":[{"daily_usd":1e-900}]}',
+                       b'{"agents":{"reviewer":{"attempt_usd":1e-500}}}'):
+            with self.assertRaisesRegex(ValueError, "Invalid budget limit"):
+                ops.validate_image("invalid", "demo", b"{}", {}, config)
+
     def test_specialist_sources_survive_backup_and_restore(self):
         sources = ["manual", "goal", "issue", "ci", "todo", "fixme", "missing_doc", "duplicate", "missing_test"]
         for history in (False, True):

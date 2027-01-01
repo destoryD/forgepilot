@@ -153,6 +153,35 @@ module.exports = async function setupDraft({page, url, snap}) {
     assert.equal(await page.inputValue("#setup-model"), "draft-model");
     await page.click("#setup-wizard nav button:first-child");
     assert.equal(await page.inputValue(name), "demo/draft");
+    const budget=page.locator('.setup-repo [name="repo_budget"]');
+    assert.equal(await budget.inputValue(),"");
+    for(const raw of ["-1e-999","1e-324"]) {
+      await budget.fill(raw);
+      await next();
+      assert.ok(await budget.evaluate(el=>el===document.activeElement));
+      assert.equal(await budget.getAttribute("aria-invalid"),"true");
+      // Chromium may reject a negative literal at the native min=0 check.
+      const message=await page.innerText("#setup-error");
+      assert.match(message,/仓库每日预算/);
+      if (!raw.startsWith("-")) assert.match(message,/过小.*共享全局预算/);
+      assert.equal(requests,0);
+    }
+    const originalSize=page.viewportSize();
+    try {
+      for (const width of [1360,320]) {
+        await page.setViewportSize({width,height:width===320?640:880});
+        await budget.fill("1e-324");
+        await next();
+        assert.ok(await budget.evaluate(el=>{
+          const box=el.getBoundingClientRect(), body=el.closest(".body").getBoundingClientRect();
+          return el===document.activeElement && box.top>=body.top && box.bottom<=body.bottom &&
+            box.bottom<=document.getElementById("setup-error").getBoundingClientRect().top;
+        }),"budget input obscured at "+width);
+        await snap((width===320?"mobile-":"")+"setup-repo-budget-input");
+      }
+    } finally { await page.setViewportSize(originalSize); }
+    await budget.fill("0.00e-999");
+    assert.equal(await budget.getAttribute("aria-invalid"),null);
     await next();
     await next();
     await next();
@@ -169,6 +198,7 @@ module.exports = async function setupDraft({page, url, snap}) {
     assert.equal(await guarded(), true, "preview discarded the draft guard");
     const checked = requests, json = await page.textContent("#setup-preview");
     assert.deepEqual(JSON.parse(json),validated);
+    assert.ok(!Object.hasOwn(validated.repositories[0],"daily_usd"),"explicit zero must inherit the global budget");
     assert.doesNotMatch(json,/prebuilt|COMPOSE_PROJECT_NAME|FORGEPILOT_PORT|fp-prod/);
     assert.match(await page.innerText("#setup-new-project"),/仅全新安装.*COMPOSE_PROJECT_NAME=.*FORGEPILOT_PORT=/);
     assert.match(await page.innerText("#setup-new-project"),/终端导出的同名变量优先/);

@@ -13,9 +13,52 @@ import (
 
 var (
 	stateFields  = storageFields()
-	stateObject  = jsoncheck.New("pilot.State", stateFields)
-	configObject = jsoncheck.New("pilot.Config", configFieldsSchema())
+	stateObject  = jsoncheck.New("pilot.State", stateFields).WithFieldCheck(validBudgetField)
+	configObject = jsoncheck.New("pilot.Config", configFieldsSchema()).WithFieldCheck(validBudgetField)
 )
+
+// Check only configuration limits. Quotes and historical receipts can
+// contain fields with the same names but are not spending policies.
+func validBudgetField(record, field string, token json.Token) bool {
+	switch record {
+	case "pilot.Config", "pilot.fields", "pilot.Repo":
+		if field != "daily_usd" {
+			return true
+		}
+	case "agent.Profile", "pilot.OptionalAgent", "pilot.Specialist":
+		if field != "daily_usd" && field != "attempt_usd" {
+			return true
+		}
+	case "pilot.ModelRoute":
+		if field != "max_attempt_usd" {
+			return true
+		}
+	default:
+		return true
+	}
+	number, ok := token.(json.Number)
+	if !ok {
+		return false
+	}
+	_, valid := budgetNumber(number)
+	return valid
+}
+
+// Null and nonzero amounts rounded to zero must not remove a limit or
+// silently inherit a default. Exponent digits do not make 0e-400 nonzero.
+func budgetNumber(number json.Number) (float64, bool) {
+	amount, err := number.Float64()
+	if err != nil {
+		return 0, false
+	}
+	if amount == 0 {
+		mantissa, _, _ := strings.Cut(strings.ToLower(number.String()), "e")
+		if strings.ContainsAny(mantissa, "123456789") {
+			return 0, false
+		}
+	}
+	return amount, true
+}
 
 func configFieldsSchema() jsoncheck.Records {
 	spec := jsoncheck.Records{}

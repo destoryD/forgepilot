@@ -112,7 +112,11 @@
 - [x] P0 在设置变更前核对排队重审的影响，防止并发换入的新授权被无声撤销。
 - [x] P1 追溯每次实仓派发使用的设置版本，覆盖重启、历史清理和同号配置切换。
 - [x] P1 按任务来源选择子角色，统一试算、调度、返修、重审、额度和离线恢复的判断。
-- [ ] P1 在执行历史中对比领取时和当前的在线设置，只列出已变化的设置项名称。
+- [x] P1 在执行历史中对比领取时和当前的在线设置，只列出已变化的设置项名称。
+- [x] P0 全局、仓库、角色与路由预算不接受转换为零的非零金额，旧状态核对当前及历史限制。
+- [x] P0 空停用列表不会因表示不同撤销排队重审，真实仓库开关变更仍可保存和回滚。
+- [x] P0 手填目标步骤按码点计数，超出上限时保留文本和已勾选依赖。
+- [ ] P1 在长期目标页按仓库、进度、任务或里程碑快速查找目标，保留当前草稿。
 - [x] P0 修复等额费用被路由上限误拦的问题，核对试算、实际领取、计费和旧版批量回执。
 - [x] P0 保存演示首装端口，源码升级先核对已创建的容器、配置与数据卷再启动。
 - [x] P0 从任务详情返回时保留列表筛选，原仓库消失后明确要求重新选择。
@@ -342,6 +346,10 @@
 
 1.99.0 用模拟仓库及模型执行 Issue、手动任务、返修与重启后单次重审。在 Edge 桌面和 320 像素下检查角色卡片、依赖、导入导出及试算，保存后重新加载核对。另用 1.97 和 1.98 的真实 GHCR 预览镜像完成 [Compose 升级与回滚](docs/testing.md#ghcr-部署向导)。
 
+1.99.0 的 [CI](https://github.com/destoryD/forgepilot/actions/runs/53112538347)、[Compose](https://github.com/destoryD/forgepilot/actions/runs/53112538321) 和 [镜像发布](https://github.com/destoryD/forgepilot/actions/runs/53112538341) 均通过。三个 `1.99.0-preview-e00a43f1bd32` 镜像的匿名双架构索引摘要与上传作业的 Docker 回拉记录一致。未写入 `latest`。
+
+1.99.1 核对预算原文、历史版本、重启与回滚，运行 221 项维护测试。Edge 桌面与 320 像素检查错误定位、原文保留、向导及角色预算，补充[输入验收步骤](docs/testing.md#预算设置差异与目标输入)。
+
 ### 历史运行注释核对
 
 上方各版本的 CI 与 Compose 链接对应原提交。对 1.39.0 至 1.54.0 的 16 个版本逐一复核，32 次首次运行中，每版 CI 的 3 个作业和 Compose 的 5 个作业都未获分配运行器。公开摘要的 128 条注释均提示账户计费或消费限额问题，未指明具体是哪一种。每个作业均无执行步骤，不能据此判断代码是否通过测试。
@@ -354,6 +362,8 @@
 
 | 模块 | 使用场景 | 实现 | 前端 | 后端 | 持久化 | API | 测试 | 缺口 | 优先级 | 验收标准 | 证据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 预算数字校验 | 极小预算不得变为无上限 | 本地已验 | 角色、向导、文件导入 | 按字段检查原始数值 | 部署及格式 10 当前和历史设置 | 配置校验、设置、试算 | Go、HTTP、Edge、维护 | 旧版已保存为 0 的原值无法获知 | P0 | 拒绝下溢或空值，真正的 0 遵守各层规则 | TestBudgetJSON、test-role-budget-input.cjs、test-maintenance.py |
+| 长期目标手动输入 | 多语言任务和里程碑说明 | 本地已验 | 五个字段计数、定位和纠错 | 沿用码点长度校验 | 成功创建时保存 | POST /api/goals | Edge 与临时演示服务 | 组合字形可含多个码点 | P0 | 粘贴不丢字，修正后依赖保留 | test-goal-unicode.cjs |
 | 子角色来源条件 | 只对部分任务增加分析或复审 | 隔离验证通过 | 角色卡、执行路线与试算 | 按原来源领取和计费 | 设置与历史，格式 10 | 设置和工作流试算 | 模拟模型、Edge、离线预检 | 旧程序可能漏读历史条件 | P1 | 非匹配角色不调用、不占预算，前置范围不足拒绝保存 | TestSpecialistSources、test-specialist-sources.cjs、test-maintenance.py |
 | 发版归档核对 | 确认发布包与受测镜像一致 | 预览已验 | Actions 运行摘要 | 发布前整组核对，复制后复读远端 | 单次构建的独立作业输出 | Actions、Skopeo | 离线脚本与实际 GHCR 回拉 | 跨组件写入非原子 | P0 | 文件、摘要或提交不符时不写入标签 | test-release-images.py、release-images.yml |
 | GHCR 部署向导 | 为新 Linux 实仓生成安装命令 | 本地已验 | 选正式或预览标签、复制命令、提示升级 | 沿用预构建预检 | 仅当前向导 | 无新增 | Edge、离线命令、真实预览镜像 | 首次正式发布待验，标签写入非原子 | P1 | 拦截无效版本、已有标签或查询失败，保留原配置 | test-setup-draft.cjs、[测试步骤](docs/testing.md#ghcr-部署向导) |
@@ -386,8 +396,8 @@
 | 任务列表往返 | 处理多页任务后继续核对同一批仓库 | 本地已验 | 详情返回、速览复制、失效提示与扫描确认 | 沿用扫描范围校验 | 仅限当前页面，不保存筛选内容 | 沿用任务和扫描接口 | 桌面、手机、浏览器历史、仓库变动 | 整页刷新后重新筛选 | P0 | 返回原列表保持筛选和有效页码，原仓库消失时要求重新选择 | test-task-scope.cjs、test-task-page.cjs |
 | 首装端口与源码升级 | 重启沿用指定项目名和演示端口，源码升级只启动核对过的服务 | 验收中 | 沿用部署指引 | 部署脚本与维护工具 | 本地环境文件、原卷与回退记录 | 命令行 | Shell、Python、Compose | 其他终端导出的变量可覆盖环境文件 | P0 | 项目名与端口写入一次且可复用，容器与预检不一致时阻止启动 | test-deploy.sh、test-prebuilt.sh、test-maintenance.py |
 | 路由等额判断 | 单轮上限恰好覆盖主模型和审查成本时仍可派发 | 本地已验 | 模型路由、工作流 | 首选和回退报价、并行预留、重审授权、付费前复查 | 保留原始账本和已有回执 | 任务、批量、工作流试算 | Go、Node、Edge | 模型返回的实际用量仍可能超出预留 | P0 | 相同额度不被误拦，确实超限仍阻止后续调用 | TestRouteCapPrecision、test-report-data.cjs、test-review-budget.cjs |
-| 执行设置差异 | 识别领取时与当前不同的全局在线设置 | 验收中 | 执行历史内只读展开 | 复用预览的字段比较 | 只读投影，沿用格式 10 | attempts 的 settings_comparison | Go、HTTP、Edge | 全局变更不证明本任务使用过某字段 | P1 | 只返回字段名，空数组表示与当前一致，不可核对则省略 | TestAttemptComparison、TestAttemptSettingsHTTP、test-attempt-volume.cjs |
-| 执行设置追溯 | 管理员核对一次派发使用的配置 | 验收中 | 执行历史、变更历史 | 按版本号和指纹精确匹配 | 格式 10 可选的版本引用 | attempts 的 settings_snapshot | Go、HTTP、Edge、CLI、维护脚本 | 旧记录不补写，历史可能已清理 | P1 | 只展示可核对的版本及状态，不返回指纹或旧配置 | TestAttemptSettings、test-attempt-volume.cjs |
+| 执行设置差异 | 识别领取时与当前不同的全局在线设置 | 本地已验 | 执行历史内只读展开 | 复用预览的字段比较 | 只读投影，沿用格式 10 | attempts 的 settings_comparison | Go、HTTP、Edge | 全局变更不证明本任务使用过某字段 | P1 | 只返回字段名，空数组表示与当前一致，不可核对则省略 | TestDisabledRepos、TestAttemptComparison、TestAttemptSettingsHTTP、test-attempt-volume.cjs |
+| 执行设置追溯 | 管理员核对一次派发使用的配置 | 本地已验 | 执行历史、变更历史 | 按版本号和指纹精确匹配 | 格式 10 可选的版本引用 | attempts 的 settings_snapshot | Go、HTTP、Edge、CLI、维护脚本 | 旧记录不补写，历史可能已清理 | P1 | 只展示可核对的版本及状态，不返回指纹或旧配置 | TestAttemptSettings、test-attempt-volume.cjs |
 | 设置变更影响 | 管理员在保存前核对会失效的单次重审 | 本地已验 | 设置、恢复与版本对比共用确认 | 按同一候选配置和授权集合核对 | 设置与任务同一次落盘 | settings/impact、settings | Go、HTTP、Edge | 已领取的任务继续使用原设置 | P0 | 授权变化须重新核对，撤销后保留补丁和费用 | TestSettingsImpact、test-review-volume.cjs |
 | 扫描范围确认 | 筛选停用仓库时避免误扫其他项目 | 本地已验 | 看板、任务发现、创建与批量 | 配置锁内核对实际扫描集合 | 核对前不写卷，原格式不变 | scan 的 expected_scope | HTTP、Engine、Edge | 旧客户端不提供预期范围 | P0 | 未经用户确认的范围变化不导致读取和入队 | TestScanScopeBeforeReads、TestScanScopeHTTP、test-task-scope.cjs |
 | 规划建议完整性 | 多个规划角色传递不同长度的分析 | 本地已验 | 执行计划、失败提示、费用与历史 | 逐组汇总和检查剩余上下文 | 沿用费用账本与任务状态 | 任务详情与执行计划 | 本地模型、条件、边界、重启 | 下游上下文可能小于合计建议上限 | P0 | 建议未超限则保留完整，超限不再派发 | TestGoalAdviceHandoff、TestAdviceEscapedMinimumBeforePaidPlan |
