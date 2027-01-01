@@ -3,6 +3,15 @@
   const byId = id => document.getElementById(id);
   const escape = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const dialog = document.createElement("section");
+  const goalLimits = {title:120,description:800}, taskLimits = {title:140,milestone:40,description:700};
+  function textField(key,label,placeholder,step) {
+    const limit=(step ? taskLimits : goalLimits)[key];
+    const id=step ? "goal-task-"+step+"-"+key : "goal-"+key;
+    const attrs=`id="${id}" ${step ? "data-goal-"+key : ""} data-goal-limit="${limit}"
+      aria-label="${label}" aria-describedby="${id}-count" placeholder="${placeholder}"`;
+    return `<label><span class="goal-field-head">${label}<span id="${id}-count">0 / ${limit}</span></span>
+      ${key==="description" ? `<textarea rows="2" ${attrs}></textarea>` : `<input ${key==="title"?"required":""} ${attrs}>`}</label>`;
+  }
   dialog.id = "goals-dialog";
   dialog.setAttribute("aria-labelledby","goal-heading");
   dialog.innerHTML = `
@@ -33,10 +42,10 @@
     <form id="goal-form" hidden>
       <div class="body">
         <div class="goal-fields">
-          <label>目标名称<input required id="goal-title" maxlength="240" placeholder="例如，完善结算流程"></label>
+          ${textField("title","目标名称","例如，完善结算流程")}
           <label>仓库<select required id="goal-repo"></select></label>
         </div>
-        <label>目标说明（可选）<textarea rows="2" maxlength="1600" id="goal-description" placeholder="所有任务共享的背景、约束和验收标准"></textarea></label>
+        ${textField("description","目标说明（可选）","所有任务共享的背景、约束和验收标准")}
         <div id="goal-split" class="goal-caption"><h3>拆分任务</h3><span id="goal-count-steps"></span></div>
         <details id="goal-plan" hidden>
           <summary>用 AI 拆分目标 <span id="goal-plan-mode">先估价，再确认</span></summary>
@@ -134,11 +143,26 @@
     repo:byId("goal-repo").value, title:byId("goal-title").value.trim(),
     description:byId("goal-description").value.trim(), ...index.fields()
   });
-  // HTML maxlength counts UTF-16 units. The service counts Unicode code
-  // points, so allow two units per character and enforce the actual limits here.
+  // HTML maxlength can silently truncate pasted text and counts UTF-16 units.
+  // Count Unicode code points in the trimmed payload, as normalizePlan does.
+  function textLength(value) {
+    let length=0;
+    for (const point of value) length++;
+    return length;
+  }
+  function showLength(input) {
+    const length=textLength(input.value.trim()), limit=Number(input.dataset.goalLimit);
+    const over=length-limit, hint=byId(input.id+"-count");
+    hint.textContent=over>0 ? `超出 ${over} 个字符，最多 ${limit}` : length+" / "+limit;
+    if (over>0) input.setAttribute("aria-invalid","true");
+    else input.removeAttribute("aria-invalid");
+  }
+  function refreshLengths(root) {
+    root.querySelectorAll("[data-goal-limit]").forEach(showLength);
+  }
   function briefError({title,description}) {
-    if ([...title].length>120) return "目标名称不能超过 120 个字符。";
-    if ([...description].length>800) return "目标说明不能超过 800 个字符。";
+    if (textLength(title)>goalLimits.title) return `目标名称不能超过 ${goalLimits.title} 个字符。`;
+    if (textLength(description)>goalLimits.description) return `目标说明不能超过 ${goalLimits.description} 个字符。`;
     return "";
   }
   const planMoney = n => n>0 && n<1e-8 ? "< $0.00000001" :
@@ -265,12 +289,12 @@
   function planRows(items) {
     const invalid = new Error("生成的任务或依赖关系无效，原草稿已保留。");
     if (!Array.isArray(items) || !items.length || items.length>board.max_tasks) throw invalid;
-    const text=(s,n)=>typeof s==="string" && [...s].length<=n;
+    const text=(s,n)=>typeof s==="string" && textLength(s)<=n;
     const names=new Set();
     const pending=items.map((s,i)=>{
       const deps=s?.depends_on ?? [];
-      if (!text(s?.title,140) || !s.title.trim() || names.has(s.title.trim().toLowerCase()) ||
-          !text(s.description ?? "",700) || !text(s.milestone ?? "",40) ||
+      if (!text(s?.title,taskLimits.title) || !s.title.trim() || names.has(s.title.trim().toLowerCase()) ||
+          !text(s.description ?? "",taskLimits.description) || !text(s.milestone ?? "",taskLimits.milestone) ||
           (s.priority!=null && typeof s.priority!=="boolean") || !Array.isArray(deps) ||
           deps.length>=items.length || new Set(deps).size!==deps.length ||
           !deps.every(n=>Number.isInteger(n) && n>0 && n<=items.length && n!==i+1)) throw invalid;
@@ -441,6 +465,7 @@
       f.description.value=item.description||"";
       f.milestone.value=item.milestone||"";
       f.priority.checked=!!item.priority;
+      refreshLengths(node);
       added.push({node,parents});
     });
     dependencies();
@@ -504,6 +529,7 @@
       f.title.value=item.title;
       f.description.value=item.description||"";
       f.milestone.value=item.milestone||"";
+      refreshLengths(row);
     }
     dependencies();
     preview.steps.forEach((item,i)=>{
@@ -742,6 +768,10 @@
   }
   function dependencies() {
     const nodes = [...steps.children];
+    const titles = nodes.map(node=>{
+      const title=fields(node).title;
+      return title.hasAttribute("aria-invalid") ? "任务名称过长" : escape(title.value.trim() || "未命名任务");
+    });
     for (const [idx, node] of nodes.entries()) {
       const zone = node.querySelector(".goal-deps");
       const chosen = new Set([...zone.querySelectorAll("input:checked")].map(c=>c.value));
@@ -750,7 +780,7 @@
       zone.hidden = !idx;
       zone.innerHTML = idx ? "<span>等待以下任务完成</span>" + nodes.slice(0,idx).map((parent,i) =>
         `<label><input type="checkbox" data-goal-dependency value="${parent.dataset.step}" ${chosen.has(parent.dataset.step)?"checked":""}>
-          <span>#${i+1} ${escape(fields(parent).title.value.trim() || "未命名任务")}</span></label>`).join("") : "";
+          <span>#${i+1} ${titles[i]}</span></label>`).join("") : "";
     }
     const limit = Math.min(board.remaining,board.max_tasks);
     byId("goal-count-steps").textContent = nodes.length + " / " + limit;
@@ -764,10 +794,10 @@
     node.innerHTML = `<legend></legend>
       <button type="button" data-goal-remove class="plain" aria-label="移除任务">移除</button>
       <div class="goal-fields">
-        <label>任务名称<input required data-goal-title maxlength="140" placeholder="明确一个可独立验收的改动"></label>
-        <label>里程碑（可选）<input data-goal-milestone maxlength="40" placeholder="例如，第一阶段"></label>
+        ${textField("title","任务名称","明确一个可独立验收的改动",node.dataset.step)}
+        ${textField("milestone","里程碑（可选）","例如，第一阶段",node.dataset.step)}
       </div>
-      <label>任务描述（可选）<textarea data-goal-description maxlength="700" rows="2" placeholder="本次范围、测试用例或验收要求"></textarea></label>
+      ${textField("description","任务描述（可选）","本次范围、测试用例或验收要求",node.dataset.step)}
       <label class="goal-priority"><input type="checkbox" data-goal-priority> 优先调度</label>
       <div class="goal-deps"></div>`;
     steps.append(node);
@@ -797,6 +827,7 @@
     form.hidden = false;
     steps.replaceChildren();
     if (!recover) addStep();
+    refreshLengths(form);
     dirty = false;
     byId("goal-guidance").textContent = board.mode === "demo" ?
       "本地演示使用固定补丁，不会写入 GitHub。目标和任务将一起保存。" :
@@ -825,6 +856,7 @@
     load();
   }
   form.oninput = event => {
+    if (event.target.hasAttribute("data-goal-limit")) showLength(event.target);
     if (lookupOnly || event.target.id==="goal-index-q") return;
     dirty = true;
     if (event.target.hasAttribute("data-goal-title")) dependencies();
@@ -843,6 +875,13 @@
   form.onsubmit = async event => {
     event.preventDefault();
     if (lookupOnly || form.hidden || saving || planning || !board || !operate()) return;
+    refreshLengths(form);
+    const invalid=form.querySelector("[data-goal-limit][aria-invalid=true]");
+    if (invalid) {
+      invalid.focus({preventScroll:true});
+      invalid.scrollIntoView({block:"center",inline:"nearest"});
+      return;
+    }
     if (suggestion && !window.confirm("AI 建议尚未填入。仅提交下方已编辑的任务？")) return;
     if(byId("goal-outline").value.trim() && !window.confirm("清单尚未填入任务列表。忽略清单，仅提交下方已编辑的任务？"))return;
     const nodes = [...steps.children];
@@ -855,8 +894,6 @@
       })
     };
     if (!payload.title || payload.steps.some(s=>!s.title)) return explain("请填写目标和每项任务的名称。");
-    const error=briefError(payload);
-    if (error) return explain(error);
     if (new TextEncoder().encode(JSON.stringify(payload)).length>128*1024) return explain("计划总长度超过 128 KiB，请缩短说明或减少任务。");
     if (board.mode === "live" && !window.confirm("在 "+payload.repo+" 创建 "+nodes.length+" 个任务？执行可能产生费用并写入草稿 PR。")) return;
     const request = ++serial;
