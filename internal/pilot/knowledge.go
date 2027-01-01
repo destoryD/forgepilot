@@ -45,6 +45,14 @@ func failureGroup(t *Task) string {
 	if t.Status != "failed" {
 		return ""
 	}
+	// A retained patch passed its tests. The operator guidance mentions
+	// both tests and review, but neither supplied a negative verdict.
+	switch t.ReviewStop {
+	case reviewService:
+		return "模型调用"
+	case reviewCapacity:
+		return "模型名额等待超时"
+	}
 	// Do not expose raw exception messages or remote service responses.
 	msg := strings.ToLower(t.Error)
 	for _, rule := range []struct {

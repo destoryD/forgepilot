@@ -463,13 +463,15 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		// The worker was still live at settlement. Shutdown after release
 		// cannot invalidate the observed preflight limit or renew consent.
 		current.fail("GitHub 限流，本轮尚未复测或调用模型。已保留原补丁，请重新确认复测与审查费用")
-	case res.review != nil && (bindingStop || res.reviewWait || current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
+	case res.review != nil && (sdkStop || res.reviewWait || current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
 		// A storage or policy limit must never turn a manual stop into a
 		// new paid coding attempt, even when the patch cannot be retained.
 		reason := "独立审查服务暂不可用"
 		current.ReviewStop = reviewService
 		if bindingStop {
 			reason = agent.ErrSDKBindingMismatch.Error()
+		} else if errors.Is(err, agent.ErrSDKRejected) {
+			reason = agent.ErrSDKRejected.Error()
 		} else if res.reviewWait {
 			current.ReviewStop = reviewCapacity
 			reason = "独立审查等待模型并发名额超时"

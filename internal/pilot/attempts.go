@@ -193,6 +193,8 @@ func (e *Engine) finishAttempt(t *Task, err error, interrupted bool) {
 			a.Failure = "审查未通过"
 		} else if errors.Is(err, errModelSeatTimeout) {
 			a.Failure = "模型名额等待超时"
+		} else if t.ReviewStop == reviewService {
+			a.Failure = failureGroup(t)
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			a.Failure = "执行超时"
 		} else if err != nil {

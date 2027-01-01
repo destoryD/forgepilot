@@ -209,13 +209,14 @@ func (e *Engine) reviewDataAllowed(t *Task, changes map[string]string, r Repo) b
 }
 
 // Retention requires every failed branch to be a local seat timeout, a
-// temporary provider failure or a definite SDK binding rejection. A refusal,
-// malformed answer or uncertain write vetoes retention for the entire wave.
+// temporary provider failure or a definite pre-dispatch SDK rejection. A
+// refusal, billed failure, malformed answer or uncertain write vetoes
+// retention for the entire wave, including parallel or fallback roles.
 func temporaryReviewFailure(err error) bool {
 	if err == nil || agent.UncertainResult(err) {
 		return false
 	}
-	if err == errModelSeatTimeout || err == agent.ErrSDKBindingMismatch {
+	if err == errModelSeatTimeout || err == agent.ErrSDKBindingMismatch || agent.SDKRejection(err) == agent.ErrSDKRejected {
 		return true
 	}
 	switch v := err.(type) {
