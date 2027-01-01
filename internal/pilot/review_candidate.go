@@ -18,12 +18,14 @@ type reviewCandidate struct {
 	SourceAttempt      int               `json:"source_attempt"`
 	BaseSHA            string            `json:"base_sha"`
 	Changes            map[string]string `json:"changes"`
+	InputBytes         reviewInputSize   `json:"review_input_bytes,omitempty"`
 	Digest             string            `json:"digest"`
 	AuthorizedRevision string            `json:"authorized_revision,omitempty"`
 }
 type reviewCandidates map[string]reviewCandidate
 type sourceAttempt int
 type reviewPause bool
+type reviewInputSize int
 
 const (
 	maxReviewCandidates = 32
@@ -31,6 +33,17 @@ const (
 )
 
 var errReviewStorage = errors.New("invalid saved review candidate")
+
+// Absence means a legacy candidate without a measurement. Explicit zero
+// or null would silently disable the context check on a newer record.
+func (v *reviewInputSize) UnmarshalJSON(raw []byte) error {
+	var n int
+	if json.Unmarshal(raw, &n) != nil || n < 1 || n > agent.ReviewInputOverflow {
+		return errReviewStorage
+	}
+	*v = reviewInputSize(n)
+	return nil
+}
 
 func (v *sourceAttempt) UnmarshalJSON(raw []byte) error {
 	var n *int
@@ -81,8 +94,12 @@ func (c reviewCandidate) checksum(t *Task) string {
 	if len(deps) == 0 {
 		deps = nil
 	} // omitempty on the task survives a restart
-	return digest([]any{c.SourceAttempt, c.BaseSHA, c.Changes, t.ID, t.Key, t.Repo, t.Base, t.Branch, t.Source, t.IssueNumber,
+	original := digest([]any{c.SourceAttempt, c.BaseSHA, c.Changes, t.ID, t.Key, t.Repo, t.Base, t.Branch, t.Source, t.IssueNumber,
 		t.Title, t.Description, t.Feedback, t.Files, t.Diff, t.Summary, t.GoalID, deps, t.PathInfo})
+	if c.InputBytes == 0 {
+		return original
+	}
+	return digest([]any{"review-input-v1", original, c.InputBytes})
 }
 
 func (c reviewCandidate) matches(t *Task) bool {
@@ -90,7 +107,7 @@ func (c reviewCandidate) matches(t *Task) bool {
 		len(c.Changes) == 0 || len(c.Changes) > 50 || !slices.Equal(t.Files, names(c.Changes)) ||
 		t.Number != 0 || t.Head != "" || t.PR != "" || t.Archived || t.ReservedPR || t.ApprovalID != "" || t.JournalDigest != "" || t.ManualRepair ||
 		t.Diff == "" || len(t.Diff) > 256<<10 || strings.TrimSpace(t.Summary) == "" || len(t.Summary) > 2048 || !accessDigest.MatchString(t.PathInfo.Scope) ||
-		!accessDigest.MatchString(c.Digest) {
+		c.InputBytes < 0 || c.InputBytes > agent.ReviewInputOverflow || !accessDigest.MatchString(c.Digest) {
 		return false
 	}
 	total := 0
@@ -124,7 +141,7 @@ func (s *State) validateReviewCandidates() error {
 			continue
 		}
 		n++
-		if !c.matches(t) {
+		if c.InputBytes != 0 && s.Schema < 10 || !c.matches(t) {
 			return errReviewStorage
 		}
 		switch t.Status {
@@ -169,9 +186,9 @@ func (e *Engine) initializeReviewCandidates() {
 			e.invalidateReview(t, c)
 			continue
 		}
-		// Earlier versions could authorize a review that never fits even
-		// after rollover. Retain the draft but retire that one-shot grant.
-		if reason := e.cfg.reviewBudgetBlock(t.Repo, t.Feedback != "", choice); reason != "" {
+		// Retire grants that cannot fit even on an empty day or with
+		// the current reviewer prompts. Do not consume the draft.
+		if reason, _ := e.cfg.reviewBlock(t, c, choice); reason != "" {
 			e.stopQueuedReview(t, c, reason)
 		}
 	}

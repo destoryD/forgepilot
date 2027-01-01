@@ -186,6 +186,9 @@ func (e *Engine) countAllowanceBlocks(view *Engine, at time.Time, out *Allowance
 			if replay || !e.reviewReady(t, draft) || draft.AuthorizedRevision != estimates.reviewRevision(revision, t.Feedback != "", choice) {
 				continue
 			}
+			if reason, _ := e.cfg.reviewBlock(t, draft, choice); reason != "" {
+				continue
+			}
 		}
 		amount := choice.AttemptUSD
 		if choice.Blocked || amount <= 0 || !view.canDispatchRepo(t, amount) ||

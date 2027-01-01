@@ -236,7 +236,7 @@ func (e *Engine) claim(ctx context.Context) (context.Context, Task, bool) {
 			draft = e.db.ReviewCandidates[t.ID]
 			if replay || !e.reviewReady(t, draft) || draft.AuthorizedRevision != estimates.reviewRevision(e.revision(), t.Feedback != "", choice) {
 				e.invalidateReview(t, draft)
-			} else if reason := e.cfg.reviewBudgetBlock(t.Repo, t.Feedback != "", choice); reason != "" {
+			} else if reason, _ := e.cfg.reviewBlock(t, draft, choice); reason != "" {
 				e.stopQueuedReview(t, draft, reason)
 			}
 			if t.Status == "failed" {
@@ -452,6 +452,7 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 			feedback = msg
 		}
 	}
+	_, contextStop := err.(reviewContextFailure)
 	switch {
 	case current.Status == "cancelled":
 	case issueStop != nil:
@@ -463,12 +464,14 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 		// The worker was still live at settlement. Shutdown after release
 		// cannot invalidate the observed preflight limit or renew consent.
 		current.fail("GitHub 限流，本轮尚未复测或调用模型。已保留原补丁，请重新确认复测与审查费用")
-	case res.review != nil && (sdkStop || res.reviewWait || current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
+	case res.review != nil && (contextStop || sdkStop || res.reviewWait || current.Attempt >= current.Max || t.dispatch.Workflow != nil && bool(t.dispatch.Workflow.PauseReviewFailure)):
 		// A storage or policy limit must never turn a manual stop into a
 		// new paid coding attempt, even when the patch cannot be retained.
 		reason := "独立审查服务暂不可用"
 		current.ReviewStop = reviewService
-		if bindingStop {
+		if contextStop {
+			reason = "审查阶段：输入超过模型上下文上限，未调用审查模型"
+		} else if bindingStop {
 			reason = agent.ErrSDKBindingMismatch.Error()
 		} else if errors.Is(err, agent.ErrSDKRejected) {
 			reason = agent.ErrSDKRejected.Error()
@@ -476,14 +479,17 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 			current.ReviewStop = reviewCapacity
 			reason = "独立审查等待模型并发名额超时"
 		}
-		if e.retainReview(current, res.review) {
-			current.fail(reason + "，已保留通过测试的补丁。可确认费用后重新测试并审查")
-		} else {
+		if !e.retainReview(current, res.review) {
 			current.fail(reason + "，未能保留补丁。请人工核对后决定是否从头重试")
+		} else if contextStop {
+			current.fail(reason + "。已保留通过测试的补丁，请核对重审条件和费用")
+		} else {
+			current.fail(reason + "，已保留通过测试的补丁。可确认费用后重新测试并审查")
 		}
-	case refusal == nil && (sdkStop || sdkUnavailable && !stopping && (res.permanent || current.Attempt >= current.Max)):
-		// Gateway diagnostics are not patch feedback. Preserve the
-		// original first/repair phase on an explicit full retry.
+	case contextStop || refusal == nil && (sdkStop || sdkUnavailable && !stopping && (res.permanent || current.Attempt >= current.Max)):
+		// Local input limits and gateway diagnostics are not patch
+		// feedback. Even an existing PR with no candidate must keep
+		// its original repair instructions on an explicit retry.
 		current.ReviewStop = reviewService
 		current.fail(err.Error())
 	case res.reviewWait:
@@ -812,10 +818,16 @@ func (e *Engine) execute(ctx context.Context, t Task, res *result) error {
 		// Cancellation during accounting cannot invalidate an explicit
 		// refusal or an outage already classified by every failing reviewer.
 		rejects, outage := rejectingRoles(err), temporaryReviewFailure(err)
+		_, contextStop := err.(reviewContextFailure)
 		stopped := ctx.Err()
-		res.completedCheck = stopped == nil || stopped == context.Canceled && (len(rejects) > 0 || outage)
-		if !demo && t.Number == 0 && res.completedCheck && outage {
-			res.review = &reviewCandidate{SourceAttempt: t.Attempt, BaseSHA: snap.SHA, Changes: p.Changes}
+		res.completedCheck = stopped == nil || stopped == context.Canceled && (len(rejects) > 0 || outage || contextStop)
+		if !demo && t.Number == 0 && res.completedCheck && (outage || contextStop) {
+			// A one-shot review uses the same changes and original files
+			// without writer feedback or planning advice. Save only its size.
+			req.Feedback, req.Advice = "", ""
+			if n, measureErr := agent.ReviewInputBytes(req, p); measureErr == nil {
+				res.review = &reviewCandidate{SourceAttempt: t.Attempt, BaseSHA: snap.SHA, Changes: p.Changes, InputBytes: reviewInputSize(n)}
+			}
 		}
 		if res.completedCheck && len(rejects) > 0 {
 			res.repetition = repeatedPatch(t, r, snap.SHA, p.Changes, "review", rejects)

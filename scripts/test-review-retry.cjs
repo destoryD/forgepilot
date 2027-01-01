@@ -86,7 +86,11 @@ module.exports=async function reviewRetryUI({page,url,id,snap=async()=>{}}) {
       await close();
     }
     await reload("admin");
+    const contextReason="重审输入超出审查角色的上下文，请增大上下文上限或缩短角色指令后重新确认";
+    const contextStop={...base,revision:undefined,blocked_reason:contextReason,context_blocked:true};
     for (const patch of [{archived:true},{pr_number:12},{review_retry:undefined},
+      {review_retry:{...base,context_blocked:true}},{review_retry:{...base,context_blocked:"true"}},
+      {review_retry:{...contextStop,revision:base.revision}},{review_retry:{...contextStop,plan:proposed}},
       {review_retry:{...base,source_attempt:2}},{review_retry:{...base,revision:"invalid"}},
       {review_retry:{...base,estimate_usd:-1}},{review_retry:{...base,base_sha:"incomplete"}}]) {
       extra=patch;
@@ -95,6 +99,14 @@ module.exports=async function reviewRetryUI({page,url,id,snap=async()=>{}}) {
       await close();
     }
     extra={};
+    offer=contextStop;
+    await open();
+    assert.match(await page.innerText("#review-retry-title"),/单次重审超出上下文/);
+    assert.ok((await page.innerText("#review-retry-limit")).includes(contextReason));
+    assert.doesNotMatch(await page.innerText(panel),/超出预算|当日尚未消费|拆分任务/);
+    assert.equal(await page.locator([check,button,wait,"#review-quote-plan"].join(",")).count(),0);
+    await close();
+    assert.deepEqual(posts,[]);
     // Do not display a mismatched plan as part of consent. The valid
     // quote and explicit confirmation remain usable on older servers.
     for (const plan of [{...proposed,approval:"conditional"},{...proposed,review_only:false},

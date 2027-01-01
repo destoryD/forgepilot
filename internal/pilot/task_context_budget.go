@@ -40,6 +40,20 @@ func (feedbackOverflow) Error() string {
 }
 func (feedbackOverflow) Unwrap() error { return agent.ErrTaskContext }
 
+// Only the final local check, before the first reviewer is invoked, may
+// return this directly. The same error from an adapter is not evidence
+// that the review stopped before dispatch.
+type reviewContextFailure struct{ error }
+
+func (e reviewContextFailure) Unwrap() error { return e.error }
+
+func (c Config) contextProfile(r role) (agent.Profile, error) {
+	profile := r.profile
+	prompt, err := c.effectivePrompt(profile)
+	profile.Prompt, profile.PromptTemplate = prompt, ""
+	return profile, err
+}
+
 // A small context on a later reviewer must stop earlier paid calls. Do not
 // include task text, role names or prompts in diagnostic messages.
 func checkTaskContext(t Task, req agent.Task, patch *agent.Proposal, waves [][]role) (string, error) {
@@ -51,12 +65,10 @@ func checkTaskContext(t Task, req agent.Task, patch *agent.Proposal, waves [][]r
 			return "plan", adviceOverflow{}
 		}
 		for _, r := range wave {
-			profile := r.profile
-			prompt, err := t.dispatch.effectivePrompt(profile)
+			profile, err := t.dispatch.contextProfile(r)
 			if err != nil {
 				return "", err
 			}
-			profile.Prompt, profile.PromptTemplate = prompt, ""
 			if err := profile.CheckTaskContext(r.stage, req, patch); err != nil {
 				stage := map[string]string{"plan": "规划", "code": "编码", "review": "审查"}[r.stage]
 				return r.stage, fmt.Errorf("%s阶段：%w", stage, err)
@@ -91,4 +103,58 @@ func contextLimitStage(cfg Config, repo Repo, t *Task) string {
 		return stage
 	}
 	return ""
+}
+
+// Re-evaluate the selected route at quote, recovery and claim time. The
+// measurement excludes system prompts so a settings change can make the
+// same draft fit. Never infer changed regions from a rendered diff.
+func (c Config) reviewBlock(t *Task, draft reviewCandidate, choice TaskEstimate) (reason string, contextBlocked bool) {
+	if c.Mode != "live" || choice.Blocked {
+		return "", false
+	}
+	repair := t.Feedback != ""
+	if reason := c.reviewBudgetBlock(t.Repo, repair, choice); reason != "" {
+		return reason, false
+	}
+	const (
+		tooLarge = "重审输入超过所有审查模型可用的上下文上限，请拆分任务或缩小补丁后重新生成"
+		adjust   = "重审输入超出审查角色的上下文，请增大上下文上限或缩短角色指令后重新确认"
+		invalid  = "无法核对重审上下文，请检查仓库策略和审查角色配置"
+	)
+	cfg, err := c.withModelRoute(choice.Route).withRepoPolicy(c.effectivePolicy(t.Repo))
+	if err != nil {
+		return invalid, true
+	}
+	if draft.InputBytes == 0 {
+		// Older records can prove an overflow only for the fixed inputs.
+		repo, ok := cfg.repo(t.Repo)
+		if !ok {
+			return invalid, true
+		}
+		if contextLimitStage(cfg, repo, t) == "review" {
+			return adjust, true
+		}
+		return "", false
+	}
+	if int(draft.InputBytes) > agent.MaxReviewInputBytes {
+		return tooLarge, true
+	}
+	waves, err := roleWaves(Task{dispatch: &cfg, Feedback: t.Feedback}, cfg.route(repair).after)
+	if err != nil || len(waves) == 0 {
+		return invalid, true
+	}
+	for _, wave := range waves {
+		for _, r := range wave {
+			profile, err := cfg.contextProfile(r)
+			if err != nil {
+				return invalid, true
+			}
+			if err := profile.CheckReviewInputBytes(int(draft.InputBytes)); errors.Is(err, agent.ErrTaskContext) {
+				return adjust, true
+			} else if err != nil {
+				return invalid, true
+			}
+		}
+	}
+	return "", false
 }

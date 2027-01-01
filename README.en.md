@@ -73,7 +73,7 @@ The demo exercises scheduling, policy checks, Go parsing, type checking of non-t
 - [Discover work](docs/discovery.md) from labelled issues, failing CI, TODO and FIXME markers, and missing Go tests or docs. Preview candidates and schedule scans across repositories.
 - [Plan larger changes](docs/goals.md) as dependent tasks and track progress through review and merge.
 - [Configure agents](docs/agents.md) for planning, coding, repair, review and up to six custom roles. Select providers, fallbacks, execution order and parallel groups.
-- [Retry a review](docs/agents.md#单次重审) after the gateway declines a request. Check the review costs, then retest the retained patch and run the reviewers again without paying for another coding pass.
+- [Retry a review](docs/agents.md#单次重审) when the input exceeds a reviewer's context limit or the gateway declines the request. Adjust the configuration and confirm the cost to retest and review a retained patch without repeating the coding pass.
 - [Follow each PR](docs/github.md) and update its branch after an actionable check failure or review request.
 - [Track costs](docs/allowance.md) by repository, role and model. [Planning history](docs/goal-planning-ui.md#规划被网关拒绝) distinguishes unbilled rejections from uncertain calls that need reconciliation.
 - [Delegate access](docs/access.md) through local accounts or repository-scoped tokens.

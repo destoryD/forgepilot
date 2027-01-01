@@ -527,6 +527,10 @@ def check_review_candidates(state, version, pending, by_id, calls):
             continue
         candidate = candidates[key]
         require(isinstance(candidate, dict), "Invalid review candidate")
+        if "review_input_bytes" in candidate:
+            size = candidate["review_input_bytes"]
+            require(version >= 10 and type(size) is int and 1 <= size <= (256 << 10) + 1,
+                    "Invalid saved review input size")
         attempt = candidate.get("source_attempt")
         info = task.get("path_info")
         require(type(attempt) is int and 0 < attempt < 2**63 and type(task.get("attempt")) is int

@@ -86,6 +86,7 @@
 - [x] P0 重启和同卷升级后继续遵守 GitHub API 限流截止时间，让管理员看到 UTC 截止时间。
 - [x] P1 管理员从任务详情查看服务端实际的首个派发阻碍，支持不改变任务的手动刷新。
 - [x] P0 单次重审在拉取基准时遇到明确限流且尚未复测时，保留候选并要求再次确认，避免重新编码。
+- [x] P0 审查输入超过本地上限时保留符合条件的补丁，在报价、重启和领取时阻止无法完成的授权。已有 PR 保留原返修意见。
 - [x] P0 确保升级、备份、回退核验的实仓或演示卷与运行服务实际使用的卷一致，防止同项目配置变动后切换到错误数据。
 - [x] P0 对模型接口在成功响应中同时返回错误和可用答复的情况，核对付费、停发、重启和草稿缓存。
 - [x] P1 让实仓管理员在排队任务中核对本轮计划、实际模型、备用费用及独立审查批次。
@@ -308,6 +309,8 @@
 
 1.89.0 的[审查网关拒绝与报价验收](docs/testing.md#审查网关拒绝与单次重审报价)核对 SDK 回执、计费、候选恢复、重复授权、重审角色与权限边界。
 
+1.90.0 的[审查输入验收](docs/testing.md#审查输入上限与补丁恢复)核对转义、裁剪、角色指令、确认、复测与旧候选。使用 1.89 和 1.90 控制面的 `-check-state live` 交叉检查。两版都接受旧候选，仅新版接受新增字节数的候选，两版都拒绝字节数与摘要不一致的样本。
+
 ## 功能矩阵
 
 “已有”仅指所列边界。部分表示仍有明确功能缺口。横线为不适用。
@@ -444,6 +447,7 @@
 | 角色限流重试 | 审查服务短暂限流 | 已有 | 设置、向导、试算、历史、服务商 | 共用时限、预算、退避后核对 | 格式 8 配置和调用可选字段 | settings、workflows/preview、tasks、logs、providers、metrics | TCP、重启、竞态、Edge、CLI | 等待占用并发名额，第三方拒绝请求计费待验 | P1 | 不重复规划和编码，不对不确定响应重发，限流次数可追溯 | TestRateLimitRetriesNativeProtocols、TestAgentRateLimitReviewDoesNotReplayPlanningOrCoding、TestAgentRateLimitRecheckBeforePaidRequest、test-rate-limit-retries.cjs |
 | 角色管理 | 组织多角色 | 部分 | 复制、模板、导入导出 | 四个固定槽和六个自定义槽 | 配置历史 | settings | 协议、浏览器 | 模板按阶段执行，非独立工具，费用随槽位 | P1 | 调用使用已保存模型及价格 | TestTeamDispatchReviewVetoAndRepair |
 | 工作流 | 独立质量复核 | 部分 | 依赖和路线预览 | 并行、条件、重试 | 配置和调用记录 | settings | 并发 | 子工作流、任意节点恢复及映射 | P1 | 否决阻断、并发可取消 | TestOrchestrationParallelCallsAndVeto |
+| 审查输入上限 | 审查模型无法容纳补丁 | 已有 | 任务详情区分预算与上下文，提示恢复方法 | 比较当前角色实际可用空间，复测后仍检查实际请求 | 格式 10 可选字节数与候选摘要 | tasks/{id} 的 review_retry.context_blocked、review-retry | 模型替身、重启、维护工具与浏览器 | 未计量的旧补丁仅能提前检查固定内容 | P0 | 不丢原始 CI 意见，无法执行时不收费，调整后须重新确认 | TestReviewContextRetainsEscapedPatchAcrossRestart、TestReviewContextRetiresImpossibleGrant、TestReviewContextRetryPhaseExistingPR、test-review-volume.cjs |
 | 单次重审 | 独立审查服务不可用 | 已有 | 设置、任务详情、历史与审计 | 单次领取、复测、全组重审与人审 | 格式 9，最多 32 份私有补丁 | tasks/{id}/review-retry | 模拟模型、HTTP、Edge、重启、竞态与 AMD64 Docker | 已发布 PR 和其他阶段不能复用 | P1 | 不重复编码，拒绝重复确认，过期、复测失败、收费未知均不能自动发布 | TestReviewRetryDocker、TestReviewRetryRestartsAndRechecksAllReviewers、TestReviewRetryHTTP、TestReviewCandidateCapacityNeverRequeuesPaidWork、test-review-volume.cjs |
 | 云端审查请求被拒 | 复用已经测试的补丁 | 已有 | 管理员确认前核对角色和预留 | 逐分支检查、重新报价与强制人审 | 沿用格式 10 单次候选 | tasks/{id} 的 review_retry.plan | HTTP、权限、重启与浏览器 | 结算后保存候选前强制退出可能没有补丁，云账户未验 | P0 | 禁止混合拒绝、未知账单重用，费用与实际审查路线一致 | TestAgentSDKRejectedReviewRetainsTestedPatch、TestReviewQuotePlanMatchesGrant、TestSDKReviewRetryHTTP、test-review-volume.cjs |
 | 任务中心 | 批量运维 | 部分 | 标签、复制、暂停和筛选 | 互斥、重试 | 格式 3 | tasks/batch | 浏览器及重启 | 审查以外的阶段重试和看板全量摘要 | P1 | 暂停保留退避与依赖 | TestTaskPauseRespectsDelayPriorityAndRestart、TestTaskPauseAtomicBatchAndDuplicates |

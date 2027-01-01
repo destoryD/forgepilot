@@ -164,7 +164,10 @@ func (e *Engine) runReviewers(ctx context.Context, t Task, roles []role, req age
 	if err != nil {
 		return "", err
 	}
-	if _, err := checkTaskContext(t, req, &p, waves); err != nil {
+	if stage, err := checkTaskContext(t, req, &p, waves); err != nil {
+		if stage == "review" && errors.Is(err, agent.ErrTaskContext) {
+			return "", reviewContextFailure{err}
+		}
 		return "", err
 	}
 	var verdicts []string

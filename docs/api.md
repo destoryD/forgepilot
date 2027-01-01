@@ -317,6 +317,8 @@ Content-Type: application/json
 
 ## 单次重审
 
+1.90 起，若当前角色无法容纳待重审的补丁，任务详情返回 `review_retry.context_blocked=true` 和 `blocked_reason`，仍提供 `estimate_usd`，省略 `revision`、`plan`、`wait_until`。提交旧报价返回 409，不排队、不预留费用。固定预算阻止时优先显示预算原因，省略 `context_blocked`。配置调整后重新读取详情并确认。当前端没有报价时，不能根据估价自行请求重审。
+
 1.89 起，实仓全局管理员在 `GET /api/v1/tasks/{id}` 或短路径读取失败任务时，若报价可确认，`review_retry.plan` 可预览[本轮执行计划](task-queries.md#本轮执行计划)。其中 `review_only=true`、`approval="required"`，仅含审查组，`attempt_usd` 和 `reserved_usd` 均等于 `review_retry.estimate_usd`。操作员、固定预算阻止、排队后或模型信息无法安全显示时省略该字段。确认仍然只提交 `revision` 和 `confirmed`，不接收客户端指定的模型或价格。排队后由顶层 `dispatch_plan` 提供计划。
 
 1.54 起，若该次重审超出固定预算，`review_retry` 返回 `blocked_reason` 和本次预留 `estimate_usd`，不签发 `revision`。此时提交确认返回 409。当天余额不足仍可排队。`POST /api/v1/workflows/preview` 在实仓增加 `review_first` 和 `review_repair`，包含分别选路的金额、组次和可选的 `blocked_reason`。
@@ -325,7 +327,7 @@ Content-Type: application/json
 
 若任务在复测前因快照限流停止且候选有效，任务回到 `failed`，原确认失效。再次读取详情核对新 `revision`，经人工确认后可在等待期内排队。到期仍需满足其他调度条件。没有新报价时不能套用旧授权。
 
-仅在当前身份有操作权限、任务及补丁仍在授权范围且满足条件时，`GET /api/tasks/{id}` 才附带 `review_retry`。包含来源轮次 `source_attempt`、40 位基准 `base_sha`、审查预留金额 `estimate_usd` 和排队标志 `queued`。待确认且未被固定预算阻止时有 `revision`，排队后省略。报价随服务重启、操作者、配置、任务或补丁变化失效。查看报价不产生模型调用，快照和详情不返回私有候选文件。 独立审查等待名额超时后仍以此字段为准。归档再恢复不恢复补丁，手动重试保留原审查条件。停止原因标记仅供服务内部使用。
+仅在当前身份有操作权限、任务及补丁仍在授权范围且满足条件时，`GET /api/tasks/{id}` 才附带 `review_retry`。包含来源轮次 `source_attempt`、40 位基准 `base_sha`、审查预留金额 `estimate_usd` 和排队标志 `queued`。待确认且预算、上下文检查通过时有 `revision`，排队后省略。报价随服务重启、操作者、配置、任务或补丁变化失效。查看报价不产生模型调用，快照和详情不返回私有候选文件。 独立审查等待名额超时后仍以此字段为准。归档再恢复不恢复补丁，手动重试保留原审查条件。停止原因标记仅供服务内部使用。
 
 POST 成功返回 200 和 message，审计动作 `tasks.review-retry`。请求体格式错误返回 400，权限不足返回 403，未确认、条件变化、重复或旧报价返回 409。响应丢失先重读详情，不自动重发。队列、执行中任务与历史中的 `review_source_attempt` 标记重审来源，重审通过仍要使用新 approval_id 审批。常规 retry、archive 和取消此次排队会移除候选。
 

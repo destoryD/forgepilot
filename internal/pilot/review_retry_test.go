@@ -496,6 +496,7 @@ func TestReviewCandidateRejectsStorageDamage(t *testing.T) {
 		raw := callSnapshot(t, e)
 		for _, mutate := range []func(*State, *Task, *reviewCandidate){
 			func(s *State, _ *Task, _ *reviewCandidate) { s.Schema = 8 },
+			func(s *State, j *Task, _ *reviewCandidate) { s.Schema, j.ReviewStop = 9, "" },
 			func(_ *State, j *Task, _ *reviewCandidate) { j.Diff += "extra" },
 			func(_ *State, j *Task, _ *reviewCandidate) { j.Title += "extra" },
 			func(_ *State, j *Task, _ *reviewCandidate) { j.ReviewSource++ },
@@ -505,6 +506,10 @@ func TestReviewCandidateRejectsStorageDamage(t *testing.T) {
 			func(_ *State, _ *Task, c *reviewCandidate) { c.BaseSHA = strings.Repeat("f", 40) },
 			func(_ *State, _ *Task, c *reviewCandidate) { c.AuthorizedRevision = "bad" },
 			func(_ *State, _ *Task, c *reviewCandidate) { c.SourceAttempt++ },
+			func(_ *State, j *Task, c *reviewCandidate) {
+				c.InputBytes = agent.ReviewInputOverflow + 1
+				c.Digest = c.checksum(j)
+			},
 			func(_ *State, j *Task, c *reviewCandidate) {
 				c.Changes["src/y"] = strings.Repeat("&", maxReviewBytes/5)
 				c.Digest = c.checksum(j)
@@ -520,5 +525,74 @@ func TestReviewCandidateRejectsStorageDamage(t *testing.T) {
 				t.Fatal("accepted damaged candidate")
 			}
 		}
+	}
+}
+
+func TestReviewCandidateMeasurementWireFormat(t *testing.T) {
+	for _, raw := range []string{"null", "false", "0", "-1", "1.2", `"8192"`, "262146"} {
+		var candidates reviewCandidates
+		if json.Unmarshal([]byte(`{"a":{"review_input_bytes":`+raw+`}}`), &candidates) == nil {
+			t.Fatal("invalid size", raw)
+		}
+	}
+	for _, size := range []int{1, 8192, 256 << 10, agent.ReviewInputOverflow} {
+		var candidates reviewCandidates
+		if json.Unmarshal([]byte(fmt.Sprintf(`{"a":{"review_input_bytes":%d}}`, size)), &candidates) != nil ||
+			int(candidates["a"].InputBytes) != size {
+			t.Fatal("invalid round trip", size)
+		}
+	}
+}
+
+func TestReviewContextRetiresImpossibleGrant(t *testing.T) {
+	for _, kind := range []string{"legacy", "measured", "mandatory-prompt", "overflow"} {
+		t.Run(kind, func(t *testing.T) {
+			e, _, m := failedReview(t)
+			applyPolicy(t, e, `{"agents":{"reviewer":{"context_kib":8}}}`)
+			job := e.db.Tasks[0]
+			if c := e.db.ReviewCandidates[job.ID]; c.InputBytes <= 0 {
+				t.Fatal("an outage did not record input size")
+			}
+			enqueueReview(t, e)
+			// Reproduce a previously accepted, same-settings grant that
+			// cannot fit. Earlier controllers lacked a size measurement.
+			c := e.db.ReviewCandidates[job.ID]
+			want := "增大上下文"
+			switch kind {
+			case "legacy":
+				c.InputBytes = 0
+				job.Description = strings.Repeat("检", 3900)
+			case "measured":
+				c.InputBytes = 9 << 10
+			case "mandatory-prompt":
+				c.InputBytes = 256 << 10
+				want = "拆分任务"
+			case "overflow":
+				c.InputBytes = agent.ReviewInputOverflow
+				want = "拆分任务"
+			}
+			c.Digest = c.checksum(job)
+			e.db.ReviewCandidates[job.ID] = c
+			if err := e.save(); err != nil {
+				t.Fatal(err)
+			}
+			x, f := bootCallSnapshot(t, e, callSnapshot(t, e))
+			if x.find(job.ID).Status != "failed" || x.step(t.Context()) || e.step(t.Context()) ||
+				len(f.requested) != 0 || len(m.calls) != 4 || m.tests != 1 {
+				t.Fatal("unusable grant was not retired before dispatch")
+			}
+			for _, engine := range []*Engine{x, e} {
+				task := engine.find(job.ID)
+				draft := engine.db.ReviewCandidates[job.ID]
+				q := reviewQuote(t, engine)
+				if task.Status != "failed" || task.Attempt != 1 || task.ReviewSource != 0 || !draft.matches(task) ||
+					draft.Digest != c.Digest || draft.AuthorizedRevision != "" || q.Revision != "" || q.Plan != nil ||
+					!q.ContextBlocked || !strings.Contains(q.BlockedReason, want) || !strings.Contains(task.Error, want) ||
+					engine.reserved != 0 || engine.db.Spent != job.Cost {
+					t.Fatal("context stop altered the draft or left consent active", task.Status, task.Error, q)
+				}
+				callSnapshot(t, engine)
+			}
+		})
 	}
 }

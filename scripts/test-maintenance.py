@@ -1391,6 +1391,23 @@ class Snapshots(unittest.TestCase):
             state = dict(STATE, schema_version=9, settings=settings)
             self.assertEqual(ops.snapshot(json.dumps(state).encode(), "demo"), state)
 
+    def test_review_input_measurement_survives_restore(self):
+        for queued in (False, True):
+            state = dict(review_snapshot(queued), schema_version=10)
+            for size in (1, 8192, 262144, 262145):
+                state["review_candidates"]["abc"]["review_input_bytes"] = size
+                raw = json.dumps(state).encode()
+                original = ops.snapshot(raw, "live")
+                restored = ops.snapshot(ops.restore_bytes(original, raw), "live")
+                self.assertEqual(restored["review_candidates"], state["review_candidates"])
+                for invalid in (dict(restored, restore_source_schema=9), dict(state, schema_version=9)):
+                    with self.assertRaises(ValueError):
+                        ops.snapshot(json.dumps(invalid).encode(), "live")
+            for size in (None, True, "1024", 0, -1, 1.5, 262146):
+                state["review_candidates"]["abc"]["review_input_bytes"] = size
+                with self.assertRaises(ValueError):
+                    ops.snapshot(json.dumps(state).encode(), "live")
+
     def test_review_candidate_count_and_sorted_paths(self):
         state = review_snapshot()
         row = state["review_candidates"]["abc"]

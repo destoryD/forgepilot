@@ -12,15 +12,16 @@ import (
 // ReviewRetryQuote contains no proposal bytes. Only the actor who requested
 // the current quote can accept it, and only while the task remains failed.
 type ReviewRetryQuote struct {
-	SourceAttempt int           `json:"source_attempt"`
-	BaseSHA       string        `json:"base_sha"`
-	EstimateUSD   float64       `json:"estimate_usd"`
-	Revision      string        `json:"revision,omitempty"`
-	Queued        bool          `json:"queued"`
-	WaitUntil     string        `json:"wait_until,omitempty"`
-	BlockedReason string        `json:"blocked_reason,omitempty"`
-	Plan          *dispatchPlan `json:"plan,omitempty"`
-	authorization string
+	SourceAttempt  int           `json:"source_attempt"`
+	BaseSHA        string        `json:"base_sha"`
+	EstimateUSD    float64       `json:"estimate_usd"`
+	Revision       string        `json:"revision,omitempty"`
+	Queued         bool          `json:"queued"`
+	WaitUntil      string        `json:"wait_until,omitempty"`
+	BlockedReason  string        `json:"blocked_reason,omitempty"`
+	ContextBlocked bool          `json:"context_blocked,omitempty"`
+	Plan           *dispatchPlan `json:"plan,omitempty"`
+	authorization  string
 }
 
 type ReviewRetryInput struct {
@@ -85,7 +86,7 @@ func (e *Engine) reviewSelectionLocked(actor AccessEntry, t *Task) (*ReviewRetry
 		return nil, &choice
 	}
 	q := &ReviewRetryQuote{SourceAttempt: c.SourceAttempt, BaseSHA: c.BaseSHA, EstimateUSD: choice.AttemptUSD, Queued: queued}
-	q.BlockedReason = e.cfg.reviewBudgetBlock(t.Repo, t.Feedback != "", choice)
+	q.BlockedReason, q.ContextBlocked = e.cfg.reviewBlock(&next, c, choice)
 	if q.BlockedReason != "" {
 		// Never sign an estimate that cannot be admitted on any day.
 		return q, &choice

@@ -309,25 +309,64 @@ type change struct {
 	After  string `json:"after"`
 }
 
-// Only trim shared prefix/suffix. Never hide a changed region from review.
+// ReviewInputOverflow marks a request beyond the largest supported context.
+const ReviewInputOverflow = (256 << 10) + 1
+
+// MaxReviewInputBytes leaves space for the mandatory review instructions,
+// even with the largest context and no additional operator guidance.
+const MaxReviewInputBytes = ReviewInputOverflow - 1 - len(reviewPrompt)
+
+// ReviewInputBytes measures the serialized user input without storing source
+// excerpts. Callers supply the task as it will be presented to the reviewer.
+// Sizes above 256 KiB saturate at ReviewInputOverflow.
+func ReviewInputBytes(t Task, p Proposal) (int, error) {
+	_, n, err := measureReviewInput(t, p, ReviewInputOverflow-1)
+	return n, err
+}
+
+// CheckReviewInputBytes applies the current role's system prompt and context
+// limit to a previously measured request. The live review still checks input.
+func (p Profile) CheckReviewInputBytes(n int) error {
+	spec, err := p.taskSpec("review")
+	if err != nil {
+		return err
+	}
+	if n <= 0 || n > spec.userBytes {
+		return ErrTaskContext
+	}
+	return nil
+}
+
 func reviewInput(t Task, p Proposal, userBytes int) (request, error) {
+	req, n, err := measureReviewInput(t, p, userBytes)
+	if err == nil && n > userBytes {
+		return request{}, ErrTaskContext
+	}
+	return req, err
+}
+
+// Trim only shared prefix/suffix. A valid but oversized request returns no
+// partial payload and a size of limit+1. Invalid input remains an error.
+func measureReviewInput(t Task, p Proposal, limit int) (request, int, error) {
 	req, err := taskRequest(t)
 	if err != nil {
-		return req, err
+		return req, 0, err
 	}
 	if len(p.Changes) == 0 || len(p.Changes) > 50 {
-		return req, fmt.Errorf("invalid review changeset size")
+		return req, 0, fmt.Errorf("invalid review changeset size")
 	}
 	names := make([]string, 0, len(p.Changes))
-	for name := range p.Changes {
+	for name, b := range p.Changes {
+		a := t.Files[name]
+		if !visible(name) || !text(a) || !text(b) || a == b || b == "" {
+			return req, 0, fmt.Errorf("invalid file in changeset")
+		}
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	remaining := limit
 	for _, name := range names {
 		a, b := t.Files[name], p.Changes[name]
-		if !visible(name) || !text(a) || !text(b) || a == b || b == "" {
-			return req, fmt.Errorf("invalid file in changeset")
-		}
 		i, j := 0, 0
 		for i < min(len(a), len(b)) && a[i] == b[i] {
 			i++
@@ -342,14 +381,15 @@ func reviewInput(t Task, p Proposal, userBytes int) (request, error) {
 		for trim > 0 && (!utf8.RuneStart(a[len(a)-trim]) || !utf8.RuneStart(b[len(b)-trim])) {
 			trim--
 		}
-		if len(a)+len(b)-2*(start+trim) > userBytes {
-			return req, ErrTaskContext
+		remaining -= len(a) + len(b) - 2*(start+trim)
+		if remaining < 0 {
+			return request{}, limit + 1, nil
 		}
 		req.Changes = append(req.Changes, change{name, a[start : len(a)-trim], b[start : len(b)-trim]})
 	}
 	encoded, _ := json.Marshal(req)
-	if len(encoded) > userBytes {
-		return req, ErrTaskContext
+	if len(encoded) > limit {
+		return request{}, limit + 1, nil
 	}
-	return req, nil
+	return req, len(encoded), nil
 }

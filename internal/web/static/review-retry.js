@@ -9,6 +9,10 @@
         typeof r.base_sha!=="string" || !/^[0-9a-f]{40}$/.test(r.base_sha) || /^0+$/.test(r.base_sha) ||
         !Number.isFinite(r.estimate_usd) || r.estimate_usd<0) return false;
     if (r.blocked_reason!==undefined && (typeof r.blocked_reason!=="string" || !r.blocked_reason.trim())) return false;
+    // A context stop is informational only. A malformed or contradictory
+    // reply must never turn the previous quote into an actionable grant.
+    if (r.context_blocked!==undefined && (r.context_blocked!==true || !r.blocked_reason ||
+        r.queued || r.revision!==undefined || r.plan!==undefined)) return false;
     if (r.queued===true) return t.status==="queued" && t.review_source_attempt===r.source_attempt;
     return r.queued===false && t.status==="failed" &&
       (!!r.blocked_reason || typeof r.revision==="string" && /^[0-9a-f]{64}$/.test(r.revision));
@@ -41,9 +45,12 @@
   function panel(t) {
     if (!eligible(t)) return "";
     const r=t.review_retry, blocked=r.blocked_reason;
+    const title=r.context_blocked?"单次重审超出上下文":blocked?"单次重审超出预算":r.queued?"单次重审已排队":"复用补丁，重新审查";
+    const advice=r.context_blocked?"本次不会发起复测或模型调用。原补丁仍保留，未获得发布授权。":
+      "当前设置下，即使当日尚未消费也无法派发。";
     return `<section id="review-retry" aria-labelledby="review-retry-title">
       <div class="rr-heading">
-        <h4 id="review-retry-title">${icon("refresh")}${blocked?"单次重审超出预算":r.queued?"单次重审已排队":"复用补丁，重新审查"}</h4>
+        <h4 id="review-retry-title">${icon("refresh")}${title}</h4>
         <span>第 ${r.source_attempt} 次执行</span>
       </div>
       <p id="review-retry-scope">每次确认仅授权一轮完整复测和全部独立审查，跳过规划和编码。按原补丁的首次或返修条件，重新运行当前配置下所有适用的审查角色。基准提交变化时停止。通过后仍须重新人工审批。</p>
@@ -52,7 +59,7 @@
         <dt>预估费用</dt><dd><strong id="review-retry-cost">${esc(preciseMoney(r.estimate_usd))}</strong> · 含主备模型，受预算和并发限制</dd>
       </dl>
       ${window.ForgeDispatchPlan.reviewQuote(t,$("review-quote-plan")?.open)}
-      ${blocked ? `<p id="review-retry-limit" role="status">${esc(blocked)}。当前设置下，即使当日尚未消费也无法派发。</p>` :
+      ${blocked ? `<p id="review-retry-limit" role="status">${esc(blocked)}。${advice}</p>` :
         waitNotice(r)+`<p class="muted" id="review-retry-terms">若复测前读取仓库快照时遇到 GitHub 限流，且补丁仍符合重审条件，系统会保留补丁，但需重新确认。</p>
         <p class="muted" id="review-retry-wait-cost">独立审查等待并发名额超时（约 30 秒）会停止本轮。未取得名额的请求不计费，已完成的调用照常结算。若补丁仍符合重审条件，有该仓库权限的管理员或操作员须重新确认费用才能再次重审。</p>`}
       ${r.queued ? (blocked ? "" : '<p class="muted">调度暂停或额度不足时会继续等待。</p>') :

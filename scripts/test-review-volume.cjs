@@ -290,6 +290,56 @@ async function checkReviewVolume({page,url,repo,data,headers,snap,startControl,s
     assert.equal(saved.review_candidates[id].digest,c.digest);
     assert.deepEqual(saved.review_candidates[id].changes,c.changes);
     console.log("Real review retry confirmation, stale revision, atomic audit and queued restart verified without dispatch");
+
+    // Reopen a stopped, disposable volume with the saturated review input
+    // size. No source excerpts are stored and the original digest remains
+    // covered by the legacy flow above.
+    await page.goto("about:blank");
+    await stopControl();
+    const retained=saved.review_candidates[id];
+    retained.review_input_bytes=262145;
+    retained.digest=digest(["review-input-v1",c.digest,retained.review_input_bytes]);
+    fs.writeFileSync(volume,JSON.stringify(saved));
+    await startControl(dir);
+    const blocked=await get(detail),quote=blocked.review_retry;
+    assert.equal(blocked.status,"failed");
+    assert.ok(quote.context_blocked && !quote.queued);
+    assert.match(quote.blocked_reason,/上下文上限.*拆分任务.*缩小补丁/);
+    for (const key of ["revision","plan","wait_until"]) assert.equal(Object.hasOwn(quote,key),false);
+    assert.ok(!JSON.stringify(blocked).includes(retained.digest));
+    assert.equal((await submit(revoked.review_retry.revision)).status,409);
+    const writes=[];
+    const record=req=>{if (req.method()==="POST" && req.url().startsWith(url+detail)) writes.push(req.url());};
+    page.on("request",record);
+    try {
+      await page.goto(url+"/#/tasks/"+id);
+      for (const size of [viewport,{width:320,height:740}]) {
+        await page.setViewportSize(size);
+        if (size!==viewport) await page.reload();
+        await page.waitForSelector("#task-detail-page[open] #review-retry-limit");
+        assert.match(await page.innerText("#review-retry-title"),/单次重审超出上下文/);
+        const limit=await page.innerText("#review-retry-limit");
+        assert.ok(limit.includes(quote.blocked_reason));
+        assert.match(limit,/不会发起复测或模型调用.*原补丁仍保留.*未获得发布授权/);
+        assert.doesNotMatch(await page.innerText("#review-retry"),/超出预算|当日尚未消费|增大上下文/);
+        assert.equal(await page.locator("#review-retry-checked,#review-retry-submit,#review-retry-wait,#review-quote-plan,#dispatch-plan").count(),0);
+        for (const sel of ["#review-retry-limit","#review-retry","#detail-body","html"]) {
+          assert.ok(await page.locator(sel).evaluate(el=>el.scrollWidth<=el.clientWidth+1),"overflow "+sel);
+        }
+        await page.locator("#review-retry").evaluate(el=>el.scrollIntoView({block:"center"}));
+        await snap((size===viewport?"":"mobile-")+"review-context-limit");
+      }
+      assert.deepEqual(writes,[]);
+    } finally {
+      page.off("request",record);
+      await page.setViewportSize(viewport);
+    }
+    assert.deepEqual((await get(detail)).review_retry,quote);
+    assert.equal((await get("/api/state?view=summary")).spent_usd,after.spent_usd);
+    const unchanged=JSON.parse(fs.readFileSync(volume,"utf8"));
+    assert.deepEqual(unchanged.review_candidates[id],retained);
+    assert.equal(unchanged.access.audit.filter(e=>e.action==="tasks.review-retry").length,1);
+    console.log("Review input overflow blocks consent across desktop and mobile reload without changing the saved patch");
   } finally {
     await page.goto("about:blank").catch(()=>{});
     await stopControl();

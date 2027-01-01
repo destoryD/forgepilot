@@ -1,5 +1,16 @@
 # 测试与验收
 
+## 审查输入上限与补丁恢复
+
+```sh
+go test -count=3 -run 'Test(ReviewInputBytes|CheckReviewInputBytes|ReviewContext|ReviewCandidate|ManualContext)' ./internal/agent ./internal/pilot
+python3 -B -I scripts/test-maintenance.py
+```
+
+测试用本地模型替身生成需 JSON 转义的补丁。检查第一位审查员发起请求前整组停止，已有调用照常结算，复测不重做编码。通过修改角色模板与上下文、重启和重新确认，检查首次和返修角色选择。已有 PR 的回归另核对编码模型实际收到的 CI 意见。畸形字节数、过期授权和篡改摘要分别在存档、恢复和领取时检查。
+
+浏览器回归使用隔离的暂停卷和本地控制面。核对超出全局上限时不显示确认按钮，旧确认返回 409，刷新页面后仍保留补丁和原费用。检查桌面和 320 像素宽的 `review-context-limit` 截图。该场景使用预置候选，不接入外部模型或实际 GitHub 仓库。
+
 ## 审查网关拒绝与单次重审报价
 
 ```sh

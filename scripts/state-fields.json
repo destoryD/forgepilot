@@ -524,6 +524,7 @@
     "base_sha": "",
     "changes": "*",
     "digest": "",
+    "review_input_bytes": "",
     "source_attempt": ""
   },
   "pilot.scanReceipt": {
