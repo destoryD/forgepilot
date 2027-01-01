@@ -13,25 +13,36 @@ import (
 
 var (
 	stateFields  = storageFields()
-	stateObject  = jsoncheck.New("pilot.State", stateFields).WithFieldCheck(validBudgetField)
-	configObject = jsoncheck.New("pilot.Config", configFieldsSchema()).WithFieldCheck(validBudgetField)
+	stateObject  = jsoncheck.New("pilot.State", stateFields).WithFieldCheck(validPolicyField)
+	configObject = jsoncheck.New("pilot.Config", configFieldsSchema()).WithFieldCheck(validPolicyField)
 )
 
-// Check only configuration limits. Quotes and historical receipts can
-// contain fields with the same names but are not spending policies.
-func validBudgetField(record, field string, token json.Token) bool {
+// Only inspect known policy fields. Receipts and historical extensions may
+// use the same names. Check before null becomes a wildcard or default and
+// before a tiny unit price can turn into an instruction to inherit.
+func validPolicyField(record, field string, token json.Token) bool {
 	switch record {
-	case "pilot.Config", "pilot.fields", "pilot.Repo":
+	case "pilot.Config", "pilot.fields":
+		if field != "daily_usd" && field != "input_per_million_usd" && field != "output_per_million_usd" {
+			return true
+		}
+	case "pilot.Repo":
 		if field != "daily_usd" {
 			return true
 		}
-	case "agent.Profile", "pilot.OptionalAgent", "pilot.Specialist":
-		if field != "daily_usd" && field != "attempt_usd" {
+	case "agent.Profile", "pilot.OptionalAgent", "pilot.Specialist", "agent.Fallback", "pilot.ModelTarget":
+		switch field {
+		case "model", "provider", "when":
+			_, ok := token.(string)
+			return ok
+		case "daily_usd", "attempt_usd", "input_per_million_usd", "output_per_million_usd",
+			"cache_read_per_million_usd", "cache_write_per_million_usd":
+		default:
 			return true
 		}
 	case "pilot.ModelRoute":
 		if field != "max_attempt_usd" {
-			return true
+			return token != nil
 		}
 	default:
 		return true

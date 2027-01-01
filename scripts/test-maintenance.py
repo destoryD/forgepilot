@@ -144,6 +144,14 @@ def retry_settings(role, options, history=False):
     return {"history": [entry]} if history else entry
 
 
+def model_targets(options):
+    for role in ("main", "reviewer", "planner", "repair", "specialists"):
+        yield retry_settings(role, options)["values"]
+        yield retry_settings(role, {"fallback": options})["values"]
+    for slot in ("main", "reviewer"):
+        yield {"model_routes": [{"source": "issue", slot: options}]}
+
+
 def retry_plan():
     return {"key_digest": "1"*64, "request_digest": "2"*64, "repo": "sample/offline", "estimate_usd": 0.5,
             "call": {"name": "规划", "stage": "goal", "status": "failed", "time": "2026-01-01T00:00:00Z",
@@ -1668,6 +1676,81 @@ class Snapshots(unittest.TestCase):
                        b'{"agents":{"reviewer":{"attempt_usd":1e-500}}}'):
             with self.assertRaisesRegex(ValueError, "Invalid budget limit"):
                 ops.validate_image("invalid", "demo", b"{}", {}, config)
+
+    def check_invalid_model_values(self, raw, message):
+        with patch.object(ops, "probe") as probe, patch.object(ops, "target_discards_settings") as changed:
+            with self.assertRaisesRegex(ValueError, message):
+                ops.validate_image("offline", "demo", RAW, STATE, raw)
+            with self.assertRaisesRegex(ValueError, "Invalid original mounted configuration"):
+                ops.verify_rollback_config("offline", b'{"mode":"live",' + raw[1:], {})
+            probe.assert_not_called()
+            changed.assert_not_called()
+        with self.assertRaises(ValueError):
+            ops.merged_config({}, ops.read_json(raw), "demo")
+        for settings in ({"values": "VALUES"}, {"history": [{"values": "VALUES"}]}):
+            doc = json.dumps(dict(STATE, schema_version=10, settings=settings)).encode()
+            with self.assertRaisesRegex(ValueError, message):
+                ops.snapshot(doc.replace(b'"VALUES"', raw), "demo")
+
+    def test_model_prices_reject_invalid_numbers_before_inheritance(self):
+        for rate in ("input", "output", "cache_read", "cache_write"):
+            field = rate + "_per_million_usd"
+            target = {field: "PRICE"}
+            policies = list(model_targets(target))
+            if rate in ("input", "output"):
+                policies.append(target)
+            for policy in policies:
+                doc = json.dumps(policy).encode()
+                for bad in (b"null", b"false", b'"0"', b"[]", b"-1", b"1e-900", b"-2E-324"):
+                    with self.subTest(policy=policy, bad=bad):
+                        self.check_invalid_model_values(doc.replace(b'"PRICE"', bad), "Invalid model price")
+
+    def test_model_selection_rejects_explicit_null(self):
+        for key in ("provider", "model"):
+            for values in model_targets({key: None}):
+                with self.subTest(values=values):
+                    self.check_invalid_model_values(json.dumps(values).encode(), "Null model setting: " + key)
+        for key in ("repo", "source", "complexity", "main", "reviewer"):
+            values = {"model_routes": [{"main": {"model": "writer"}, key: None}]}
+            with self.subTest(key=key):
+                self.check_invalid_model_values(json.dumps(values).encode(), "Null model setting: " + key)
+        values = retry_settings("specialists", {"when": None})["values"]
+        self.check_invalid_model_values(json.dumps(values).encode(), "Null model setting: when")
+
+    def test_model_settings_cannot_be_restored_from_an_external_snapshot(self):
+        d = object.__new__(ops.Deployment)
+        d.mode = "demo"
+        for values in (b'{"agents":{"planner":{"fallback":{"cache_write_per_million_usd":1e-400}}}}',
+                       b'{"model_routes":[{"repo":null,"reviewer":{"model":"review"}}]}'):
+            state = dict(STATE, schema_version=10, settings={"history": [{"values": "VALUES"}]})
+            raw = json.dumps(state).encode().replace(b'"VALUES"', values)
+            with self.assertRaises(ValueError):
+                ops.backup(raw, d.mode)
+            with self.assertRaises(ValueError):
+                d.restore(self.external_snapshot(raw))
+        self.assertFalse(self.path.exists())
+
+    def test_model_settings_preserve_zero_inheritance_and_legacy_extensions(self):
+        target = {"model": "writer", "provider": "", "input_per_million_usd": 0,
+                  "output_per_million_usd": 0.1, "cache_read_per_million_usd": "ZERO",
+                  "cache_write_per_million_usd": 5e-324}
+        values = {"input_per_million_usd": 0, "output_per_million_usd": "ZERO",
+                  "agents": {"main": {"fallback": target}, "reviewer": {},
+                             "specialists": [{"name": "Check", "stage": "plan", "enabled": False}]},
+                  "model_routes": [{"main": target}, {"source": "issue", "reviewer": {"model": "review"}}]}
+        config = ops.read_json(json.dumps(values).encode().replace(b'"ZERO"', b"-0.00e-999"))
+        merged = ops.read_json(ops.merged_config({}, config, "demo"))
+        self.assertEqual(merged, config)
+        self.assertNotIn("provider", merged["model_routes"][1]["reviewer"])
+        self.assertEqual(merged["model_routes"][0]["main"]["provider"], "")
+        self.assertEqual(merged["model_routes"][0]["main"]["cache_write_per_million_usd"], 5e-324)
+        extension = {"model": None, "provider": None, "when": None, "input_per_million_usd": None}
+        history = {"values": {"cache_read_per_million_usd": None, "old": extension,
+                              "agents": {"main": {"when": None}}}}
+        state = dict(STATE, settings={"values": config, "history": [history]},
+                     tasks=[dict(STATE["tasks"][0], agent_calls=[extension])])
+        raw = json.dumps(state).encode()
+        self.assertEqual(ops.snapshot(ops.restore_bytes(ops.snapshot(raw, "demo")), "demo"), state)
 
     def test_specialist_sources_survive_backup_and_restore(self):
         sources = ["manual", "goal", "issue", "ci", "todo", "fixme", "missing_doc", "duplicate", "missing_test"]

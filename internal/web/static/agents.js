@@ -43,9 +43,12 @@
   const optional = role => !["main","reviewer"].includes(role);
   const roleBudget = key => key==="daily_usd" || key==="attempt_usd";
 
-  // Role and route limits use zero for "unlimited". Check the original
-  // significand before accepting a possibly underflowed number as zero.
+  // A zero limit can mean unlimited and a zero price can mean inherit.
+  // Check the original significand before accepting either interpretation.
+  const isPrice = key => Object.hasOwn(numeric,key) && key.endsWith("_per_million_usd");
   const losesAmount = raw => Number(raw)===0 && /[1-9]/.test(raw.split(/[eE]/,1)[0]);
+  const draftAmount = raw => losesAmount(raw) ? raw : Number(raw);
+  const priceWarning = title => title+"过小，会被读作 0。请核对单价，留空或填 0 表示继承。";
 
   function inheritedModel(config, role, profile) {
     if (role === "main") return config.model || "";
@@ -407,10 +410,10 @@
       const key = el.dataset.key;
       if (key === "enabled") data.enabled = el.checked;
       else if (key==="prompt" && originalPrompts.has(el)) data.prompt=originalPrompts.get(el);
-      else if (roleBudget(key) && el.value!=="") {
+      else if ((roleBudget(key) || isPrice(key)) && el.value!=="") {
         // Keep invalid input distinct from an intentional zero or an omitted
-        // limit in the draft. Validation blocks saving, copying and export.
-        data[key]=losesAmount(el.value) ? el.value : Number(el.value);
+        // amount in the draft. Validation blocks saving, copying and export.
+        data[key]=draftAmount(el.value);
       } else if (numeric[key]) {
         const value = Number(el.value);
         // Preserve explicit zeroes in role files. A disabled delay stays in
@@ -422,7 +425,7 @@
     const fallback = {};
     for (const el of find(card,"[data-fb]")) {
       if (el.type==="number") {
-        if (el.value!=="") fallback[el.dataset.fb]=Number(el.value);
+        if (el.value!=="") fallback[el.dataset.fb]=draftAmount(el.value);
       } else fallback[el.dataset.fb]=el.value;
     }
     if (fallback.model || fallback.provider || Object.keys(fallback).length>2) data.fallback=fallback;
@@ -640,6 +643,8 @@
               problem(el,`${title}应为 0 到 ${max} 之间的${integer?"整数":"数字"}。`);
             } else if (roleBudget(key) && losesAmount(raw)) {
               problem(el,title+"过小，会被读作 0。请提高预算，或明确填 0 取消该限制。");
+            } else if (isPrice(key) && losesAmount(raw)) {
+              problem(el,priceWarning(title));
             } else if (key==="context_kib" && n>0 && n<8) problem(el,"上下文为 0 或 8–256 KiB。");
           }
         }
@@ -649,7 +654,9 @@
         if(specialist(role)) window.ForgeOrchestration.validate(card,p,problem);
         for (const el of find(card,"[data-fb]")) {
           el.removeAttribute("aria-invalid");
-          if (el.type==="number" && !el.validity.valid) problem(el,"请检查备用单价。");
+          if (el.type!=="number") continue;
+          if (losesAmount(el.value)) problem(el,priceWarning("备用"+numeric[el.dataset.fb][0]));
+          else if (!el.validity.valid) problem(el,"请检查备用单价。");
         }
         const primary = validationModel(cfg,role,p);
         if (f) {
@@ -923,5 +930,5 @@
     setValue(initial || {});
     return {getValue, setValue, applyWorkflow, validate, refresh, focusError,setPromptTemplate};
   }
-  window.ForgeAgents = {mount,validationModel,protocol,agentSDK,reservation,budget,losesAmount,reviewLimit,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
+  window.ForgeAgents = {mount,validationModel,protocol,agentSDK,reservation,budget,losesAmount,isPrice,reviewLimit,routeSources,match,projected,complexities,previewComplexity,routeEstimate,describeRoute,retrySchedule};
 })();

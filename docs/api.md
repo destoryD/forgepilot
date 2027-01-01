@@ -32,6 +32,8 @@
 
 `POST /api/config/validate` 对无效的预算数字返回 400。`POST /api/settings` 和工作流试算拒绝将 `null` 或转换为 0 的非零数作为上限。提交金额请使用 JSON 数字。角色 `attempt_usd`、`daily_usd`，仓库 `daily_usd` 和路由 `max_attempt_usd` 的零值规则见[配置说明](configuration.md#预算金额)。
 
+1.100.2 将相同的数字检查用于模型单价。路由匹配字段、主选与审查目标、角色及路由目标中的模型和服务商、子角色的 `when` 都拒绝显式 `null`。配置校验返回 400，在线保存拒绝不合法的修改并保留当前版本。详见[路由字段含义](model-routes.md#配置规则)。
+
 `values.disabled_repos` 可填空数组来启用全部仓库，不接受 `null`。当前没有停用仓库时重复提交空数组不会生成新版本。若没有其他实际改动，设置影响预览不会列出待撤销的重审授权，执行历史对比也不会把等效列表列为差异。
 
 

@@ -481,6 +481,8 @@
       if (new TextEncoder().encode(val).length > 256) return "最多 256 字节。";
     } else if (val === "" || !Number.isFinite(val)) return "请输入有效数字。";
     else if (decimal(key)) {
+      if (window.ForgeAgents.isPrice(key) && window.ForgeAgents.losesAmount(byId(key).value))
+        return title+"过小，会被读作 0。请核对每百万 Token 的单价。";
       if (val <= 0 || val > max) return "金额须大于 0，最多十亿美元。";
     } else if (!Number.isSafeInteger(val) || val < min || val > max) return `请输入 ${min} 到 ${max} 之间的整数。`;
     return "";
@@ -491,14 +493,16 @@
     values = Object.fromEntries(fields.map(key => [key,read(key)]));
     edits = Object.fromEntries(fields.filter(k => !equal(values[k],setting(k))).map(k => [k,values[k]]));
     errors = {};
-    for (const [key,editor] of Object.entries(editors)) {
-      const invalid = editor.validate();
-      if (invalid) errors[key] = invalid;
-    }
+    // Validate the base inputs before derived route and role estimates.
+    // A bad unit price must focus the price field, not a dependent quote.
     for (const key of fields) {
       if (!specs[key]) continue;
       const error = validate(key);
       if (error) errors[key] = error;
+    }
+    for (const [key,editor] of Object.entries(editors)) {
+      const invalid = editor.validate();
+      if (invalid) errors[key] = invalid;
     }
     if (!isDemo()) {
       const costs = window.ForgeAgents.budget({...snapshot.config,...values});

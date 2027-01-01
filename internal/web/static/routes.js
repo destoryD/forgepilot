@@ -265,6 +265,10 @@
         }
       }
       let error=errors[0]?.message || "";
+      if (!error && cfg.mode==="live" && [cfg.input_per_million_usd,cfg.output_per_million_usd]
+          .some(rate=>!Number.isFinite(rate) || rate<=0 || rate>1e9)) {
+        error="请先在「模型与预算」中修正默认单价，再查看路由预估。";
+      }
       if (!error && cfg.mode==="live") {
         const bad=cfg.repositories?.find(r=>r.daily_usd && budget(cfg,r.name).required>r.daily_usd);
         if (bad) error="仓库 "+bad.name+" 的每日预算不足以覆盖完整执行最高预留 "+money(budget(cfg,bad.name).required)+"。";

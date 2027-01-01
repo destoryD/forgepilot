@@ -90,6 +90,20 @@ module.exports=async function reviewBudget({page,url,id,snap=async()=>{}}) {
     const budget=page.locator("#pref-reservation");
     assert.match(await budget.innerText(),/单次最高预留 \$3\.4864.*完整执行最高 \$0\.129728/);
     assert.match(await budget.innerText(),/超过全局每日预算/);
+    for (const key of ["input_per_million_usd","output_per_million_usd"]) {
+      const price=page.locator("#pref-"+key);
+      const previous=await price.inputValue();
+      await price.fill("1e-999");
+      assert.equal(await price.getAttribute("aria-invalid"),"true");
+      assert.match(await page.innerText("#pref-error-"+key),/单价过小.*读作 0/);
+      assert.match(await page.textContent("#route-result"),/修正默认单价/);
+      await page.click("#pref-save");
+      assert.ok(await price.evaluate(el=>el===document.activeElement));
+      await price.fill("0");
+      assert.match(await page.innerText("#pref-error-"+key),/金额须大于 0/);
+      await price.fill(previous);
+      assert.equal(await price.getAttribute("aria-invalid"),"false");
+    }
     await page.fill("#pref-daily_usd","0.51");
     assert.equal(await page.getAttribute("#pref-daily_usd","aria-invalid"),"false");
     assert.ok(await page.isEnabled("#pref-save"));
@@ -101,6 +115,21 @@ module.exports=async function reviewBudget({page,url,id,snap=async()=>{}}) {
     }
     assert.match(await phase("review_first").innerText(),/\$0\.69728[\s\S]*review-simple[\s\S]*全局每日预算/);
     assert.match(await phase("review_repair").innerText(),/\$3\.4864[\s\S]*review-complex/);
+    const reviewer=page.locator('.mr-rule').first().locator('[data-route-role="reviewer"]');
+    if (await reviewer.isHidden()) await page.locator('.mr-rule').first().locator('summary').first().click();
+    for (const name of ["input","output","cache_read","cache_write"]) {
+      const price=reviewer.locator('[data-route="'+name+'_per_million_usd"]');
+      const previous=await price.inputValue();
+      await price.fill("1e-999");
+      assert.equal(await price.getAttribute("aria-invalid"),"true");
+      await page.click("#pref-save");
+      assert.ok(await price.evaluate(el=>el===document.activeElement));
+      await price.fill("0e-999");
+      assert.equal(await price.getAttribute("aria-invalid"),null);
+      await price.fill(previous);
+    }
+    assert.deepEqual(unexpected,[]);
+    console.log("Global and route prices guarded before saving");
     const cap=page.locator('.mr-rule [data-route="max_attempt_usd"]').first();
     await cap.fill("0.1");
     assert.match(await phase("review_first").innerText(),/\$0\.069728[\s\S]*改用角色默认模型/);

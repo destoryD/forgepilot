@@ -44,7 +44,7 @@ def unique_fields(pairs):
 
 
 class RoundedToZero(float):
-    """A nonzero JSON number that would lose its meaning in a budget."""
+    """A nonzero JSON number that would lose its meaning in a limit or price."""
 
 
 def read_float(raw):
@@ -239,31 +239,66 @@ def has_attempt_settings(state):
     return any("settings_at_claim" in row for rows in (state.get("history") or {}).values() for row in rows or [])
 
 
+def specialist_profiles(values):
+    team = values.get("agents")
+    roles = team.get("specialists") if isinstance(team, dict) else None
+    if isinstance(roles, list):
+        yield from (role for role in roles if isinstance(role, dict))
+
+
 def role_profiles(values):
     team = values.get("agents") or {}
     if isinstance(team, dict):
         for name in ("main", "reviewer", "planner", "repair"):
             if isinstance(team.get(name), dict):
                 yield team[name]
-        if isinstance(team.get("specialists"), list):
-            yield from (role for role in team["specialists"] if isinstance(role, dict))
+        yield from specialist_profiles(values)
 
 
-def check_budget_limits(values):
-    # Preserve ordinary JSON handling for unrelated historical extensions.
-    # Check before re-encoding a restored snapshot or merged configuration.
-    def check(row, key):
-        if isinstance(row, dict) and key in row:
-            require(type(row[key]) in (int, float) and row[key] >= 0, "Invalid budget limit: " + key)
+GLOBAL_RATES = ("input_per_million_usd", "output_per_million_usd")
+MODEL_RATES = GLOBAL_RATES + ("cache_read_per_million_usd", "cache_write_per_million_usd")
 
-    check(values, "daily_usd")
+
+def check_model_settings(values):
+    # Only inspect configuration paths. Old receipts and extensions can
+    # contain the same keys without controlling pricing or model selection.
+    def amount(row, key, kind="budget limit"):
+        if key in row:
+            number = row[key]
+            require(type(number) in (int, float) and 0 <= number <= sys.float_info.max,
+                    "Invalid " + kind + ": " + key)
+
+    def nonnull(row, keys):
+        for key in keys:
+            require(key not in row or row[key] is not None, "Null model setting: " + key)
+
+    def target(row):
+        if isinstance(row, dict):
+            nonnull(row, ("model", "provider"))
+            for key in MODEL_RATES:
+                amount(row, key, "model price")
+
+    amount(values, "daily_usd")
+    for key in GLOBAL_RATES:
+        amount(values, key, "model price")
     for role in role_profiles(values):
-        check(role, "daily_usd")
-        check(role, "attempt_usd")
-    for group, key in (("repositories", "daily_usd"), ("model_routes", "max_attempt_usd")):
-        if isinstance(values.get(group), list):
-            for row in values[group]:
-                check(row, key)
+        amount(role, "daily_usd")
+        amount(role, "attempt_usd")
+        target(role)
+        target(role.get("fallback"))
+    for specialist in specialist_profiles(values):
+        nonnull(specialist, ("when",))
+    if isinstance(values.get("repositories"), list):
+        for repo in values["repositories"]:
+            if isinstance(repo, dict):
+                amount(repo, "daily_usd")
+    if isinstance(values.get("model_routes"), list):
+        for rule in values["model_routes"]:
+            if isinstance(rule, dict):
+                nonnull(rule, ("repo", "source", "complexity", "main", "reviewer"))
+                amount(rule, "max_attempt_usd")
+                target(rule.get("main"))
+                target(rule.get("reviewer"))
 
 
 def retry_records(state):
@@ -348,12 +383,7 @@ SPECIALIST_SOURCE_PROBE = (b'{"mode":"demo","agents":{"specialists":['
 
 
 def filtered_specialists(values):
-    team = values.get("agents")
-    roles = team.get("specialists") if isinstance(team, dict) else None
-    if isinstance(roles, list):
-        for role in roles:
-            if isinstance(role, dict) and "sources" in role:
-                yield role
+    return (role for role in specialist_profiles(values) if "sources" in role)
 
 
 def has_specialist_sources(state):
@@ -739,7 +769,7 @@ def snapshot(raw, mode):
     check_schedule_limits(state, version)
     for values in settings_overrides(state):
         check_specialist_sources(values, version)
-        check_budget_limits(values)
+        check_model_settings(values)
         workflow = values.get("workflow") or {}
         check_workflow_limits(workflow)
         if "pause_review_failure" in workflow:
@@ -942,6 +972,7 @@ def merged_config(base, values, mode):
     require(all(v is not None for v in values.values()), "Invalid online settings")
     effective = {**base, **values}
     require(effective.get("mode", "demo") == mode, "Invalid online settings")
+    check_model_settings(effective)
     return json.dumps(effective, allow_nan=False).encode()
 
 
@@ -957,7 +988,7 @@ def verify_rollback_config(image, config, settings, checked=None):
         require(isinstance(base, dict) and base.get("mode") == "live", "Configuration mode mismatch")
         check_workflow_limits(base.get("workflow"))
         check_specialist_sources(base)
-        check_budget_limits(base)
+        check_model_settings(base)
     except ValueError:
         raise ValueError("Invalid original mounted configuration. Verify the running container's mount "
                          "and restore its exact original live configuration before upgrading.") from None
@@ -990,7 +1021,7 @@ def validate_image(image, mode, raw, state, config):
     require(isinstance(base, dict) and base.get("mode", "demo") == mode, "Configuration mode mismatch")
     check_workflow_limits(base.get("workflow"))
     check_specialist_sources(base)
-    check_budget_limits(base)
+    check_model_settings(base)
     check_state = "-check-restore-review" if "restore_review" in state else "-check-state"
     probe(image, f"exec forgepilot {check_state} {mode}", raw)
     if mode == "live" and any("rejection" in plan for plan in state.get("goal_plans", [])):

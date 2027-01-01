@@ -80,7 +80,7 @@ go run ./cmd/forgepilot
 | [安排 Agent 分工](docs/agents.md) | 分别配置规划、编码、返修、审查和最多 6 个自定义角色。按阶段选择模型、备用服务和并行依赖。按[任务来源](docs/orchestration.md#按来源选择角色)指定哪些角色参与，试算首次、返修和重审的费用。套用工作流时保留原角色暂存的依赖和重试等待时间 |
 | [复用已测试的补丁](docs/agents.md#单次重审) | 审查输入超限或网关明确拒绝时，可保留符合条件的补丁。调整配置、核对角色和费用后，单独复测和重审，省去重新编码 |
 | [跟进草稿 PR](docs/github.md) | 跟踪 CI 与审查反馈，返修时更新原分支。[发布登记前中断](docs/call-recovery.md#发布前中断)时先核账，手动重试保留原审查阶段和反馈 |
-| [控制费用](docs/allowance.md) | 按仓库、角色和模型查费用。响应超限或中断后，[核对调用](docs/call-recovery.md#非-200-响应报告用量)与[规划记录](docs/goal-planning-ui.md#规划被网关拒绝)，确认费用后再决定是否重试 |
+| [控制费用](docs/allowance.md) | 配置[单价与预算](docs/configuration.md#预算金额)，按仓库、角色和模型查费用。响应超限或中断后，[核对调用](docs/call-recovery.md#非-200-响应报告用量)与[规划记录](docs/goal-planning-ui.md#规划被网关拒绝)，确认费用后再决定是否重试 |
 | [团队协作](docs/access.md) | 给本地账户和委派令牌划分仓库范围与操作权限，记录审批和配置变更 |
 
 ## 接入真实项目

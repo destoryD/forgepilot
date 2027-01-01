@@ -9,6 +9,8 @@
 
 ## 预算、设置差异与目标输入
 
+1.100.2 在 `TestBudgetJSONRejectsSilentRemoval`、`TestBudgetJSONExplicitZeroAndLegacyRestore` 和 `TestBudgetJSONWizardAndSettings` 中核对单价下溢、显式空值、角色轮次和路由条件。用原始配置确认省略服务商和选择默认服务商仍可区分。`test-review-budget.cjs` 在有仓库额度限制的场景检查单价错误定位，`test-role-budget-input.cjs` 覆盖主备模型、停用角色、转义字段和零值导入导出。`test-setup-draft.cjs` 检查向导生成前的输入。
+
 运行 `go test ./internal/jsoncheck ./internal/pilot ./internal/web -run 'TestBudgetJSON|TestDisabledRepos|TestAttemptComparison|TestAttemptSettings|TestSchema'`。核对部署、向导、在线设置、停用角色、当前及历史快照。非零金额下溢时拒绝写入，真正的零沿用原规则。重启和历史回滚后仍可按原 ID 对比设置。空列表不影响已有重审授权，明确清空部署停用列表仍生效。
 
 运行 `scripts/test-maintenance.py` 核对恢复前拦截。`scripts/test-ui.cjs` 中的 `test-role-budget-input.cjs` 和 `test-setup-draft.cjs` 检查角色输入、文件、导出和仓库预算。向导使用模拟校验响应，Go HTTP 用例另行检查服务端状态码。`test-goal-unicode.cjs` 在桌面和 320 像素宽度检查五项输入、粘贴、错误定位、依赖保留和提交内容。另向临时演示服务提交以表情符号填满上限的目标和步骤，检查创建及读回。

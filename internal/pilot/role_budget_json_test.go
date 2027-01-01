@@ -26,6 +26,26 @@ func TestBudgetJSONRejectsSilentRemoval(t *testing.T) {
 		`{"agents":{"specialists":[{"name":"QA","stage":"plan","enabled":false,"attempt_usd":1e-500}]}}`,
 		`{"model_routes":[{"source":"issue","main":{"model":"extra"},"max_attempt_usd":null}]}`,
 		`{"model_routes":[{"source":"issue","main":{"model":"extra"},"max_attempt_usd":1E-999}]}`,
+		`{"input_per_million_usd":-1e-500}`,
+		`{"output_per_million_usd":null}`,
+		`{"agents":{"main":{"input_per_million_usd":1e-999}}}`,
+		`{"agents":{"reviewer":{"output_per_million_usd":null}}}`,
+		`{"agents":{"planner":{"enabled":true,"cache_read_per_million_usd":1e-999}}}`,
+		`{"agents":{"repair":{"enabled":false,"cache_write_per_million_usd":-2e-324}}}`,
+		`{"agents":{"main":{"fallback":{"model":"standby","output_per_million_usd":null}}}}`,
+		`{"agents":{"specialists":[{"name":"QA","stage":"review","enabled":true,"fallback":{"model":"standby","cache_read_per_million_usd":1e-900}}]}}`,
+		`{"model_routes":[{"source":"issue","main":{"model":"extra","cache_write_per_million_usd":1e-900}}]}`,
+		`{"model_routes":[{"source":"issue","reviewer":{"model":"extra","input_per_million_usd":null}}]}`,
+		`{"model_routes":[{"source":"issue","repo":null,"main":{"model":"extra"}}]}`,
+		`{"model_routes":[{"source":null,"repo":"demo/checkout","main":{"model":"extra"}}]}`,
+		`{"model_routes":[{"source":"ci","reviewer":null,"main":{"model":"extra"}}]}`,
+		`{"model_routes":[{"source":"manual","main":null,"reviewer":{"model":"extra"}}]}`,
+		`{"model_routes":[{"source":"issue","main":{"model":"extra","provider":null}}]}`,
+		`{"agents":{"specialists":[{"name":"QA","stage":"review","enabled":true,"when":null}]}}`,
+		`{"agents":{"specialists":[{"name":"QA","stage":"review","enabled":false,"provider":null}]}}`,
+		`{"agents":{"reviewer":{"model":null}}}`,
+		`{"agents":{"repair":{"enabled":true,"provider":null}}}`,
+		`{"agents":{"main":{"fallback":{"model":"standby","provider":null}}}}`,
 	} {
 		if err := os.WriteFile(path, []byte(input), 0600); err != nil {
 			t.Fatal(err)
@@ -76,9 +96,10 @@ func TestBudgetJSONRejectsSilentRemoval(t *testing.T) {
 func TestBudgetJSONExplicitZeroAndLegacyRestore(t *testing.T) {
 	e, _ := liveHarness(t)
 	applyPolicy(t, e, `{"agents":{"main":{"daily_usd":1,"attempt_usd":1}}}`)
-	const zeros = `{"agents":{"main":{"daily_usd":-0.00e-900,"attempt_usd":0E+14},"planner":{"enabled":false,"daily_usd":5e-324},
-		"specialists":[{"enabled":true,"stage":"review","name":"QA","daily_usd":0,"attempt_usd":0.00}]},
-		"model_routes":[{"source":"issue","main":{"model":"extra"},"max_attempt_usd":0e-500}]}`
+	const zeros = `{"agents":{"main":{"daily_usd":-0.00e-900,"attempt_usd":0E+14,"input_per_million_usd":0e-600},
+		"planner":{"enabled":false,"daily_usd":5e-324,"fallback":{"model":"backup","provider":"","output_per_million_usd":0}},
+		"specialists":[{"enabled":true,"stage":"review","name":"QA","when":"","daily_usd":0,"attempt_usd":0.00,"cache_read_per_million_usd":0}]},
+		"model_routes":[{"source":"issue","main":{"model":"extra","provider":"","cache_write_per_million_usd":-0.0e-500},"max_attempt_usd":0e-500}]}`
 	applyPolicy(t, e, zeros)
 	// Preserve explicit zeros in the snapshot even when the current writer
 	// would omit them. Old deployment and revision IDs must not change.
@@ -90,6 +111,7 @@ func TestBudgetJSONExplicitZeroAndLegacyRestore(t *testing.T) {
 	team := x.cfg.team()
 	if team.Main.DailyUSD != 0 || team.Main.AttemptUSD != 0 || team.Planner.DailyUSD == 0 ||
 		len(team.Specialists) != 1 || !team.Specialists[0].Enabled || len(x.cfg.ModelRoutes) != 1 ||
+		x.cfg.ModelRoutes[0].Main.Provider == nil || *x.cfg.ModelRoutes[0].Main.Provider != "" ||
 		x.cfg.ModelRoutes[0].MaxAttemptUSD != 0 || x.revision() != e.revision() {
 		t.Fatal("explicit zero or the smallest positive amount changed on restart")
 	}
@@ -99,7 +121,7 @@ func TestBudgetJSONExplicitZeroAndLegacyRestore(t *testing.T) {
 	if err := y.UpdateSettings(SettingsPatch{Revision: y.revision(), Rollback: rev}); err != nil || y.cfg.settingsBase() != e.cfg.settingsBase() {
 		t.Fatal("explicit zeros changed the retained settings ID or policy", err)
 	}
-	legacy := []byte(`{"schema_version":4,"mode":"demo","settings":{"values":{"agents":{"reviewer":{"daily_usd":0,"temperature":null}}}},"extension":{"daily_usd":null,"attempt_usd":1e-500}}`)
+	legacy := []byte(`{"schema_version":4,"mode":"demo","settings":{"values":{"agents":{"reviewer":{"daily_usd":0,"temperature":null}}}},"extension":{"daily_usd":null,"attempt_usd":1e-500,"provider":null,"source":null,"when":null,"input_per_million_usd":1e-500}}`)
 	if err := CheckState("demo", bytes.NewReader(legacy)); err != nil {
 		t.Fatal(err)
 	}

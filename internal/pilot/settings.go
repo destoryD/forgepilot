@@ -17,7 +17,7 @@ import (
 )
 
 // SoftwareVersion identifies both offline executables and the dashboard.
-const SoftwareVersion = "1.100.1"
+const SoftwareVersion = "1.100.2"
 
 // Only policy values can be overridden. Endpoints, commands, credentials,
 // repository scopes and listener settings remain under deployment control.
@@ -150,7 +150,7 @@ func applyOverlay(base Config, patch fields, validate func(Config) error) (Confi
 			return base, err
 		}
 		if err = json.Unmarshal(b, &out); errors.Is(err, errConfigObject) {
-			return base, errors.New("设置中存在无效预算、重复或大小写不规范的字段，请按配置示例填写")
+			return base, errors.New("请核对预算、单价、模型与路由条件，避免空值、重复字段或错误的大小写")
 		} else if err != nil {
 			return base, errors.New("设置类型不正确，请检查数值和选项")
 		}

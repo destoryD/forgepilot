@@ -908,7 +908,9 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
             if (input.value && !validAlias(input.value)) problem(input, aliasHint);
           }
         }
-        for (const [key] of fields.slice(0, 3)) {
+        for (const [key, label] of fields.slice(0, 3)) {
+          if (window.ForgeAgents.isPrice(key) && window.ForgeAgents.losesAmount(value(key)))
+            problem(get(key), label + '过小，会被读作 0。请核对每百万 Token 的单价。');
           if (!(Number(value(key)) > 0)) problem(get(key), '预算和模型单价必须大于 0。');
         }
         const seen = new Set();

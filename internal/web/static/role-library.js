@@ -47,12 +47,14 @@
         // Reject non-integer wire values even if JSON.parse rounded them.
         if(key==="rate_limit_retries" || key==="retry_delay_seconds") {
           check(/^\s*:\s*-?\d+\s*[,}]/.test(source.slice(match.index+text.length)),"限流重试次数和首次等待须为整数。");
-        } else if(key==="daily_usd" || key==="attempt_usd") {
+        } else if(key==="daily_usd" || key==="attempt_usd" || window.ForgeAgents.isPrice(key)) {
           // JSON.parse has already checked the syntax, but could have
           // converted a nonzero amount to zero before profile validation.
           const token=/^\s*:\s*(-?[\d.eE+-]+)\s*[,}]/.exec(source.slice(match.index+text.length));
-          check(token,"角色预算须为数字，不设限制请填 0 或省略字段。");
-          check(!window.ForgeAgents.losesAmount(token[1]),"角色预算过小，会被读作 0。请核对每日预算和单次预算。");
+          const price=window.ForgeAgents.isPrice(key);
+          check(token,price ? "角色单价须为数字，继承请填 0 或省略字段。" : "角色预算须为数字，不设限制请填 0 或省略字段。");
+          check(!window.ForgeAgents.losesAmount(token[1]),price ? "角色单价过小，会被读作 0。请核对主备模型的单价。" :
+            "角色预算过小，会被读作 0。请核对每日预算和单次预算。");
         }
         keys.add(key);
       }

@@ -183,6 +183,33 @@ module.exports = async function setupDraft({page, url, snap}) {
     await budget.fill("0.00e-999");
     assert.equal(await budget.getAttribute("aria-invalid"),null);
     await next();
+    const invalidPrice=async (input,raw,expected)=>{
+      await input.fill(raw);
+      await next();
+      assert.equal(await input.getAttribute("aria-invalid"),"true");
+      assert.ok(await input.evaluate(el=>el===document.activeElement));
+      assert.match(await page.innerText("#setup-error"),expected);
+      assert.equal(requests,0,"invalid price reached the server");
+    };
+    for (const id of ["input_per_million_usd","output_per_million_usd"]) {
+      const input=page.locator("#setup-"+id);
+      const previous=await input.inputValue();
+      await invalidPrice(input,"1e-999",/单价.*过小.*读作 0/);
+      await input.fill(previous);
+    }
+    await page.click("#setup-agents-panel > summary");
+    const main=page.locator('#setup-agents [data-role="main"]');
+    await main.locator(".ag-advanced summary").click();
+    const rate=main.locator('[data-key="output_per_million_usd"]');
+    await invalidPrice(rate,"1e-324",/输出单价过小/);
+    await rate.fill("0e-999");
+    await page.click("#setup-routes-panel > summary");
+    const route=page.locator("#setup-routes");
+    const rules=literal=>'{"schema":"forgepilot.model_routes.v1","model_routes":[{"source":"manual",'+
+      '"main":{"model":"pilot-writer","cache\\u005fread_per_million_usd":'+literal+'}}]}';
+    await invalidPrice(route,rules("1e-999"),/金额过小/);
+    await invalidPrice(route,rules("null"),/单价须为/);
+    await route.fill(rules("0e-999"));
     await next();
     await next();
     await page.waitForSelector("#setup-error:not([hidden])");
@@ -199,6 +226,9 @@ module.exports = async function setupDraft({page, url, snap}) {
     const checked = requests, json = await page.textContent("#setup-preview");
     assert.deepEqual(JSON.parse(json),validated);
     assert.ok(!Object.hasOwn(validated.repositories[0],"daily_usd"),"explicit zero must inherit the global budget");
+    assert.equal(validated.agents.main.output_per_million_usd,0);
+    assert.equal(validated.model_routes[0].main.cache_read_per_million_usd,0);
+    console.log("Setup price input and imported route prices validated before preview");
     assert.doesNotMatch(json,/prebuilt|COMPOSE_PROJECT_NAME|FORGEPILOT_PORT|fp-prod/);
     assert.match(await page.innerText("#setup-new-project"),/仅全新安装.*COMPOSE_PROJECT_NAME=.*FORGEPILOT_PORT=/);
     assert.match(await page.innerText("#setup-new-project"),/终端导出的同名变量优先/);
