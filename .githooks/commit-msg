@@ -1,0 +1,39 @@
+#!/bin/sh
+# Validate the message in memory. Never edit the user's commit file.
+set -eu
+message=$(git stripspace --strip-comments < "$1")
+case "$message" in
+    'fixup! '*|'squash! '*|'amend! '*) exit 0 ;;
+    'Merge '*) if git rev-parse -q --verify MERGE_HEAD >/dev/null; then exit 0; fi ;;
+    'Revert "'*'This reverts commit '*) exit 0 ;;
+esac
+
+printf '%s\n' "$message" | awk '
+BEGIN { heading[1] = "背景"; heading[2] = "改动"; heading[3] = "验证" }
+function fail(msg) {
+    print "ForgePilot: " msg
+    print "参考 CONTRIBUTING.md 中的提交规范，使用 git commit 打开模板。"
+    failed = 1
+    exit 1
+}
+NR == 1 {
+    if ($0 !~ /^(feat|fix|docs|refactor|perf|test|build|ci|chore|style|revert)\([a-z][a-z0-9-]*\)!?: [^[:space:]]/) {
+        fail("标题应为 type(scope): 摘要，例如 docs(readme): 补充安装步骤")
+    }
+    breaking = $0 ~ /\)!: /
+    next
+}
+NR == 2 && NF { fail("标题和正文之间需要空一行") }
+$0 == "背景" || $0 == "改动" || $0 == "验证" {
+    if ($0 != heading[++section])
+        fail("正文请依次填写背景、改动、验证")
+    next
+}
+/^BREAKING CHANGE: [^[:space:]]/ { migration = 1; next }
+/^(Refs|Closes|Fixes|Signed-off-by|Co-authored-by): / { next }
+NF { filled[section] = 1 }
+END {
+    if (failed) exit 1
+    if (!filled[1] || !filled[2] || !filled[3]) fail("背景、改动、验证三项都需要实际内容")
+    if (breaking && !migration) fail("破坏性变更需要 BREAKING CHANGE: 迁移说明")
+}'

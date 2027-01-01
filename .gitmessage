@@ -1,0 +1,22 @@
+
+# 第一行填写 type(scope): 摘要，建议不超过 72 个字符
+# 示例  fix(scheduler): 保留重试前的审查阶段
+# type  feat fix docs refactor perf test build ci chore style revert
+# scope  如 agent、scheduler、github、web、deploy、readme
+# 有破坏性变更时在冒号前加 !，并在末尾填写 BREAKING CHANGE
+
+背景
+
+# 谁遇到了什么问题，为什么需要这次修改？
+
+改动
+
+# 写明做了什么，必要时说明兼容性、数据迁移和回退方式。
+
+验证
+
+# 写出实际执行的命令及结果。未验证时说明原因和剩余风险。
+
+# 可选尾注，请删除注释符并替换示例内容
+# Refs: #123
+# BREAKING CHANGE: 说明受影响的接口和迁移步骤
