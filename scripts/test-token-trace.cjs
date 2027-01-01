@@ -9,7 +9,8 @@ const day="2027-01-15", from="2026-01-15", to="2026-01-31", repo="demo/checkout"
 const row=(day,input,extra={})=>({day,repo,kind:"task",calls:1,missing:0,failed:0,estimated:0,
   archived:0,input,output:0,read:0,write:0,cost_usd:.125,...extra});
 const history={view:"token_history",mode:"live",day,from,planning:true,partial:false,rows:[
-  row(from,1600,{calls:2,archived:1,failed:1,cost_usd:.625}),row(to,900),
+  row(from,1600,{calls:2,archived:1,failed:1,cost_usd:.625,
+    archived_usage:{input:200,output:0,cost_usd:.5}}),row(to,900),
   row(from,600,{kind:"planning",failed:1}),row(from,5000,{repo:other,failed:1}),
   row("2026-02-01",400),
   ...Array.from({length:9},(_,i)=>row("2026-"+String(i+3).padStart(2,"0")+"-08",i?100:4800,{archived:1})),
@@ -92,7 +93,8 @@ module.exports=async ({page,url,snap})=>{
     await load(el("refresh"),narrowed,'"restricted"');
     assert.ok(await el("error").isVisible());
     assert.ok(await el("export").isDisabled());
-    for(const id of ["groups","calls","total"]) assert.equal(await el(id).textContent(),"");
+    for(const id of ["groups","calls","total","trace-ledger","trace-note"]) assert.equal(await el(id).textContent(),"");
+    assert.ok(await el("trace-ledger").isHidden());
   };
   const filters={period:"366",unit:"month",repo,kind:"task",metric:"cost_usd"};
   await page.route(api,guard);
@@ -114,9 +116,23 @@ module.exports=async ({page,url,snap})=>{
     await traced("task","2,300");
     await selected(el,{sort:"cost"});
     assert.match(await el("trace-note").innerText(),/2 次调用.*1 次已归档/);
+    const ledger=el("trace-ledger");
+    const expected={
+      period:{calls:3,input:2500,output:0,cost_usd:.75},
+      retained:{calls:2,input:2300,output:0,cost_usd:.25},
+      archived:{calls:1,input:200,output:0,cost_usd:.5}
+    };
+    const checkLedger=async()=>{
+      assert.ok(await ledger.isVisible());
+      assert.deepEqual(await ledger.locator("dt").allTextContents(),["整期 · 3 次","留存明细 · 2 次","已归档 · 1 次"]);
+      assert.deepEqual(await ledger.locator("dd").allTextContents(),["2,500 Token","$0.75","2,300 Token","$0.25","200 Token","$0.50"]);
+      assert.ok(await ledger.evaluate(n=>n.clientWidth>0 && n.scrollWidth<=n.clientWidth+1));
+    };
+    await checkLedger();
     const lastDay=el("chart").locator("button").last();
     await lastDay.press("Enter");
     assert.equal(await el("total").innerText(),"900");
+    await checkLedger();
     await el("return").press("Enter");
     await traced("task","2,300");
     assert.ok(await lastDay.evaluate(b=>document.activeElement===b));
@@ -125,17 +141,19 @@ module.exports=async ({page,url,snap})=>{
     assert.equal(await el("calls").locator("li").count(),1);
     const data=await download();
     assert.deepEqual(data.trace,{from,to,kind:"task",repo});
+    assert.deepEqual(data.trace_totals,expected);
     assert.match(data.trace_note,/追加筛选前.*2 次调用.*1 次已归档.*筛选后的留存调用/);
     assert.equal(data.metrics.cost,.125);
     assert.deepEqual([data.kind,data.metrics.calls,data.metrics.failed,data.metrics.total],["failed",1,1,1400]);
     await el("reset").click();
     await traced("task","2,300");
-    await el("trace").scrollIntoViewIfNeeded();
+    await el("trace").evaluate(n=>n.scrollIntoView({block:"start",behavior:"instant"}));
     await snap("token-trace");
     const previousSize=page.viewportSize();
     try {
       await page.setViewportSize({width:320,height:760});
-      await el("trace").scrollIntoViewIfNeeded();
+      await el("trace").evaluate(n=>n.scrollIntoView({block:"start",behavior:"instant"}));
+      await checkLedger();
       const positions=await Promise.all(["advanced","reset"].map(id=>el(id).boundingBox()));
       assert.ok(Math.abs(positions[0].y-positions[1].y)<2);
       await snap("mobile-token-trace");
@@ -156,6 +174,7 @@ module.exports=async ({page,url,snap})=>{
     assert.doesNotMatch(await el("trace-note").innerText(),/1 次已归档/);
     const changed=await download();
     assert.doesNotMatch(changed.trace_note,/1 次已归档/);
+    assert.ok(!Object.hasOwn(changed,"trace_totals") && await ledger.isHidden());
     assert.match(changed.trace_note,/归档数量请返回趋势核对/);
     await denied({...report,repositories:[other],planning_calls:[],tasks:[report.tasks[1]]});
 
@@ -164,6 +183,8 @@ module.exports=async ({page,url,snap})=>{
     await h("kind").selectOption("planning");
     await load(detail(from));
     await traced("planning","600");
+    assert.ok(await ledger.isVisible());
+    assert.deepEqual((await download()).trace_totals.archived,{calls:0,input:0,output:0,cost_usd:0});
     const {planning_calls,...tasksOnly}=report;
     await denied(tasksOnly);
     await load(el("trace-back"),history);
@@ -176,6 +197,28 @@ module.exports=async ({page,url,snap})=>{
     await selected(el,{period:"week",repo:"",kind:"all"});
     await el("period").selectOption("today");
     assert.equal(await el("total").innerText(),"300");
+    // Valid history rows can still refer to an older protocol, a partial
+    // interval or differently metered receipts with the same call count.
+    const {archived_usage,...legacy}=history.rows[0];
+    for(const [first,partial,note] of [
+      [legacy,false,/缺少归档/],
+      [history.rows[0],true,/不完整/],
+      [{...legacy,archived_usage:{...archived_usage,input:201}},false,/未能对上/],
+      [{...legacy,archived_usage:{...archived_usage,cost_usd:.49}},false,/未能对上/]
+    ]) {
+      await load(el("tab-history"),{...history,partial,rows:[first,...history.rows.slice(1)]});
+      for(const [id,value] of Object.entries(filters)) await h(id).selectOption(value);
+      await load(h("peak-detail"));
+      await traced("task","2,300");
+      assert.ok(await ledger.isHidden());
+      assert.equal(await ledger.textContent(),"");
+      assert.match(await el("trace-note").innerText(),note);
+      const local=await download();
+      assert.equal(local.metrics.cost,.25);
+      assert.ok(!Object.hasOwn(local,"trace_totals"));
+      await load(el("trace-clear"));
+    }
+    console.log("Archive split, retained amounts, partial periods and incompatible receipts verified");
 
     const groups=el("groups").locator("button[data-token-group]"),items=el("calls").locator("li");
     const mostExpensive=async()=>{
@@ -212,6 +255,8 @@ module.exports=async ({page,url,snap})=>{
       }
     } finally {await page.setViewportSize(previousSize);}
     const paid=await download();
+    assert.equal(paid.trace_totals.period.cost_usd,12.75);
+    assert.match(paid.trace_note,/1 次费用估算.*1 次未记录用量/);
     assert.deepEqual(paid.trace,{from:day,to:day,repo,kind:"task"});
     assert.deepEqual([paid.sort,paid.metrics.calls,paid.metrics.total,paid.metrics.cost],["cost",7,21000,12.75]);
     assert.deepEqual(paid.groups.map(g=>g.cost),[12,...Array(6).fill(.125)]);
@@ -255,6 +300,7 @@ module.exports=async ({page,url,snap})=>{
     await selected(el,{period:"week",kind:"all",sort:"total"});
     assert.ok(await el("cost-basis").isHidden());
     assert.ok(!Object.hasOwn(await download(),"trace_note"));
+    assert.ok(!Object.hasOwn(await download(),"trace_totals"));
     console.log("Token expense peak and date traces, zero fees and ranked detail exports verified");
   } finally {
     try { await open("tasks"); }

@@ -1,0 +1,80 @@
+"use strict";
+const assert=require("node:assert/strict");
+global.window ??= {};
+require("../internal/web/static/report-data.js");
+require("../internal/web/static/token-history.js");
+const {snapshot,summarize,traceScope}=window.ForgeTokenHistoryData;
+const reject=fn=>assert.throws(fn,e=>e===window.ForgeReportData.malformed);
+
+const repo="demo/checkout",from="2028-02-28",day="2028-03-02";
+const usage=(input,output,cost_usd)=>({input,output,cost_usd});
+const base={repo,kind:"task",calls:1,missing:0,estimated:0,failed:0,read:0,write:0,archived:1};
+const all={...base,day:from,...usage(16,4,.125),archived_usage:usage(16,4,.125)};
+const mixed={...base,day:"2028-02-29",calls:3,archived:2,missing:1,estimated:1,failed:1,
+  ...usage(21,9,.75),archived_usage:usage(5,3,.25)};
+const kept={...base,day:"2028-03-01",archived:0,...usage(11,2,.25)};
+const paid={...base,day:kept.day,kind:"planning",missing:1,estimated:1,failed:1,
+  ...usage(0,0,.5),archived_usage:usage(0,0,.5)};
+const zero={...base,day,repo:"demo/cart",missing:1,failed:1,...usage(0,0,0),archived_usage:usage(0,0,0)};
+const raw={view:"token_history",mode:"live",day,from,planning:true,partial:false,rows:[all,mixed,kept,paid,zero]};
+const original=structuredClone(raw);
+const summarizeRows=(rows,options={},partial=false)=>summarize(snapshot({...raw,rows,partial}),
+  {period:"30",unit:"month",kind:"all",repo:"",...options});
+
+const monthly=summarizeRows(raw.rows);
+assert.deepEqual(monthly.total.archived_usage,usage(21,7,.875));
+assert.deepEqual([monthly.total.calls,monthly.total.archived,monthly.total.total,monthly.total.cost_usd],[7,5,63,1.625]);
+assert.deepEqual(monthly.series.map(b=>b.archived_usage),[usage(21,7,.375),usage(0,0,.5)]);
+monthly.metric="cost_usd";
+const trace=traceScope(monthly,monthly.series[0]);
+assert.deepEqual(trace,{from,to:mixed.day,repo:"",kind:"all",archived:3,calls:4,planning:true,
+  metric:"cost_usd",partial:false,missing:1,estimated:1,...usage(37,13,.875),archived_usage:usage(21,7,.375)});
+trace.archived_usage.input++;
+assert.equal(monthly.series[0].archived_usage.input,21);
+
+const daily=summarizeRows(raw.rows,{unit:"day"},true);
+assert.equal(traceScope(daily,daily.series[1]).partial,true);
+assert.deepEqual(daily.series.map(b=>b.archived_usage),[all.archived_usage,mixed.archived_usage,paid.archived_usage,zero.archived_usage]);
+assert.deepEqual(summarizeRows(raw.rows,{kind:"task",repo}).total.archived_usage,usage(21,7,.375));
+const retained=summarizeRows(raw.rows,{period:"month",kind:"task",repo});
+for(const b of [retained.total,...retained.series,traceScope(retained,retained.series[0])]) {
+  assert.ok(!Object.hasOwn(b,"archived_usage"));
+}
+assert.deepEqual(raw,original,"summaries must not mutate the authenticated snapshot");
+
+// A missing split at either end of a month leaves its subtotal unknown.
+// Other months and filtered views still have their own independent evidence.
+for(const index of [0,1]) {
+  const legacy=structuredClone(raw.rows);
+  delete legacy[index].archived_usage;
+  const report=summarizeRows(legacy);
+  for(const b of [report.total,report.series[0],traceScope(report,report.series[0])]) {
+    assert.ok(!Object.hasOwn(b,"archived_usage"));
+  }
+  assert.equal(report.total.cost_usd,monthly.total.cost_usd);
+  assert.deepEqual(report.series[1],monthly.series[1]);
+  assert.deepEqual(summarizeRows(legacy,{kind:"planning"}).total.archived_usage,paid.archived_usage);
+}
+
+const invalid=row=>reject(()=>snapshot({...raw,rows:[row]}));
+invalid({...kept,archived_usage:usage(0,0,0)});
+for(const value of [null,undefined,[],false,"0",{...mixed.archived_usage,total:8}]) {
+  invalid({...mixed,archived_usage:value});
+}
+for(const key of ["input","output","cost_usd"]) {
+  const partial={...mixed.archived_usage};
+  delete partial[key];
+  invalid({...mixed,archived_usage:partial});
+  for(const value of [null,"1",false,-1,NaN,Infinity,mixed[key]+1]) {
+    invalid({...mixed,archived_usage:{...mixed.archived_usage,[key]:value}});
+  }
+  if(key!=="cost_usd") {
+    for(const value of [.5,Number.MAX_SAFE_INTEGER+1]) invalid({...mixed,archived_usage:{...mixed.archived_usage,[key]:value}});
+  }
+  invalid({...all,archived_usage:{...all.archived_usage,[key]:0}});
+}
+for(const edge of [usage(Number.MAX_SAFE_INTEGER,0,0),usage(0,1,Number.MAX_VALUE)]) {
+  const row={...all,...edge,archived_usage:edge};
+  reject(()=>summarizeRows([row,{...row,day}]));
+}
+console.log("Token history archive splits, old rows, filtered UTC periods and trace payloads verified");

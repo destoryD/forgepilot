@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -22,6 +23,7 @@ type historySample struct {
 		Day, Repo, Kind                                                         string
 		Calls, Missing, Estimated, Failed, Archived, Input, Output, Read, Write int
 		Cost                                                                    float64                         `json:"cost_usd"`
+		ArchivedUsage                                                           map[string]any                  `json:"archived_usage"`
 		Coverage                                                                struct{ Known, Reported int64 } `json:"cache_coverage"`
 	}
 }
@@ -93,6 +95,12 @@ func TestTokenArchiveEvictionRestartAndRollback(t *testing.T) {
 			t.Fatalf("%+v", r)
 		}
 		p, w := r.Rows[0], r.Rows[1]
+		for i, b := range e.db.TokenArchive.Rows {
+			want := map[string]any{"input": float64(b.Input), "output": float64(b.Output), "cost_usd": b.Cost}
+			if !maps.Equal(r.Rows[i].ArchivedUsage, want) {
+				t.Fatalf("lost %s archive across eviction or restart: %+v", b.Kind, r.Rows[i].ArchivedUsage)
+			}
+		}
 		if p.Coverage.Known != 67 || p.Coverage.Reported != 67 || w.Coverage.Known != 106 || w.Coverage.Reported != 106 {
 			t.Fatalf("coverage lost across retention boundary: %+v %+v", p.Coverage, w.Coverage)
 		}
@@ -132,6 +140,45 @@ func TestTokenArchiveEvictionRestartAndRollback(t *testing.T) {
 	if _, err := e.DecomposeGoal(t.Context(), req); err == nil || e.fault == nil || f.requests.Load() != 67 ||
 		digest(e.db.TokenArchive) != archive || digest(e.db.Plans) != plans {
 		t.Fatal("failed save retired another receipt", err)
+	}
+}
+
+func TestTokenHistoryArchivedUsagePrecision(t *testing.T) {
+	e, _ := liveHarness(t)
+	job := e.db.Tasks[0]
+	at := now().UTC().AddDate(0, 0, 1)
+	e.dayAt(at)
+	// A missing receipt with a genuine zero charge still has an archive
+	// entry. Today's tiny amount disappears if recovered by subtraction.
+	e.db.archiveCall(job.Repo, "task", CallRecord{Time: at.AddDate(0, 0, -1), Status: "failed"}, false)
+	const tiny = 1e-20
+	e.db.archiveCall(job.Repo, "task", CallRecord{Time: at, Status: "ok", Usage: agent.Usage{Input: 2, Output: 1}, Cost: tiny}, false)
+	if err := e.recordCall(job.ID, CallRecord{Stage: "code", Status: "ok", Usage: agent.Usage{Input: 3, Output: 4}, Cost: .125}, 0); err != nil {
+		t.Fatal(err)
+	}
+	before := digest(e.db)
+	a := AdminEntry()
+	tag := a.ViewTag(e.revisionPulse.tag)
+	legacy := `"tokens.` + digest([]any{"token-history", tag, a.ID, a.sessionID, a.Role, a.Scope, a.Repositories, e.db.Day}) + `"`
+	view, err := e.TokenHistoryView(a, legacy)
+	if err != nil || view.Body == nil || view.ETag == legacy || view.StateTag != tag {
+		t.Fatal("stale history validator survived the response format change", err)
+	}
+	h := readTokenHistory(t, e, a)
+	if h.Partial || len(h.Rows) != 2 {
+		t.Fatalf("unexpected history: %+v", h)
+	}
+	zero, mixed := h.Rows[0], h.Rows[1]
+	if zero.Calls != 1 || zero.Archived != 1 || zero.Missing != 1 ||
+		!maps.Equal(zero.ArchivedUsage, map[string]any{"input": 0.0, "output": 0.0, "cost_usd": 0.0}) {
+		t.Fatalf("missing explicit zeroes: %+v", zero)
+	}
+	if mixed.Calls != 2 || mixed.Archived != 1 || mixed.Input != 5 || mixed.Output != 5 || mixed.Cost != .125 ||
+		!maps.Equal(mixed.ArchivedUsage, map[string]any{"input": 2.0, "output": 1.0, "cost_usd": tiny}) {
+		t.Fatalf("archive usage was rounded or overwritten: %+v", mixed)
+	}
+	if digest(e.db) != before {
+		t.Fatal("reading archive usage changed the ledger")
 	}
 }
 

@@ -48,6 +48,25 @@
       issues:s.issues.filter(r=>matches(r) && (r.planning?kind!=="task":kind!=="planning")),
       calls,repos,models,agents,providers};
   }
+  // Compare the complete retained slice, before the user narrows the view.
+  // Never infer the archived charge by subtracting two rounded totals.
+  function traceTotals(s,trace,tag) {
+    if(!tag || tag!==trace.tag || trace.partial!==false || trace.planning!==s.planning ||
+        trace.calls-trace.archived!==s.calls.length || (trace.archived && !trace.archived_usage)) return;
+    const {calls,input,output,cost_usd}=trace;
+    const period={calls,input,output,cost_usd};
+    const archived={calls:trace.archived,input:0,output:0,cost_usd:0,...trace.archived_usage};
+    const retained={calls:s.calls.length,input:0,output:0,cost_usd:0};
+    for(const c of s.calls) {
+      retained.input+=c.input;
+      retained.output+=c.output;
+      retained.cost_usd+=c.cost_usd;
+    }
+    if(retained.input+archived.input!==input || retained.output+archived.output!==output ||
+        !Number.isFinite(retained.cost_usd) ||
+        window.ForgeReportData.costMismatch(cost_usd,retained.cost_usd+archived.cost_usd)) return;
+    return {period,retained,archived};
+  }
   function empty() {
     return {calls:0,reported:0,missing:0,input:0,output:0,total:0,read:0,write:0,
       cacheReported:0,invalidCache:0,estimated:0,estimatedCallTokens:0,fallback:0,failed:0,cost:0};
@@ -116,5 +135,5 @@
       (r.capped || r.omitted || r.mismatch)) || (includePlanning && s.planningAtCap);
     return {start,end,span,width,total,previous,bins,ranked,simulated,incomplete};
   }
-  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions,hasMetric,retained});
+  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions,hasMetric,retained,traceTotals});
 })();

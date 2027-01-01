@@ -6,9 +6,16 @@ import (
 	"time"
 )
 
+type tokenArchivedUsage struct {
+	Input  int64   `json:"input"`
+	Output int64   `json:"output"`
+	Cost   float64 `json:"cost_usd"`
+}
+
 type tokenHistoryRow struct {
 	tokenBucket
-	Archived int64 `json:"archived"`
+	Archived      int64               `json:"archived"`
+	ArchivedUsage *tokenArchivedUsage `json:"archived_usage,omitempty"`
 }
 type tokenHistory struct {
 	View     string            `json:"view"`
@@ -35,7 +42,7 @@ func (e *Engine) TokenHistoryView(actor AccessEntry, prior string) (TaskView, er
 	}
 	e.day()
 	tag := actor.ViewTag(e.revisionPulse.tag)
-	etag := digest([]any{"token-history", tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day})
+	etag := digest([]any{"token-history-v2", tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day})
 	view := TaskView{StateTag: tag, ETag: `"tokens.` + etag + `"`}
 	if view.ETag == prior {
 		e.mu.Unlock()
@@ -84,6 +91,12 @@ func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) {
 	type key struct{ day, repo, kind string }
 	rows := make(map[key]int, len(h.Rows))
 	for i, r := range h.Rows {
+		// These are copies of the stored buckets. Keep their exact values
+		// before adding retained calls, including charges too small to
+		// recover by subtracting the retained cost from the merged total.
+		if r.Archived > 0 {
+			h.Rows[i].ArchivedUsage = &tokenArchivedUsage{Input: r.Input, Output: r.Output, Cost: r.Cost}
+		}
 		rows[key{r.Day, r.Repo, r.Kind}] = i
 	}
 	add := func(repo, kind string, c CallRecord, estimated bool) {

@@ -364,6 +364,9 @@ Content-Type: application/json
 
 `rows` 按 `day`、`repo` 和 `kind` 升序。每行都是一天内一个仓库和一种来源（`task` 或 `planning`）的合计，包含仍可查到的调用及已移出明细的用量。`calls` 含 `archived` 次归档。`missing`、`estimated`、`failed` 分别记录无用量、带估算、失败或中断的次数，三者可重叠。Token 总数为 `input + output`，缓存读写 `read`、`write` 均已计入输入。`cost_usd` 为账本记录的美元费用。下例中的归档次数和缓存无需再相加。
 
+有归档记录的行会带 `archived_usage`，其中 `input`、`output` 和 `cost_usd` 来自合并留存明细之前的归档汇总。即使归档费用为零也会明确返回。`archived` 为零时省略整个对象。旧服务在归档次数非零时如缺少该对象，拆分金额未知。归档值包含在行合计中，不应再加到总额。
+
+
 1.105.0 的行可带 `cache_coverage`。`known` 是有用量且可检查拆分的调用数，`reported` 是其中保留有效拆分的次数，包括正输入时明确上报的零。整个对象缺省时两个计数按零处理。旧行仍可含正数读写。下例中 65 次都有用量，均未见有效拆分。
 
 - 未见拆分为 `known - reported`，无法核对为 `calls - missing - known`。后者主要来自旧归档。
@@ -373,8 +376,10 @@ Content-Type: application/json
 
 从趋势进入留存明细后，浏览器下载的汇总 JSON 增加 `trace`。其中 `from`、`to` 是原分期内含首尾的 UTC 日期，`repo` 是原筛选的仓库名（沿用当前授权明细中的大小写，空串表示全部可见仓库），`kind` 为 `all`、`task` 或 `planning`。外层日期、`kind` 和 `filters` 表示当前进一步筛选后的范围。例如 `trace.kind` 为 `task`、外层 `kind` 为 `failed` 时，只汇总研发任务中留存的失败及中断调用。普通明细、趋势导出和服务端响应不增加该字段。
 
+长期趋势 JSON 的 `total` 和每项 `series` 分别汇总 `archived_usage`，分期不含归档或任一归档行缺拆分时省略。追溯导出的 `trace_note` 解释留存范围。仅通过对账后，另有 `trace_totals.period`、`trace_totals.retained`、`trace_totals.archived`，各含 `calls`、`input`、`output` 和 `cost_usd`，反映原时段、仓库和来源。追加筛选不改变这三个小计。筛选后的费用见 `metrics.cost`，单位同为美元。
+
 ```json
-{"view":"token_history","mode":"live","day":"2027-01-01","from":"2026-01-01","planning":true,"partial":false,"rows":[{"day":"2027-01-01","repo":"demo/checkout","kind":"planning","calls":65,"missing":0,"estimated":0,"failed":0,"input":22100,"output":5330,"read":0,"write":0,"cost_usd":0.03276,"cache_coverage":{"known":65,"reported":0},"archived":1}]}
+{"view":"token_history","mode":"live","day":"2027-01-01","from":"2026-01-01","planning":true,"partial":false,"rows":[{"day":"2027-01-01","repo":"demo/checkout","kind":"planning","calls":65,"missing":0,"estimated":0,"failed":0,"input":22100,"output":5330,"read":0,"write":0,"cost_usd":0.03276,"cache_coverage":{"known":65,"reported":0},"archived":1,"archived_usage":{"input":340,"output":82,"cost_usd":0.000504}}]}
 ```
 
 ## 按原请求找回规划（1.103.0）

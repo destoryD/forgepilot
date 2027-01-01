@@ -1,7 +1,7 @@
 "use strict";
 (() => {
   const {readUsage,modelOptions,date,usd,malformed}=window.ForgeReportData;
-  const {analyze,bounds,dimensions,hasMetric,retained}=window.ForgeTokenData;
+  const {analyze,bounds,dimensions,hasMetric,retained,traceTotals}=window.ForgeTokenData;
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const number=n=>n.toLocaleString("zh-CN");
   const percent=(a,b)=>b?(100*a/b).toFixed(1)+"%":"—";
@@ -58,6 +58,7 @@
           <button id="tokens-trace-back" type="button" class="btn">返回长期趋势</button>
           <button id="tokens-trace-clear" type="button" class="plain">退出追溯</button>
         </div>
+        <dl id="tokens-trace-ledger" aria-label="追溯时段用量与费用，追加筛选前" hidden></dl>
       </section>
       <section id="tokens-history" aria-labelledby="tokens-tab-history" hidden></section>
       <div id="tokens-content" hidden>
@@ -146,7 +147,7 @@
     const set=(id,text)=>{el(id).textContent=text;};
     const size=6;
     let s,active,result,selected,groupStart,callStart,back,validated;
-    let longTerm=false,returning=false,trace,historyTag;
+    let longTerm=false,returning=false,trace,historyTag,ledger;
     const history=window.ForgeTokenHistory(el("history"),(error,canExport)=>{
       set("error",error);
       el("error").hidden=!error;
@@ -324,9 +325,30 @@
       // counts from the same scope and state generation as the new report.
       const matches=tag && tag===trace.tag && trace.planning===s.planning &&
         trace.calls-trace.archived===s.calls.length;
+      ledger=traceTotals(s,trace,tag);
+      const entries=el("trace-ledger");
+      let extra="";
+      if(ledger) {
+        for(const [key,title] of [["period","整期"],["retained","留存明细"],["archived","已归档"]]) {
+          const item=ledger[key], n=item.input+item.output;
+          const group=node("div");
+          group.append(node("dt","",title+" · "+number(item.calls)+" 次"),
+            node("dd","",n || !item.calls?number(n)+" Token":"用量未记录"),
+            node("dd","",usd(item.cost_usd)));
+          entries.append(group);
+        }
+        entries.hidden=false;
+        extra="下方筛选仅影响留存明细。";
+        if(trace.estimated) extra+="整期含 "+number(trace.estimated)+" 次费用估算。";
+        if(trace.missing) extra+=number(trace.missing)+" 次未记录用量。";
+      } else if(matches) {
+        extra=trace.partial?"长期趋势可能不完整，暂不对账。":
+          trace.archived && !trace.archived_usage?"历史数据缺少归档金额与用量，暂不对账。":
+          "分期与明细未能对上，请返回趋势刷新。";
+      }
       set("trace-note","时段内留存 "+number(s.calls.length)+" 次调用。"+
         (matches?(trace.archived?"另有 "+number(trace.archived)+" 次已归档，仅计入长期趋势。":""):
-          "以本次读取为准，归档数量请返回趋势核对。"));
+          "以本次读取为准，归档数量请返回趋势核对。")+extra);
       el("trace").hidden=false;
     }
     function render() {
@@ -391,6 +413,9 @@
     function clear() {
       validated=undefined;
       historyTag=undefined;
+      ledger=undefined;
+      el("trace-ledger").hidden=true;
+      el("trace-ledger").replaceChildren();
       s=undefined;
       el("content").hidden=true;
       el("trace").hidden=true;
@@ -504,6 +529,7 @@
       return {from:date(result.start),to:date(result.end),timezone:"UTC",snapshot:s.snapshot,
         ...(trace?{trace:{from:trace.from,to:trace.to,repo:trace.repo?s.repos.get(trace.repo.toLowerCase()):"",kind:trace.kind},
           trace_note:"追加筛选前，"+el("trace-note").textContent+"导出统计仅包含筛选后的留存调用。"}:{}),
+        ...(ledger?{trace_totals:ledger}:{}),
         group:el("group").value,sort:el("sort").value,kind:el("kind").value,meter:el("meter").value,filters:filters(),warnings:el("warning").textContent,
         metrics:result.total,trend:result.bins.map(({start,end,...m})=>({from:date(start),to:date(end),...m})),
         groups:result.ranked.map(({key,rows,...entry})=>entry)};

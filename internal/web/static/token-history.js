@@ -3,6 +3,7 @@
   const {day,date,usd,malformed}=window.ForgeReportData;
   const counts=["calls","missing","estimated","failed","archived"];
   const fields=[...counts,"input","output","read","write"];
+  const usageFields=["input","output","cost_usd"];
   const number=n=>n.toLocaleString("zh-CN");
   const amount=(r,k)=>r.calls>r.missing?number(r[k]):"—";
   const cacheAmount=r=>r.read || r.write || r.cache_coverage.reported ? number(r.read)+" / "+number(r.write) : "—";
@@ -33,6 +34,13 @@
           !Number.isFinite(r.cost_usd) || r.cost_usd<0 || r.read+r.write>r.input ||
           !Number.isSafeInteger(r.input+r.output) || r.input+r.output<r.calls-r.missing ||
           (r.missing===r.calls)!==(r.input+r.output===0)) throw malformed;
+      if(Object.hasOwn(r,"archived_usage")) {
+        const a=r.archived_usage;
+        if(!r.archived || !a || typeof a!=="object" || Array.isArray(a) ||
+            Object.keys(a).length!==usageFields.length || usageFields.some(k=>
+              !Object.hasOwn(a,k) || !(k==="cost_usd"?Number.isFinite(a[k]):Number.isSafeInteger(a[k])) ||
+              a[k]<0 || a[k]>r[k] || (r.archived===r.calls && a[k]!==r[k]))) throw malformed;
+      }
       if(Object.hasOwn(r,"cache_coverage")) {
         const c=r.cache_coverage;
         if(!c || typeof c!=="object" || Array.isArray(c) || Object.keys(c).length!==2 ||
@@ -55,6 +63,15 @@
       cache_coverage:{known:0,reported:0,unknown:0}};
   }
   function add(target,row) {
+    // Once an older row lacks a split, later rows cannot make this period's
+    // archived subtotal known. A row with no archived calls creates no gap.
+    if(row.archived) {
+      if(!row.archived_usage) delete target.archived_usage;
+      else if(!target.archived) target.archived_usage={...row.archived_usage};
+      else if(target.archived_usage) {
+        for(const k of usageFields) target.archived_usage[k]+=row.archived_usage[k];
+      }
+    }
     // Rolled-off calls already contribute to every metric. Cache tokens
     // likewise belong to input, not to a third category of tokens.
     for(const key of fields) {
@@ -93,6 +110,13 @@
     return {view,mode,day:end,from:date(start),to:end,timezone:"UTC",planning,partial,...choice,
       clipped:requested<first,total,series};
   }
+  function traceScope(report,bin) {
+    const {repo,kind,planning,metric,partial}=report;
+    const {from,to,archived,calls,missing,estimated,input,output,cost_usd,archived_usage}=bin;
+    return {from,to,repo,kind,archived,calls,planning,metric,partial,missing,estimated,input,output,cost_usd,
+      ...(archived_usage?{archived_usage:{...archived_usage}}:{})};
+  }
+  window.ForgeTokenHistoryData=Object.freeze({snapshot,summarize,traceScope});
 
   // Keep only view preferences and a return position across reloads. Do
   // not merge the aggregate with the separately authorized detail report.
@@ -299,11 +323,9 @@
       else button.dataset.historyDetail=b.from;
       bind(button,"onclick",()=>{
         if(!report?.series.includes(b)) return;
-        const {repo,kind,planning,metric}=report;
-        const {from,to,archived,calls}=b;
         // The chart need not peak on the currently visible list page.
-        returnTo={peak,from:peak?el("rows").firstElementChild?.dataset.historyFrom:from};
-        onTrace({from,to,repo,kind,archived,calls,planning,metric});
+        returnTo={peak,from:peak?el("rows").firstElementChild?.dataset.historyFrom:b.from};
+        onTrace(traceScope(report,b));
       });
       parent.append(button);
     }

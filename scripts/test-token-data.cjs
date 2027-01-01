@@ -8,6 +8,30 @@ require("../internal/web/static/token-data.js");
 const {snapshotOf,day,date,malformed}=window.ForgeReportData;
 const {analyze,bounds,dimensions,hasMetric,retained}=window.ForgeTokenData;
 
+{
+  const {traceTotals}=window.ForgeTokenData;
+  const tag="snapshot-a", cost_usd=1e-18;
+  const small={input:2,output:1,cost_usd};
+  const large={input:5,output:3,cost_usd:12};
+  const snapshot={planning:true,calls:[large]};
+  const trace={input:7,output:4,cost_usd:12,calls:2,archived:1,archived_usage:small,
+    tag,planning:true,partial:false};
+  // Subtracting the two displayed charges would erase this receipt.
+  assert.equal(trace.cost_usd-large.cost_usd,0);
+  assert.deepEqual(traceTotals(snapshot,trace,tag),{
+    period:{calls:2,input:7,output:4,cost_usd:12},
+    retained:{calls:1,...large},archived:{calls:1,...small}
+  });
+  assert.equal(traceTotals({planning:true,calls:[small]},{...trace,archived_usage:large},tag).retained.cost_usd,cost_usd);
+  for(const change of [{partial:true},{planning:false},{tag:"other"},{calls:3},{input:6,output:5},
+    {cost_usd:11},{archived_usage:undefined}]) {
+    assert.equal(traceTotals(snapshot,{...trace,...change},tag),undefined);
+  }
+  assert.equal(traceTotals(snapshot,{...trace,tag:""},""),undefined);
+  assert.deepEqual(traceTotals(snapshot,{...large,tag,planning:true,partial:false,calls:1,archived:0},tag).archived,
+    {calls:0,input:0,output:0,cost_usd:0});
+}
+
 const shop="Shop/App",lib="Sample/Lib",end="2028-03-02";
 const report={view:"report",mode:"live",day:end,spent_usd:47,repositories:[shop,lib],tasks:[]};
 const call=(time,input,output,cost,options={},cache={})=>({
@@ -342,3 +366,4 @@ for (const invalid of [call(end,-1,0,0),call(end,2.5,1,0),call(end,1,Number.MAX_
 const overflow=snapshotOf({...report,tasks:[task("overflow",shop,call(end,Number.MAX_SAFE_INTEGER,0,0),basic)]});
 reject(()=>select(overflow));
 console.log("Token totals, UTC comparisons, cache coverage, filters, ranking and retention limits verified");
+require("./test-token-history-data.cjs");

@@ -24,7 +24,40 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
     return result;
   };
   const start=()=>startControl(dir);
-  let first,last,cost=0;
+  // The local planner uses the wizard's $1/$2 input/output prices per million.
+  const single={input:340,output:82,cost_usd:(340+82*2)/1e6};
+  const checkUsage=(item,calls)=>{
+    assert.equal(item.calls,calls);
+    assert.equal(item.input,calls*single.input);
+    assert.equal(item.output,calls*single.output);
+    if(calls) assert.ok(Math.abs(item.cost_usd-calls*single.cost_usd)<1e-12);
+    else assert.equal(item.cost_usd,0);
+  };
+  const checkArchive=(item,count)=>{
+    assert.equal(item.archived,count);
+    if(count) assert.deepEqual(item.archived_usage,single);
+    else assert.ok(!Object.hasOwn(item,"archived_usage"));
+  };
+  const exportJSON=async ()=>{
+    const [file]=await Promise.all([page.waitForEvent("download"),page.click("#tokens-export")]);
+    return JSON.parse(fs.readFileSync(await file.path(),"utf8"));
+  };
+  const checkLedger=async (detail,calls,archived)=>{
+    const ledger=page.locator("#tokens-trace-ledger");
+    assert.ok(await ledger.isVisible());
+    const totals=detail.trace_totals;
+    assert.deepEqual(Object.keys(totals).sort(),["archived","period","retained"]);
+    const cells=[];
+    for(const [key,title,n] of [["period","整期",calls],["retained","留存明细",calls-archived],["archived","已归档",archived]]) {
+      const part=totals[key];
+      assert.deepEqual(Object.keys(part).sort(),["calls","cost_usd","input","output"]);
+      checkUsage(part,n);
+      cells.push(title+" · "+n+" 次",(n*422).toLocaleString("zh-CN")+" Token",
+        "$"+(n*single.cost_usd).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:6}));
+    }
+    assert.deepEqual(await ledger.locator("dt, dd").allTextContents(),cells);
+  };
+  let first,last,firstDay,cost=0;
   try {
     await start();
     const initial=await api("state");
@@ -60,7 +93,31 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
       }
       if(full) assert.equal(full.receipt_window,quote.receipt_window);
       assert.ok(!result.replayed && !result.estimated && result.cost_usd>0);
+      assert.equal(result.cost_usd,single.cost_usd);
       cost+=result.cost_usd;
+      if(!n) {
+        // Use the first receipt's actual UTC date, even if the quote was
+        // issued just before midnight. It is the only receipt later evicted.
+        const {planning_calls}=await api("state?view=report");
+        assert.equal(planning_calls.length,1);
+        firstDay=new Date(planning_calls[0].call.time).toISOString().slice(0,10);
+        const {rows}=await api("tokens/history");
+        assert.equal(rows.length,1);
+        assert.equal(rows[0].day,firstDay);
+        checkUsage(rows[0],1);
+        checkArchive(rows[0],0);
+        await page.goto(url+"/#/tokens");
+        await page.waitForSelector("#tokens-content");
+        await page.click("#tokens-tab-history");
+        await page.selectOption("#tokens-history-metric","cost_usd");
+        const initialExport=await exportJSON();
+        checkArchive(initialExport.total,0);
+        for(const bin of initialExport.series) checkArchive(bin,0);
+        await page.click("#tokens-history-peak-detail");
+        await page.waitForSelector("#tokens-trace");
+        await checkLedger(await exportJSON(),1,0);
+        await page.goto("about:blank");
+      }
     }
     const rotated=await api("goals/plan/preview",brief);
     assert.notEqual(rotated.receipt_window,quote.receipt_window);
@@ -77,6 +134,10 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
     // These model receipts report input and output but no cache fields.
     // Evicting the first call must not make it uncheckable after restart.
     for(const row of history.rows) {
+      const kept=details.planning_calls.filter(p=>new Date(p.call.time).toISOString().slice(0,10)===row.day);
+      const archived=Number(row.day===firstDay);
+      checkUsage(row,kept.length+archived);
+      checkArchive(row,archived);
       assert.deepEqual(row.cache_coverage,{known:row.calls,reported:0});
     }
     assert.ok(Math.abs(history.rows.reduce((sum,r)=>sum+r.cost_usd,0)-cost)<1e-9);
@@ -102,6 +163,15 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
     const exported=JSON.parse(raw);
     assert.equal(exported.metric,"tokens");
     assert.equal(exported.total.total,27430);
+    checkUsage(exported.total,65);
+    checkArchive(exported.total,1);
+    const firstBin=exported.series.find(b=>b.from===firstDay);
+    assert.ok(firstBin);
+    for(const bin of exported.series) {
+      const row=history.rows.find(r=>r.day===bin.from);
+      checkUsage(bin,row?.calls||0);
+      checkArchive(bin,Number(bin.from===firstDay));
+    }
     assert.deepEqual(exported.total.cache_coverage,{known:65,reported:0,unknown:0});
     assert.ok(Math.abs(exported.total.cost_usd-cost)<1e-9);
     await snap("token-history-volume");
@@ -117,8 +187,7 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
     const heights=await page.locator("#tokens-history-chart rect").evaluateAll(nodes=>nodes.map(n=>Number(n.getAttribute("height"))));
     assert.equal(heights.length,amounts.length);
     for(const [i,height] of heights.entries()) assert.ok(Math.abs(height-amounts[i].cost_usd/peak.cost_usd*100)<1e-8);
-    const [fees]=await Promise.all([page.waitForEvent("download"),page.click("#tokens-export")]);
-    assert.deepEqual(JSON.parse(fs.readFileSync(await fees.path(),"utf8")),{...exported,metric:"cost_usd"});
+    assert.deepEqual(await exportJSON(),{...exported,metric:"cost_usd"});
 
     // Follow the fee peak through a fresh, independently authorized report.
     // If midnight isolated the evicted call, select a period with retained calls.
@@ -170,9 +239,9 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
         assert.equal(await page.inputValue("#tokens-"+id),value,id);
       }
       assert.equal(await page.innerText("#tokens-total"),(retained*422).toLocaleString("zh-CN"));
-      const [download]=await Promise.all([page.waitForEvent("download"),page.click("#tokens-export")]);
-      const detail=JSON.parse(fs.readFileSync(await download.path(),"utf8"));
+      const detail=await exportJSON();
       assert.deepEqual(detail.trace,trace);
+      await checkLedger(detail,period.calls,period.archived);
       assert.equal(detail.sort,"cost");
       assert.match(await page.innerText("#tokens-detail-summary"),/按费用降序/);
       assert.ok(Math.abs(detail.groups.reduce((sum,g)=>sum+g.cost,0)-detail.metrics.cost)<1e-9);
@@ -188,7 +257,7 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
           node.scrollIntoView({block:"center",behavior:"instant"});
           await new Promise(resolve=>requestAnimationFrame(resolve));
         });
-        for(const id of ["page","content","trace","trace-back"]) {
+        for(const id of ["page","content","trace","trace-ledger","trace-back"]) {
           assert.ok(await page.locator("#tokens-"+id).evaluate(node=>{
             const r=node.getBoundingClientRect();
             return r.width>0 && r.left>=-1 && r.right<=innerWidth+1 && node.scrollWidth<=node.clientWidth+1;
@@ -206,6 +275,20 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
       await checkHistory();
       assert.ok(await page.isHidden("#tokens-trace"));
       assert.deepEqual(reads,["GET "+reportURL,"GET "+historyURL]);
+      // A rollover can put the fee peak on a different day from the
+      // archived receipt. Reconcile its own row if any receipts remain.
+      if(firstDay!==from) {
+        const row='#tokens-history-rows li[data-history-from="'+firstDay+'"]';
+        if(firstBin.calls===1) {
+          assert.match(await page.innerText(row),/已全部归档/);
+          assert.equal(await page.locator(row+" button[data-history-detail]").count(),0);
+        } else {
+          await follow(row+" button[data-history-detail]",reportURL);
+          await checkLedger(await exportJSON(),firstBin.calls,1);
+          await follow("#tokens-trace-back",historyURL);
+          await checkHistory();
+        }
+      }
     } finally {
       page.off("request",observe);
       await page.setViewportSize(viewport);

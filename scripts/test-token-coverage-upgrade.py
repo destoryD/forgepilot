@@ -141,7 +141,16 @@ def exercise(previous, current, root, mock):
         assert math.isclose(sum(r["cost_usd"] for r in rows), calls * .00009)
         if reported is None:
             assert all("cache_coverage" not in r for r in rows)
+            assert all("archived_usage" not in r for r in rows)
         else:
+            for row in rows:
+                n = row["archived"]
+                if not n:
+                    assert "archived_usage" not in row
+                    continue
+                details = row["archived_usage"]
+                assert (details["input"], details["output"]) == (20*n, 5*n)
+                assert math.isclose(details["cost_usd"], n * .00009)
             assert sum(r.get("cache_coverage", {}).get("known", 0) for r in rows) == calls - 1
             assert sum(r.get("cache_coverage", {}).get("reported", 0) for r in rows) == reported
         return rows
@@ -166,6 +175,7 @@ def exercise(previous, current, root, mock):
         last = submit(api, preview(api))
         rows = history(api, 67, 33)
     archive = json.loads(state.read_bytes())["token_archive"]["rows"]
+    assert all("archived_usage" not in r for r in archive)
     assert sum(r["calls"] for r in archive) == 3
     assert sum(r.get("cache_coverage", {}).get("known", 0) for r in archive) == 2
     assert sum(r.get("cache_coverage", {}).get("reported", 0) for r in archive) == 1

@@ -102,7 +102,7 @@ func TestTokenHistoryCostWithoutUsageHTTP(t *testing.T) {
 			}
 			body := get(token, endpoint, "", 200).Body.Bytes()
 			admin := token == fixtureRoot
-			if json.Unmarshal(body, &history) != nil || history.Partial || history.Planning != admin ||
+			if json.Unmarshal(body, &history) != nil || bytes.Contains(body, []byte("archived_usage")) || history.Partial || history.Planning != admin ||
 				admin && len(history.Rows) != 2 || !admin && len(history.Rows) != 1 {
 				t.Fatalf("invalid history %s", body)
 			}
@@ -174,15 +174,19 @@ func TestTokenHistoryMixedCacheCoverageHTTP(t *testing.T) {
 	type row struct {
 		Day, Repo, Kind                                                         string
 		Calls, Missing, Estimated, Failed, Archived, Input, Output, Read, Write int
-		Cost                                                                    float64        `json:"cost_usd"`
-		Coverage                                                                map[string]int `json:"cache_coverage"`
+		Cost                                                                    float64            `json:"cost_usd"`
+		ArchivedUsage                                                           map[string]float64 `json:"archived_usage"`
+		Coverage                                                                map[string]int     `json:"cache_coverage"`
 	}
 	planning := row{Day: day, Repo: repo, Kind: "planning", Calls: 2, Archived: 2, Input: 20, Output: 2, Cost: .125,
-		Coverage: map[string]int{"known": 2, "reported": 0}}
+		ArchivedUsage: map[string]float64{"input": 20, "output": 2, "cost_usd": .125},
+		Coverage:      map[string]int{"known": 2, "reported": 0}}
 	// Of the five metered calls, three archived ones still have unknown coverage.
 	mixed := row{Day: day, Repo: repo, Kind: "task", Calls: 7, Missing: 2, Estimated: 2, Failed: 3, Archived: 4,
-		Input: 114, Output: 15, Read: 20, Write: 3, Cost: .5, Coverage: map[string]int{"known": 2, "reported": 1}}
-	legacy := row{Day: day, Repo: other, Kind: "task", Calls: 2, Archived: 2, Input: 20, Output: 4, Read: 3, Cost: .125}
+		Input: 114, Output: 15, Read: 20, Write: 3, Cost: .5, Coverage: map[string]int{"known": 2, "reported": 1},
+		ArchivedUsage: map[string]float64{"input": 100, "output": 12, "cost_usd": .25}}
+	legacy := row{Day: day, Repo: other, Kind: "task", Calls: 2, Archived: 2, Input: 20, Output: 4, Read: 3, Cost: .125,
+		ArchivedUsage: map[string]float64{"input": 20, "output": 4, "cost_usd": .125}}
 	for pass, endpoint := range []string{"tokens/history", "v1/tokens/history"} {
 		if pass == 1 {
 			if err := e.Close(); err != nil {
