@@ -102,6 +102,22 @@ assert.deepEqual(models("calls"),[northModel,southModel,planner]);
 assert.deepEqual(models("input"),[northModel,planner,southModel]);
 assert.deepEqual(models("read"),[northModel,planner,southModel]);
 assert.deepEqual(models("output"),[southModel,planner,northModel]);
+// A large unmetered cache split must not outrank a confirmed zero.
+// Keep the old total/calls tie-breakers within the unavailable group.
+const cacheGaps=snapshotOf({...report,tasks:[task("ranking",shop,
+  call(end,2000,5,.2,{model:"unreported"}),
+  call(end,20,5,.1,{model:"positive"},{cache_read_tokens:10}),
+  call(end,20,5,.1,{model:"zero"},{cache_read_tokens:0}),
+  call(end,500,5,.1,{model:"invalid"},{cache_read_tokens:999}),
+  call(end,0,0,.1,{model:"unknown"}),call(end,0,0,.1,{model:"unknown"}),
+  call(end,0,5,.1,{model:"output-only"})
+)]});
+const namesBy=sort=>analyze(cacheGaps,{...bounds(cacheGaps,"today"),sort}).ranked.map(r=>JSON.parse(r.key)[1]);
+assert.deepEqual(namesBy("read"),["positive","zero","unreported","invalid","output-only","unknown"]);
+assert.equal(namesBy("total")[0],"unreported");
+assert.equal(namesBy("calls")[0],"unknown");
+assert.equal(namesBy("input").at(-2),"output-only");
+assert.equal(namesBy("input").at(-1),"unknown");
 assert.deepEqual(rows("provider").map(r=>[r.name,r.total]),[["north",270],["south",120]]);
 assert.deepEqual(rows("repo").map(r=>[r.key,r.total]),[[shop,270],[lib,120]]);
 assert.deepEqual(rows("task").map(r=>[r.key,r.total]),[["one",170],["two",120],[null,100]]);

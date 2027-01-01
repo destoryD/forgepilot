@@ -385,6 +385,62 @@ module.exports = async ({page,url,snap}) => {
     assert.equal(await el("share").innerText(),"50.0%");
     assert.equal(reads,13);
 
+    // The two largest calls have no usable cache split. Neither may rank
+    // ahead of a measured zero when sorting by cache reads.
+    await el("reset").click();
+    const ranked=[
+      ["hit",20,{cache_read_tokens:10}],
+      ["zero",20,{cache_read_tokens:0,cache_write_tokens:0}],
+      ["unknown",2000,{}],
+      ["invalid",500,{cache_read_tokens:500,cache_write_tokens:1}]
+    ].map(([model,input,split],i)=>({...seed,model,time:cache.day+"T13:0"+i+":00Z",
+      status:i?"failed":"ok",usage:{prompt_tokens:input,completion_tokens:5,...split}}));
+    const spent=ranked.reduce((sum,c)=>sum+c.cost_usd,0);
+    await load({...cache,spent_usd:spent,tasks:[{...sample,agent_calls:ranked,cost_usd:spent,updated_at:ranked.at(-1).time}]});
+    const checkRanks=async (failedOnly,shot)=>{
+      const labels=["hit","zero","unknown","invalid"].slice(+failedOnly).map(id=>"aurora / "+id);
+      assert.deepEqual(await groups.locator("strong").allTextContents(),labels);
+      assert.deepEqual(await groups.locator("b").allTextContents(),["10","0","—","—"].slice(+failedOnly));
+      assert.equal(await groups.first().getAttribute("aria-pressed"),"true");
+      assert.equal(await el("name").innerText(),labels[0]);
+      assert.equal(await calls.count(),1);
+      assert.ok((await calls.first().innerText()).includes(labels[0]));
+      assert.match(await el("warning").innerText(),/1 次缓存拆分无效/);
+      if(failedOnly) {
+        await stat("read",0);
+        assert.match(await calls.first().innerText(),/缓存读\s*\/\s*写\s*0\s*\/\s*0/);
+      }
+      await layout();
+      if(!shot) return;
+      await el("breakdown").evaluate(n=>n.scrollIntoView({block:"start"}));
+      await snap(shot);
+      const [file]=await Promise.all([page.waitForEvent("download"),el("export").click()]);
+      const data=JSON.parse(fs.readFileSync(await file.path(),"utf8"));
+      assert.equal(data.sort,"read");
+      assert.equal(data.group,"model");
+      assert.equal(data.kind,failedOnly?"failed":"all");
+      assert.equal(data.metrics.total,failedOnly?2535:2560);
+      assert.equal(data.metrics.cacheReported,failedOnly?1:2);
+      assert.deepEqual(data.groups.map(g=>g.name),labels);
+      assert.deepEqual(data.groups.map(g=>[g.read,g.cacheReported,g.invalidCache]),
+        [[10,1,0],[0,1,0],[0,0,0],[0,0,1]].slice(+failedOnly));
+    };
+    await choose("sort","read",2560);
+    await checkRanks(false,"tokens-cache-rank");
+    await choose("kind","failed",2535);
+    await checkRanks(true);
+    await page.setViewportSize({width:320,height:720});
+    await choose("kind","all",2560);
+    await checkRanks(false);
+    await choose("kind","failed",2535);
+    await checkRanks(true,"mobile-tokens-cache-rank");
+    await page.setViewportSize(desktop);
+    await el("reset").click();
+    await total(2560);
+    assert.equal(await el("sort").inputValue(),"total");
+    assert.equal(await el("name").innerText(),"aurora / unknown");
+    assert.equal(reads,14,"ranking, filters and JSON downloads must reuse the same snapshot");
+
     await el("close").click();
     await page.locator("#task-workspace").waitFor();
     assert.equal(new URL(page.url()).hash,"#/tasks");

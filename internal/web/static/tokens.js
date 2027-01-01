@@ -1,7 +1,7 @@
 "use strict";
 (() => {
   const {readReport,modelOptions,date,usd,malformed}=window.ForgeReportData;
-  const {analyze,bounds,dimensions}=window.ForgeTokenData;
+  const {analyze,bounds,dimensions,hasMetric}=window.ForgeTokenData;
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const number=n=>n.toLocaleString("zh-CN");
   const percent=(a,b)=>b?(100*a/b).toFixed(1)+"%":"—";
@@ -204,11 +204,12 @@
         b.dataset.tokenGroup=index;
         b.setAttribute("aria-controls","tokens-detail");
         const line=node("div","tu-line"),bar=node("meter");
-        line.append(node("strong","",r.name),node("b","",field==="calls"?number(r.calls):
-          field==="read"&&!r.cacheReported?"—":value(r,field)));
+        const known=hasMetric(r,field);
+        line.append(node("strong","",r.name),node("b","",known?number(r[field]):"—"));
         bar.min=0;bar.max=result.total[field]||1;bar.value=r[field];
+        bar.hidden=!known || !result.total[field];
         bar.setAttribute("aria-label",el("sort").selectedOptions[0].textContent+"占比");
-        const share=field!=="calls" && (!r.reported || field==="read" && !r.cacheReported)?"—":percent(r[field],result.total[field]);
+        const share=known?percent(r[field],result.total[field]):"—";
         const sub=node("div","tu-line");
         sub.append(node("span","","输入 "+value(r,"input")+" · 输出 "+value(r,"output")),
           node("span","",number(r.calls)+" 次 · "+share));
@@ -395,7 +396,7 @@
     function details() {
       if(!result || !result.total.calls) return;
       return {from:date(result.start),to:date(result.end),timezone:"UTC",snapshot:s.snapshot,
-        group:el("group").value,kind:el("kind").value,meter:el("meter").value,filters:filters(),warnings:el("warning").textContent,
+        group:el("group").value,sort:el("sort").value,kind:el("kind").value,meter:el("meter").value,filters:filters(),warnings:el("warning").textContent,
         metrics:result.total,trend:result.bins.map(({start,end,...m})=>({from:date(start),to:date(end),...m})),
         groups:result.ranked.map(({key,rows,...entry})=>entry)};
     }

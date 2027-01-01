@@ -2,6 +2,9 @@
   "use strict";
   const {day,date,malformed}=window.ForgeReportData;
   const dimensions=["repo","provider","model","agent"];
+  // The read count is meaningful only if at least one call supplied a split.
+  // Missing groups still have a valid call count.
+  const hasMetric=(row,field)=>field==="calls" || (field==="read"?row.cacheReported:row.reported)>0;
   const kinds={
     all:()=>true, task:c=>c.task!==null, planning:c=>c.task===null,
     fallback:c=>c.fallback, failed:c=>c.status==="failed" || c.status==="interrupted",
@@ -77,7 +80,7 @@
       row.rows.push(c);
     }
     if (!Number.isFinite(total.cost) || !Number.isFinite(previous.cost)) throw malformed;
-    const ranked=Array.from(groups.values()).sort((a,b)=>b[sort]-a[sort] ||
+    const ranked=Array.from(groups.values()).sort((a,b)=>Number(hasMetric(b,sort))-Number(hasMetric(a,sort)) || b[sort]-a[sort] ||
       b.total-a.total || b.calls-a.calls || a.name.localeCompare(b.name,"zh-CN"));
     // A role key includes its stage. Independent plans and task planners
     // have separate retention limits even when their display names match.
@@ -89,5 +92,5 @@
       (r.capped || r.omitted || r.mismatch)) || (includePlanning && s.planningAtCap);
     return {start,end,span,width,total,previous,bins,ranked,simulated,incomplete};
   }
-  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions});
+  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions,hasMetric});
 })();

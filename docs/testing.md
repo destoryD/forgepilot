@@ -1,5 +1,9 @@
 # 测试与验收
 
+## 缓存读取排行
+
+`node scripts/test-token-data.cjs` 使用已知命中、明确零值、缺少缓存、非法拆分以及未记录用量等调用，检验当前指标可用性优先，调用次数仍计入所有调用。`scripts/test-token-usage.cjs` 在桌面和 320 像素下按缓存读取排序，核对 2560 个 Token 的四组明细。只保留失败调用后合计 2535 个 Token，默认选中零命中模型。逐组比对导出顺序、`sort` 和覆盖计数，不重复请求报表。
+
 ## SDK 别名限额
 
 - `go test -count=1 -run 'Test(InspectCatalogSDKLimits|AgentSDKOutputLimitsHTTP|AgentSDKBindingDispatch)' ./internal/agent ./internal/web ./internal/pilot`。覆盖非法限额、相互矛盾的重复条目、可见别名、授权与普通协议兼容。固定审查别名上限 1535，默认审查请求 1536，预期只读一次目录、零次生成、零费用。重启不自动重试，改正后手工重试完成编码和审查。
