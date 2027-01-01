@@ -40,7 +40,7 @@
     if (state?.view!=="report" || !["demo","live"].includes(state.mode) ||
         !Number.isFinite(day(state.day)) || date(day(state.day))!==state.day || !recorded(state.spent_usd) ||
         (state.repo_limits!==undefined && (!state.repo_limits || typeof state.repo_limits!=="object" || Array.isArray(state.repo_limits))) ||
-        !Array.isArray(state.tasks) || !Array.isArray(state.repositories)) throw malformed;
+        !optionalFlag(state.planning_at_cap) || !Array.isArray(state.tasks) || !Array.isArray(state.repositories)) throw malformed;
     const snapshot = new Date().toISOString();
     const end = day(state.day), demo = state.mode === "demo";
     const history = [], calls = [], issues = [];
@@ -87,6 +87,7 @@
         rejected:!planning && reviewRejected(r,state.mode),
         fallback:!!r.fallback,ms:r.status!=="interrupted" && !(estimated && !input && !r.usage.completion_tokens) && recorded(r.duration_ms) ? r.duration_ms : null,
         input,output:r.usage.completion_tokens,
+        cacheInvalid:!valid,cacheReported:valid && (r.usage.cache_read_tokens!=null || r.usage.cache_write_tokens!=null),
         read:valid ? read : 0,write:valid ? write : 0,
         readUSD:valid && read ? (r.cache_read_usd ?? 0) : 0, writeUSD:valid && write ? (r.cache_write_usd ?? 0) : 0});
       return cost;
@@ -135,11 +136,11 @@
         if (!text(p?.repo) || p.call?.stage!=="goal" || typeof p.estimated!=="boolean") throw malformed;
         if (p.call.status==="running") continue;
         const repo=repository(p.repo);
-        if (appendCall(p.call,repo,null,p.estimated || p.call.estimated===true)===null) issues.push({repo,omitted:1});
+        if (appendCall(p.call,repo,null,p.estimated || p.call.estimated===true)===null) issues.push({repo,omitted:1,planning:true});
       }
     }
     return {snapshot,end,month:day(date(end).slice(0,7)+"-01"),demo,history,calls,issues,planning,
-      planningAtCap:planning && state.planning_calls.length>=64,
+      planningAtCap:planning && (state.planning_at_cap===true || state.planning_calls.length>=64),
       repos,providers,models,agents,latest,ledger};
   }
 

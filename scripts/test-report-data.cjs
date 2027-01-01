@@ -283,3 +283,4 @@ console.log("Fixed daily limits, shared repository routes and compensated team p
   assert.equal(budget(cfg).required,goal);
 }
 console.log("Source-specific role reservations, shared routes, review and caps verified");
+require("./test-token-data.cjs");

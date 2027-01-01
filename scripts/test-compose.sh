@@ -75,12 +75,22 @@ def request(path, *, auth=False, post=None, expected=200):
 for path in ("/healthz", "/readyz"):
     assert request(path)["status"] == "ok", path
 request("/api/state", expected=401)
+request("/api/v1/state?view=report", expected=401)
 request("/api/v1/schedules", expected=401)
 request("/api/settings", expected=401)
 request("/api/v1/providers", expected=401)
 request("/api/v1/runner", expected=401)
 request("/api/config/validate", post={}, expected=401)
 mode = sys.argv[1]
+report = request("/api/v1/state?view=report", auth=True)
+assert report["view"] == "report" and report["mode"] == mode and isinstance(report["tasks"], list)
+assert ("planning_calls" in report) == (mode == "live")
+for asset in ("token-data.js", "tokens.js", "tokens.css"):
+    conn = http.client.HTTPConnection("127.0.0.1", int(os.environ["FORGEPILOT_PORT"]), timeout=10)
+    conn.request("GET", "/" + asset)
+    response = conn.getresponse()
+    assert response.status == 200 and b"<!doctype" not in response.read().lower(), asset
+    conn.close()
 settings = request("/api/settings", auth=True)
 assert settings["runtime"]["auth"] and settings["config"]["mode"] == mode
 center = request("/api/v1/providers", auth=True)
@@ -114,6 +124,7 @@ for key in ("FORGEPILOT_TOKEN", "FORGEPILOT_GITHUB_TOKEN", "FORGEPILOT_MODEL_KEY
         assert os.environ[key] not in json.dumps(settings), "settings exposed credentials"
         assert os.environ[key] not in json.dumps(center), "provider summary exposed credentials"
         assert os.environ[key] not in json.dumps(runner), "runner summary exposed credentials"
+        assert os.environ[key] not in json.dumps(report), "report exposed credentials"
 
 # Validate an export in both modes without deploying it or contacting a provider.
 draft = {

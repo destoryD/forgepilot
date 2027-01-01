@@ -170,7 +170,7 @@
 | POST /api/goals/plan/lookup | 仅管理员。使用完全相同的预览输入查找近期最近一条成功草稿，响应同上。无匹配时返回 404，不调用模型 |
 | GET /api/goals/plan/history | 仅管理员。返回 plans 数组，包含 repo、estimate_usd、estimated、call 和可选 [rejection](#规划拒绝原因)，不返回输入、草稿或幂等键 |
 | GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |
-| GET /api/state?view=report | [运行报告与费用分析](reports.md#费用分析)共用的只读快照，按授权仓库返回任务统计与调用记录。仅实仓部署管理员可读取独立规划明细 |
+| GET /api/state?view=report | 运行报告、[Token 用量](reports.md#token-用量)与[费用分析](reports.md#费用分析)共用的只读快照，按授权仓库返回 `tasks[].agent_calls`。仅未限制仓库的实仓管理员可读 `planning_calls[].call`。独立规划已占满 64 个保留位置时，这些管理员可见 `planning_at_cap: true`，运行中的回执仍不返回。读取 `usage.prompt_tokens` 和 `usage.completion_tokens`，可选的 `cache_read_tokens`、`cache_write_tokens` 已含在输入中 |
 | GET /api/issues | [本地 Issue 关联任务](task-queries.md#issue-查询)，支持 repo、status、q、archived、limit、cursor。默认不含归档，只读 |
 | GET /api/pulls | [关联 PR 分页与统计](task-queries.md#合并请求查询)，支持 repo、status、q、archived、limit、cursor。读取本地记录，不请求 GitHub |
 | GET /api/tasks | [分页查询](task-queries.md)，支持 repo、source、status、q、label、archived、paused、sort、limit 和 cursor。快照变化返回 409 |

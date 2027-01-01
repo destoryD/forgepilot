@@ -1,0 +1,188 @@
+// Run directly with Node or from test-report-data.cjs. Use the same report
+// projection as the browser, including its UTC and call-retention checks.
+"use strict";
+const assert=require("node:assert/strict");
+global.window ??= {};
+require("../internal/web/static/report-data.js");
+require("../internal/web/static/token-data.js");
+const {snapshotOf,day,date,malformed}=window.ForgeReportData;
+const {analyze,bounds,dimensions}=window.ForgeTokenData;
+
+const shop="Shop/App",lib="Sample/Lib",end="2028-03-02";
+const report={view:"report",mode:"live",day:end,spent_usd:47,repositories:[shop,lib],tasks:[]};
+const call=(time,input,output,cost,options={},cache={})=>({
+  time,provider:"north",model:"shared",stage:"code",name:"A",status:"ok",cost_usd:cost,
+  usage:{prompt_tokens:input,completion_tokens:output,...cache},...options
+});
+const task=(id,repo,...calls)=>({
+  id,repo,created_at:"2028-01-01",updated_at:end,status:"failed",archived:true,attempt:2,
+  cost_usd:calls.reduce((n,c)=>n+(c.status==="simulated"?0:c.cost_usd),0),agent_calls:calls
+});
+const plan=(c,estimated=false)=>({repo:shop,estimated,estimate_usd:99,call:{...c,stage:"goal",model:"planner"}});
+const first="2028-03-01",south={provider:"south"};
+const tasks=[
+  task("one","shop/app",
+    call("2028-02-29T20:00:00-04:00",120,30,.5,{stage:"plan"},{cache_read_tokens:40,cache_write_tokens:5}),
+    call("2028-03-02T23:59:59.999999999Z",20,0,.25,{stage:"review",fallback:true,status:"failed"},{cache_read_tokens:0}),
+    call("2028-03-03T00:10:00+02:00",0,0,.125,{estimated:true,status:"failed"}),
+    call(first,999,100,.125,{status:"simulated",model:"fake"}),
+    call("2028-03-01T00:30:00+01:00",8,2,.25,{fallback:true,status:"failed"}),
+    call("2028-02-28T00:00:00Z",80,20,.5),
+    call("2028-02-27T23:59:59Z",1000,25,.125)),
+  task("two",lib,
+    call(end,20,80,.25,south,{cache_read_tokens:15,cache_write_tokens:5}),
+    call(first,0,15,.125,{...south,stage:"review"},{cache_read_tokens:1}),
+    call(end,3,2,.125,{...south,stage:"review",fallback:true},{cache_read_tokens:2,cache_write_tokens:2}))
+];
+const planning_calls=[
+  plan(call(first,60,40,.25,{},{cache_read_tokens:20,cache_write_tokens:20})),
+  plan(call(end,0,0,.125,{status:"interrupted"}),true),
+  plan(call("2028-02-29",0,8,.125)),
+  plan(call(end,500,200,2,{status:"running"}))
+];
+const raw={...report,tasks,planning_calls},before=JSON.stringify(raw);
+const s=snapshotOf(raw);
+const month=bounds(s,"month");
+const select=(snapshot,options)=>analyze(snapshot,{...month,...options});
+const query=options=>select(s,options);
+const reject=fn=>assert.throws(fn,error=>error===malformed);
+
+// The control plane's accounting day anchors every range. Calls use the
+// completion timestamp, independently of the archived task's creation date.
+for (const [period,start] of [["today",end],["week","2028-02-25"],["month",first],
+  ["30","2028-02-02"],["all","2028-02-27"]]) {
+  assert.deepEqual(bounds(s,period),{start:day(start),end:day(end)});
+}
+assert.deepEqual(bounds(s,"custom","2028-02-29",first),{start:day(first)-1,end:day(first)});
+assert.deepEqual(bounds(s,"custom",end,end),bounds(s,"today"));
+assert.deepEqual(bounds(snapshotOf(report),"all"),bounds(s,"today"));
+for (const [from,to] of [["",end],["2028-02-30",end],["2027-02-29",end],[end,first],
+  [first,"2028-03-03"],[first,"not-a-date"],[first,end+"T00:00:00Z"]]) {
+  assert.equal(bounds(s,"custom",from,to),null);
+}
+assert.equal(bounds(s,"unknown"),null);
+
+const result=query();
+assert.deepEqual(result.total,{
+  calls:8,reported:6,missing:2,input:223,output:167,total:390,read:75,write:30,
+  cacheReported:4,invalidCache:2,estimated:2,estimatedCallTokens:0,fallback:2,failed:3,cost:1.75
+});
+assert.deepEqual(result.previous,{
+  calls:3,reported:3,missing:0,input:88,output:30,total:118,read:0,write:0,
+  cacheReported:0,invalidCache:0,estimated:0,estimatedCallTokens:0,fallback:1,failed:1,cost:.875
+});
+assert.deepEqual([result.simulated,result.incomplete,result.span,result.width],[1,false,2,1]);
+assert.deepEqual(result.bins.map(b=>[date(b.start),date(b.end),b.total]),[[first,first,265],[end,end,125]]);
+assert.equal(query(bounds(s,"today")).previous.total,265);
+assert.equal(query(bounds(s,"all")).previous.calls,0);
+assert.equal(query(bounds(s,"custom","2028-02-29","2028-02-29")).total.total,18);
+// Valid cache counters are already included in input. Invalid cache detail
+// must not erase reported input/output, or be counted as cache coverage.
+for (const rows of [result.ranked,result.bins]) {
+  for (const key of Object.keys(result.total)) {
+    assert.equal(rows.reduce((n,row)=>n+row[key],0),result.total[key],key);
+  }
+}
+const long=query({start:s.end-63});
+assert.deepEqual([long.span,long.width,long.bins.length],[64,3,22]);
+assert.equal(long.bins[0].start,long.start);
+assert.equal(long.bins[0].calls,0);
+assert.equal(long.bins.at(-1).start,s.end);
+assert.equal(long.bins.at(-1).end,s.end);
+assert.equal(long.bins.at(-1).total,125);
+assert.equal(long.bins.reduce((sum,row)=>sum+row.total,0),1533);
+for (let i=1;i<long.bins.length;i++) assert.equal(long.bins[i].start,long.bins[i-1].end+1);
+
+assert.deepEqual(dimensions,["repo","provider","model","agent"]);
+const rows=(group,sort)=>query({group,sort}).ranked;
+const models=sort=>rows("model",sort).map(r=>r.name);
+const northModel="north / shared",southModel="south / shared",planner="north / planner";
+assert.deepEqual(models("total"),[northModel,southModel,planner]);
+assert.deepEqual(models("calls"),[northModel,southModel,planner]);
+assert.deepEqual(models("input"),[northModel,planner,southModel]);
+assert.deepEqual(models("read"),[northModel,planner,southModel]);
+assert.deepEqual(models("output"),[southModel,planner,northModel]);
+assert.deepEqual(rows("provider").map(r=>[r.name,r.total]),[["north",270],["south",120]]);
+assert.deepEqual(rows("repo").map(r=>[r.key,r.total]),[[shop,270],[lib,120]]);
+assert.deepEqual(rows("task").map(r=>[r.key,r.total]),[["one",170],["two",120],[null,100]]);
+assert.deepEqual(JSON.parse(rows("agent","calls")[0].key),["review","A"]);
+assert.deepEqual(Object.fromEntries(rows("agent").map(r=>[JSON.parse(r.key)[0],r.total])),
+  {plan:150,code:100,goal:100,review:40});
+for (const group of [...dimensions,"task"]) {
+  for (const row of rows(group)) {
+    assert.equal(row.rows.length,row.calls);
+    assert.ok(row.rows.every(c=>c[group]===row.key && c.day>=month.start && c.status!=="simulated"));
+  }
+}
+const filtered=query({filters:{repo:shop,provider:"north",model:JSON.stringify(["north","shared"]),agent:JSON.stringify(["review","A"])}});
+assert.deepEqual([filtered.total.calls,filtered.total.total,filtered.total.cacheReported,filtered.previous.calls],[1,20,1,0]);
+assert.equal(query({filters:{repo:shop,provider:"south"}}).ranked.length,0);
+assert.equal(query({filters:{repo:lib}}).previous.calls,0);
+for (const [kind,calls,total,previous] of [
+  ["task",6,290,110],["planning",2,100,8],["failed",3,20,10],["fallback",2,25,10],["missing",2,0,0]
+]) {
+  const q=query({kind});
+  assert.deepEqual([q.total.calls,q.total.total,q.previous.total,q.simulated],[calls,total,previous,0],kind);
+}
+assert.equal(query({kind:"missing"}).total.cost,.25);
+assert.equal(query({kind:"planning"}).total.cost,.375);
+assert.equal(JSON.stringify(raw),before);
+
+// Planning visibility comes from the report envelope, never a task's
+// planning stage. Only settled receipts are counted, without their quote.
+const limited=snapshotOf({...report,tasks});
+assert.equal(limited.planning,false);
+assert.equal(select(limited,{kind:"planning"}).total.calls,0);
+assert.equal(select(limited).total.total,290);
+assert.ok(snapshotOf({...report,planning_calls:[]}).planning);
+const demo=snapshotOf({...raw,mode:"demo"});
+assert.equal(demo.planning,false);
+assert.deepEqual([select(demo).simulated,select(demo).total.calls,select(demo).previous.calls],[7,0,0]);
+assert.equal(select(demo).ranked.length,0);
+const basic=call(end,1,2,0);
+const estimates=snapshotOf({...report,tasks:[task("actual",shop,basic)],
+  planning_calls:[plan(call(first,10848,4096,.4),true),plan(call(first,0,0,.2),true)]});
+assert.equal(select(estimates).total.estimatedCallTokens,14944);
+assert.equal(select(estimates,{meter:"measured"}).total.total,3);
+assert.equal(select(estimates,{meter:"measured",kind:"planning"}).total.calls,0);
+assert.equal(select(estimates,{meter:"estimated"}).total.calls,2);
+assert.equal(select(estimates,{meter:"estimated"}).total.total,14944);
+assert.equal(select(estimates,{meter:"estimated",kind:"missing"}).total.calls,1);
+reject(()=>select(estimates,{meter:"unknown"}));
+const runningAtCap=snapshotOf({...report,planning_at_cap:true,planning_calls:Array(63).fill(plan(basic))});
+assert.equal(select(runningAtCap).incomplete,true);
+assert.equal(select(runningAtCap,{kind:"fallback"}).incomplete,false);
+assert.equal(select(snapshotOf({...report,planning_at_cap:true})).incomplete,false);
+reject(()=>snapshotOf({...report,planning_at_cap:"true"}));
+for (const count of [99,100]) {
+  const sample=snapshotOf({...report,tasks:[task("cap",shop,...Array(count).fill(basic))]});
+  assert.equal(select(sample).total.total,count*3);
+  assert.equal(select(sample).incomplete,count===100);
+  assert.equal(select(sample,{kind:"planning"}).incomplete,false);
+  assert.equal(select(sample,{filters:{repo:lib}}).incomplete,false);
+}
+for (const count of [63,64]) {
+  const sample=snapshotOf({...report,planning_calls:Array(count).fill(plan(basic))});
+  assert.equal(select(sample).total.calls,count);
+  assert.equal(select(sample).incomplete,count===64);
+  assert.equal(select(sample,{kind:"task"}).incomplete,false);
+}
+const incompletePlan=snapshotOf({...report,tasks:[],planning_calls:[plan({...basic,time:"2028-03-03"})]});
+assert.equal(select(incompletePlan,{kind:"task"}).incomplete,false);
+assert.equal(select(incompletePlan,{kind:"planning"}).incomplete,true);
+for (const partial of [
+  task("gap",shop,basic,{...basic,time:first+"T11:00:00"}),
+  task("future",shop,basic,{...basic,time:"2028-03-03"}),
+  {...task("cost",shop,basic),cost_usd:1}
+]) {
+  const sample=select(snapshotOf({...report,tasks:[partial]}));
+  assert.deepEqual([sample.incomplete,sample.total.reported,sample.total.missing],[true,1,0]);
+}
+for (const options of [{group:"stage"},{kind:"unknown"},{sort:"cost"},{start:s.end+1},
+  {end:s.end+1},{start:NaN},{end:1.5}]) reject(()=>query(options));
+for (const invalid of [call(end,-1,0,0),call(end,2.5,1,0),call(end,1,Number.MAX_SAFE_INTEGER+1,0)]) {
+  reject(()=>snapshotOf({...report,tasks:[task("invalid",shop,invalid)]}));
+}
+const overflow=snapshotOf({...report,tasks:[task("overflow",shop,call(end,Number.MAX_SAFE_INTEGER,0,0),basic)]});
+reject(()=>select(overflow));
+console.log("Token totals, UTC comparisons, cache coverage, filters, ranking and retention limits verified");

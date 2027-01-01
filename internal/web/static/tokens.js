@@ -1,0 +1,410 @@
+"use strict";
+(() => {
+  const {snapshotOf,date,usd,malformed}=window.ForgeReportData;
+  const {analyze,bounds,dimensions}=window.ForgeTokenData;
+  const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
+  const number=n=>n.toLocaleString("zh-CN");
+  const percent=(a,b)=>b?(100*a/b).toFixed(1)+"%":"—";
+  const value=(row,field="total")=>row.reported?number(row[field]):"—";
+  const interval=b=>b.start===b.end?date(b.start):date(b.start)+" 至 "+date(b.end);
+  const rangeLabel=b=>interval(b)+" · "+(b.reported?
+    "输入 "+number(b.input)+" · 输出 "+number(b.output)+" · 共 "+number(b.total):
+    b.missing?"用量未记录":"暂无调用")+(b.reported && b.missing?" · 另有 "+number(b.missing)+" 次未记录":"");
+  function node(tag,cls,text) {
+    const n=document.createElement(tag);
+    if(cls) n.className=cls;
+    if(text!==undefined) n.textContent=text;
+    return n;
+  }
+  function button(cls,label,onClick) {
+    const b=node("button",cls,label);
+    b.type="button";
+    b.onclick=onClick;
+    return b;
+  }
+  function open() {
+    if(window.ForgePages.current) return;
+    const page=node("section");
+    page.id="tokens-page";
+    page.setAttribute("aria-labelledby","tokens-title");
+    page.innerHTML=`
+      <header class="dialog-title">
+        <h2 id="tokens-title">Token 用量</h2>
+        <button id="tokens-refresh" class="btn" type="button">刷新</button>
+        <button id="tokens-export" class="btn" type="button" disabled>导出 JSON</button>
+        <button id="tokens-close" type="button">返回</button>
+      </header>
+      <p id="tokens-loading" role="status">正在读取授权范围内的调用记录…</p>
+      <p id="tokens-error" role="alert" hidden></p>
+      <div id="tokens-content" hidden>
+        <section class="tu-filters" aria-label="筛选调用">
+          <label>统计时段<select id="tokens-period">
+            <option value="week">近 7 天</option><option value="today">今天</option>
+            <option value="month">本月至今</option><option value="30">近 30 天</option>
+            <option value="all">全部时间</option><option value="custom">自定义日期</option>
+          </select></label>
+          <label>仓库<select id="tokens-repo"></select></label>
+          <label>调用范围<select id="tokens-kind">
+            <option value="all">全部调用</option><option value="task">研发任务</option>
+            <option value="planning">独立目标规划</option><option value="fallback">备用模型</option>
+            <option value="failed">失败及中断</option><option value="missing">用量未记录</option>
+          </select></label>
+          <button type="button" class="plain" id="tokens-advanced" aria-controls="tokens-extra" aria-expanded="false">更多筛选</button>
+          <button type="button" class="plain" id="tokens-reset">重置</button>
+          <div id="tokens-dates" hidden>
+            <label>开始日期（UTC）<input type="date" id="tokens-from"></label>
+            <label>结束日期（UTC）<input type="date" id="tokens-to"></label>
+          </div>
+          <div id="tokens-extra" hidden>
+            <label>计量方式<select id="tokens-meter">
+              <option value="all">全部方式</option><option value="measured">仅实报</option>
+              <option value="estimated">含估算的调用</option>
+            </select></label>
+            <label>服务商<select id="tokens-provider"></select></label>
+            <label>服务商与模型<select id="tokens-model"></select></label>
+            <label>阶段与角色<select id="tokens-agent"></select></label>
+          </div>
+        </section>
+        <div class="tu-line tu-context"><span id="tokens-period-label"></span><span id="tokens-coverage" role="status"></span></div>
+        <p id="tokens-warning" hidden></p>
+        <div id="tokens-results">
+          <dl class="tu-stats">
+            <div><dt>已记录 Token</dt><dd id="tokens-total"></dd><small id="tokens-compare"></small></div>
+            <div><dt>输入 Token</dt><dd id="tokens-input"></dd><small id="tokens-input-share"></small></div>
+            <div><dt>输出 Token</dt><dd id="tokens-output"></dd><small id="tokens-output-share"></small></div>
+            <div><dt>单次平均 Token</dt><dd id="tokens-average"></dd><small id="tokens-cost"></small></div>
+          </dl>
+          <section id="tokens-trend" class="tu-panel" aria-labelledby="tokens-trend-title">
+            <div class="tu-line"><h3 id="tokens-trend-title">用量趋势</h3>
+              <div class="tu-legend"><span>输入</span><span>输出</span></div>
+            </div>
+            <div id="tokens-chart" role="group" aria-label="用量趋势，选择日期查看该时段"></div>
+            <div class="tu-line"><span id="tokens-point"></span>
+              <button id="tokens-return" type="button" class="plain" hidden>返回原时段</button>
+            </div>
+          </section>
+          <dl class="tu-cache">
+            <div><dt>缓存读取</dt><dd id="tokens-read"></dd></div>
+            <div><dt>缓存写入</dt><dd id="tokens-write"></dd></div>
+            <div><dt>已知缓存读取占输入</dt><dd id="tokens-share"></dd></div>
+            <div><dt>缓存统计口径</dt><dd id="tokens-cache-note"></dd></div>
+          </dl>
+          <p id="tokens-empty" hidden></p>
+          <div id="tokens-breakdown">
+            <section class="tu-panel" aria-labelledby="tokens-rank">
+              <div class="tu-line"><h3 id="tokens-rank">用量排行</h3>
+                <select id="tokens-group" aria-label="用量分组">
+                  <option value="model">按模型</option><option value="agent">按角色</option>
+                  <option value="repo">按仓库</option><option value="provider">按服务商</option>
+                  <option value="task">按任务</option>
+                </select>
+                <select id="tokens-sort" aria-label="排行依据">
+                  <option value="total">总 Token</option><option value="input">输入</option>
+                  <option value="output">输出</option><option value="read">缓存读取</option><option value="calls">调用次数</option>
+                </select>
+              </div>
+              <div id="tokens-groups"></div>
+              <nav id="tokens-group-pager" aria-label="用量排行翻页"></nav>
+            </section>
+            <section class="tu-panel" id="tokens-detail" aria-labelledby="tokens-name">
+              <h3 id="tokens-name" tabindex="-1"></h3>
+              <p id="tokens-detail-summary"></p>
+              <ol id="tokens-calls"></ol>
+              <nav id="tokens-call-pager" aria-label="调用明细翻页"></nav>
+            </section>
+          </div>
+          <p id="tokens-notes"></p>
+        </div>
+      </div>`;
+    const el=id=>page.querySelector("#tokens-"+id);
+    const set=(id,text)=>{el(id).textContent=text;};
+    const size=6;
+    let s,active,result,selected,groupStart,callStart,back;
+    const choices=new Map();
+    const filters=()=>Object.fromEntries(dimensions.filter(k=>el(k).value.startsWith(":")).map(k=>[k,el(k).value.slice(1)]));
+    function options(key,items) {
+      const select=el(key),prior=choices.get(key)||"";
+      select.replaceChildren(new Option("全部"+labels[key],""),
+        ...Array.from(items).sort((a,b)=>a[1].localeCompare(b[1],"zh-CN")).map(([k,v])=>new Option(v,":"+k)));
+      select.value=prior;
+      if(prior && !select.value) {
+        const missing=new Option("原筛选不可用，请重新选择","!");
+        missing.disabled=true;
+        select.add(missing);
+        select.value="!";
+        if(key!=="repo") el("extra").hidden=false;
+      }
+    }
+    function pager(target,start,total,change) {
+      const box=el(target);
+      box.replaceChildren();
+      box.hidden=total<=size;
+      if(box.hidden) return;
+      const prev=button("btn","上页",()=>change(start-size)),next=button("btn","下页",()=>change(start+size));
+      prev.disabled=!start;
+      next.disabled=start+size>=total;
+      box.append(prev,node("span","",(start/size+1)+" / "+Math.ceil(total/size)),next);
+    }
+    function showCalls() {
+      const r=result.ranked[selected];
+      if(!r) return;
+      set("name",r.name);
+      set("detail-summary",number(r.calls)+" 次调用 · "+(r.reported?number(r.total)+" Token":"用量未记录")+" · "+usd(r.cost)+" · 按用量降序");
+      el("calls").replaceChildren(...r.rows.slice(callStart,callStart+size).map(c=>{
+        const li=node("li"),top=node("div","tu-line"),meta=node("div","tu-meta");
+        const used=c.input+c.output;
+        top.append(node("strong","",s.agents.get(c.agent)),node("b","",used?number(used)+" Token":"用量未记录"));
+        const flags=[c.rejected?"要求修改":({ok:"成功",failed:"失败",interrupted:"中断"})[c.status]];
+        if(c.fallback) flags.push("备用");
+        if(c.estimated) flags.push(used?"含估算":"费用估算");
+        if(c.task===null) flags.push("独立目标规划");
+        const when=new Date(c.at).toISOString().slice(0,19).replace("T"," ");
+        meta.append(node("span","",when+" UTC · "+flags.join(" · ")+" · "+usd(c.cost_usd)));
+        if(c.task!==null && state?.tasks?.some(t=>t.id===c.task)) {
+          meta.append(button("plain","任务 "+c.task.slice(0,8),()=>{
+            if(state?.tasks?.some(t=>t.id===c.task)) window.openPilotTask(c.task);
+            else notify("任务已不可用，请刷新 Token 用量。",true);
+          }));
+        } else if(c.task!==null) meta.append(node("span","","任务 "+c.task.slice(0,8)));
+        li.append(top,node("span","tu-sub",s.models.get(c.model)+" · "+c.repo));
+        if(used) li.append(node("span","tu-sub","输入 "+number(c.input)+" · 输出 "+number(c.output)+
+          (c.cacheReported?" · 缓存读 / 写 "+number(c.read)+" / "+number(c.write):"")));
+        li.append(meta);
+        return li;
+      }));
+      pager("call-pager",callStart,r.calls,n=>{callStart=n;showCalls();el("name").focus();});
+    }
+    function choose(index,jump) {
+      selected=index;
+      callStart=0;
+      result.ranked[index].rows.sort((a,b)=>(b.input+b.output)-(a.input+a.output) || b.at-a.at);
+      for(const item of el("groups").children) item.setAttribute("aria-pressed",String(+item.dataset.tokenGroup===index));
+      showCalls();
+      if(jump && matchMedia("(max-width:820px)").matches) el("name").focus();
+    }
+    function groups(start=0) {
+      groupStart=start;
+      const field=el("sort").value;
+      el("groups").replaceChildren(...result.ranked.slice(start,start+size).map((r,i)=>{
+        const index=start+i;
+        const b=button("tu-group","",()=>choose(index,true));
+        b.dataset.tokenGroup=index;
+        b.setAttribute("aria-controls","tokens-detail");
+        const line=node("div","tu-line"),bar=node("meter");
+        line.append(node("strong","",r.name),node("b","",field==="calls"?number(r.calls):
+          field==="read"&&!r.cacheReported?"—":value(r,field)));
+        bar.min=0;bar.max=result.total[field]||1;bar.value=r[field];
+        bar.setAttribute("aria-label",el("sort").selectedOptions[0].textContent+"占比");
+        const share=field!=="calls" && (!r.reported || field==="read" && !r.cacheReported)?"—":percent(r[field],result.total[field]);
+        const sub=node("div","tu-line");
+        sub.append(node("span","","输入 "+value(r,"input")+" · 输出 "+value(r,"output")),
+          node("span","",number(r.calls)+" 次 · "+share));
+        b.append(line,bar,sub);
+        return b;
+      }));
+      pager("group-pager",groupStart,result.ranked.length,n=>{groups(n);el("groups").firstChild.focus();});
+      if(result.ranked.length) choose(start,false);
+    }
+    function chart() {
+      const {bins,width,span,total}=result;
+      const high=Math.max(1,...bins.map(b=>b.total));
+      const peak=bins.find(b=>b.total===high);
+      set("trend-title",width===1?"每日用量":width+" 天一组");
+      const caption=peak?"峰值 · "+rangeLabel(peak):"没有可绘制的用量";
+      el("chart").classList.toggle("tu-week",bins.length<=7);
+      set("point",caption);
+      el("return").hidden=!back;
+      el("trend").hidden=!total.reported && !back;
+      el("chart").replaceChildren(...bins.map((b,i)=>{
+        const label=rangeLabel(b);
+        const item=button("tu-day","",()=>{
+          if(span===1) return;
+          back??=[el("period").value,el("from").value,el("to").value];
+          el("period").value="custom";
+          el("from").value=date(b.start);
+          el("to").value=date(b.end);
+          render();
+          el("return").focus({preventScroll:true});
+        });
+        item.setAttribute("aria-label",label);
+        item.title=label;
+        item.disabled=span===1;
+        const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+        svg.setAttribute("viewBox","0 0 10 100");
+        svg.setAttribute("preserveAspectRatio","none");
+        svg.setAttribute("aria-hidden","true");
+        for(const field of ["input","output"]) {
+          const rect=document.createElementNS(svg.namespaceURI,"rect");
+          rect.setAttribute("class","tu-"+field);
+          rect.setAttribute("width","10");
+          rect.setAttribute("height",String(100*b[field]/high));
+          rect.setAttribute("y",String(100-100*(field==="input"?b.input:b.total)/high));
+          svg.append(rect);
+        }
+        const tick=node("span","",date(b.start).slice(5));
+        if(bins.length>7 && i && i!==bins.length-1 && (i%Math.ceil(bins.length/6)!==0 || bins.length-1-i<Math.ceil(bins.length/6))) tick.className="tu-skip";
+        if(bins.length<=7 && b.reported && b.total<=99999999) item.append(node("b","tu-amount",number(b.total)));
+        item.append(svg,tick);
+        item.onfocus=item.onmouseenter=()=>set("point",label);
+        item.onblur=item.onmouseleave=()=>set("point",caption);
+        return item;
+      }));
+    }
+    function toggleFilters() {
+      el("advanced").setAttribute("aria-expanded",String(!el("extra").hidden));
+      const fine=dimensions.slice(1).filter(k=>el(k).value).length+Number(el("meter").value!=="all");
+      set("advanced",(el("extra").hidden?"更多筛选":"收起筛选")+(fine?" ("+fine+")":""));
+    }
+    function clearResults() {
+      result=undefined;
+      el("export").disabled=true;
+      el("results").hidden=true;
+      el("warning").hidden=true;
+      for(const id of ["groups","calls","chart","name","detail-summary","warning","point","coverage",
+        "group-pager","call-pager","period-label","total","input","output","average","compare","input-share",
+        "output-share","cost","read","write","share","cache-note","empty","notes","trend-title"]) el(id).replaceChildren();
+    }
+    function render() {
+      if(!s) return;
+      clearResults();
+      el("error").hidden=true;
+      el("dates").hidden=el("period").value!=="custom";
+      toggleFilters();
+      const missing=dimensions.some(key=>el(key).value==="!");
+      const range=bounds(s,el("period").value,el("from").value,el("to").value);
+      if(missing || !range) {
+        set("error",missing?"原筛选条件已不可用，请重新选择或重置。":"请填写有效的起止日期，最晚可选 "+date(s.end)+"。");
+        el("error").hidden=false;
+        return;
+      }
+      try {
+        result=analyze(s,{...range,filters:filters(),kind:el("kind").value,meter:el("meter").value,
+          group:el("group").value,sort:el("sort").value});
+      } catch {
+        set("error","无法精确汇总用量，请核对源记录。");
+        el("error").hidden=false;
+        return;
+      }
+      const {total:m,previous:p,incomplete}=result;
+      set("period-label",interval(range)+" · UTC");
+      set("coverage",s.demo?"演示环境 · 模拟调用不计入用量":
+        "已记录用量 "+number(m.reported)+" / "+number(m.calls)+" 次 · "+number(m.missing)+" 次未记录");
+      const warnings=[];
+      if(m.estimatedCallTokens) warnings.push("总量和单次平均值含估算。带估算标记的调用共计 "+number(m.estimatedCallTokens)+" Token。");
+      if(m.missing) warnings.push("未记录用量的调用仍可能产生费用，计算单次平均值时已排除这些调用。");
+      if(m.invalidCache) warnings.push("有 "+m.invalidCache+" 次缓存拆分无效，仅计入原始输入和输出。");
+      if(incomplete) warnings.push("部分历史记录可能缺失，统计仅覆盖留存明细。");
+      if(!s.demo && !s.planning) warnings.push("当前权限范围不含独立目标规划记录。");
+      el("warning").hidden=!warnings.length;
+      set("warning",warnings.join(""));
+      for(const id of ["total","input","output"]) set(id,value(m,id));
+      set("average",m.reported?number(Math.round(m.total/m.reported)):"—");
+      set("cost",m.calls?"时段费用 "+usd(m.cost)+(m.estimated?" · 含 "+m.estimated+" 次估算":""):"仅按有用量的调用计算");
+      for(const field of ["input","output"]) set(field+"-share","占总量 "+percent(m[field],m.total));
+      set("compare",p.total && m.reported && !p.missing && !m.missing && !p.estimated && !m.estimated && !incomplete?
+        "较前 "+result.span+" 天 "+(m.total>=p.total?"+":"")+percent(m.total-p.total,p.total):
+        p.estimated && !m.estimated?"上期含估算，未作比较":"输入与输出之和");
+      for(const field of ["read","write"]) set(field,m.cacheReported?number(m[field]):"—");
+      set("share",m.cacheReported?percent(m.read,m.input):"—");
+      set("cache-note",m.cacheReported?number(m.cacheReported)+" / "+number(m.reported)+
+        " 次有拆分，读写均已含在输入中。":"没有可用的缓存拆分记录。");
+      el("empty").hidden=!!m.calls;
+      set("empty",s.demo?"演示环境的模拟调用不产生实际 Token 用量。":
+        "当前范围没有匹配的实仓调用，请调整时段或筛选条件。");
+      el("breakdown").hidden=!m.calls;
+      set("notes","按 UTC 记账日汇总，每个任务最多保留 100 条调用，独立规划最多保留 64 条。"+
+        "费用包含所选范围内未记录用量的调用。统计不包含运行中的独立规划，实际费用以服务商账单为准。");
+      el("results").hidden=false;
+      chart();
+      groups();
+      el("export").disabled=!m.calls;
+    }
+    function clear() {
+      s=undefined;
+      el("content").hidden=true;
+      clearResults();
+      for(const key of dimensions) {
+        if(el(key).options.length) choices.set(key,el(key).value);
+        el(key).replaceChildren();
+      }
+    }
+    async function load() {
+      active?.abort();
+      const controller=active=new AbortController();
+      clear();
+      el("refresh").disabled=true;
+      el("loading").hidden=false;
+      el("error").hidden=true;
+      try {
+        const raw=await window.pilotAPI("state?view=report",undefined,controller.signal);
+        if(!page.open || active!==controller) return;
+        s=snapshotOf(raw);
+        options("repo",new Map([...s.repos.values()].map(name=>[name,name])));
+        for(const key of dimensions.slice(1)) options(key,s[key+"s"]);
+        el("to").max=el("from").max=date(s.end);
+        if(!el("to").value && el("period").value!=="custom") {
+          el("from").value=date(s.end-6);
+          el("to").value=date(s.end);
+        }
+        el("content").hidden=false;
+        render();
+      } catch(err) {
+        if(!page.open || active!==controller) return;
+        clear();
+        set("error",err===malformed?"Token 数据不完整，请检查服务版本后刷新。":
+          err.status===403?"当前身份无权读取报告。":"暂时无法读取用量，请刷新重试。");
+        el("error").hidden=false;
+      } finally {
+        if(active===controller) {
+          active=undefined;
+          el("refresh").disabled=false;
+          el("loading").hidden=true;
+        }
+      }
+    }
+    el("export").onclick=()=>{
+      if(!result || !result.total.calls) return;
+      const data={from:date(result.start),to:date(result.end),timezone:"UTC",snapshot:s.snapshot,
+        group:el("group").value,kind:el("kind").value,meter:el("meter").value,filters:filters(),warnings:el("warning").textContent,
+        metrics:result.total,trend:result.bins.map(({start,end,...m})=>({from:date(start),to:date(end),...m})),
+        groups:result.ranked.map(({key,rows,...entry})=>entry)};
+      const a=node("a");
+      a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)+"\n"],{type:"application/json"}));
+      a.download="forgepilot-tokens-"+data.from+"-"+data.to+".json";
+      a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    };
+    for(const id of [...dimensions,"group","kind","meter","sort","period","from","to"]) el(id).onchange=()=>{
+      if(["period","from","to"].includes(id)) back=undefined;
+      render();
+    };
+    el("reset").onclick=()=>{
+      for(const id of [...dimensions,"period","kind","meter","group","sort"]) el(id).selectedIndex=0;
+      el("extra").hidden=true;
+      back=undefined;
+      render();
+    };
+    el("return").onclick=()=>{
+      if(!back) return;
+      [el("period").value,el("from").value,el("to").value]=back;
+      back=undefined;
+      render();
+      el("period").focus();
+    };
+    el("advanced").onclick=()=>{
+      el("extra").hidden=!el("extra").hidden;
+      toggleFilters();
+    };
+    el("close").onclick=()=>page.close();
+    el("refresh").onclick=load;
+    page.addEventListener("close",()=>{
+      active?.abort();
+      active=undefined;
+      clear();
+      page.remove();
+    },{once:true});
+    window.ForgePages.open(page);
+    load();
+  }
+  window.ForgeTokens={open};
+})();

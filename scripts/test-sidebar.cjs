@@ -44,7 +44,7 @@ module.exports = async ({page,url,snap}) => {
     await page.emulateMedia({reducedMotion:"reduce"});
     await active("tasks");
     await expanded(groups);
-    assert.equal(await page.locator("#nav-panel [data-nav]:visible").count(),23);
+    assert.equal(await page.locator("#nav-panel [data-nav]:visible").count(),24);
     assert.ok(await page.isVisible("#nav-search kbd"));
     for (const area of [".nav-tools","#nav-search","#nav-sections"]) {
       assert.ok(await page.locator("#nav-panel "+area).evaluate(n=>n.scrollWidth<=n.clientWidth+1),area+" overflow");
@@ -84,7 +84,7 @@ module.exports = async ({page,url,snap}) => {
     // Icon mode must never inherit hidden destinations from text mode.
     await page.click("#nav-toggle");
     assert.equal(await toggles.count(),0);
-    assert.equal(await page.locator("#nav-panel [data-nav]:visible").count(),23);
+    assert.equal(await page.locator("#nav-panel [data-nav]:visible").count(),24);
     await nav("providers").click();
     await active("providers");
     await page.click("#nav-toggle");

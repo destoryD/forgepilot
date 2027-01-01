@@ -11,6 +11,7 @@
     } catch { /* A private browser can still use in-memory preferences. */ }
   };
   const shapes = {
+    tokens:"M3 20h18M5 16V9h3v7zM11 16V3h3v13zM17 16v-5h3v5z",
     issue:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
     menu:"M3 5h18M3 12h18M3 19h18",
     collapse:"M5 3h14M5 21h14M8 7l4 3 4-3M8 17l4-3 4 3",
@@ -48,6 +49,7 @@
     {id:"knowledge",title:"项目知识库",icon:"book",trigger:"knowledge-open",modal:"knowledge",privilege:"operator",keywords:"搜索 代码 符号 历史"},
     {id:"logs",title:"运行日志",icon:"logs",open:window.ForgeLogs?.open,modal:"logs-dialog",privilege:"operator",keywords:"日志 执行记录 Agent 模型调用 logs"},
     {id:"reports",title:"运行报告",icon:"report",trigger:"report-open",modal:"pilot-report",keywords:"报表 费用 统计"},
+    {id:"tokens",title:"Token 用量",icon:"tokens",open:window.ForgeTokens?.open,modal:"tokens-page",keywords:"Token用量分析 令牌消耗 输入 输出 缓存 趋势 模型 token usage"},
     {id:"costs",title:"费用分析",icon:"wallet",open:window.ForgeCosts?.open,modal:"costs-page",keywords:"开销 记账 估算 成本 Token 备用 模型 服务商 usage costs"},
     {id:"inbox",title:"站内通知",icon:"bell",trigger:"inbox-open",modal:"inbox-dialog",keywords:"订阅 消息 未读"},
     {id:"agents",title:"Agent 控制台",icon:"agents",settings:true,keywords:"智能体 角色"},
@@ -107,7 +109,7 @@
     </div>
     <div class="nav-scroll" id="nav-sections">
       ${section("workspace","工作区",["tasks","goals","approvals","discovery","issues","prs","failed","knowledge"])}
-      ${section("insights","分析与通知",["logs","reports","costs","inbox"])}
+      ${section("insights","分析与通知",["logs","reports","tokens","costs","inbox"])}
       ${section("development","研发配置",["agents","prompts","workflow","repos","models","providers"])}
       ${section("operations","运维管理",["deploy","runner","schedules","access"])}
     </div>

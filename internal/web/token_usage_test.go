@@ -1,0 +1,171 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"forgepilot/internal/agent"
+	"forgepilot/internal/pilot"
+)
+
+// Use the real client on loopback, a temporary ledger and the authenticated
+// report handler. The rejected review ends the task without publishing a PR.
+func TestTokenUsageReportAfterRestart(t *testing.T) {
+	const repo, other = "demo/checkout", "demo/other"
+	type usage struct {
+		Input  int `json:"prompt_tokens"`
+		Output int `json:"completion_tokens"`
+		Read   int `json:"cache_read_tokens"`
+		Write  int `json:"cache_write_tokens"`
+	}
+	replies := []struct {
+		model, stage, answer string
+		tokens               usage
+	}{
+		{"planner", "goal", `{"steps":[{"title":"private-draft"}]}`, usage{121, 22, 41, 2}},
+		{"planner", "plan", `{"advice":"private-analysis"}`, usage{242, 33, 51, 3}},
+		{"writer", "code", `{"summary":"fix","edits":[{"path":"src/x","before":"old","after":"new"}]}`, usage{363, 44, 62, 4}},
+		{"critic", "review", `{"approved":false,"feedback":"private-feedback"}`, usage{484, 55, 73, 5}},
+	}
+	var requests atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		i := int(requests.Add(1)) - 1
+		var req struct{ Model string }
+		if i >= len(replies) || r.Method != "POST" || r.URL.Path != "/v1/chat/completions" ||
+			json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != replies[i].model {
+			t.Errorf("unexpected local model request %d", i)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		u := replies[i].tokens
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":%q},"finish_reason":"stop"}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"prompt_tokens_details":{"cached_tokens":%d,"cache_write_tokens":%d}}}`, replies[i].answer, u.Input, u.Output, u.Read, u.Write)
+	}))
+	defer model.Close()
+	cfg := pilot.Defaults()
+	cfg.Data, cfg.Mode, cfg.Endpoint = t.TempDir(), "live", model.URL+"/v1"
+	cfg.Model, cfg.Reviewer, cfg.Retries = "writer", "critic", 0
+	cfg.InputPrice, cfg.OutputPrice = 1, 1
+	cfg.Workflow = &pilot.Workflow{PauseReviewFailure: true}
+	cfg.Team = &pilot.AgentTeam{Planner: pilot.OptionalAgent{Enabled: true, Profile: agent.Profile{Model: "planner"}}}
+	for _, name := range []string{repo, other} {
+		cfg.Repos = append(cfg.Repos, pilot.Repo{Name: name, Base: "main", Paths: []string{"src/"}, Image: "fixture", Command: []string{"check"}})
+	}
+	forge := &planIndexForge{files: map[string]string{"src/x": "old"}}
+	client := &agent.Client{APIKey: "local-model-key", HTTPClient: model.Client()}
+	open := func() (*pilot.Engine, http.Handler) {
+		t.Helper()
+		e, err := pilot.Open(cfg, forge, client, func(context.Context, string, []string, map[string]string) (string, error) { return "", nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e, Handler(e, fixtureRoot)
+	}
+	e, h := open()
+	defer func() { e.Close() }()
+	mint := func(name string) string {
+		t.Helper()
+		token, _, err := e.MintForRepos("viewer", "viewer", 1, []string{name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	viewer, outside := mint(repo), mint(other)
+	const brief = `{"repo":"demo/checkout","title":"private-brief"}`
+	var quote pilot.PlanQuote
+	if json.Unmarshal([]byte(accountHTTP(t, h, fixtureRoot, "goals/plan/preview", brief, 200)), &quote) != nil || quote.Revision == "" {
+		t.Fatal("missing preview")
+	}
+	request := fmt.Sprintf(`{"repo":"demo/checkout","title":"private-brief","revision":%q,"idempotency_key":"local-token-usage-fixture","confirm":true}`, quote.Revision)
+	accountHTTP(t, h, fixtureRoot, "goals/plan", request, 200)
+	path := queueGateTask(t, h)
+	runReviewDecision(t, e, h, path)
+
+	// Decode the public names used by the browser independently of the Go
+	// model types. Cache reads/writes must remain subsets of prompt tokens.
+	type receipt struct {
+		Stage, Model, Provider, Status string
+		Time                           time.Time
+		Usage                          usage
+		Cost                           float64 `json:"cost_usd"`
+		ReadUSD                        float64 `json:"cache_read_usd"`
+		WriteUSD                       float64 `json:"cache_write_usd"`
+	}
+	var saved []receipt
+	for _, endpoint := range []string{"state?view=report", "v1/state?view=report"} {
+		if saved != nil {
+			if err := e.Close(); err != nil {
+				t.Fatal(err)
+			}
+			e, h = open()
+		}
+		for _, token := range []string{fixtureRoot, viewer, outside} {
+			raw := accountHTTP(t, h, token, endpoint, "", 200)
+			var report struct {
+				View  string
+				Tasks []struct {
+					ID, Repo string
+					Calls    []receipt `json:"agent_calls"`
+				}
+				Plans []struct {
+					Repo string
+					Call receipt
+				} `json:"planning_calls"`
+			}
+			if json.Unmarshal([]byte(raw), &report) != nil || report.View != "report" {
+				t.Fatal("invalid report")
+			}
+			for _, s := range []string{"private-brief", "private-draft", "private-analysis", "private-feedback", "local-model-key", model.URL} {
+				if strings.Contains(raw, s) {
+					t.Fatal("private data in report", s)
+				}
+			}
+			if token != fixtureRoot && strings.Contains(raw, "planning_calls") {
+				t.Fatal("independent planning exposed to a viewer")
+			}
+			if token == outside {
+				if len(report.Tasks) != 0 || strings.Contains(raw, repo) || strings.Contains(raw, "prompt_tokens") {
+					t.Fatal("usage crossed repository scope")
+				}
+				continue
+			}
+			if len(report.Tasks) != 1 || report.Tasks[0].Repo != repo || "tasks/"+report.Tasks[0].ID != path {
+				t.Fatal("missing task")
+			}
+			calls := report.Tasks[0].Calls
+			if token == viewer {
+				if !slices.Equal(calls, saved[1:]) {
+					t.Fatal("viewer received different task usage")
+				}
+				continue
+			}
+			if len(report.Plans) != 1 || report.Plans[0].Repo != repo || len(calls) != 3 {
+				t.Fatal("missing or duplicate receipts")
+			}
+			all := append([]receipt{report.Plans[0].Call}, calls...)
+			for i, c := range all {
+				want, u := replies[i], replies[i].tokens
+				if c.Time.IsZero() || c.Stage != want.stage || c.Model != want.model || c.Provider != "default" || c.Status != "ok" ||
+					c.Usage != u || c.Cost != float64(u.Input+u.Output)/1e6 || c.ReadUSD != float64(u.Read)/1e6 || c.WriteUSD != float64(u.Write)/1e6 {
+					t.Fatalf("unexpected %s receipt: %+v", want.stage, c)
+				}
+			}
+			if saved != nil && !slices.Equal(all, saved) {
+				t.Fatal("receipt changed on restart")
+			}
+			saved = all
+		}
+	}
+	if int(requests.Load()) != len(replies) || forge.snapshots != 1 {
+		t.Fatal("reading reports or restarting repeated work")
+	}
+}

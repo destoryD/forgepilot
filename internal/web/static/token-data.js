@@ -1,0 +1,89 @@
+(() => {
+  "use strict";
+  const {day,date,malformed}=window.ForgeReportData;
+  const dimensions=["repo","provider","model","agent"];
+  const kinds={
+    all:()=>true, task:c=>c.task!==null, planning:c=>c.task===null,
+    fallback:c=>c.fallback, failed:c=>c.status==="failed" || c.status==="interrupted",
+    missing:c=>!c.input && !c.output
+  };
+  const label=(s,group,key)=>group==="repo" ? key : group==="task" ?
+    (key===null?"独立目标规划":"任务 "+key) : s[group+"s"].get(key);
+  function bounds(s,period,from,to) {
+    if (period==="custom") {
+      const start=day(from),end=day(to);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || date(start)!==from || date(end)!==to ||
+          start>end || end>s.end) return null;
+      return {start,end};
+    }
+    const start=period==="all" ? s.calls.reduce((n,c)=>Math.min(n,c.day),s.end) :
+      ({today:s.end,week:s.end-6,month:s.month,"30":s.end-29})[period];
+    if (!Number.isInteger(start)) return null;
+    return {start,end:s.end};
+  }
+  function empty() {
+    return {calls:0,reported:0,missing:0,input:0,output:0,total:0,read:0,write:0,
+      cacheReported:0,invalidCache:0,estimated:0,estimatedCallTokens:0,fallback:0,failed:0,cost:0};
+  }
+  function add(row,c) {
+    row.calls++;
+    row.cost+=c.cost_usd;
+    if (c.estimated) row.estimated++;
+    if (c.fallback) row.fallback++;
+    if (kinds.failed(c)) row.failed++;
+    if (c.cacheInvalid) row.invalidCache++;
+    if (!c.input && !c.output) {
+      row.missing++;
+      return;
+    }
+    row.reported++;
+    if(c.estimated) row.estimatedCallTokens+=c.input+c.output;
+    row.input+=c.input;
+    row.output+=c.output;
+    // Cache reads and writes are already included in normalized input.
+    row.total=row.input+row.output;
+    row.read+=c.read;
+    row.write+=c.write;
+    if (c.cacheReported) row.cacheReported++;
+    if (!Number.isSafeInteger(row.total)) throw malformed;
+  }
+  function analyze(s,{start,end,filters={},kind="all",meter="all",group="model",sort="total"}) {
+    if (!Number.isInteger(start)||!Number.isInteger(end)||start>end||end>s.end ||
+        ![...dimensions,"task"].includes(group) || !Object.hasOwn(kinds,kind) ||
+        !["all","measured","estimated"].includes(meter) ||
+        !["total","input","output","read","calls"].includes(sort)) throw malformed;
+    const span=end-start+1, width=Math.ceil(span/31);
+    const bins=Array.from({length:Math.ceil(span/width)},(_,i)=>({
+      start:start+i*width,end:Math.min(end,start+(i+1)*width-1),...empty()
+    }));
+    const total=empty(),previous=empty(),groups=new Map();
+    const match=Object.entries(filters);
+    let simulated=0;
+    for (const c of s.calls) {
+      if (c.day<start-span || c.day>end || match.some(([k,v])=>v!==c[k])) continue;
+      if (s.demo || c.status==="simulated") {
+        if (c.day>=start && kind==="all") simulated++;
+        continue;
+      }
+      if (!kinds[kind](c) || (meter==="estimated" && !c.estimated) ||
+          (meter==="measured" && (c.estimated || kinds.missing(c)))) continue;
+      if (c.day<start) {add(previous,c);continue;}
+      add(total,c);
+      add(bins[Math.floor((c.day-start)/width)],c);
+      const key=c[group];
+      if (!groups.has(key)) groups.set(key,{key,name:label(s,group,key),rows:[],...empty()});
+      const row=groups.get(key);
+      add(row,c);
+      row.rows.push(c);
+    }
+    if (!Number.isFinite(total.cost) || !Number.isFinite(previous.cost)) throw malformed;
+    const ranked=Array.from(groups.values()).sort((a,b)=>b[sort]-a[sort] ||
+      b.total-a.total || b.calls-a.calls || a.name.localeCompare(b.name,"zh-CN"));
+    const includePlanning=kind!=="task" && kind!=="fallback";
+    const incomplete=s.issues.some(r=>(!filters.repo || filters.repo===r.repo) &&
+      (r.planning ? includePlanning : kind!=="planning") &&
+      (r.capped || r.omitted || r.mismatch)) || (includePlanning && s.planningAtCap);
+    return {start,end,span,width,total,previous,bins,ranked,simulated,incomplete};
+  }
+  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions});
+})();

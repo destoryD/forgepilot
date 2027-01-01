@@ -731,6 +731,7 @@ async function main() {
     await click("#nav-theme");
     await require("./test-pages.cjs")({page,url,snap});
     await require("./test-costs.cjs")({page,url,snap});
+    await require("./test-token-usage.cjs")({page,url,snap});
     await click("#nav-toggle");
     await layout("body");
     await click("#nav-toggle");

@@ -156,19 +156,23 @@ type reportLedger struct {
 }
 
 type reportView struct {
-	Planning   *[]PlanRecord           `json:"planning_calls,omitempty"`
-	View       string                  `json:"view"`
-	Mode       string                  `json:"mode"`
-	Day        string                  `json:"day"`
-	Spent      float64                 `json:"spent_usd"`
-	Repos      []string                `json:"repositories"`
-	RepoLimits map[string]reportLedger `json:"repo_limits"`
-	Tasks      []reportTask            `json:"tasks"`
+	Planning      *[]PlanRecord           `json:"planning_calls,omitempty"`
+	PlanningAtCap bool                    `json:"planning_at_cap,omitempty"`
+	View          string                  `json:"view"`
+	Mode          string                  `json:"mode"`
+	Day           string                  `json:"day"`
+	Spent         float64                 `json:"spent_usd"`
+	Repos         []string                `json:"repositories"`
+	RepoLimits    map[string]reportLedger `json:"repo_limits"`
+	Tasks         []reportTask            `json:"tasks"`
 }
 
 func (e *Engine) reportLocked(actor AccessEntry) reportView {
 	out := reportView{View: "report", Mode: e.db.Mode, Day: e.db.Day, Repos: []string{}, RepoLimits: map[string]reportLedger{}, Tasks: []reportTask{}}
 	if e.showPlanning(actor) {
+		// A running plan already occupies a history slot and may have
+		// displaced an older receipt. Only settled calls are visible below.
+		out.PlanningAtCap = len(e.db.Plans) >= planHistoryLimit
 		plans := make([]PlanRecord, 0, len(e.db.Plans))
 		for _, p := range e.db.Plans {
 			if p.Call.Status != "running" {
