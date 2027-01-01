@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +40,18 @@ func tokenReportFixture(t *testing.T, model *httptest.Server) (*planIndexForge, 
 		return e, Handler(e, fixtureRoot)
 	}
 	return forge, open
+}
+
+func readTokenProvider(t *testing.T, h http.Handler, endpoint string) pilot.ProviderSummary {
+	t.Helper()
+	raw := accountHTTP(t, h, fixtureRoot, endpoint, "", 200)
+	checkProviderUsageFields(t, raw, false)
+	var summary pilot.ProviderOverview
+	if err := json.Unmarshal([]byte(raw), &summary); err != nil || len(summary.Providers) != 1 ||
+		summary.Providers[0].ID != "default" || summary.Unassigned != (pilot.ProviderUsage{}) {
+		t.Fatal("incorrect provider assignment", err)
+	}
+	return summary.Providers[0]
 }
 
 // Use the real client on loopback, a temporary ledger and the authenticated
@@ -180,6 +193,19 @@ func TestTokenUsageReportAfterRestart(t *testing.T) {
 		}
 		get(fixtureRoot, history+"?repo=demo/checkout", "", 400)
 		accountHTTP(t, h, "", history, "", 401)
+		// The planner has two bindings and two distinct calls. Count each
+		// receipt once, including the independent goal generation.
+		p := readTokenProvider(t, h, strings.Replace(endpoint, "state?view=report", "providers", 1))
+		groups := providerGroups(t, p)
+		planner := groups["planner"]
+		if len(groups) != 3 || planner.Calls != 2 || planner.PlanningCalls != 1 || planner.UsageCalls != 2 ||
+			planner.CacheReportedCalls != 2 || planner.Input != 363 || planner.Output != 55 || planner.CacheRead != 92 ||
+			planner.CacheWrite != 5 || math.Abs(planner.Cost-.000418) > 1e-12 || groups["critic"].Errors != 0 ||
+			groups["critic"].Calls != 1 || groups["writer"].Calls != 1 ||
+			p.Usage.Calls != 4 || p.Usage.UsageCalls != 4 || p.Usage.CacheReportedCalls != 4 || p.Usage.PlanningCalls != 1 ||
+			p.Usage.Input != 1210 || p.Usage.Output != 154 || p.Usage.CacheRead != 227 || p.Usage.CacheWrite != 14 {
+			t.Fatal("planning and task usage did not share the correct model group")
+		}
 	}
 	if int(requests.Load()) != len(replies) || forge.snapshots != 1 {
 		t.Fatal("reading reports or restarting repeated work")
@@ -193,8 +219,14 @@ func TestTokenCacheCoverageAfterRestart(t *testing.T) {
 		{`{"summary":"fix","edits":[{"path":"src/x","before":"old","after":"new"}]}`, ""},
 		{`{"approved":false,"feedback":"review"}`, `,"prompt_tokens_details":{"cached_tokens":10}`},
 	}
-	var requests atomic.Int32
+	var requests, catalogs atomic.Int32
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+			catalogs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"data":[{"id":"planner"},{"id":"writer"},{"id":"critic"},{"id":"catalog-only"}]}`)
+			return
+		}
 		i := int(requests.Add(1)) - 1
 		if i >= len(replies) || r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" {
 			t.Error("unexpected loopback request")
@@ -206,16 +238,24 @@ func TestTokenCacheCoverageAfterRestart(t *testing.T) {
 	}))
 	defer model.Close()
 	_, open := tokenReportFixture(t, model)
-	var outside string
+	e, h := open()
+	defer func() {
+		if err := e.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	outside, _, err := e.MintForRepos("viewer", "viewer", 1, []string{"demo/other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runReviewDecision(t, e, h, queueGateTask(t, h))
+	var previous pilot.ProviderSummary
 	for pass := range 2 {
-		e, h := open()
-		if pass == 0 {
-			var err error
-			outside, _, err = e.MintForRepos("viewer", "viewer", 1, []string{"demo/other"})
-			if err != nil {
+		if pass > 0 {
+			if err := e.Close(); err != nil {
 				t.Fatal(err)
 			}
-			runReviewDecision(t, e, h, queueGateTask(t, h))
+			e, h = open()
 		}
 		const route = "v1/state?view=report"
 		if raw := accountHTTP(t, h, outside, route, "", 200); strings.Contains(raw, repo) || strings.Contains(raw, "cache_read_tokens") {
@@ -240,8 +280,41 @@ func TestTokenCacheCoverageAfterRestart(t *testing.T) {
 				t.Fatal("cache coverage or billing changed", pass, i, c)
 			}
 		}
-		if err := e.Close(); err != nil {
-			t.Fatal(err)
+		endpoint := []string{"providers", "v1/providers"}[pass]
+		const check = `{"provider":"default"}`
+		for _, raw := range []string{accountHTTP(t, h, outside, endpoint, "", 403),
+			accountHTTP(t, h, outside, endpoint+"/check", check, 403)} {
+			if strings.Contains(raw, "model_usage") || strings.Contains(raw, "cache_reported_calls") || strings.Contains(raw, "critic") {
+				t.Fatal("provider usage exposed to a viewer")
+			}
+		}
+		p := readTokenProvider(t, h, endpoint)
+		groups := providerGroups(t, p)
+		u := p.Usage
+		if p.LastCheck != nil || int(catalogs.Load()) != pass || len(groups) != 3 || u.Calls != 3 ||
+			u.UsageCalls != 3 || u.CacheReportedCalls != 2 || u.Input != 60 || u.Output != 15 || u.CacheRead != 10 ||
+			u.CacheWrite != 0 || u.Errors != 0 || math.Abs(u.Cost-.000075) > 1e-12 {
+			t.Fatal("provider cache coverage or local listing changed", pass, u)
+		}
+		for i, name := range []string{"planner", "writer", "critic"} {
+			m := groups[name]
+			if m.Calls != 1 || m.UsageCalls != 1 || m.CacheReportedCalls != []int{1, 0, 1}[i] ||
+				m.Input != 20 || m.Output != 5 || m.CacheRead != []int64{0, 0, 10}[i] || m.CacheWrite != 0 ||
+				m.Errors != 0 || m.DurationSamples != 1 || math.Abs(m.Cost-.000025) > 1e-12 {
+				t.Fatal("incorrect per-model cache coverage", name, m)
+			}
+		}
+		if pass > 0 && (previous.Usage != u || !maps.Equal(providerGroups(t, previous), groups)) {
+			t.Fatal("provider usage changed on restart")
+		}
+		previous = p
+		raw := accountHTTP(t, h, fixtureRoot, endpoint+"/check", check, 200)
+		checkProviderUsageFields(t, raw, true)
+		var checked pilot.ProviderSummary
+		if json.Unmarshal([]byte(raw), &checked) != nil || checked.LastCheck == nil || checked.LastCheck.Status != "ok" ||
+			checked.LastCheck.ModelCount != 4 || strings.Contains(raw, "catalog-only") || checked.Usage != u ||
+			!maps.Equal(providerGroups(t, checked), groups) || int(catalogs.Load()) != pass+1 {
+			t.Fatal("catalog check changed provider usage or exposed a remote model")
 		}
 	}
 	if requests.Load() != 3 {

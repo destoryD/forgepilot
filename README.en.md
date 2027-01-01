@@ -110,7 +110,7 @@ Once both services are healthy, label one open issue with the configured label (
 - The optional [SDK gateway](docs/providers.md#linux-部署-sdk-网关) runs OpenAI Agents SDK or Pydantic AI for Anthropic and Google. Each request runs one turn for one role. Keep vendor keys on the gateway and optionally [pin aliases](docs/providers.md#固定云端-agent) to a specific deployment.
 - A custom service can implement [the synchronous SDK contract](docs/providers.md#自建-sdk-网关协议) using `GET /models` and `POST /runs`.
 
-In the [provider view](docs/provider-center-ui.md), filter primary and fallback bindings by task source, round or route. If the preferred key changes, refresh the catalog to check the models listed for the current key.
+In the [provider view](docs/provider-center-ui.md), filter primary and fallback bindings by task source, round or route. If the preferred key changes, refresh the catalog to check the models listed for the current key. Development builds also show [retained usage by model](docs/provider-center-ui.md#按模型查看用量), including cache coverage, token counts, latency and cost.
 
 ## Operating boundaries
 

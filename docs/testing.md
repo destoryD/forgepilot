@@ -13,6 +13,14 @@
 - 本地兼容性实测使用同一临时卷，按 1.102.0 → 开发版 → 1.102.0 → 开发版交替启动。第一次调用记录 0.0015 美元，升级后按原键找回、重送已保留确认和拒绝未匹配的旧报价均未新增费用。显式用新报价和新编号授权第二次调用后，两版均读到 0.003 美元和两条记录。最后按两个编号分别取回对应草稿，无任务入队。仅使用本地模拟模型。
 
 
+## 服务商用量分组
+
+- `go test -count=3 -race -run 'Test(Provider|Token|Cache|AgentSDK)' ./internal/agent ./internal/pilot ./internal/web`。核对管理员权限、两个接口前缀、并发快照、归档任务与独立规划去重、敏感名称过滤和重启。`TestProviderModelUsageBoundAndHidden` 将一万个旧型号合并到单个历史组。`TestProviderModelLatencyTransitions` 在九个边界改变分组，以独立排序结果核对每组和总体的 P50、P95。
+- `scripts/test-ui.cjs` 中的 `test-provider-usage.cjs` 在临时卷上运行控制面，依次用三个绑定模型请求回环规划，每次输入 20、输出 5。缓存读取分别为 0、未上报和 10。合计 75 Token，覆盖 2/3，已知读取占全部输入 16.7%。切换单项应显示 0.0%、未知和 50.0%，不触发新请求。重启后复核，解绑后须重选。Edge 覆盖 1360 像素桌面、320 像素深色窄屏、旧版及异常响应。全程不调用外部模型，不校验真实账单。
+- `go test -run '^$' -bench '^BenchmarkProvider(Overview|Models)$' -benchtime=20x -benchmem -count=1 ./internal/pilot`。Windows amd64、Go 1.27.5、i5-12600KF、`GOMAXPROCS=3`，每种场景 1000 个任务共 10 万条调用，两轮交替测量。`Overview` 使用两个服务商各一个历史组，1.103.0 每次 5.36–5.41 毫秒，开发版 5.41–5.49 毫秒，分配量均约 3.95 MB。`Models` 使用同一服务商的两个绑定模型与一组历史，含用量和缓存，开发版每次 10.09–10.39 毫秒，约 4.32 MB。仅测内存汇总，不含序列化、磁盘与网络。
+- Linux amd64 与 arm64 在 QEMU 中通过启动、状态锁、中断保存与重启检查。`scripts/test-compose.sh` 新增空用量和页面资源断言，本地仅校验脚本语法，实际容器验收待运行。
+
+
 ## 缓存计量覆盖
 
 - `go test -run 'Test(TokenCacheCoverageAfterRestart|CacheZeroProvenance)' -count=2 ./internal/agent ./internal/web` 检查直连、SDK、非法拆分和空响应。回环服务依次完成任务规划、编码和独立审查。三次调用的缓存读取分别为零、缺失和十。原价下每次记账 0.000025 美元，重启后授权报告完全保留这一区别，另一仓库无法读取。

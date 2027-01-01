@@ -25,6 +25,12 @@ func (u Usage) reportedCache(read, write bool) Usage {
 	return u
 }
 
+// CacheReported distinguishes a valid zero from an omitted or invalid split.
+func (u Usage) CacheReported() bool {
+	u = u.Normalized()
+	return u.Input > 0 && (u.CacheRead > 0 || u.CacheWrite > 0 || u.zeroRead || u.zeroWrite)
+}
+
 // Reuse the existing optional counters on disk and in public receipts.
 // Never synthesize coverage on an older receipt with both members omitted.
 type usageReceipt struct {

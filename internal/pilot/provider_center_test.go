@@ -139,12 +139,12 @@ func TestProviderOverviewRetainedUsage(t *testing.T) {
 		{PlanRecord: PlanRecord{Estimate: 10, Call: CallRecord{Provider: "other", Status: "ok", Duration: 0, Cost: 1, Usage: agent.Usage{Input: 3, Output: 1, CacheRead: 4}}}},
 	}
 	view := e.ProviderOverview()
-	want := ProviderUsage{Calls: 22, Errors: 3, Estimated: 3, PlanningCalls: 1, Input: 2000, Output: 200, CacheRead: 400, CacheWrite: 100,
+	want := ProviderUsage{Calls: 22, UsageCalls: 20, CacheReportedCalls: 20, Errors: 3, Estimated: 3, PlanningCalls: 1, Input: 2000, Output: 200, CacheRead: 400, CacheWrite: 100,
 		Cost: 25, CacheReadUSD: 2.5, CacheWriteUSD: 5, DurationSamples: 20, P50: 10, P95: 19}
 	if got := view.Providers[0].Usage; got != want {
 		t.Fatalf("default totals = %+v", got)
 	}
-	if got := view.Providers[1].Usage; got != (ProviderUsage{Calls: 1, PlanningCalls: 1, Cost: 1, Input: 3, Output: 1, DurationSamples: 1}) {
+	if got := view.Providers[1].Usage; got != (ProviderUsage{Calls: 1, UsageCalls: 1, PlanningCalls: 1, Cost: 1, Input: 3, Output: 1, DurationSamples: 1}) {
 		t.Fatalf("planning totals = %+v", got)
 	}
 	if got := view.Unassigned; got != (ProviderUsage{Calls: 2, Errors: 1, Cost: 7, DurationSamples: 2, P50: 3, P95: 12}) {

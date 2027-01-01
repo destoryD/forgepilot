@@ -41,10 +41,47 @@
   // Only consume known summary fields. Never echo gateway errors, diagnostic
   // text, full endpoints or unrecognized response objects into the dashboard.
   const counts=(v,keys)=>keys.every(k=>Number.isSafeInteger(v?.[k]) && v[k]>=0);
-  const validUsage=v=>counts(v,["calls","errors","estimated","planning_calls","prompt_tokens","completion_tokens",
-    "cache_read_tokens","cache_write_tokens","duration_samples","p50_ms","p95_ms"]) &&
-    (v.rate_limit_retries===undefined || counts(v,["rate_limit_retries"])) &&
-    ["cost_usd","cache_read_usd","cache_write_usd"].every(k=>Number.isFinite(v[k]) && v[k]>=0);
+  const counters=["calls","errors","estimated","planning_calls","prompt_tokens","completion_tokens",
+    "cache_read_tokens","cache_write_tokens","duration_samples"];
+  const coverage=["usage_calls","cache_reported_calls"];
+  const prices=["cost_usd","cache_read_usd","cache_write_usd"];
+  function validUsage(v) {
+    if (!counts(v,[...counters,"p50_ms","p95_ms"]) ||
+        v.rate_limit_retries!==undefined && !counts(v,["rate_limit_retries"]) ||
+        !prices.every(k=>Number.isFinite(v[k]) && v[k]>=0)) return false;
+    // Older summaries provide token totals but no per-call coverage.
+    if (coverage.every(k=>v[k]===undefined)) return true;
+    const used=v.prompt_tokens+v.completion_tokens;
+    return counts(v,coverage) && ["errors","estimated","planning_calls","duration_samples","usage_calls"].every(k=>v[k]<=v.calls) &&
+      (v.usage_calls===0)===(used===0) && v.usage_calls<=used && v.p50_ms<=v.p95_ms &&
+      v.cache_reported_calls<=v.usage_calls && v.cache_reported_calls<=v.prompt_tokens &&
+      v.cache_read_tokens+v.cache_write_tokens<=v.prompt_tokens &&
+      (v.cache_reported_calls>0 || !v.cache_read_tokens && !v.cache_write_tokens);
+  }
+  const modelKey=model=>model?":"+model:"other";
+  function validModelUsage(p) {
+    const rows=p.model_usage;
+    if (rows===undefined) return true;
+    if (p.check_blocked || !Array.isArray(rows) || p.usage.usage_calls===undefined) return false;
+    const bound=new Set(p.bindings.map(b=>b.model));
+    bound.delete("已隐藏");
+    const seen=new Set();
+    for (const r of rows) {
+      if (!r || r.model!=="" && !bound.has(r.model) || seen.has(r.model) ||
+          !validUsage(r.usage) || !r.usage.calls || r.usage.usage_calls===undefined ||
+          (r.usage.rate_limit_retries===undefined)!==(p.usage.rate_limit_retries===undefined)) return false;
+      seen.add(r.model);
+    }
+    // Latency percentiles are computed independently for each group. Only
+    // additive fields can be checked against the provider's totals.
+    const sum=k=>rows.reduce((n,r)=>n+r.usage[k],0);
+    return [...counters,...coverage].every(k=>sum(k)===p.usage[k]) &&
+      (p.usage.rate_limit_retries===undefined || sum("rate_limit_retries")===p.usage.rate_limit_retries) &&
+      prices.every(k=>{
+        const n=sum(k),total=p.usage[k];
+        return Number.isFinite(n) && Math.abs(n-total)<=1e-9*Math.max(n,total);
+      });
+  }
   const label=v=>typeof v==="string" && v && !/[\p{Cc}]|:\/\/|^\/\//u.test(v);
   function validProvider(p) {
     const c=p?.last_check;
@@ -53,7 +90,7 @@
       label(p.host) && !/[\\/@?#\s]/.test(p.host) && typeof p.anonymous==="boolean" &&
       counts(p.keys,["total","preferred","rejected","limited","switches"]) && validUsage(p.usage) &&
       Array.isArray(p.bindings) && p.bindings.every(b=>label(b?.name) && label(b.model) && stages.has(b.stage) &&
-        counts(b,["route"]) && typeof b.fallback==="boolean" && validConditions(b)) &&
+        counts(b,["route"]) && typeof b.fallback==="boolean" && validConditions(b)) && validModelUsage(p) &&
       (!c || ["ok","failed","unsupported"].includes(c.status) && counts(c,["model_count","duration_ms"]) &&
         (c.stale===undefined || typeof c.stale==="boolean") &&
         (c.key_number===undefined || counts(c,["key_number"])) &&
@@ -83,13 +120,60 @@
     if (kind) tag.dataset.tone=kind;
     return tag;
   }
-  function renderUsage(root,u,archived=false) {
-    root.replaceChildren(node("h4","留存调用"));
+  function renderUsage(root,u,provider,filters) {
+    const header=node("div",null,"pv-usage-header"),body=node("div");
+    header.append(node("h4","留存调用"));
+    body.setAttribute("aria-live","polite");
+    root.replaceChildren(header,body);
+    const id=provider?.id;
+    if (!provider || provider.check_blocked || !provider.model_usage?.length && !filters.has(id)) {
+      renderMetrics(body,u,!provider);
+      return;
+    }
+    const select=node("select"),label=node("label","按模型查看");
+    select.id="provider-usage-model";
+    label.htmlFor=select.id;
+    select.append(new Option("所有模型","all"));
+    const groups=new Map([["all",u]]);
+    for (const row of provider.model_usage||[]) {
+      const key=modelKey(row.model);
+      groups.set(key,row.usage);
+      select.append(new Option(row.model||"其他历史调用",key));
+    }
+    header.append(label,select);
+    const prior=filters.get(id)||"all";
+    if (!groups.has(prior)) {
+      const removed=new Option("原分组不可用","!");
+      removed.disabled=true;
+      select.add(removed);
+      filters.set(id,"!");
+    }
+    select.value=filters.get(id)||"all";
+    function display() {
+      const usage=groups.get(select.value);
+      body.replaceChildren();
+      if (!usage) {
+        const note=node("p","原模型分组已不可用，请重新选择。","pv-note");
+        note.id="provider-coverage";
+        body.append(note);
+        return;
+      }
+      if (select.value==="all") filters.delete(id);
+      else filters.set(id,select.value);
+      renderMetrics(body,usage,false,select.value);
+    }
+    select.onchange=display;
+    display();
+  }
+  function renderMetrics(root,u,archived,filter="all") {
     if (!u.calls) {
       root.append(node("p","暂无留存的任务或目标拆解调用。","pv-note"));
       return;
     }
-    if (!archived) root.append(node("p","按服务商 ID 汇总。更换地址或协议后，同一 ID 的历史记录仍计入。","pv-note"));
+    if (!archived) root.append(node("p",filter==="all"?
+      "按服务商 ID 汇总。更换地址或协议后，同一 ID 的历史记录仍计入。":filter==="other"?
+      "汇总未匹配当前可见绑定的历史调用，包含已移除或已隐藏的模型。":
+      "按模型名称精确匹配，合并使用此模型的角色、路由和目标拆解调用。","pv-note"));
     const stats=node("dl",null,"pv-stats");
     const metric=(name,value,hint)=>{
       const item=node("div");
@@ -100,16 +184,38 @@
     metric("错误次数",count(u.errors),"错误率 "+(u.errors/u.calls).toLocaleString("zh-CN",{style:"percent",maximumFractionDigits:2}));
     metric("累计费用",usd(u.cost_usd),count(u.estimated)+" 次按估算计入");
     metric("P95 延迟",u.duration_samples?latency(u.p95_ms):"—",u.duration_samples?"P50 "+latency(u.p50_ms):"暂无耗时样本");
+    const known=u.usage_calls!==undefined;
+    const measured=u.prompt_tokens>0 || u.completion_tokens>0;
+    const split=known?u.cache_reported_calls>0:u.cache_read_tokens>0 || u.cache_write_tokens>0;
     const tokens=node("dl",null,"pv-tokens");
     for (const [title,amount,cost] of [["输入",u.prompt_tokens],["输出",u.completion_tokens],
         ["缓存读取",u.cache_read_tokens,u.cache_read_usd],["缓存写入",u.cache_write_tokens,u.cache_write_usd]]) {
       const item=node("div");
-      item.append(node("dt",title+" Token"),node("dd",count(amount)));
-      if (cost!==undefined) item.append(node("small",usd(cost)));
+      item.append(node("dt",title+" Token"),node("dd",(cost===undefined?measured:split)?count(amount):"—"));
+      if (cost!==undefined && split) item.append(node("small",usd(cost)));
       tokens.append(item);
     }
+    const details=node("dl");
+    details.id="provider-coverage";
+    const info=(id,title,value)=>{
+      const row=node("div"),dd=node("dd",value);
+      dd.id=id;
+      row.append(node("dt",title),dd);
+      details.append(row);
+    };
+    info("provider-cache-coverage","缓存拆分 / 有用量调用",known && measured?
+      count(u.cache_reported_calls)+" / "+count(u.usage_calls):"—");
+    info("provider-cache-share","已知缓存读取占输入",split && u.prompt_tokens?
+      (100*u.cache_read_tokens/u.prompt_tokens).toFixed(1)+"%":"—");
+    info("provider-usage-missing","用量未记录",known?count(u.calls-u.usage_calls)+" 次":"—");
+    const hint=!known?"当前版本未提供缓存拆分覆盖次数和用量缺失次数。":
+      !measured?"没有可用的 Token 记录，费用仍按调用记录汇总。":
+      !split?"没有可用的缓存拆分记录。":u.cache_reported_calls<u.usage_calls?
+      "仅部分调用有缓存拆分，读取占比以全部已记录输入为分母。":"";
     const retry=u.rate_limit_retries===undefined?"":"限流重试 "+count(u.rate_limit_retries)+" 次，计入原调用耗时。";
-    root.append(stats,tokens,node("p",retry+"延迟样本 "+count(u.duration_samples)+" 次。缓存已计入输入与总费用。仅统计留存记录，实际费用请核对服务商账单。","pv-note"));
+    root.append(stats,tokens,details);
+    if (hint) root.append(node("p",hint,"pv-usage-hint"));
+    root.append(node("p",retry+"延迟样本 "+count(u.duration_samples)+" 次。缓存已计入输入与总费用。仅统计留存记录，实际费用请核对服务商账单。","pv-note"));
   }
 
   function renderBindings(root,p) {
@@ -219,6 +325,7 @@
     const panel=by("providers-panel"), select=by("providers-select"), list=by("providers-list");
     const detail=by("provider-detail"), check=by("provider-check"), refresh=by("providers-refresh");
     const status=by("providers-status"), result=by("provider-check-result");
+    const filters=new Map();
     let data, current="", request, timer, disposed=false;
     const valid=controller=>!disposed && dialog.open && allowed() && request===controller;
     function notice(box,text="",bad=false) {
@@ -267,19 +374,38 @@
       info.textContent=extra.join(" · ");
       cooldown(p,c?Math.min(Date.parse(c.retry_at),Date.now()+30000):0);
     }
-    function show(id,reset=true) {
+    function clearDetail() {
       clearTimeout(timer);
+      for (const id of ["name","host","protocol","keys","check-status","check-info","check-hint","usage","bindings"]) {
+        by("provider-"+id).replaceChildren();
+      }
+      notice(result);
+    }
+    function clearPanel() {
+      clearDetail();
+      data=undefined;
+      panel.hidden=true;
+      list.replaceChildren();
+      select.replaceChildren();
+      by("providers-at").textContent="";
+      by("providers-count").textContent="";
+    }
+    function show(id,reset=true) {
+      clearDetail();
       current=select.value=id;
       for (const button of list.children) button.setAttribute("aria-pressed",String(button.dataset.provider===id));
       if (reset) detail.scrollTop=0;
-      notice(result);
       const historical=id===archive;
       const i=data.providers.findIndex((p,n)=>rowID(p,n)===id);
+      for (const part of ["provider-protocol","provider-keys","provider-directory","provider-bindings"]) by(part).hidden=i<0;
+      if (id==="!") {
+        by("provider-name").textContent="原服务商不可用，请重新选择。";
+        return;
+      }
       by("provider-name").textContent=historical?"未归属调用":rowName(data.providers[i],i);
-      for (const part of ["provider-protocol","provider-keys","provider-directory","provider-bindings"]) by(part).hidden=historical;
       if (historical) {
         by("provider-host").textContent="服务商已移除或记录缺少可识别的服务商信息。";
-        renderUsage(by("provider-usage"),data.unassigned,true);
+        renderUsage(by("provider-usage"),data.unassigned);
         return;
       }
       const p=data.providers[i],k=p.keys;
@@ -299,7 +425,7 @@
           node("span","切换 "+count(k.switches)+" 次"),node("small","本次服务启动以来，包含目录和生成请求。"));
       }
       directoryInfo(p);
-      renderUsage(by("provider-usage"),p.usage);
+      renderUsage(by("provider-usage"),p.usage,p,filters);
       renderBindings(by("provider-bindings"),p);
     }
     function menu() {
@@ -317,16 +443,26 @@
         list.append(button);
         select.append(new Option(name+" · "+info,id));
       }
-      if (!choices.some(([id])=>id===current)) current=choices[0][0];
+      for (const [id,key] of filters) {
+        const p=data.providers.find(p=>!p.check_blocked && p.id===id);
+        if (!p) filters.delete(id);
+        else if (!p.model_usage?.some(r=>modelKey(r.model)===key)) filters.set(id,"!");
+      }
+      if (!current) current=choices[0][0];
+      if (!choices.some(([id])=>id===current)) {
+        current="!";
+        const removed=new Option("原服务商不可用","!");
+        removed.disabled=true;
+        select.add(removed);
+      }
     }
     async function load() {
       if (request || disposed || !allowed()) return;
-      clearTimeout(timer);
+      clearPanel();
       request=new AbortController();
       const controller=request;
       busy(true);
-      panel.hidden=by("providers-demo").hidden=true;
-      by("providers-at").textContent="";
+      by("providers-demo").hidden=true;
       notice(status,"正在读取本地部署和调用记录…");
       try {
         const res=await window.pilotAPI("providers",undefined,controller.signal);
@@ -336,6 +472,7 @@
           by("providers-demo").hidden=false;
         } else {
           if (res.mode!=="live" || !res.providers.length || !res.providers.every(validProvider) ||
+              new Set(res.providers.map(rowID)).size!==res.providers.length ||
               !validUsage(res.unassigned)) throw new Error();
           data=res;
           menu();
@@ -361,6 +498,8 @@
       busy(true);
       check.disabled=true;
       check.textContent="检查中";
+      by("provider-usage").replaceChildren();
+      by("provider-bindings").replaceChildren();
       notice(result,"正在读取目录…");
       try {
         const res=await window.pilotAPI("providers/check",{provider:current},
@@ -376,8 +515,8 @@
           "已更新本次目录结果和模型绑定。",c.status==="failed");
       } catch (err) {
         if (!valid(controller)) return;
-        check.textContent="读取目录";
-        notice(result,err.status===429?"检查处于冷却或限流中，请稍后刷新。":
+        clearPanel();
+        notice(status,err.status===429?"检查处于冷却或限流中，请稍后刷新。":
           err.status===409?"检查暂不可用或已在运行，请稍后刷新。":
           err.status===404?"未找到该服务商，请刷新部署列表。":
           err.status===403?"需要管理员权限。":"未能确认检查结果，请刷新本地汇总。",true);
@@ -385,7 +524,7 @@
         if (valid(controller)) {
           request=null;
           busy(false);
-          by("provider-check-status").focus({preventScroll:true});
+          (panel.hidden?refresh:by("provider-check-status")).focus({preventScroll:true});
         }
       }
     }

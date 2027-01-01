@@ -290,11 +290,14 @@ async function liveCatalog(page,config,data,token,snap) {
       let payload="";
       req.setEncoding("utf8").on("data",s=>payload+=s).on("end",()=>{
         plans.push(JSON.parse(payload));
+        const cache=({coverage_zero:0,coverage_hit:10,coverage_unknown:null})[plans.at(-1).model];
+        const usage=cache===undefined?{prompt_tokens:340,completion_tokens:82}:
+          {prompt_tokens:20,completion_tokens:5,...(cache==null?{}:{prompt_tokens_details:{cached_tokens:cache}})};
         const steps=[{title:"核对归档与恢复",depends_on:[2],description:"先确认已归档记录不参与调度。"},
           {title:"识别过期任务",milestone:"范围与边界",priority:true}];
         res.setHeader("Content-Type","application/json");
         res.end(JSON.stringify({choices:[{finish_reason:"stop",message:{content:JSON.stringify({steps})}}],
-          usage:{prompt_tokens:340,completion_tokens:82}}));
+          usage}));
       });
       return;
     }
@@ -585,6 +588,7 @@ async function liveCatalog(page,config,data,token,snap) {
       assert.deepEqual(requests.slice(rotationStart),Array(5).fill(catalogPath));
       assert.equal(plans.length,beforeRotation);
       await require("./test-token-history-volume.cjs")({page,url,headers,data,config,plans,startControl,stopControl:()=>stop(live),snap});
+      await require("./test-provider-usage.cjs")({page,url,headers,data,config,plans,startControl,stopControl:()=>stop(live),snap});
       assert.deepEqual(requests.slice(rotationStart),Array(5).fill(catalogPath));
     }
     if (!native) {

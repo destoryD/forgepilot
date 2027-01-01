@@ -441,6 +441,10 @@ POST 成功返回 200 和 message，审计动作 `tasks.review-retry`。请求�
 
 usage 与未归属的 unassigned 都包含 calls、errors、estimated、planning_calls、prompt_tokens、completion_tokens、cache_read_tokens、cache_write_tokens、cost_usd、cache_read_usd、cache_write_usd、duration_samples、p50_ms 和 p95_ms。样本数为 0 时请隐藏延迟。缓存金额已包含在 cost_usd。[统计口径](provider-center-ui.md)
 
+开发版在服务商的 `usage`、模型的 `usage` 和 `unassigned` 返回两个整数。`usage_calls` 是有正输入或输出的调用数，`cache_reported_calls` 是其中具有有效缓存拆分的次数，含明确的零。缺少用量的次数为 `calls - usage_calls`。旧服务器可能不提供这两个字段。没有拆分时，累计读写数为零，不能由此判断曾报告零命中。
+
+`GET /api/providers` 和 `POST /api/providers/check` 返回的服务商条目可含 `model_usage` 数组。每项包含 `model` 和完整的 `usage`。名称仅取自当前可见的 `bindings[].model`，区分大小写。仅列有调用的组，调用数多的优先，同数按名称升序。空名组排在末尾，合并[其他历史调用](provider-center-ui.md#按模型查看用量)。未归属调用、被隐藏的服务商及无调用的服务商不提供此列表。每项是服务商合计的子集，费用和 Token 无需再加到总计。分位数不可相加。`/api/v1` 路径相同。
+
 HTTP 200 表示检查已执行。请读取 last_check 的 status（ok、failed 或 unsupported）、at、retry_at、duration_ms、model_count、limited 与 key_number。目录为空、不可用或不完整时不推断缺失。请求格式错误返回 400，未知服务商 404，演示或正在检查返回 409。检查结束后同一服务商 30 秒内返回 429 和 Retry-After。客户端不要提交 URL 或密钥。此入口独立于角色编辑器的模型选择器和系统诊断。
 
 ## 本地账户约定

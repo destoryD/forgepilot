@@ -3,6 +3,8 @@ package pilot
 import (
 	"sync"
 	"testing"
+
+	"forgepilot/internal/agent"
 )
 
 func providerLoad(n int) *Engine {
@@ -43,8 +45,33 @@ func TestProviderSnapshotConcurrentAccounting(t *testing.T) {
 		if a.Calls+b.Calls-a.PlanningCalls != 800 || a.DurationSamples != a.Calls || b.DurationSamples != b.Calls {
 			t.Fatal("inconsistent snapshot")
 		}
+		for _, p := range v.Providers {
+			if len(p.ModelUsage) != 1 || p.ModelUsage[0].Usage != p.Usage || p.ModelUsage[0].Model != "" {
+				t.Fatal("provider total and history must use the same snapshot")
+			}
+		}
 	}
 	wg.Wait()
+}
+
+func BenchmarkProviderModels(b *testing.B) {
+	e := providerLoad(1000)
+	e.cfg.Reviewer = "critic"
+	for _, task := range e.db.Tasks {
+		for j := range task.Calls {
+			c := &task.Calls[j]
+			c.Provider = "default"
+			c.Model = []string{"writer", "critic", "retired"}[j%3]
+			c.Usage = agent.Usage{Input: 120, Output: 20, CacheRead: j}
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		p := e.ProviderOverview().Providers[0]
+		if len(p.ModelUsage) != 3 || p.Usage.Calls != 100000 || p.Usage.CacheReportedCalls != 99000 {
+			b.Fatal("lost per-model coverage")
+		}
+	}
 }
 
 func BenchmarkProviderOverview(b *testing.B) {

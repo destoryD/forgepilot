@@ -36,16 +36,17 @@ type ProviderOverview struct {
 }
 
 type ProviderSummary struct {
-	CheckBlocked  bool              `json:"check_blocked,omitempty"`
-	ID            string            `json:"id"`
-	Protocol      string            `json:"protocol"`
-	Host          string            `json:"host"`
-	Anonymous     bool              `json:"anonymous"`
-	Keys          ProviderKeys      `json:"keys"`
-	Bindings      []ProviderBinding `json:"bindings"`
-	Usage         ProviderUsage     `json:"usage"`
-	Checking      bool              `json:"checking"`
-	LastCheck     *ProviderCheck    `json:"last_check,omitempty"`
+	CheckBlocked  bool                 `json:"check_blocked,omitempty"`
+	ID            string               `json:"id"`
+	Protocol      string               `json:"protocol"`
+	Host          string               `json:"host"`
+	Anonymous     bool                 `json:"anonymous"`
+	Keys          ProviderKeys         `json:"keys"`
+	Bindings      []ProviderBinding    `json:"bindings"`
+	Usage         ProviderUsage        `json:"usage"`
+	ModelUsage    []ProviderModelUsage `json:"model_usage,omitempty"`
+	Checking      bool                 `json:"checking"`
+	LastCheck     *ProviderCheck       `json:"last_check,omitempty"`
 	keyGeneration uint64
 }
 
@@ -91,21 +92,23 @@ type ProviderCheck struct {
 }
 
 type ProviderUsage struct {
-	RateLimitRetries int     `json:"rate_limit_retries"`
-	Calls            int     `json:"calls"`
-	Errors           int     `json:"errors"`
-	Estimated        int     `json:"estimated"`
-	PlanningCalls    int     `json:"planning_calls"`
-	Input            int64   `json:"prompt_tokens"`
-	Output           int64   `json:"completion_tokens"`
-	CacheRead        int64   `json:"cache_read_tokens"`
-	CacheWrite       int64   `json:"cache_write_tokens"`
-	Cost             float64 `json:"cost_usd"`
-	CacheReadUSD     float64 `json:"cache_read_usd"`
-	CacheWriteUSD    float64 `json:"cache_write_usd"`
-	DurationSamples  int     `json:"duration_samples"`
-	P50              int64   `json:"p50_ms"`
-	P95              int64   `json:"p95_ms"`
+	UsageCalls         int     `json:"usage_calls"`
+	CacheReportedCalls int     `json:"cache_reported_calls"`
+	RateLimitRetries   int     `json:"rate_limit_retries"`
+	Calls              int     `json:"calls"`
+	Errors             int     `json:"errors"`
+	Estimated          int     `json:"estimated"`
+	PlanningCalls      int     `json:"planning_calls"`
+	Input              int64   `json:"prompt_tokens"`
+	Output             int64   `json:"completion_tokens"`
+	CacheRead          int64   `json:"cache_read_tokens"`
+	CacheWrite         int64   `json:"cache_write_tokens"`
+	Cost               float64 `json:"cost_usd"`
+	CacheReadUSD       float64 `json:"cache_read_usd"`
+	CacheWriteUSD      float64 `json:"cache_write_usd"`
+	DurationSamples    int     `json:"duration_samples"`
+	P50                int64   `json:"p50_ms"`
+	P95                int64   `json:"p95_ms"`
 }
 
 // Only immutable, bounded results indexed by deployed ID. Matching keys
@@ -123,14 +126,15 @@ type providerTotals struct {
 	durations []int64
 }
 
-func (t *providerTotals) add(c *CallRecord, planning, estimated bool) {
-	u := &t.usage
+// Record each counter in call order so that splitting into model groups
+// never changes the rounding of a provider's previously reported costs.
+func (u *ProviderUsage) record(c *CallRecord, planning, estimated bool) bool {
 	switch c.Status {
 	case "ok":
 	case "failed", "interrupted":
 		u.Errors++
 	default:
-		return // simulated, still in progress or an unrecognized legacy status
+		return false // simulated, still in progress or an unrecognized legacy status
 	}
 	u.Calls++
 	u.RateLimitRetries += int(c.RateLimitRetries)
@@ -141,6 +145,12 @@ func (t *providerTotals) add(c *CallRecord, planning, estimated bool) {
 		u.Estimated++
 	}
 	tokens := c.Usage.Normalized()
+	if tokens.Input > 0 || tokens.Output > 0 {
+		u.UsageCalls++
+		if tokens.CacheReported() {
+			u.CacheReportedCalls++
+		}
+	}
 	addTokens := func(total *int64, n int) {
 		*total += min(math.MaxInt64-*total, int64(n))
 	}
@@ -153,9 +163,7 @@ func (t *providerTotals) add(c *CallRecord, planning, estimated bool) {
 	u.CacheWriteUSD += c.CacheWriteUSD
 	// Recovery placeholders are not zero-latency samples. The same
 	// distinction applies to standalone planning and ordinary task calls.
-	if c.Status != "interrupted" && c.Duration >= 0 && (!estimated || tokens.Input > 0 || tokens.Output > 0) {
-		t.durations = append(t.durations, c.Duration)
-	}
+	return c.Status != "interrupted" && c.Duration >= 0 && (!estimated || tokens.Input > 0 || tokens.Output > 0)
 }
 
 func (t *providerTotals) result() ProviderUsage {
@@ -173,12 +181,14 @@ func (t *providerTotals) result() ProviderUsage {
 // planning receipts. Attempt history is a second copy of the same calls.
 // Capture immutable call slice headers and copy the mutable planning
 // receipts under the lock. Sum and sort only after releasing the scheduler.
-func (e *Engine) providerSnapshot() (Config, map[string]providerCheckState, map[string]*providerTotals) {
+func (e *Engine) providerSnapshot() (ProviderOverview, map[string]providerCheckState) {
 	e.mu.Lock()
 	cfg := e.cfg
+	out := ProviderOverview{Mode: cfg.Mode, Providers: []ProviderSummary{}}
 	if cfg.Mode != "live" {
 		e.mu.Unlock()
-		return cfg, nil, nil
+		out.Message = "演示模式仅使用内置样例，未连接模型服务商，无法检查目录。"
+		return out, nil
 	}
 	checks := maps.Clone(e.providerChecks)
 	calls := make([][]CallRecord, 0, len(e.db.Tasks))
@@ -192,15 +202,19 @@ func (e *Engine) providerSnapshot() (Config, map[string]providerCheckState, map[
 		plans[i] = e.db.Plans[i].PlanRecord
 	}
 	e.mu.Unlock()
-	totals := map[string]*providerTotals{"default": {}, "": {}}
-	for _, p := range cfg.Providers {
-		totals[p.ID] = &providerTotals{}
+	out.Providers = e.configuredProviders(cfg)
+	totals := make(map[string]*providerRollup, len(out.Providers))
+	for i := range out.Providers {
+		p := &out.Providers[i]
+		p.CheckBlocked = p.ID != "default" && e.providerLabel(p.ID) == hiddenProviderLabel
+		totals[p.ID] = newProviderRollup(p)
 	}
-	bucket := func(id string) *providerTotals {
+	var unassigned providerRollup
+	bucket := func(id string) *providerRollup {
 		if t := totals[id]; t != nil {
 			return t
 		}
-		return totals[""]
+		return &unassigned
 	}
 	for _, rows := range calls {
 		for i := range rows {
@@ -212,29 +226,27 @@ func (e *Engine) providerSnapshot() (Config, map[string]providerCheckState, map[
 		p := &plans[i]
 		bucket(p.Call.Provider).add(&p.Call, true, p.Estimated || p.Call.Estimated)
 	}
-	return cfg, checks, totals
+	out.Unassigned = unassigned.total.result()
+	for i := range out.Providers {
+		p := &out.Providers[i]
+		totals[p.ID].fill(p)
+		if p.CheckBlocked {
+			p.ID = hiddenProviderLabel
+		}
+	}
+	return out, checks
 }
 
 // ProviderOverview never makes a request, alters scheduling or writes state.
 // Health counters reflect actual key rotation since the process started.
 func (e *Engine) ProviderOverview() ProviderOverview {
-	cfg, checks, totals := e.providerSnapshot()
-	out := ProviderOverview{Mode: cfg.Mode, Providers: []ProviderSummary{}}
-	if cfg.Mode != "live" {
-		out.Message = "演示模式仅使用内置样例，未连接模型服务商，无法检查目录。"
-		return out
-	}
-	out.Unassigned = totals[""].result()
-	out.Providers = e.configuredProviders(cfg)
+	out, checks := e.providerSnapshot()
 	for i := range out.Providers {
 		p := &out.Providers[i]
-		p.Usage = totals[p.ID].result()
-		check := checks[p.ID]
-		if p.ID != "default" && e.providerLabel(p.ID) == hiddenProviderLabel {
-			p.ID = hiddenProviderLabel
-			p.CheckBlocked = true
+		if p.CheckBlocked {
 			continue
 		}
+		check := checks[p.ID]
 		p.Checking = check.checking
 		if !check.last.At.IsZero() {
 			p.LastCheck = &check.last

@@ -90,7 +90,7 @@ long_term = request("/api/v1/tokens/history", auth=True)
 assert long_term["view"] == "token_history" and long_term["mode"] == mode
 assert long_term["planning"] == (mode == "live") and isinstance(long_term["rows"], list)
 assert not long_term["rows"] or mode == "live"
-for asset in ("token-data.js", "token-history.js", "tokens.js", "tokens.css"):
+for asset in ("token-data.js", "token-history.js", "tokens.js", "tokens.css", "providers.js", "providers.css"):
     conn = http.client.HTTPConnection("127.0.0.1", int(os.environ["FORGEPILOT_PORT"]), timeout=10)
     conn.request("GET", "/" + asset)
     response = conn.getresponse()
@@ -100,6 +100,8 @@ settings = request("/api/settings", auth=True)
 assert settings["runtime"]["auth"] and settings["config"]["mode"] == mode
 center = request("/api/v1/providers", auth=True)
 assert center["mode"] == mode
+for usage in [center["unassigned"], *(p["usage"] for p in center["providers"])]:
+    assert usage["cache_reported_calls"] == usage["usage_calls"] == 0
 runner = request("/api/v1/runner", auth=True)
 assert runner["mode"] == mode and runner["ready"] and "reason" not in runner
 if mode == "demo":
@@ -122,6 +124,7 @@ else:
     for item in (primary, critic):
         assert not item["anonymous"] and item["keys"]["total"] == item["keys"]["preferred"] == 1
         assert not item["checking"] and "last_check" not in item and item["usage"]["calls"] == 0
+        assert "model_usage" not in item
     assert any(b["stage"] == "review" and b["model"] == "other" for b in critic["bindings"])
     assert "sample/offline" not in json.dumps(center)
 for key in ("FORGEPILOT_TOKEN", "FORGEPILOT_GITHUB_TOKEN", "FORGEPILOT_MODEL_KEY","TEST_CRITIC_KEY"):
