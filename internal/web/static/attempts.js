@@ -112,19 +112,15 @@
       row.append(head);
       if (!a.simulated) {
         row.append(node("code",[call.provider,call.model].filter(Boolean).join(" / ") || "模型未记录"));
-        const usage=call.usage||{};
-        const unknown=call.estimated && !usage.prompt_tokens && !usage.completion_tokens;
+        const {input,output,recorded,cache}=callUsage(call);
         const duration=callDuration(call.duration_ms);
-        const facts=unknown ? ["用量未知","耗时未知","请核对账单"] :
-          [(usage.prompt_tokens||0).toLocaleString("zh-CN")+" 输入",(usage.completion_tokens||0).toLocaleString("zh-CN")+" 输出",duration];
+        const facts=recorded ? [input.toLocaleString("zh-CN")+" 输入",output.toLocaleString("zh-CN")+" 输出",duration] :
+          call.estimated ? ["用量未知","耗时未知","请核对账单"] : ["用量未记录",duration];
         if (call.rate_limit_retries) facts.push("限流重试 "+call.rate_limit_retries+" 次");
         const files=detailCache?.data && hasGoalParents(detailCache.data) && callContextFiles(call);
         if (files) facts.push(files);
         row.append(node("p",facts.join(" · "),"muted"));
-        if (usage.cache_read_tokens!=null || usage.cache_write_tokens!=null) {
-          row.append(node("p","其中缓存读取 "+(usage.cache_read_tokens||0)+"、写入 "+(usage.cache_write_tokens||0)+
-            " · "+preciseMoney((call.cache_read_usd||0)+(call.cache_write_usd||0)),"muted"));
-        }
+        if (cache) row.append(node("p",cache,"muted"));
       }
       const stamp=node("time",date(call.time),"muted");
       stamp.dateTime=call.time;

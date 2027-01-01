@@ -115,13 +115,14 @@
 
   function pageTable(section,{id,headers,rows},pages) {
     const list=section.querySelector("ul"), pager=section.querySelector(".rp-pager");
+    const label=value=>Array.isArray(value)?`${escape(value[0])}<small>${escape(value[1])}</small>`:escape(value);
     const last=Math.floor((rows.length-1)/pageSize);
     const prev=pager?.querySelector("[data-rp-page=prev]"), next=pager?.querySelector("[data-rp-page=next]");
     function show(page) {
       pages.set(id,page);
       const start=page*pageSize, end=Math.min(rows.length,start+pageSize);
       list.innerHTML=rows.slice(start,end).map(row=>`<li>${row.map((value,i)=>
-        i ? `<span data-label="${headers[i]}">${escape(value)}</span>` : `<b>${escape(value)}</b>`).join("")}</li>`).join("");
+        i ? `<span data-label="${headers[i]}">${escape(value)}</span>` : `<b>${label(value)}</b>`).join("")}</li>`).join("");
       list.parentElement.scrollTop=0;
       if (!pager) return;
       pager.querySelector("span").textContent=(start+1)+"–"+end+" / "+rows.length;
@@ -176,6 +177,7 @@
     const estimates=plans.filter(c=>c.estimated);
     const taskEstimates=live.filter(c=>c.task && c.estimated);
     const ms = live.map(c=>c.ms).filter(n=>n!=null).sort((a,b)=>a-b);
+    const usageCalls=live.filter(c=>c.input || c.output).length;
     return {
       calls:rows.length, tasks:new Set(rows.map(c=>c.task).filter(Boolean)).size, simulated:rows.length-live.length,
       live:live.length, finished, failed, fallback:live.filter(c=>c.fallback).length,
@@ -189,18 +191,24 @@
       duration_samples:ms.length,
       mean_ms:ms.length ? ms.reduce((v,n)=>v+n,0)/ms.length : null,
       p95_ms:ms.length ? ms[Math.ceil(ms.length*.95)-1] : null,
+      usage_calls:usageCalls,cache_reported_calls:live.filter(c=>c.cacheReported).length,
       input_tokens:live.reduce((v,c)=>v+c.input,0), output_tokens:live.reduce((v,c)=>v+c.output,0),
       cache_read_tokens:live.reduce((v,c)=>v+c.read,0), cache_write_tokens:live.reduce((v,c)=>v+c.write,0),
       cache_read_usd:live.reduce((v,c)=>v+c.readUSD,0), cache_write_usd:live.reduce((v,c)=>v+c.writeUSD,0),
-      no_tokens:live.filter(c=>!c.input && !c.output).length,cost_usd:sumCost(live)
+      no_tokens:live.length-usageCalls,cost_usd:sumCost(live)
     };
   }
 
+  const pair=(a,b)=>count(a)+" / "+count(b);
+  const tokens=m=>m.usage_calls ? pair(m.input_tokens,m.output_tokens) : "—";
+  const measured=m=>pair(m.usage_calls,m.live);
+  const split=m=>m.usage_calls ? pair(m.cache_reported_calls,m.usage_calls) : "—";
   function usageBreakdown(key,title,labels,rows,tables) {
     const details = groups(rows,c=>c[key]).map(([id,items])=>{
       const m = summarizeCalls(items);
-      return [labels.get(id),m.calls,pct(m.failed,m.finished),latency(m.mean_ms),
-        m.live ? count(m.input_tokens)+" / "+count(m.output_tokens) : "—",usd(m.cost_usd)];
+      const name=labels.get(id);
+      const label=m.live?[name,"用量 "+measured(m)+" · 缓存拆分 "+split(m)]:name;
+      return [label,m.calls,pct(m.failed,m.finished),latency(m.mean_ms),tokens(m),usd(m.cost_usd)];
     });
     return breakdown(tables,"by-"+key,title,[key==="model"?"服务商 / 模型":"阶段 / Agent","次数","失败率","平均耗时","输入 / 输出","费用"],
       details,"按调用次数排序。备用模型和重试分别计入实际使用的模型、角色。");
@@ -246,7 +254,7 @@
 
   function usagePanel(s,rows,bins,metrics,period,tables) {
     const m = metrics;
-    const text = m.live ? count(m.input_tokens)+" / "+count(m.output_tokens) : "—";
+    const cacheCost=value=>m.cache_reported_calls?usd(value):"—";
     const today = period.today_usd;
     const ledger = period.daily_ledger_usd;
     const context = ledger == null ? "已记录 · "+date(s.end) : "当日调度计费 "+usd(ledger);
@@ -258,19 +266,20 @@
       ["调用记录",m.calls,"涉及 "+m.tasks+" 个任务","calls"],
       ["平均耗时",latency(m.mean_ms),"P95 "+latency(m.p95_ms),"latency"],
       ["调用失败率",pct(m.failed,m.finished),"失败 "+m.failed+" / 已结束 "+m.finished,"errors"],
-      ["输入 / 输出",text,"Token · 实仓调用","tokens"]
+      ["输入 / 输出 Token",tokens(m),`<span id="report-token-coverage">${m.live?"用量已记录 "+measured(m)+" 次":"暂无实仓调用"}</span>`,"tokens"]
     ]) + stats([
       ["所选时段费用",usd(m.cost_usd),"含失败和重试","cost"],
       ["今日费用",usd(today),context,"today"],
       ["备用模型调用",m.fallback,"实仓调用 "+m.live+" 次","fallback"],
       ["本月至今费用",usd(period.month_usd),date(s.month)+" 起","month"]
     ]) + stats([
-      ["缓存读取 / 写入",m.live ? count(m.cache_read_tokens)+" / "+count(m.cache_write_tokens) : "—","Token · 已含在输入中","cache-tokens"],
-      ["缓存费用",usd(m.cache_read_usd+m.cache_write_usd),"已含在所选时段费用中","cache-cost"],
-      ["读取费用",usd(m.cache_read_usd),"按调用时生效的单价","cache-read"],
-      ["写入费用",usd(m.cache_write_usd),"仅统计已报告的写入","cache-write"]
+      ["缓存读取 / 写入 Token",m.cache_reported_calls ? pair(m.cache_read_tokens,m.cache_write_tokens) : "—",
+        `<span id="report-cache-coverage">${m.usage_calls?"拆分已上报 "+split(m)+" 次":"暂无可核对的用量"}</span>`,"cache-tokens"],
+      ["缓存费用",cacheCost(m.cache_read_usd+m.cache_write_usd),"已含在所选时段费用中","cache-cost"],
+      ["读取费用",cacheCost(m.cache_read_usd),"按调用时生效的单价","cache-read"],
+      ["写入费用",cacheCost(m.cache_write_usd),"仅统计已报告的写入","cache-write"]
     ]) + (m.task_estimated ? `<p class="rp-warning" id="report-task-estimates">其中 ${m.task_estimated} 次任务调用缺少完整用量，已按估算计入 ${usd(m.task_estimated_usd)}。请与服务商账单核对。</p>` : "") + planningNote(s,m,period) +
-      `<p class="rp-description">今日和本月按快照日计算，应用仓库、模型和 Agent 筛选，独立于所选时段。缓存分项缺失时显示为零，输入仍按原价计费。${description}</p>` +
+      `<p class="rp-description">今日和本月按快照日计算，应用仓库、模型和 Agent 筛选，独立于所选时段。用量覆盖按实仓调用计算，缓存拆分覆盖按有用量的调用计算。缓存读写已含在输入中，明确上报的零值计入覆盖。${description}</p>` +
       (m.calls ? trend(bins,true) +
         usageBreakdown("model","模型用量",s.models,rows,tables) +
         usageBreakdown("agent","Agent 用量",s.agents,rows,tables) :

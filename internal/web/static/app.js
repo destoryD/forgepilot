@@ -833,6 +833,18 @@ function callDuration(ms) {
   if (!Number.isSafeInteger(ms) || ms<0) return "耗时未知";
   return ms<1000 ? ms+" 毫秒" : (ms/1000).toLocaleString("zh-CN",{maximumFractionDigits:3})+" 秒";
 }
+// Match the Token page in both the task log and the per-attempt detail.
+// A reported zero is a valid cache split only alongside positive input.
+function callUsage(item) {
+  const u=item.usage||{}, input=u.prompt_tokens||0, output=u.completion_tokens||0;
+  const read=u.cache_read_tokens??0, write=u.cache_write_tokens??0;
+  const split=(u.cache_read_tokens!=null || u.cache_write_tokens!=null) &&
+    Number.isSafeInteger(read) && read>=0 && Number.isSafeInteger(write) && write>=0 && read+write<=input;
+  const cache=!input?"":split?
+    `缓存读取 ${read}、写入 ${write}，合计 ${preciseMoney((item.cache_read_usd||0)+(item.cache_write_usd||0))}`:
+    "缓存拆分未记录";
+  return {input,output,recorded:input>0 || output>0,cache};
+}
 function callContextFiles(item) {
   const n=item.goal_context_files;
   return ["plan","code"].includes(item.stage) && Number.isInteger(n) && n>0 && n<=8 ? "请求含前置文件 "+n+" 个" : "";
@@ -848,12 +860,11 @@ function agentHistory(task) {
       ` · 限流重试 ${item.rate_limit_retries} 次` : "";
     const context=!demo && hasGoalParents(task) && callContextFiles(item);
     const files=context ? `<span class="gc-packed">${context}</span>` : "";
-    const usage=item.usage||{};
-    const cache=usage.cache_read_tokens!=null || usage.cache_write_tokens!=null ?
-      `（含缓存读取 ${usage.cache_read_tokens||0}、写入 ${usage.cache_write_tokens||0}，合计 ${preciseMoney((item.cache_read_usd||0)+(item.cache_write_usd||0))}）`:"";
-    const cost=demo?"离线演示":item.estimated && !usage.prompt_tokens && !usage.completion_tokens ?
+    const {input,output,recorded,cache}=callUsage(item);
+    const tokens=recorded?`${input} 输入${cache?"（"+cache+"）":""} · ${output} 输出`:"用量未记录";
+    const cost=demo?"离线演示":item.estimated && !recorded ?
       `用量未知 · 按预留额估算 ${preciseMoney(item.cost_usd)}，请核对账单` :
-      `${item.estimated?"含估算 · ":""}${usage.prompt_tokens||0} 输入${cache} · ${usage.completion_tokens||0} 输出 · ${preciseMoney(item.cost_usd)} · ${callDuration(item.duration_ms)}`;
+      `${item.estimated?"含估算 · ":""}${tokens} · ${preciseMoney(item.cost_usd)} · ${callDuration(item.duration_ms)}`;
     return `<li><div><b>${esc(item.name)}${item.fallback?" · 备用":""}</b><span>第 ${item.attempt} 次 · ${stage[item.stage]||"执行"}</span>
       <strong class="${rejected?"call-rejected":item.status==="failed"?"call-failed":""}">${rejected?"要求修改":status[item.status]||"—"}</strong></div>
       <code>${esc(item.provider)} / ${esc(item.model)}</code>

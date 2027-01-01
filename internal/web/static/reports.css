@@ -84,6 +84,7 @@
 .rp-scroll>div {position:sticky;top:0;background:var(--subtle);color:var(--muted);font-size:12px;padding:7px 10px;border-radius:6px}
 .rp-scroll li {border-bottom:1px solid var(--line);padding:11px 10px}
 .rp-scroll li b,.rp-scroll>div span:first-child {text-align:left;font-weight:560}
+.rp-scroll li b small {display:block;font-weight:400;margin-top:3px}
 .rp-scroll li:last-child {border-bottom:0;padding-bottom:4px}
 .rp-panels {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .rp-bars {padding:0;list-style:none;display:grid;gap:9px;margin:14px 0}
