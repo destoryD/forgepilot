@@ -21,6 +21,9 @@
     ["security","安全合规审查",["new","reviewer"],"审查补丁中的权限校验、敏感数据、输入验证、日志和依赖变更。标记可能越权、泄露或削弱隔离的改动，给出修复和回归验证建议。"]
   ];
   const targets = {main:"主 Agent",repair:"返修 Agent",reviewer:"审查 Agent",planner:"规划 Agent",new:"新增自定义子 Agent"};
+  // workflowRecipe.apply identifies a specialist by this exact marker, even
+  // when disabled. Keep unknown tags and fixed-role references as user text.
+  const workflowMarker=/(?:\[ForgePilot\/(?:(?:bugfix|issue|tests|refactor|docs|ci|quality|feature|dependencies)\/(?:plan|review)|release\/review)\] ?)+/g;
   const schema = "forgepilot.roles.v1";
   const limit = 128*1024;
   const size = s => new TextEncoder().encode(s).length;
@@ -240,8 +243,16 @@
     function add(team,profile,source) {
       check((team.specialists?.length || 0)<6,"已达到 6 个自定义角色上限。请先移除不需要的角色。");
       const name=uniqueName(profile.name,team);
-      const card=appendSpecialist({...profile,name},source);
-      update("已添加 "+name+"。",card);
+      const next={...profile,name};
+      if(source && next.prompt) {
+        // Adjacent markers share a separator. Look at the text before
+        // the entire run so a removed marker never counts as a word.
+        next.prompt=next.prompt.replace(workflowMarker,(tag,offset,text)=>
+          tag.includes(" ") && offset>0 && !/\s/.test(text[offset-1]) ? " " : "");
+      }
+      const card=appendSpecialist(next,source);
+      const detached=next.prompt!==profile.prompt ? "副本已独立，保留指令正文，重新应用工作流模板不会启用副本。" : "";
+      update("已添加 "+name+"。"+detached,card);
     }
     control("apply").onclick = () => {
       try {

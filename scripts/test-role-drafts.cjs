@@ -21,6 +21,17 @@ module.exports=async function roleDrafts({page,snap}) {
     await root.locator('[data-rl="preset"]').selectOption(preset);
     await root.locator('[data-rl="apply"]').click();
   };
+  const exportRoles=async()=>{
+    page.once("dialog",dialog=>dialog.accept());
+    const download=page.waitForEvent("download");
+    await root.locator('[data-rl="export"]').click();
+    return fs.readFileSync(await (await download).path());
+  };
+  const importRoles=async(buffer,count)=>{
+    page.once("dialog",dialog=>dialog.accept());
+    await root.locator('[data-rl="import"]').setInputFiles({name:"roles.json",mimeType:"application/json",buffer});
+    await page.waitForFunction(n=>document.querySelectorAll('#pref-agents [data-role="specialist"]').length===n,count);
+  };
   const serial=async card=>{
     await parallel(card).check();
     await gate(card).check();
@@ -59,10 +70,7 @@ module.exports=async function roleDrafts({page,snap}) {
     assert.match(await card.locator(".orch-note").innerText(),/暂留 1 项并行依赖/);
     assert.ok(await gate(card).isHidden());
   }
-  page.once("dialog",dialog=>dialog.accept());
-  const download=page.waitForEvent("download");
-  await root.locator('[data-rl="export"]').click();
-  const exported=fs.readFileSync(await (await download).path());
+  const exported=await exportRoles();
   const {agents}=JSON.parse(exported.toString("utf8"));
   for(const role of [agents.main,...agents.specialists]) {
     for(const key of ["parallel","depends_on","retry_delay_seconds"]) assert.ok(!Object.hasOwn(role,key));
@@ -93,6 +101,7 @@ module.exports=async function roleDrafts({page,snap}) {
       assert.ok(!Object.hasOwn(role,"depends_on") && !Object.hasOwn(role,"retry_delay_seconds"));
     }
     await page.waitForSelector("#wt-result");
+    return response.json();
   };
   await preview();
   await page.click("#wt-apply");
@@ -106,6 +115,50 @@ module.exports=async function roleDrafts({page,snap}) {
   assert.equal(await field(added,"name").inputValue(),"发布前独立补丁复核");
   assert.equal(await delay(added).inputValue(),"");
   assert.equal(await added.locator('[data-orch="depends"]:checked').count(),0);
+
+  // Only the original owns the release recipe, even after an export/import.
+  await added.locator(".ag-fold").click();
+  await added.locator(".ag-advanced summary").click();
+  const mark="[ForgePilot/release/review] ";
+  // Exercise every catalog ID through the real copy action. A future
+  // recipe must not leave a second marker when its role is duplicated.
+  const ids=await page.locator("#wt-template option").evaluateAll(list=>list.map(o=>o.value).filter(Boolean));
+  assert.ok(ids.includes("dependencies") && ids.includes("release"));
+  const otherMarks=ids.filter(id=>id!=="release")
+    .map(id=>"[ForgePilot/"+id+"/plan][ForgePilot/"+id+"/review]").join("");
+  const prompt=await field(added,"prompt").inputValue()+"\n保留 [ForgePilot/local/review] 和 [ForgePilot/release/plan]。";
+  assert.ok(prompt.startsWith(mark));
+  await field(added,"prompt").fill(otherMarks+prompt);
+  await added.locator('[data-orch="advice-mode"]').selectOption("none");
+  await added.locator('[data-rl="duplicate"]').click();
+  assert.match(await root.locator('[data-rl="notice"]').innerText(),/副本已独立/);
+  assert.equal(await field(added,"prompt").inputValue(),otherMarks+prompt);
+  await field(added,"prompt").fill(prompt);
+  const releaseFile=await exportRoles();
+  const [original,detached]=JSON.parse(releaseFile.toString("utf8")).agents.specialists.slice(3);
+  assert.equal(original.prompt,prompt);
+  assert.deepEqual(original.advice_from,[]);
+  assert.deepEqual(detached,{...original,name:original.name+" 副本",enabled:false,prompt:prompt.slice(mark.length)});
+  await page.click("#pref-tab-workflow");
+  const together=await preview();
+  assert.deepEqual(together.changes,[]);
+  assert.deepEqual(together.agents.specialists.slice(3),[original,detached]);
+  assert.ok(await page.isHidden("#wt-apply"));
+  await page.click("#pref-tab-agents");
+  page.once("dialog",dialog=>dialog.accept());
+  await added.locator('[data-action="remove"]').click();
+  await page.click("#pref-tab-workflow");
+  const replaced=await preview();
+  assert.deepEqual(replaced.agents.specialists[3],detached);
+  assert.equal(replaced.agents.specialists[4].name,original.name);
+  assert.ok(replaced.agents.specialists[4].prompt.startsWith(mark));
+  await page.click("#wt-apply");
+  await page.click("#pref-accept");
+  await page.click("#pref-tab-agents");
+  assert.equal(await roles.count(),5);
+  assert.ok(!await field(roles.nth(3),"enabled").isChecked());
+  assert.ok(await field(roles.nth(4),"enabled").isChecked());
+
   for(const card of [main,first,other,copy]) {
     if (await card.locator(".ag-body").isHidden()) await card.locator(".ag-fold").click();
     if (await retries(card).isHidden()) await card.locator(".ag-advanced summary").click();
@@ -149,13 +202,13 @@ module.exports=async function roleDrafts({page,snap}) {
   // also remove draft values from the four fixed slots.
   await retries(main).fill("");
   await parallel(first).uncheck();
-  page.once("dialog",dialog=>dialog.accept());
-  await root.locator('[data-rl="import"]').setInputFiles({name:"original.json",mimeType:"application/json",buffer:exported});
-  await page.waitForFunction(()=>document.querySelectorAll('#pref-agents [data-role="specialist"]').length===3);
+  await importRoles(exported,3);
   assert.equal(await delay(main).inputValue(),"");
   await first.locator(".ag-fold").click();
   await parallel(first).check();
   assert.ok(!await gate(first).isChecked());
+  await importRoles(releaseFile,5);
+  assert.deepEqual(await exportRoles(),releaseFile);
   await main.locator(".ag-advanced summary").click();
   await pause(main,"11");
   await page.setViewportSize(viewport);
