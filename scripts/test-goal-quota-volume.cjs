@@ -5,7 +5,7 @@ const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const path=require("node:path");
 
-module.exports=async ({page,url,data,headers,plans,receipt,input,startControl,stopControl})=>{
+module.exports=async ({page,url,data,headers,plans,receipt,input,startControl,stopControl,snap})=>{
   assert.match(url,/^http:\/\/127\.0\.0\.1:\d+$/);
   const source=path.join(data,"live.json"), original=fs.readFileSync(source);
   const seed=JSON.parse(original),{repo,title,description}=input;
@@ -28,6 +28,9 @@ module.exports=async ({page,url,data,headers,plans,receipt,input,startControl,st
   assert.ok(before.paused && before.running===0 && before.tasks.every(t=>!t.attempt));
   await api("settings",{revision:settings.revision,values:{daily_tasks:before.today_tasks+1}});
   assert.equal((await api("goals")).remaining,1);
+  const schedules=await api("schedules");
+  assert.equal(schedules.remaining,1);
+  assert.match(schedules.quota_day,/^\d{4}-\d{2}-\d{2}$/);
   await api("tasks",{repo,title:"占用最后一个任务名额"});
   const full=await api("state");
   assert.equal(full.today_tasks,before.today_tasks+1);
@@ -40,7 +43,23 @@ module.exports=async ({page,url,data,headers,plans,receipt,input,startControl,st
     if (req.method()==="POST" && req.url().startsWith(url+"/api/")) posts.push(req.url());
   };
   page.on("request",track);
+  const size=page.viewportSize();
   try {
+    const quota=page.locator("#schedule-quota");
+    await page.goto(url+"/#/schedules");
+    await quota.waitFor();
+    assert.equal(await quota.innerText(),"全局任务名额 · "+schedules.quota_day+" UTC · 名额已用完，定时计划会跳过扫描。");
+    assert.equal((await api("schedules")).remaining,0);
+    assert.match(await page.innerText("#schedule-note"),/调度已暂停/);
+    for (const [width,height,name] of [[1360,880,"schedule-quota"],[320,740,"mobile-schedule-quota"]]) {
+      await page.setViewportSize({width,height});
+      await quota.scrollIntoViewIfNeeded();
+      assert.ok(await quota.evaluate(el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().right<=innerWidth));
+      await snap(name);
+    }
+    await page.setViewportSize(size);
+    await page.goto("about:blank");
+    console.log("Real exhausted daily schedule quota after restart at 1360px and 320px verified");
     const board=page.waitForResponse(r=>r.url()===url+"/api/goals" && r.request().method()==="GET");
     await page.goto(url+"/#/goals");
     const goals=await (await board).json();
@@ -73,6 +92,7 @@ module.exports=async ({page,url,data,headers,plans,receipt,input,startControl,st
     assert.deepEqual(after.tasks,full.tasks);
   } finally {
     page.off("request",track);
+    await page.setViewportSize(size);
     await page.goto("about:blank");
     await stopControl();
   }

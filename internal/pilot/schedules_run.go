@@ -2,9 +2,32 @@ package pilot
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 )
+
+// The caller holds e.mu and supplies accountingDay(at). Project a fresh
+// allowance after midnight without rolling the ledger on a read.
+func (e *Engine) remainingTasksLocked(day string) int {
+	if day != e.db.Day {
+		return e.cfg.Daily
+	}
+	return max(0, e.cfg.Daily-e.db.Today)
+}
+
+// A write may have failed after the minute claim. Never report a skip
+// due to task limits when storage has already stopped the scheduler.
+func (e *Engine) scheduleSlotsLocked() (int, error) {
+	if e.fault != nil {
+		return 0, errors.New("请先修复数据存储")
+	}
+	n := e.remainingTasksLocked(e.accountingDay(now()))
+	if n == 0 {
+		return 0, quota
+	}
+	return n, nil
+}
 
 // Only evaluate a newly reached UTC minute. No catch-up after downtime, a
 // long scan or a paused interval. Only previews can yield the scan mutex.
@@ -86,7 +109,7 @@ func (e *Engine) executeSchedule(ctx context.Context, id string, minute time.Tim
 		return
 	}
 	defer plan.cancel()
-	added, err := e.automaticScan(child, plan.Source, plan.Repo, plan.runLimit)
+	added, err := e.automaticScan(child, plan.Source, plan.Repo, &plan)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	i := e.scheduleIndex(id)

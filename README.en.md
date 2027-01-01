@@ -72,7 +72,7 @@ The demo exercises scheduling, policy checks, Go parsing, type checking of non-t
 
 ## What you can run
 
-- [Discover work](docs/discovery.md) from labelled issues, failing CI, TODO and FIXME markers, and missing Go tests or docs. Preview candidates and schedule scans across repositories.
+- [Discover work](docs/discovery.md) from labelled issues, failing CI, TODO and FIXME markers, and missing Go tests or docs. Preview candidates, [schedule scans](docs/schedules.md#每日任务名额) and check how many tasks you can still queue for the day.
 - [Filter and copy tasks](docs/navigation.md) without losing your place in the list. If a filter becomes unavailable, choose a replacement or clear the filters.
 - [Plan larger changes](docs/goals.md) as dependent tasks. Search goals, tasks and milestones, filter by repository or progress, and see which steps are blocked.
 - [Configure agents](docs/agents.md) for planning, coding, repair, review and up to six custom roles. Select providers, fallbacks, execution order and parallel groups. [Limit a custom role to task sources](docs/orchestration.md#按来源选择角色) such as issues or failed CI runs and preview the cost for each source. Applying a workflow keeps temporarily disabled dependencies and retry delays on existing roles.

@@ -549,7 +549,7 @@ async function liveCatalog(page,config,data,token,snap) {
       assert.deepEqual(requests,Array(3).fill(catalogPath));
       await page.goto("about:blank");
       await stop(live);
-      await require("./test-goal-quota-volume.cjs")({page,url,data,headers,plans,receipt,
+      await require("./test-goal-quota-volume.cjs")({page,url,data,headers,plans,receipt,snap,
         input:generated.request().postDataJSON(),startControl,stopControl:()=>stop(live)});
       await require("./test-plan-index-volume.cjs")({page,url,repo:config.repositories[0],volume:planVolume,
         headers,plans,startControl:()=>startControl(planData),stopControl:()=>stop(live),snap});

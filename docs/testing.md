@@ -232,6 +232,13 @@ gateway/.venv/bin/python -B gateway/loopback.py
 
 `test-deploy.sh` 对比冲突、空导出、项目相同、未导出、带引号或注释的值及离线校验。`test-prebuilt.sh` 在演示副本中使用不同名称运行只读状态查询，检查冲突提示、环境文件和原容器。
 
+## 定时扫描每日名额
+
+- 运行 `go test -count=3 -run '^Test(Schedule|AutomaticScan|Preview|Scan|Webhook|AccountingDay)' ./internal/pilot ./internal/web`。测试覆盖合并后剩一个或零个名额、与其他提交同时争用名额、预览交接、部分读取错误、存储异常、进程中断和恢复、时钟回拨与 UTC 换日。仓库读取使用本地替身计数。
+- 浏览器回归在暂停的临时控制器中用手工任务占用最后一个名额，重新启动后从定时扫描与长期目标页核对剩余 0 项。`scripts/test-schedule-limits.cjs` 检查还有名额时的显示，并注入一次同步错误，确认余量隐藏、草稿保留，刷新后恢复显示。
+- 另在独立演示目录将 `daily_tasks` 设为 1，`scan_minutes` 设为 0，启用 `todo` 和 `duplicate`。创建每分钟的 TODO 计划与覆盖当天的每分钟 TODO 计划，单次上限分别设为 6 和 3。最后再创建每分钟的重复代码计划。在下一个 UTC 整分核对依次新增 1、0、0 项，第二条为 `coalesced`。重启后等待下个整分，确认三条均为零新增，原任务 ID 和最后一次实际扫描记录不变。该演练不发起外部请求。
+- `scripts/test-workflow-role-budget.cjs` 还用模拟的较晚记账日检查时钟回拨提示、重审报价与刷新后的恢复。`TestWorkflowDailyBudgetClock` 核对服务端日期逻辑。
+
 ## 定时扫描合并预告
 
 `TestScheduleNextGroupMatchesAdmission` 将高低频计划放在同一个固定时段，核对预估、实际扫描一次的新增量及只读查询不改变卷。`TestScheduleNextGroupEligibility` 检查停用、暂停、错开分钟、不同目标、未来更新时间和已领取分钟。`TestScheduleNextGroupDuringScan` 核对上一轮仍在运行时，两条计划对未来同一分钟的预测保持一致，领取时仍检查实际运行状态。`TestScheduleNextGroupHTTP` 核对两个 API 前缀、管理员权限和省略规则。

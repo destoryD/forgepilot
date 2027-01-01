@@ -1,5 +1,9 @@
 # ForgePilot 生产部署与恢复
 
+## 1.100.1 定时扫描升级核对
+
+沿用格式 10，保留原计划和限额。更新前暂停调度、等当前扫描完成、备份数据。更新后在「运维管理 → 定时扫描」核对 UTC 记账日、全局剩余任务数和下次计划。满额时可先核对名额使用情况。恢复调度不会补扫已领取的分钟。回退至 1.100.0 后，旧版仍可能在名额用尽时读取仓库、打断手动预览或误报失败。
+
 ## 发布 Docker 镜像
 
 [发版工作流](../.github/workflows/release-images.yml)构建并验证控制面、执行器和 SDK 网关的 Linux AMD64 与 ARM64 镜像。**Upload Docker images to GitHub Packages (GHCR)** 作业负责[上传到 GitHub Packages](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images)。在 Actions 摘要中点击包名查看版本，或复制[拉取命令](docker.md#从-ghcr-拉取镜像)。升级前需确认已有备份。

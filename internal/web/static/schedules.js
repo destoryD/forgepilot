@@ -13,6 +13,7 @@
     <p role="alert" id="schedule-error" class="error" hidden></p>
     <div class="body">
       <p id="schedule-note" class="banner" hidden></p>
+      <div id="schedule-quota" role="status" hidden></div>
       <form id="schedule-form">
         <label>仓库<select id="schedule-repo" required></select></label>
         <label>扫描来源<select id="schedule-source" required></select></label>
@@ -43,7 +44,7 @@
         <small id="schedule-status" role="status"></small>
       </div>
       <div id="schedule-list"></div>
-      <small id="schedule-info">同一 UTC 分钟内，同仓库、分支和来源的计划只扫描一次，采用最严格的适用上限。重复候选不占新增名额，仍受每日总限额约束。停机和暂停期间不补跑。计划与手动、间隔扫描共用一个扫描通道，忙时本次扫描失败。已入队任务不受删除计划影响。</small>
+      <small id="schedule-info">同一 UTC 分钟内，同仓库、分支和来源的计划只扫描一次，采用最严格的适用上限。重复候选不占名额。每日名额用完或没有新候选时，都可能显示“完成 · 新增 0 项”。需要扫描时若通道正被手动或间隔扫描占用，本次扫描失败。停机和暂停期间不补跑。删除计划不影响已入队任务。</small>
     </div>`;
   window.ForgePages.register(panel);
   const form = by("schedule-form"), list = by("schedule-list");
@@ -55,6 +56,15 @@
   const sourceLabel = source => sources.get(source) || source;
   let data, edit, busy = false, dirty = false, generation = 0, timer, rendered;
   const say = text => by("schedule-status").textContent = text;
+  function showQuota(board) {
+    const el = by("schedule-quota"), n = board?.remaining, day = board?.quota_day;
+    const valid = !board?.storage_fault && Number.isSafeInteger(n) && n>=0 && /^\d{4}-\d\d-\d\d$/.test(day);
+    const text = !valid ? "" : "全局任务名额 · " + day + " UTC · " +
+      (n ? "剩余 " + n + " 项，按实际入队扣减。" : "名额已用完，定时计划会跳过扫描。");
+    el.hidden = !valid;
+    el.classList.toggle("exhausted",valid && n===0);
+    if (el.textContent!==text) el.textContent = text;
+  }
   function failure(text) {
     by("schedule-error").hidden = !text;
     by("schedule-error").textContent = text;
@@ -131,6 +141,7 @@
       mode==="live" ? "正式环境中的扫描可能触发模型计费并创建草稿 PR。" : "本地演示仅扫描内置样例，不访问第三方服务。";
     by("schedule-note").textContent = note;
     by("schedule-note").hidden = false;
+    showQuota(data);
     if (edit) {
       const plan = schedules.find(s=>s.id===edit.id);
       if (!canEdit(plan) || plan.revision!==edit.revision) edit.conflict = true;
@@ -206,6 +217,7 @@
     } catch (err) {
       if (id===generation) {
         // A rejected or interrupted write must never rebase the draft silently.
+        showQuota();
         if (command?.action==="limit" && edit) edit.conflict = true;
         failure(err.message);
         say("请刷新后核对计划");
@@ -287,6 +299,7 @@
     by("schedule-count").textContent = "";
     by("schedule-note").hidden = true;
     by("schedule-note").textContent = "";
+    showQuota();
     failure("");
     say("");
     controls();

@@ -65,6 +65,8 @@ type ScheduleBoard struct {
 	StorageFault bool           `json:"storage_fault"`
 	Max          int            `json:"max_schedules"`
 	ScanLimit    int            `json:"scan_limit"`
+	QuotaDay     string         `json:"quota_day"`
+	Remaining    int            `json:"remaining"`
 	Repositories []string       `json:"repositories"`
 	Scanners     []string       `json:"scanners"`
 	Schedules    []ScheduleView `json:"schedules"`
@@ -96,6 +98,10 @@ func (e *Engine) ScheduleBoard() ScheduleBoard {
 	b.ScanLimit = int(e.cfg.Workflow.effective().ScanLimit)
 	settings := e.revision()
 	asOf := now()
+	// Daily seats are shared, not reserved by a future occurrence. Never
+	// fold today's remaining seats into a plan's cap or edit revision.
+	b.QuotaDay = e.accountingDay(asOf)
+	b.Remaining = e.remainingTasksLocked(b.QuotaDay)
 	// A currently running scan may finish before the next occurrence.
 	// Forecast all rows against the same snapshot of future eligibility.
 	plans := slices.Clone(e.db.Schedules)

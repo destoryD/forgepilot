@@ -241,25 +241,42 @@ func (e *Engine) manualScan(ctx context.Context, only, repo string, guard *scanG
 		return 0, ErrScanBusy
 	}
 	defer e.scanning.Unlock()
-	return e.scanRepository(ctx, only, repo, 0, guard)
+	return e.scanRepository(ctx, only, repo, nil, guard)
 }
 
-func (e *Engine) automaticScan(ctx context.Context, only, repo string, limit int) (int, error) {
-	if err := e.acquireAutomaticScan(ctx); err != nil {
+func (e *Engine) automaticScan(ctx context.Context, only, repo string, plan *Schedule) (int, error) {
+	if err := e.acquireAutomaticScan(ctx, plan != nil); err != nil {
+		if err == quota {
+			return 0, nil
+		}
 		return 0, err
 	}
 	defer e.scanning.Unlock()
-	return e.scanRepository(ctx, only, repo, limit, nil)
+	return e.scanRepository(ctx, only, repo, plan, nil)
 }
 
 // Both callers hold the scan mutex through the final state write.
-func (e *Engine) scanRepository(ctx context.Context, only, repo string, planLimit int, guard *scanGuard) (int, error) {
+func (e *Engine) scanRepository(ctx context.Context, only, repo string, plan *Schedule, guard *scanGuard) (int, error) {
 	cfg, kinds, err := e.scanSettings(only, repo, guard)
 	if err != nil {
 		return 0, err
 	}
 	limits := cfg.Workflow.effective()
-	limit := stricterScanLimit(int(limits.ScanLimit), planLimit)
+	limit := int(limits.ScanLimit)
+	if plan != nil {
+		// A preview handoff can take time. Check again before repository I/O.
+		// Zero daily seats means stop, unlike a zero per-scan cap.
+		e.mu.Lock()
+		remaining, err := e.scheduleSlotsLocked()
+		e.mu.Unlock()
+		if err == quota {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		limit = stricterScanLimit(stricterScanLimit(limit, plan.runLimit), remaining)
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(limits.ScanTimeout)*time.Second)
 	defer cancel()
 	n := 0
@@ -282,6 +299,11 @@ scan:
 				break scan
 			}
 			err := e.enqueueContext(ctx, x)
+			if plan != nil && err == quota {
+				// A concurrent writer took the last seat. Keep any independent
+				// read errors and all successfully admitted tasks.
+				break scan
+			}
 			switch err {
 			case nil:
 				n++

@@ -74,7 +74,7 @@ go run ./cmd/forgepilot
 
 | 使用场景 | ForgePilot 如何处理 |
 | --- | --- |
-| [批量维护多个仓库](docs/discovery.md) | 从 Issue、失败的 CI、TODO、FIXME 或缺少测试与文档的代码发现候选。支持预览、去重、定时扫描和批量创建 |
+| [批量维护多个仓库](docs/discovery.md) | 从 Issue、失败的 CI、TODO、FIXME 或缺少测试与文档的代码发现候选。预览、去重、批量创建，按仓库[定时扫描并核对每日名额](docs/schedules.md#每日任务名额) |
 | [筛选和复制任务](docs/navigation.md) | 从速览复制任务后保留原列表位置。筛选项消失时可重新选择或清除，避免误看其他仓库的任务 |
 | [拆分长期目标](docs/goals.md) | 按里程碑和任务依赖拆分需求。按[仓库和进度筛选](docs/goals.md#查找长期目标)，搜索步骤并查看受阻原因 |
 | [安排 Agent 分工](docs/agents.md) | 分别配置规划、编码、返修、审查和最多 6 个自定义角色。按阶段选择模型、备用服务和并行依赖。按[任务来源](docs/orchestration.md#按来源选择角色)指定哪些角色参与，试算首次、返修和重审的费用。套用工作流时保留原角色暂存的依赖和重试等待时间 |

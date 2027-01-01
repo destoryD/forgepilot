@@ -16,6 +16,26 @@ import (
 	"forgepilot/internal/forge"
 )
 
+func TestScheduleBoardDailySnapshot(t *testing.T) {
+	e, _ := liveHarness(t)
+	addCappedSchedule(t, e, "* * * * *", 7)
+	day := now().UTC()
+	later := day.AddDate(0, 0, 2).Format(time.DateOnly)
+	e.db.Day, e.db.Today = later, e.cfg.Daily+1
+	before := callSnapshot(t, e)
+	b := e.ScheduleBoard()
+	if b.QuotaDay != later || b.Remaining != 0 || b.Schedules[0].EffectiveLimit != 7 || !bytes.Equal(before, callSnapshot(t, e)) {
+		t.Fatalf("clock rollback, lower cap or ledger write: %+v", b)
+	}
+	e.db.Day = day.AddDate(0, 0, -1).Format(time.DateOnly)
+	before = callSnapshot(t, e)
+	fresh := e.ScheduleBoard()
+	if fresh.QuotaDay <= e.db.Day || fresh.Remaining != e.cfg.Daily ||
+		fresh.Schedules[0].Revision != b.Schedules[0].Revision || !bytes.Equal(before, callSnapshot(t, e)) {
+		t.Fatalf("daily forecast mutated ledger or edit revision: %+v", fresh)
+	}
+}
+
 func TestScheduleCron(t *testing.T) {
 	parseTime := func(s string) time.Time {
 		at, err := time.Parse(time.RFC3339, s)

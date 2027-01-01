@@ -41,9 +41,10 @@ module.exports=async function scheduleLimits({page,url,headers,snap=async()=>{}}
   };
   // A second administrator commits while the browser's first save is in flight.
   // This avoids depending on the timing of the board's background refresh.
-  let concurrent=false,projectRunning=false;
+  let concurrent=false,projectRunning=false,offline=false;
   const intercept=async route=>{
     const req=route.request();
+    if (offline && req.method()==="GET") return route.fulfill({status:503,json:{error:"同步失败"}});
     if (concurrent && req.method()==="POST") {
       concurrent=false;
       const {id,revision}=req.postDataJSON();
@@ -61,6 +62,9 @@ module.exports=async function scheduleLimits({page,url,headers,snap=async()=>{}}
   try {
     await page.click('#nav-panel [data-nav="schedules"]');
     await page.waitForSelector("#schedule-submit:enabled");
+    assert.ok(before.remaining>0);
+    assert.equal(await page.innerText("#schedule-quota"),
+      "全局任务名额 · "+before.quota_day+" UTC · 剩余 "+before.remaining+" 项，按实际入队扣减。");
     await page.fill("#schedule-cron","19 14 29 2 *");
     await page.uncheck("#schedule-enabled");
     for (const raw of ["","-1","1.5","1e2","10001","100000"]) {
@@ -91,8 +95,15 @@ module.exports=async function scheduleLimits({page,url,headers,snap=async()=>{}}
     await page.fill(input,"2");
     await confirmed("#schedule-close",/放弃/,false);
     await confirmed("#schedule-limit-cancel",/放弃/,false);
+    offline=true;
+    await page.click("#schedule-refresh");
+    await page.waitForSelector("#schedule-error");
+    assert.ok(await page.isHidden("#schedule-quota"));
+    assert.equal(await page.inputValue(input),"2");
+    offline=false;
     await page.click("#schedule-refresh");
     await page.waitForSelector("#schedule-refresh:enabled");
+    assert.ok(await page.isVisible("#schedule-quota") && await page.isHidden("#schedule-error"));
     assert.equal(await page.inputValue(input),"2");
     await confirmed(save,/模型费用/,false);
     assert.equal((await api()).schedules[0].revision,plan.revision);

@@ -64,11 +64,19 @@ func (e *Engine) finishPreview() {
 	close(p.done)
 }
 
-func (e *Engine) acquireAutomaticScan(ctx context.Context) error {
+func (e *Engine) acquireAutomaticScan(ctx context.Context, scheduled bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	e.mu.Lock()
+	// Decide under the same lock as the preview handoff. A cron run with
+	// no daily seats must not cancel a preview or take the scan channel.
+	if scheduled {
+		if _, err := e.scheduleSlotsLocked(); err != nil {
+			e.mu.Unlock()
+			return err
+		}
+	}
 	if e.scanning.TryLock() {
 		e.mu.Unlock()
 		return nil

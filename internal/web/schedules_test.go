@@ -12,6 +12,7 @@ import (
 func TestScheduleAPI(t *testing.T) {
 	cfg, _ := pilot.ReadConfig("")
 	cfg.Data = t.TempDir()
+	cfg.Daily = 1
 	e, err := pilot.Open(cfg, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -59,6 +60,17 @@ func TestScheduleAPI(t *testing.T) {
 		t.Fatal("unexpected last run")
 	}
 	s := board.Schedules[0]
+	if board.Remaining != 1 || len(board.QuotaDay) != 10 {
+		t.Fatal("missing daily availability", board)
+	}
+	if err := e.Create("demo/checkout", "占用最后一个名额", ""); err != nil {
+		t.Fatal(err)
+	}
+	var full map[string]any
+	if err := json.Unmarshal([]byte(request("root-token", "", 200)), &full); err != nil ||
+		full["remaining"] != float64(0) || full["quota_day"] != board.QuotaDay {
+		t.Fatal("zero availability was omitted or incorrect", full, err)
+	}
 	if raw, err := e.View(); err != nil || strings.Contains(string(raw), s.ID) {
 		t.Fatal("private schedule leaked to viewer", err)
 	}

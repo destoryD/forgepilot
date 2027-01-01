@@ -75,7 +75,7 @@ func TestAutomaticScanPreemptsPreview(t *testing.T) {
 			go func() {
 				defer close(done)
 				if kind == "periodic" {
-					_, _ = e.automaticScan(ctx, "", "", 0)
+					_, _ = e.automaticScan(ctx, "", "", nil)
 				} else if kind == "webhook" {
 					e.webhookStep(ctx)
 				} else {
@@ -92,7 +92,7 @@ func TestAutomaticScanPreemptsPreview(t *testing.T) {
 			if reads.Load() != 1 || e.Reindex(ctx, repo) == nil {
 				t.Fatal("concurrent read while preview was stopping")
 			}
-			if _, err := e.automaticScan(ctx, "issue", repo, 0); !errors.Is(err, ErrScanBusy) {
+			if _, err := e.automaticScan(ctx, "issue", repo, nil); !errors.Is(err, ErrScanBusy) {
 				t.Fatal("two automatic scans claimed the same handoff", err)
 			}
 			if kind == "disable" {
@@ -150,7 +150,7 @@ func TestPreviewHandoffCancellationRace(t *testing.T) {
 		e.scanning.Lock()
 		e.previewRead = &previewRead{cancel: interrupt, done: make(chan struct{})}
 		done := make(chan error, 1)
-		go func() { done <- e.acquireAutomaticScan(ctx) }()
+		go func() { done <- e.acquireAutomaticScan(ctx, false) }()
 		<-read.Done()
 		go cancel()
 		e.finishPreview()
