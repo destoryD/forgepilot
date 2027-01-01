@@ -33,15 +33,19 @@ async def once(pinned):
             assert b"offline-gateway-test-key" not in body
             assert any("test-upstream-credential" in value for value in request.headers.values())
             calls.append(sdk)
-            if calls.count(sdk) == 2:
+            turn = calls.count(sdk)
+            if turn == 2:
                 # Successful, metered model run, but no review decision.
                 return JSONResponse(answer(sdk, MODELS[sdk], '{"feedback":"unclear"}'))
-            if calls.count(sdk) == 3:
+            result = answer(sdk, MODELS[sdk])
+            if sdk == "openai-agents" and turn in (4, 5):
+                # Compatible servers may send complete totals but no breakdown.
+                result["usage"]["prompt_tokens_details"] = None
+            if turn == 3 or (sdk == "openai-agents" and turn == 5):
                 # A valid-looking approval must not survive an HTTP failure.
-                body = answer(sdk, MODELS[sdk])
-                body["error"] = {"message": "private-upstream"}
-                return JSONResponse(body, status_code=429 if sdk == "openai-agents" else 503)
-            return JSONResponse(answer(sdk, MODELS[sdk]))
+                result["error"] = {"message": "private-upstream"}
+                return JSONResponse(result, status_code=429 if sdk == "openai-agents" else 503)
+            return JSONResponse(result)
 
         service.routes.append(Route("/{alias}/{rest:path}", provider, methods=["POST"]))
         config = uvicorn.Config(service, access_log=False, log_level="error", ws="none")
@@ -60,7 +64,8 @@ async def once(pinned):
                 "go", "test", "-tags=sdkloopback", "-count=1", "-v", "-run",
                 "^TestSDKGatewayLoopback$", "./internal/pilot", env=env,
                 cwd=Path(__file__).resolve().parents[1])
-            if await proc.wait() != 0 or calls != [sdk for sdk in MODELS for _ in range(3)]:
+            expected = [sdk for sdk in MODELS for _ in range(3)] + ["openai-agents"] * 2
+            if await proc.wait() != 0 or calls != expected:
                 raise SystemExit("gateway integration failed")
         finally:
             server.should_exit = True

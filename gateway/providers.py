@@ -69,10 +69,18 @@ def wire_usage(sdk, body, *, error_response=False):
         u = body["usage"]
         prompt = count(u, "prompt_tokens")
         output = count(u, "completion_tokens")
-        details = u.get("prompt_tokens_details", {})
-        read = count(details, "cached_tokens", 0)
-        write = count(details, "cache_write_tokens", 0)
-        has_cache = "cached_tokens" in details or "cache_write_tokens" in details
+        # The Chat Completions SDK permits null for the details object
+        # and for either cache counter. A numeric zero still reports a split.
+        details = u.get("prompt_tokens_details")
+        if details is None:
+            details = {}
+        if not isinstance(details, dict):
+            raise ValueError("invalid prompt token details")
+        has_read = details.get("cached_tokens") is not None
+        has_write = details.get("cache_write_tokens") is not None
+        read = count(details, "cached_tokens") if has_read else 0
+        write = count(details, "cache_write_tokens") if has_write else 0
+        has_cache = has_read or has_write
         if count(u, "total_tokens") != prompt + output:
             raise ValueError("inconsistent token total")
     elif sdk == "pydantic-anthropic":

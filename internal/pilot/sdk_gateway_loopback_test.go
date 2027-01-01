@@ -93,10 +93,13 @@ func TestSDKGatewayLoopback(t *testing.T) {
 	}
 	t.Logf("GET /models aliases=%v", catalog.IDs)
 	expected := []string{"models"}
+	reviewer := func(model string) role {
+		return role{name: "审查", stage: "review", profile: agent.Profile{Model: model,
+			InputPrice: 2, OutputPrice: 5, CacheReadPrice: .5, CacheWritePrice: 4}}
+	}
 	for _, name := range []string{"oa", "claude", "gemini"} {
 		alias = aliases[name]
-		r := role{name: "审查", stage: "review", profile: agent.Profile{Model: alias,
-			InputPrice: 2, OutputPrice: 5, CacheReadPrice: .5, CacheWritePrice: 4}}
+		r := reviewer(alias)
 		c.ReviewModel, c.Options = alias, r.profile
 		c.Options.MaxTokens = 1537
 		rejected, err := c.Review(t.Context(), task, proposal)
@@ -134,6 +137,35 @@ func TestSDKGatewayLoopback(t *testing.T) {
 		checkCallSpend(t, total, r.cost(uncertain.Usage))
 		expected = append(expected, alias, alias, alias)
 		t.Logf("POST /runs alias=%s metered upstream error stopped without automatic replay", alias)
+	}
+	// A null prompt_tokens_details leaves all 43 input tokens billable at
+	// the ordinary price. Even a valid-looking approval is unusable on 429.
+	alias = aliases["oa"]
+	r := reviewer(alias)
+	c.ReviewModel, c.Options = alias, r.profile
+	for _, status := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		got, err := c.Review(t.Context(), task, proposal)
+		expected = append(expected, alias)
+		if !slices.Equal(sent, expected) {
+			t.Fatalf("%s upstream %d: unexpected SDK dispatches %v", alias, status, sent)
+		}
+		u := got.Usage
+		if u != (agent.Usage{Input: 43, Output: 10}) || u.CacheReported() {
+			t.Fatalf("%s upstream %d: lost totals or invented cache counters: %+v", alias, status, u)
+		}
+		if status == http.StatusOK {
+			if err != nil || !got.Approved || got.Feedback != "ok" {
+				t.Fatalf("%s null cache details lost a valid decision: %+v, %v", alias, got, err)
+			}
+		} else if !agent.UncertainResult(err) || agent.IsTransient(err) || agent.IsAuthError(err) ||
+			got.Approved || got.Feedback != "" || strings.Contains(err.Error(), "private-upstream") {
+			t.Fatalf("%s metered 429 with null cache details returned output or allowed a retry: %+v, %v", alias, got, err)
+		}
+		cost, read, write := r.charges(u)
+		checkCallSpend(t, .000136, cost)
+		checkCallSpend(t, 0, read, write)
+		t.Logf("POST /runs alias=%s upstream=%d approved=%v tokens=%d cache_reported=false cost_usd=%.6f",
+			alias, status, got.Approved, u.Input+u.Output, cost)
 	}
 	if pinned {
 		for _, missing := range []string{"oa", "oa@" + strings.Repeat("f", 64)} {

@@ -118,6 +118,13 @@ writer=$(docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/ven
 | [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | 普通输入加上缓存读取和创建构成总输入。若提供缓存创建时长明细，还要与创建总量核对 |
 | [Gemini](https://aistudio.google.com/api-reference/generate-content) | 在单轮无工具模式下，提示、候选输出和思考用量之和等于总数。缓存读取已包含在提示中 |
 
+### 空缓存明细
+
+`openai-agents` 网关要求 `prompt_tokens`、`completion_tokens` 和 `total_tokens` 均为整数且总数吻合。兼容服务返回的 `prompt_tokens_details` 可以缺失或为 `null`。其中 `cached_tokens`、`cache_write_tokens` 也可分别为 `null`，表示该项未提供。至少一项提供了有效数字才算上报拆分，包括明确提供的 0。两项都未提供时，全部输入按普通输入单价核算。
+
+这项兼容处理同样适用于上游错误里的完整计量。网关不会把 429 响应中的正文用作批准意见。负数、布尔值、数字字符串、计数冲突和重复字段仍不能作为已核实的用量。更新网关后生效，旧回执保持原样。
+
+
 ### 自建 SDK 网关协议
 
 如果未发布 PR 的补丁已经通过测试，独立审查收到明确、不可重试的执行前拒绝时，系统会尝试保留补丁供[单次重审](agents.md#单次重审)。例如 HTTP 401 且完整响应仅为 `{"status":"rejected"}`。此时先检查网关令牌。响应含 `usage`、不完整、混有其他字段或已有审查角色要求修改时，不依据该回执保留补丁。408、429 和 5xx 的临时拒绝仍按现有退避、备用模型和工作流设置处理。

@@ -216,6 +216,39 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                         "input_tokens": 43, "output_tokens": 10, "cache_read_tokens": 2,
                         "cache_write_tokens": 3 if sdk == "pydantic-anthropic" else 0}})
 
+    async def test_openai_nullable_cache_details(self):
+        sdk = "openai-agents"
+        for details, split in (
+            (None, None),
+            ({"cached_tokens": None, "cache_write_tokens": None}, None),
+            ({"cached_tokens": 0, "cache_write_tokens": None}, (0, 0)),
+            ({"cached_tokens": None, "cache_write_tokens": 3}, (0, 3)),
+            ({"cached_tokens": 2, "cache_write_tokens": None}, (2, 0)),
+        ):
+            for status in (200, 429):
+                with self.subTest(details=details, status=status):
+                    data = answer(sdk, MODELS[sdk])
+                    data["usage"]["prompt_tokens_details"] = details
+                    expected = {"input_tokens": 43, "output_tokens": 10}
+                    if split is not None:
+                        expected.update(cache_read_tokens=split[0], cache_write_tokens=split[1])
+                    if status != 200:
+                        data["error"] = {"message": "private upstream error"}
+                    result = await self.run_wire(sdk, json.dumps(data), status=status)
+                    if status == 200:
+                        self.assertEqual(result["status"], "completed")
+                        self.assertEqual(result["usage"], expected)
+                    else:
+                        self.assertEqual(result, {"status": "unknown", "usage": expected})
+
+        for details in (False, 0, [], "", {"cached_tokens": "0"}, {"cache_write_tokens": False},
+                        {"cache_write_tokens": 44}, {"cached_tokens": -1, "cache_write_tokens": None}):
+            for status in (200, 503):
+                with self.subTest(details=details, status=status):
+                    data = answer(sdk, MODELS[sdk])
+                    data["usage"]["prompt_tokens_details"] = details
+                    await self.run_wire(sdk, json.dumps(data), expect_unknown=True, status=status)
+
     async def test_openai_cache_write(self):
         sdk = "openai-agents"
         data = answer(sdk, MODELS[sdk])

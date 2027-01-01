@@ -61,6 +61,14 @@
 - 保留 16,000 个缓存写入时，普通输入缺省、负数和文本三种回执的[示例费用](configuration.md#预算金额)应一致。独立规划报告 7 个输出、8,000 个缓存写入而未提供总输入时，按 10,848 个输入估算，费用为 0.802855 美元。已知写入超过预留时不截断。重复提交同一请求不得重发。
 - 在已安装网关依赖的环境中，从 `gateway` 运行 `python -B -m unittest test_providers test_server`，再从仓库根目录运行 `python -B gateway/loopback.py`。使用三个真实 SDK 与本机模拟服务，对普通和固定别名核对正常、终止和 HTTP 错误三种响应。错误中即使带批准结果也只能结算 43 个输入和 10 个输出。缺失、重复、类型或总数异常时不得将回执视为已核实。以上不验证生产账单。
 
+## SDK 空缓存明细
+
+运行上节的两组网关测试。`test_openai_nullable_cache_details` 核对空对象、字段为 `null`、明确的零、部分有效缓存计数与非法类型。`gateway/loopback.py` 对普通和固定别名各执行 11 次模拟上游请求。原有三种 SDK 各 3 次，另加两次 OpenAI Agents 的空拆分响应。
+
+- 两次均有 43 个输入、10 个输出。输入按每百万 2 美元、输出按每百万 5 美元计算，合计每次 0.000136 美元。缓存费用为零，拆分未上报。
+- HTTP 200 接受有效的审查结果。HTTP 429 即使同时包含看似有效的批准结果，也只保留用量，状态不确定，无反馈、不批准、不自动重发。
+
+
 ## 目标基准分支
 
 - `go test -count=2 -run 'Test(CreateGoalAtBase|GoalRepositoryBasesHTTP|GoalExpectedBaseHTTP)' ./internal/pilot ./internal/web`。覆盖同分支恢复、大小写、切换与切回、权限、摘要与完整视图、条件请求、格式校验和旧客户端。变更分支后旧请求应返回 409，任务数、配额和既有目标不变。
