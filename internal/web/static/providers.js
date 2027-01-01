@@ -388,7 +388,7 @@
         }
         if (changedKey(p) && c.key_number>0) extra.push("首选密钥已变更，请重新读取目录以核对模型绑定。");
         const over=p.bindings.filter(b=>exceeded(p,b)).length;
-        if(over) extra.push(count(over)+" 项绑定输出超限，请在 Agent 控制台调整输出上限或更换别名。");
+        if(over) extra.push(count(over)+" 项绑定输出超限。请在 Agent 控制台调低输出上限。若要更换路由指定的别名，请打开模型路由。");
       }
       const info=by("provider-check-info");
       info.hidden=!extra.length;
@@ -517,8 +517,11 @@
       request=new AbortController();
       const controller=request;
       busy(true);
-      check.disabled=true;
-      check.textContent="检查中";
+      const pending={...data.providers[i],checking:true};
+      cooldown(pending,0);
+      by("provider-check-status").replaceChildren(badge(directory(pending)));
+      list.children[i].querySelector(".pv-badge").replaceWith(badge(directory(pending)));
+      notice(by("provider-check-info"));
       by("provider-usage").replaceChildren();
       by("provider-bindings").replaceChildren();
       notice(result,"正在读取目录…");

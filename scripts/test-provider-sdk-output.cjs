@@ -22,12 +22,15 @@ module.exports=async ({page,url,headers,data,config,startControl,stopControl,sna
     {id:"unbound-private-alias",max_output_tokens:64}
   ];
   const requests=[];
-  const gateway=http.createServer((req,res)=>{
+  let release;
+  const secondRead=new Promise(resolve=>{release=resolve;});
+  const gateway=http.createServer(async (req,res)=>{
     requests.push(req.method+" "+req.url);
     if(req.method!=="GET" || req.url!=="/models" || req.headers.authorization!=="Bearer fake-model") {
       res.writeHead(403).end();
       return;
     }
+    if(requests.length===2) await secondRead;
     res.setHeader("Content-Type","application/json");
     res.end(JSON.stringify({data:models}));
   });
@@ -44,7 +47,7 @@ module.exports=async ({page,url,headers,data,config,startControl,stopControl,sna
     ["goal",planner,false,4096,3072]
   ];
   const rows=page.locator("#provider-bindings li");
-  const verify=async (p,checked)=>{
+  const verify=async (p,checked,newLimit)=>{
     assert.equal(p.id,"default");
     assert.equal(p.protocol,"agent_sdk");
     assert.equal(p.usage.calls,0);
@@ -54,7 +57,7 @@ module.exports=async ({page,url,headers,data,config,startControl,stopControl,sna
     for(const [stage,model,fallback,requested,cap] of expected) {
       const i=p.bindings.findIndex(b=>b.model===model && b.stage===stage && b.fallback===fallback);
       assert.ok(i>=0,stage+" "+model);
-      const b=p.bindings[i],li=rows.nth(i),max=checked?cap:undefined;
+      const b=p.bindings[i],li=rows.nth(i),max=checked?(newLimit??cap):undefined;
       assert.equal(b.requested_output_tokens,requested);
       assert.equal(b.max_output_tokens,max);
       assert.equal(b.matched,checked?true:undefined);
@@ -130,11 +133,38 @@ module.exports=async ({page,url,headers,data,config,startControl,stopControl,sna
     await verify(checked,true);
     await page.setViewportSize({width:320,height:760});
     await shot("mobile-provider-sdk-output");
+
+    // Use the live cooldown and the same controller for both checks.
+    await page.setViewportSize({width:1360,height:880});
+    await page.waitForSelector("#provider-check:enabled",{timeout:45000});
+    await verify(checked,true);
+    assert.match(await page.innerText("#provider-check-info"),/2 项绑定输出超限/);
+    assert.deepEqual(requests,["GET /models"]);
+
+    for(const model of models) model.max_output_tokens=16384;
+    await Promise.all([once(gateway,"request",{signal:AbortSignal.timeout(8000)}),page.click("#provider-check")]);
+    assert.ok(await page.isDisabled("#provider-check"));
+    const badge='#providers-list [data-provider="default"] .pv-badge';
+    for(const selector of ["#provider-check-status",badge]) assert.equal(await page.innerText(selector),"正在检查");
+    assert.equal(await page.textContent("#provider-check-info"),"");
+    assert.doesNotMatch(await page.innerText("#provider-detail"),/网关上限|输出超限/);
+    const pending=(await read("providers")).providers[0];
+    assert.ok(pending.checking && pending.bindings.every(b=>b.max_output_tokens===undefined && b.matched===undefined));
+    const recheck=page.waitForResponse(r=>r.url()===url+"/api/providers/check");
+    release();
+    const updated=await recheck;
+    assert.equal(updated.status(),200);
+    assert.deepEqual(updated.request().postDataJSON(),{provider:"default"});
+    await page.locator("#provider-check-result").filter({hasText:"已更新"}).waitFor();
+    await verify(await updated.json(),true,16384);
+    for(const selector of ["#provider-check-status",badge]) assert.equal(await page.innerText(selector),"已读取目录");
+    assert.doesNotMatch(await page.innerText("#provider-check-info"),/输出超限/);
     const state=await read("state");
     assert.equal(state.tasks?.length||0,0);
     assert.equal(state.spent_usd,0);
-    assert.deepEqual(requests,["GET /models"]);
+    assert.deepEqual(requests,["GET /models","GET /models"]);
   } finally {
+    release();
     try {
       await page.goto("about:blank");
       await page.setViewportSize(size);
