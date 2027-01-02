@@ -394,6 +394,11 @@
       }));
       el("goal").hidden=false;
     }
+    function bookedOnly() {
+      return goalID && s && !s.demo && s.goal.cost_usd>0 && goalLedger?.retained.calls===0 &&
+        el("period").value==="all" && el("kind").value==="all" && el("meter").value==="all" &&
+        dimensions.slice(1).every(key=>!el(key).value);
+    }
     function render() {
       if(!s) return;
       clearResults();
@@ -423,6 +428,7 @@
       set("coverage",s.demo?"演示环境 · 模拟调用不计入用量":
         "已记录用量 "+number(m.reported)+" / "+number(m.calls)+" 次 · "+number(m.missing)+" 次未记录");
       const warnings=[];
+      if(bookedOnly()) warnings.push("此目标有累计费用，未留存调用明细。导出的步骤对账包含累计费用，无法还原 Token 数或调用日期。");
       if(m.estimatedCallTokens) warnings.push("总量和单次平均值含估算。带估算标记的调用共计 "+number(m.estimatedCallTokens)+" Token。");
       if(m.missing) warnings.push("未记录用量的调用仍可能产生费用，计算单次平均值时已排除这些调用。");
       if(m.invalidCache) warnings.push("有 "+m.invalidCache+" 次缓存拆分无效，仅计入原始输入和输出。");
@@ -443,6 +449,7 @@
         " 次有拆分，读写均已含在输入中。":"没有可用的缓存拆分记录。");
       el("empty").hidden=!!m.calls;
       set("empty",trace && !s.calls.length?"此时段已无可见的留存明细，请返回长期趋势核对归档情况。":
+        bookedOnly()?"可导出步骤对账，留存区间与模型排行没有数据。":
         s.demo?"演示环境的模拟调用不产生实际 Token 用量。":
         "当前范围没有匹配的实仓调用，请调整时段或筛选条件。");
       el("breakdown").hidden=!m.calls;
@@ -452,7 +459,7 @@
       el("results").hidden=false;
       chart();
       groups();
-      el("export").disabled=!m.calls;
+      el("export").disabled=!m.calls && !bookedOnly();
     }
     function clear() {
       validated=undefined;
@@ -579,7 +586,7 @@
       }
     }
     function details() {
-      if(!result || !result.total.calls) return;
+      if(!result || !result.total.calls && !bookedOnly()) return;
       return {from:date(result.start),to:date(result.end),timezone:"UTC",snapshot:s.snapshot,
         ...(goalID?{goal:s.goal,goal_totals:goalLedger}:{}),
         ...(trace?{trace:{from:trace.from,to:trace.to,repo:trace.repo?s.repos.get(trace.repo.toLowerCase()):"",kind:trace.kind},

@@ -154,8 +154,28 @@ module.exports=async ({page,url,snap})=>{
     assert.deepEqual([measured.metrics.calls,measured.metrics.missing,measured.metrics.estimated],[3,0,0]);
     assert.deepEqual([measured.goal_totals.retained.calls,measured.goal_totals.retained.estimated],[4,1]);
     await el("reset").click();
+    // A legacy goal can have a booked amount on every step but no surviving receipts.
+    const booked=structuredClone(fixture);
+    booked.labels=[];
+    for(const t of booked.tasks) t.agent_calls=[];
+    await load({json:booked,prior:'"unexpected-shape"'});
+    assert.match(await el("empty").innerText(),/可导出步骤对账/);
+    const ledger=await download();
+    assert.deepEqual(ledger.goal_totals.steps.map(r=>r.cost_usd),[.25,.375,.125]);
+    assert.deepEqual([ledger.goal_totals.retained.calls,ledger.metrics.calls,ledger.metrics.cost,ledger.groups],[0,0,0,[]]);
+    assert.match(ledger.warnings,/无法还原 Token 数/);
+    await el("kind").selectOption("failed");
+    assert.ok(await el("export").isDisabled());
+    await el("reset").click();
+    await el("period").selectOption("today");
+    assert.ok(await el("export").isDisabled());
+    await el("reset").click();
+    assert.ok(await el("export").isEnabled());
     await load({prior:'"unexpected-shape"'});
     await all();
+    await el("kind").selectOption("fallback");
+    assert.ok(await el("export").isDisabled());
+    await el("reset").click();
 
     // A stale proxy or an older server must not silently broaden the scope.
     const full={view:"usage",mode:"live",day,spent_usd:.125,repositories:[repo],repo_limits:{},

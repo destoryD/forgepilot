@@ -1623,7 +1623,10 @@ async function main() {
     assert.equal(await page.innerText("#tokens-goal-calls"),"0");
     assert.ok(await page.isDisabled("#tokens-export"));
     assert.ok(await page.isHidden("#tokens-tab-history"));
-    await click("#tokens-close");
+    const [usageBoardResponse]=await Promise.all([
+      page.waitForResponse(url+"/api/goals?view=summary&focus="+usageGoal),click("#tokens-close")
+    ]);
+    const usageBoard=await usageBoardResponse.json();
     await visible("#goal-usage");
     assert.equal(await page.innerText("#goal-selected-title"),"结算回归检查");
     assert.equal(await page.getAttribute('[data-goal-id][aria-pressed="true"]',"data-goal-id"),usageGoal);
@@ -1649,6 +1652,31 @@ async function main() {
     assert.match(await page.innerText("#detail"),/核对支付判断/);
     await click("#detail [data-close]");
     await visible("#goals-dialog [data-goal-task]");
+    // A narrower path policy still permits accounting for this same ID.
+    // Redact only the return read, leaving the disposable demo unchanged.
+    await page.selectOption("#goal-filter-repo",usageRepo);
+    await fill("#goal-filter-query","基础逻辑");
+    await click("#goal-usage");
+    await visible("#tokens-goal");
+    const maskedGoal=usageBoard.goals.find(g=>g.id===usageGoal);
+    Object.assign(maskedGoal,{title:"旧目标 · 路径范围已变更",base:"",disabled:true,description:"",queue_revision:""});
+    for(const step of maskedGoal.steps) {
+      Object.assign(step,{title:"旧任务 · 路径范围已变更",description:"",milestone:"",queue_actions:[]});
+    }
+    const goalReads=url+"/api/goals?view=summary*";
+    const maskedRead=route=>route.fulfill({json:usageBoard});
+    await page.route(goalReads,maskedRead);
+    try {
+      await click("#tokens-close");
+      await visible("#goal-usage");
+      assert.equal(await page.getAttribute('[data-goal-id][aria-pressed="true"]',"data-goal-id"),usageGoal);
+      assert.equal(await page.innerText("#goal-selected-title"),maskedGoal.title);
+      assert.equal(await page.inputValue("#goal-filter-repo"),usageRepo);
+      assert.equal(await page.inputValue("#goal-filter-query"),"");
+      assert.doesNotMatch(await page.innerText("#goal-selected"),/基础逻辑|结算回归检查|核对支付判断/);
+    } finally {
+      await page.unroute(goalReads,maskedRead);
+    }
     // Returning from a stale deep link must not substitute the first
     // visible goal even when the board has a perfectly valid first row.
     const unavailableGoal=usageGoal==="0".repeat(16)?"f".repeat(16):"0".repeat(16);

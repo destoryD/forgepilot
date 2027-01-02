@@ -1086,16 +1086,19 @@
     }
     repoFilter.value=missing?"unavailable":original;
   }
+  const normalizeSearch=s=>s.normalize("NFC").toLowerCase();
+  function matchesGoal(g,term) {
+    const matches=s=>s && normalizeSearch(s).includes(term);
+    return !term || matches(g.title) || matches(g.repo) || g.steps.some(s=>matches(s.title) || matches(s.milestone));
+  }
   function filteredPage(goals, move) {
     const repo=repoFilter.value, phase=stateFilter.value;
-    const normalize=s=>s.normalize("NFC").toLowerCase();
-    const term=normalize(query.value.trim());
+    const term=normalizeSearch(query.value.trim());
     const rows=goals.filter(g=>{
       if (repo && g.repo!==repo) return false;
       const done=g.completed===g.steps.length;
       if (phase==="active" && done || phase==="done" && !done || phase==="blocked" && !g.blocked) return false;
-      const matches=s=>s && normalize(s).includes(term);
-      return !term || matches(g.title) || matches(g.repo) || g.steps.some(s=>matches(s.title) || matches(s.milestone));
+      return matchesGoal(g,term);
     });
     // Keep the selected goal visible when a refresh inserts a newer goal.
     const index=rows.findIndex(g=>g.id===selected);
@@ -1227,8 +1230,10 @@
       boardCache={...next,path};
       board=next.data;
       const origin=usageReturn?.origin;
-      if (origin && origin.session===sessionID && rows.some(g=>g.id===origin.id && g.repo===origin.repo)) {
-        query.value=origin.query;
+      if (origin && origin.session===sessionID && chosen?.id===origin.id && chosen.repo===origin.repo) {
+        // Path restrictions can hide the original title or milestone
+        // without changing the goal ID or the repository grant.
+        query.value=chosen.base && matchesGoal(chosen,normalizeSearch(origin.query.trim())) ? origin.query : "";
         stateFilter.value=origin.phase;
         layered=origin.layered;
         syncRepos(board.goals,origin.filter);
