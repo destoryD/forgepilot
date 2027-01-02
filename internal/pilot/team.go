@@ -375,7 +375,7 @@ func (e *Engine) appendCall(t *Task, rec CallRecord) {
 	if len(t.Calls) == taskCallLimit {
 		e.db.markFullTail()
 	}
-	t.Cost += rec.Cost
+	t.Cost = t.charges.book(t.Cost, rec.Cost)
 }
 
 func (e *Engine) recordCallLocked(id string, rec CallRecord, estimate float64) error {

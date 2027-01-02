@@ -118,16 +118,6 @@ func (load repoLoad) canReserve(amount float64) bool {
 
 func validCost(v float64) bool { return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0) }
 
-func (e *Engine) trackRepoSpend(repo string, cost float64) {
-	if cost == 0 {
-		return
-	}
-	if e.db.RepoSpend == nil {
-		e.db.RepoSpend = make(map[string]float64)
-	}
-	e.db.RepoSpend[strings.ToLower(repo)] += cost
-}
-
 // Validate even when evaluating a backup offline, before a day rollover can
 // discard invalid entries. Retired repositories remain chargeable until UTC
 // midnight, so they need not occur in the current deployment manifest.
@@ -176,40 +166,51 @@ func (e *Engine) restoreRepoSpend() error {
 	}
 	end := start.Add(24 * time.Hour)
 	today := func(at time.Time) bool { return !at.IsZero() && !at.Before(start) && at.Before(end) }
-	observed := map[string]float64{}
+	observed := map[string]costSum{}
+	observe := func(repo string, cost float64) {
+		name := strings.ToLower(repo)
+		s := observed[name]
+		s.add(cost)
+		observed[name] = s
+	}
 	for _, p := range e.db.Plans {
 		if today(p.Call.Time) && p.Call.Cost > 0 {
-			observed[strings.ToLower(p.Repo)] += p.Call.Cost
+			observe(p.Repo, p.Call.Cost)
 		}
 	}
 	for _, t := range e.db.Tasks {
-		var cost, datedElsewhere float64
+		var dated, datedElsewhere costSum
 		for _, call := range t.Calls {
 			if today(call.Time) {
-				cost += call.Cost
+				dated.add(call.Cost)
 			} else if call.Estimated && !call.Time.IsZero() {
 				// Use the UTC start time even when a restored host's clock
 				// disagrees with the original task creation date.
-				datedElsewhere += call.Cost
+				datedElsewhere.add(call.Cost)
 			}
 		}
+		cost := dated.value()
+		if !validCost(cost) || !validCost(datedElsewhere.value()) {
+			return errors.New("invalid reconstructed task spend")
+		}
 		if today(t.Created) {
-			cost = max(cost, t.Cost-datedElsewhere)
+			cost = max(cost, t.Cost-datedElsewhere.value())
 		}
 		if cost > 0 {
 			if !forge.ValidTarget(t.Repo, "main") {
 				return errors.New("invalid repository for model charges")
 			}
-			observed[strings.ToLower(t.Repo)] += cost
+			observe(t.Repo, cost)
 		}
 	}
-	for name, value := range observed {
-		counts[name] = max(counts[name], value)
+	for name, charges := range observed {
+		counts[name] = max(counts[name], charges.value())
 	}
-	var total float64
+	var sum costSum
 	for _, name := range slices.Sorted(maps.Keys(counts)) {
-		total += counts[name]
+		sum.add(counts[name])
 	}
+	total := sum.value()
 	if !validCost(total) {
 		return errors.New("invalid reconstructed repository spend")
 	}

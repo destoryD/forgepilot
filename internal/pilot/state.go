@@ -49,6 +49,7 @@ type Task struct {
 	routeCap      float64            // frozen winning cap, including a return to default profiles
 	ApprovalID    string             `json:"approval_id,omitempty"`
 	reservation   float64
+	charges       costSum // in-memory compensation for Cost, seeded from the saved total
 	ID            string    `json:"id"`
 	Key           string    `json:"key"`
 	Title         string    `json:"title"`
@@ -133,6 +134,7 @@ type Engine struct {
 	revisionPulse   revisionPulse
 	webhookEnabled  bool
 	allowance       allowanceState
+	dailySums       dailyCostSums
 	repoLoad        map[string]repoLoad
 	goalTasks       map[string]*Task
 	goalSteps       map[string][]*Task // immutable plan order, independent of queue priority
@@ -349,6 +351,7 @@ func (e *Engine) dayAt(at time.Time) {
 		e.db.Spent = 0
 		e.db.RepoSpend = nil
 		e.db.RoleSpend = nil
+		e.dailySums = dailyCostSums{}
 		for _, t := range e.db.Tasks {
 			t.ReservedPR = false
 		}

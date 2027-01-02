@@ -181,11 +181,7 @@ func (e *Engine) recoverPlan() {
 	p.Call.Status = "interrupted"
 	p.Call.Cost = p.Estimate
 	if p.Call.Time.UTC().Format(time.DateOnly) == e.db.Day {
-		e.db.Spent += p.Estimate
-		e.trackRepoSpend(p.Repo, p.Estimate)
-		if e.db.RoleSpend == nil {
-			e.db.RoleSpend = make(map[string]float64)
-		}
-		e.db.RoleSpend["planner"] += p.Estimate
+		e.bookSpend(p.Repo, p.Estimate)
+		e.bookRoleSpend("planner", p.Estimate)
 	}
 }

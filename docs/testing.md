@@ -1,5 +1,12 @@
 # 测试与验收
 
+## 连续小额扣费
+
+运行 `go test ./internal/pilot -run 'TestPlannerDailyLimitAfterRepeatedSettlements|TestDailySpend|TestGoalPlanningQuoteWindow'`。
+
+1. 在临时卷完成 30 笔独立规划，每次 600 输入、200 输出、费用 0.001 美元。核对 0.042896 美元日限能覆盖第 31 次预留，低一微美元则拒绝，重启前后结果一致。对固定单价的窗口轮换用例，每次授权和重放都以笔数乘单价精确检查三个日账。
+2. 同一任务 18 笔 0.004 美元，原始回执和任务金额在重启前后仍能覆盖下一次 0.038688 美元的预留。另验 1,000 对跨仓调用、极小费用、换日、历史大额计数和损坏备份中的溢出。
+
 ## 默认团队每日预算
 
 运行 `go test ./internal/pilot -run 'TestDailyBudgetConfigPrecision|TestRouteCapPrecision'`、`node scripts/test-report-data.cjs` 和浏览器套件的 `test-review-budget.cjs`。不配置路由，给全局或仓库设置 0.296320 美元的日预算。核对设置、路由与向导正确接受，再执行编码、审查直至等待审批。第二个任务不得领取。调低一微美元、超出两个浮点步长或再申请一个输出 Token 应被拦截。

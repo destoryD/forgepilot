@@ -26,13 +26,15 @@ func TestGoalPlanningQuoteWindow(t *testing.T) {
 		return quote(req)
 	}
 	var paid int
-	var spent float64
 	check := func() {
 		t.Helper()
+		// Every receipt has the same verified price. A single multiplication
+		// is an independent oracle without repeated binary rounding.
+		spent := float64(paid) * .00036
 		if int(f.requests.Load()) != paid || e.db.Spent != spent || e.db.RepoSpend[first.Repo] != spent ||
 			e.db.RoleSpend["planner"] != spent || e.reserved != 0 || len(e.db.Access.Audit) != paid ||
 			len(e.db.Plans) != min(paid, planHistoryLimit) {
-			t.Fatalf("after %d authorizations: requests=%d global=%f repo=%f planner=%f reserved=%f audits=%d receipts=%d, want spend=%f",
+			t.Fatalf("after %d authorizations: requests=%d global=%.17g repo=%.17g planner=%.17g reserved=%f audits=%d receipts=%d, want spend=%.17g",
 				paid, f.requests.Load(), e.db.Spent, e.db.RepoSpend[first.Repo], e.db.RoleSpend["planner"],
 				e.reserved, len(e.db.Access.Audit), len(e.db.Plans), spent)
 		}
@@ -44,7 +46,6 @@ func TestGoalPlanningQuoteWindow(t *testing.T) {
 			t.Fatalf("authorization %d: %+v %v", paid+1, got, err)
 		}
 		paid++
-		spent += got.Cost
 		check()
 	}
 	retry := func(req PlanRequest, retained bool) {

@@ -297,12 +297,8 @@ func (e *Engine) settleInterruptedCalls(worker *Task, prefix string) bool {
 			e.appendCall(t, rec)
 			total += rec.Cost
 			if c.Started.UTC().Format(time.DateOnly) == e.db.Day {
-				e.db.Spent += rec.Cost
-				e.trackRepoSpend(c.Repo, rec.Cost)
-				if e.db.RoleSpend == nil {
-					e.db.RoleSpend = make(map[string]float64)
-				}
-				e.db.RoleSpend[c.Slot] += rec.Cost
+				e.bookSpend(c.Repo, rec.Cost)
+				e.bookRoleSpend(c.Slot, rec.Cost)
 			}
 		}
 		msg := fmt.Sprintf("%s%d 次模型调用的实际费用未知，按 $%.6f 估算。", prefix, len(items), total)

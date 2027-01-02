@@ -172,17 +172,11 @@ type allowanceState struct {
 // costs in a stable order with compensation so repeated reads agree.
 func sumCosts(costs []float64) float64 {
 	slices.Sort(costs)
-	var sum, correction float64
+	var sum costSum
 	for _, cost := range costs {
-		next := sum + cost
-		if cost >= sum {
-			correction += (cost - next) + sum
-		} else {
-			correction += (sum - next) + cost
-		}
-		sum = next
+		sum.add(cost)
 	}
-	return sum + correction
+	return sum.value()
 }
 
 // A sum of individually rounded prices may land just above an exact
@@ -328,8 +322,7 @@ func (e *Engine) setReservation(id string, amount float64) {
 func (e *Engine) settleChargeLocked(id, repo string, rec *CallRecord, estimate float64, at time.Time) float64 {
 	e.dayAt(at)
 	rec.Time = e.chargeTime(at)
-	e.db.Spent += rec.Cost
-	e.trackRepoSpend(repo, rec.Cost)
+	e.bookSpend(repo, rec.Cost)
 	return e.settleRole(id, *rec, estimate)
 }
 
@@ -348,12 +341,7 @@ func (e *Engine) settleRole(id string, rec CallRecord, estimate float64) float64
 	}
 	hold.remaining -= release
 	hold.charged += rec.Cost
-	if rec.Cost > 0 {
-		if e.db.RoleSpend == nil {
-			e.db.RoleSpend = map[string]float64{}
-		}
-		e.db.RoleSpend[hold.slot] += rec.Cost
-	}
+	e.bookRoleSpend(hold.slot, rec.Cost)
 	return release
 }
 
