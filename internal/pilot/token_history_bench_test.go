@@ -88,4 +88,34 @@ func benchmarkTokenHistory(b *testing.B, days int) {
 		}
 		b.ReportMetric(float64(len(v.Body)), "response-B")
 	})
+	// Use the same corpus for the dashboard with its last UTC day visible.
+	// A future persisted day avoids a wall-clock rollover during a run.
+	today := now().UTC().Truncate(24 * time.Hour).AddDate(0, 0, 2)
+	shift := today.Sub(first.AddDate(0, 0, days-1))
+	e.dayAt(today)
+	for _, task := range e.db.Tasks {
+		task.Created = task.Created.Add(shift)
+		task.Updated = task.Updated.Add(shift)
+		for i := range task.Calls {
+			task.Calls[i].Time = task.Calls[i].Time.Add(shift)
+		}
+	}
+	b.Run("today", func(b *testing.B) {
+		var v TaskView
+		var err error
+		b.ReportAllocs()
+		for b.Loop() {
+			v, err = e.TokenTodayView(actor, "")
+			if err != nil || len(v.Body) == 0 {
+				b.Fatal("missing dashboard response", err)
+			}
+		}
+		b.ReportMetric(float64(len(v.Body)), "response-B")
+		var got tokenToday
+		n := int64(tasks * perTask / days)
+		if json.Unmarshal(v.Body, &got) != nil || got.Partial || got.View != "token_today" || got.Day != today.Format(time.DateOnly) ||
+			got.Calls != n || got.Input != int64(usage.Input)*n || got.Output != int64(usage.Output)*n || got.Archived != 0 {
+			b.Fatalf("unexpected dashboard totals: %+v", got)
+		}
+	})
 }

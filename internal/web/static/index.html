@@ -37,6 +37,8 @@
   <script src="/task-detail-page.js" defer></script>
   <script src="/report-data.js" defer></script>
   <script src="/app.js" defer></script>
+  <link rel="stylesheet" href="/today.css">
+  <script src="/today.js" defer></script>
   <link rel="stylesheet" href="/prompts.css">
   <script src="/prompts.js" defer></script>
   <link rel="stylesheet" href="/role-library.css">
@@ -193,6 +195,19 @@
         <div class="quantity"><strong id="spent_usd">–</strong><span id="budget_usd"></span></div>
         <progress id="cost-progress" aria-label="每日预算用量" max="1" value="0"></progress>
       </article>
+      <div id="today-usage" hidden>
+        <div class="today-main">
+          <h2><svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true" fill="currentColor"><rect x="2" y="8" width="4" height="10" rx="1"/><rect x="8" y="2" width="4" height="16" rx="1"/><rect x="14" y="5" width="4" height="13" rx="1"/></svg>今日 Token</h2>
+          <strong id="today-total">—</strong>
+        </div>
+        <div id="today-split" hidden>
+          <span>输入 <b id="today-input"></b></span>
+          <span>输出 <b id="today-output"></b></span>
+        </div>
+        <span id="today-note" role="status"></span>
+        <button class="plain" type="button" id="today-retry" hidden>重新读取</button>
+        <button class="plain" type="button" id="today-open">查看用量 <span aria-hidden="true">→</span></button>
+      </div>
     </section>
     <section class="panel" aria-label="任务列表">
       <div class="toolbar">

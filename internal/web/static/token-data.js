@@ -104,6 +104,21 @@
     if (c.cacheReported) row.cacheReported++;
     if (!Number.isSafeInteger(row.total)) throw malformed;
   }
+  // The detail already contains this task's authorized receipt tail.
+  // Attempt records repeat it, and pending calls have not settled yet.
+  function taskTotals(task,{mode,day,spent_usd}) {
+    if(mode==="demo" || (!task.agent_calls?.length && task.cost_usd===0)) return;
+    const s=window.ForgeReportData.snapshotOf({
+      view:"report",mode,day,spent_usd,repositories:[task.repo],tasks:[task]
+    });
+    const retained=empty();
+    for(const c of s.calls) if(c.status!=="simulated") add(retained,c);
+    if(!Number.isFinite(retained.cost)) throw malformed;
+    const {capped=false,omitted=0}=s.issues.find(r=>r.capped || r.omitted) || {};
+    if(!retained.calls && !omitted && !task.cost_usd) return;
+    const mismatch=window.ForgeReportData.costMismatch(task.cost_usd,retained.cost,retained.calls);
+    return {retained,capped,omitted,mismatch};
+  }
   function goalTotals(s) {
     const steps=Array.from(s.steps,([task,step])=>({
       task,step,cost_usd:s.stepCosts[step-1],retained:empty()
@@ -161,5 +176,5 @@
       (r.capped || r.omitted || r.mismatch)) || (includePlanning && s.planningAtCap);
     return {start,end,span,width,total,previous,bins,ranked,simulated,incomplete};
   }
-  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions,hasMetric,callMetric,callOrder,retained,traceTotals,goalTotals});
+  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions,hasMetric,callMetric,callOrder,retained,traceTotals,taskTotals,goalTotals});
 })();

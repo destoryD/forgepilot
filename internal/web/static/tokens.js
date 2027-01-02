@@ -22,7 +22,7 @@
     b.onclick=onClick;
     return b;
   }
-  function open(goalID) {
+  function open(goalID,today=false) {
     if(window.ForgePages.current) return;
     const page=node("section");
     page.id="tokens-page";
@@ -161,7 +161,7 @@
       el("export").disabled=!canExport;
     },target=>{
       if(page.open && longTerm && !active) switchView(false,{...target,tag:historyTag});
-    });
+    },today);
     const choices=new Map();
     const filters=()=>Object.fromEntries(dimensions.filter(k=>el(k).value.startsWith(":")).map(k=>[k,el(k).value.slice(1)]));
     function options(key,items,prior=choices.get(key)||"") {
@@ -667,9 +667,10 @@
       el("group").querySelector('option[value="repo"]').remove();
       resetRanking();
     }
-    load();
+    if(today) switchView(true);
+    else load();
   }
-  window.ForgeTokens={open:()=>open(),openGoal:id=>{
+  window.ForgeTokens={open:period=>open(undefined,period==="today"),openGoal:id=>{
     if(typeof id==="string" && /^[0-9a-f]{16}$/.test(id)) open(id);
   }};
 })();

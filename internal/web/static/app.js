@@ -367,6 +367,7 @@ async function refresh(login = false) {
     if (id === pendingRead) pendingRead = undefined;
     updateHealth();
     updateButtons();
+    if (id === requestID) window.ForgeToday?.sync();
   }
 }
 
@@ -849,6 +850,42 @@ function callContextFiles(item) {
   const n=item.goal_context_files;
   return ["plan","code"].includes(item.stage) && Number.isInteger(n) && n>0 && n<=8 ? "请求含前置文件 "+n+" 个" : "";
 }
+function taskUsage(task) {
+  if(!window.ForgeTokenData?.taskTotals) return "";
+  const panel=body=>`<section id="task-usage" aria-labelledby="task-usage-title">
+    <h4 id="task-usage-title">留存 Token</h4>${body}</section>`;
+  let summary;
+  try {
+    summary=window.ForgeTokenData.taskTotals(task,state);
+  } catch(error) {
+    if(error!==window.ForgeReportData.malformed) throw error;
+    return panel("<p>调用数据不完整，暂时无法汇总。请核对下方调用记录。</p>");
+  }
+  if(!summary) return "";
+  const {retained:m,capped,omitted,mismatch}=summary;
+  const booked=preciseMoney(task.cost_usd);
+  const skipped=omitted?omitted+" 次调用的时间或状态无法核对，未计入汇总。":"";
+  if(!m.calls) return panel(`<p>累计费用 ${esc(booked)}。${skipped || "无留存调用。"}无法还原 Token 用量。</p>`);
+  const number=n=>n.toLocaleString("en-US");
+  const value=field=>m.reported?number(m[field]):"—";
+  const coverage=[`用量已记录 ${m.reported} / ${m.calls} 次`];
+  if(m.reported) coverage.push(`缓存拆分 ${m.cacheReported} / ${m.reported} 次`);
+  if(m.cacheReported) coverage.push("缓存已计入输入");
+  const cost=["留存费用 "+preciseMoney(m.cost)];
+  if(m.missing) cost.push(m.missing+" 次用量未记录");
+  if(m.estimated) cost.push(m.estimated+" 次含估算");
+  const note=(m.estimatedCallTokens?"合计含估算用量。":"")+
+    (m.invalidCache?m.invalidCache+" 次缓存拆分无效。":"")+
+    (capped?"已达留存上限，可能有更早的调用。":"")+skipped+
+    (mismatch?`累计费用 ${booked}，比留存费用${task.cost_usd>m.cost?"多":"少"} ${preciseMoney(Math.abs(task.cost_usd-m.cost))}。`:"");
+  return panel(`<dl>
+    <div><dt>合计</dt><dd id="task-usage-total">${value("total")}</dd></div>
+    <div><dt>输入</dt><dd id="task-usage-input">${value("input")}</dd></div>
+    <div><dt>输出</dt><dd id="task-usage-output">${value("output")}</dd></div>
+    <div><dt>缓存读 / 写</dt><dd id="task-usage-cache">${m.cacheReported?number(m.read)+" / "+number(m.write):"—"}</dd></div>
+  </dl><p>${coverage.join(" · ")}</p><p>${esc(cost.join(" · "))}</p>
+  ${note?`<p class="usage-note">${esc(note)}</p>`:""}`);
+}
 function agentHistory(task) {
   if(!task.agent_calls?.length) return "";
   const status={ok:"成功",failed:"失败",simulated:"模拟"};
@@ -1074,7 +1111,7 @@ function paintDetail(task) {
     waitsForPRSlot(task) ? "今日新 PR 名额已用完，等待 UTC 零点重置或名额恢复" :
     !hasJournal && insufficient(state.spent_usd,state.reserved_usd,attemptUSD,state.budget_usd) ? "今日可用预算不足，等待预留释放或 UTC 零点重置" :
     roleNote || "等待执行器或相关文件空闲" : "");
-  const key = JSON.stringify([task,reason,waiting,roleNote,quota,state.actions[task.id],state.repositories,estimate,state.restore_required]);
+  const key = JSON.stringify([task,reason,waiting,roleNote,quota,state.actions[task.id],state.repositories,estimate,state.restore_required,state.mode,state.day]);
   if (key === lastDetail) return;
   lastDetail = key;
   const t = task;
@@ -1143,6 +1180,7 @@ function paintDetail(task) {
     ${t.files?.length ? `<section><h4>相关文件</h4>${t.files.map(f =>
       `<div class="file-link">${icon("file")}${esc(f)}</div>`).join("")}</section>` : ""}
     ${t.diff ? `<details id="task-diff" ${expanded ? "open" : ""}><summary id="task-diff-summary">代码变更</summary><pre>${diffHTML(t.diff)}</pre></details>` : ""}
+    ${taskUsage(t)}
     ${agentHistory(t)}
     <section><h4>执行记录</h4>${logs.length ? `<ol class="steps">${logs.join("")}</ol>` : '<div class="text muted">暂无执行记录</div>'}</section>
   `;

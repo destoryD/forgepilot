@@ -27,6 +27,15 @@
 #task-detail-page .task-content > section+section {border-top:var(--page-rule);padding-top:18px}
 #task-detail-page #detail-body .task-content > section > h4 {font-size:14px}
 #task-detail-page .task-content #task-diff summary {font-size:14px}
+#task-usage {min-width:0;overflow-wrap:anywhere}
+#task-usage dl {
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) minmax(0,1.4fr);gap:10px;
+  background:var(--subtle);border-radius:10px;padding:12px 14px;margin:0 0 8px
+}
+#task-usage dt,#task-usage p {font-size:12px;color:var(--nav-text)}
+#task-usage dd {font-size:16px;font-weight:620;line-height:1.4;margin:3px 0 0}
+#task-usage #task-usage-total,#task-usage .usage-note {color:var(--nav-active)}
+#task-usage p+p {margin-top:3px}
 #task-detail-page #task-link-text {width:100%;grid-column:1/-1}
 #page-workspace #task-detail-page #detail-actions {
   padding:18px 0;border-top:none;background:transparent
@@ -44,6 +53,7 @@
   #task-detail-page #detail-body .task-tools .btn {width:100%;padding-inline:6px}
 }
 @media(max-width:540px) {
+  #task-usage dl {grid-template-columns:repeat(2,minmax(0,1fr))}
   #task-detail-page #detail-body > h3 {font-size:18px}
   #page-workspace #task-detail-page :is(#task-page-back,#detail-copy-link) {font-size:12px;padding-inline:8px}
   #task-detail-page #detail-copy-link .icon {display:none}

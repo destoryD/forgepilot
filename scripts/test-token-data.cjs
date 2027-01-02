@@ -71,6 +71,32 @@ const select=(snapshot,options)=>analyze(snapshot,{...month,...options});
 const query=options=>select(s,options);
 const reject=fn=>assert.throws(fn,error=>error===malformed);
 
+// A detail is one task, even when the dashboard knows about other tasks,
+// attempts and independent plans. Use the same receipts as the Token page.
+{
+  const {taskTotals}=window.ForgeTokenData;
+  const detail={...tasks[0],pending_calls:[{estimate_usd:99}]};
+  const {retained:m,capped,omitted,mismatch}=taskTotals(detail,raw);
+  assert.deepEqual(m,analyze(s,{...bounds(s,"all"),filters:{task:detail.id}}).total);
+  assert.deepEqual([m.calls,m.reported,m.missing,m.estimated,m.failed,m.cacheReported,m.cost],[6,5,1,1,3,2,1.75]);
+  assert.deepEqual([capped,omitted,mismatch],[false,0,false]);
+  assert.equal(taskTotals(detail,{...raw,mode:"demo"}),undefined);
+  assert.equal(taskTotals(task("sim",shop,call(end,10,20,1,{status:"simulated"})),raw),undefined);
+  const empty={...task("old",shop),agent_calls:undefined};
+  assert.equal(taskTotals(empty,raw),undefined);
+  const old=taskTotals({...empty,cost_usd:1e-12},raw);
+  assert.deepEqual([old.retained.calls,old.retained.total,old.retained.cost,old.mismatch],[0,0,0,true]);
+  const hidden=call(first,200,0,.1,{stage:"",provider:"内容已隐藏",name:"内容已隐藏",model:"内容已隐藏"});
+  const full=taskTotals({...task("full",shop,...Array(100).fill(hidden)),cost_usd:10},raw);
+  assert.deepEqual([full.capped,full.mismatch,full.retained.input,full.retained.cacheReported],[true,false,20000,0]);
+  const later=task("later",shop,hidden,call("2028-03-03",10,1,.2),call("",7,2,.1));
+  const partial=taskTotals(later,raw);
+  assert.deepEqual([partial.omitted,partial.mismatch,partial.retained.cost],[2,true,.1]);
+  assert.equal(taskTotals(later,{...raw,day:"2028-03-03"}).omitted,1);
+  reject(()=>taskTotals(task("bad",shop,call(first,-1,2,0)),raw));
+  reject(()=>taskTotals(task("overflow",shop,hidden,call(first,Number.MAX_SAFE_INTEGER,0,0)),raw));
+}
+
 // Compare both public projections using the same receipts, including an
 // explicit zero cache read, an invalid split and an interrupted plan.
 {

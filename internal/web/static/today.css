@@ -1,0 +1,25 @@
+#today-usage {
+  grid-column:1/-1;
+  display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;
+  border:1px solid var(--line);border-radius:12px;background:var(--nav-paper);
+  padding:10px 18px;font-size:13px;color:var(--nav-text);font-variant-numeric:tabular-nums;
+}
+#today-usage [hidden],#today-usage[hidden] {display:none}
+#today-usage :is(.today-main,#today-split) {display:flex;align-items:baseline;flex-wrap:wrap;gap:5px 14px}
+#today-usage h2 {align-items:center;color:var(--nav-text)}
+#today-usage svg {color:var(--nav-active)}
+#today-usage :is(strong,b) {color:var(--ink);overflow-wrap:anywhere}
+#today-total {font-size:20px;line-height:1.3;letter-spacing:-.3px}
+#today-split b {margin-left:3px;font-weight:600}
+#today-note {font-size:12px;line-height:1.55;flex:1 1 180px;text-wrap:balance;word-break:keep-all;overflow-wrap:anywhere}
+#today-note[data-warning] {color:var(--nav-active)}
+#today-usage .plain {margin-left:auto;color:var(--nav-active);font-size:13px;min-height:32px}
+#today-open span {font-size:16px}
+@media(max-width:760px) {
+  #today-usage {gap:5px 12px;padding:10px 13px}
+  #today-usage .today-main {flex:1 1 158px}
+  #today-usage #today-split {order:2;width:100%;font-size:12px}
+  #today-note {order:3;flex-basis:100%}
+  #today-usage #today-retry {order:4;margin-left:0}
+  #today-total {font-size:18px}
+}

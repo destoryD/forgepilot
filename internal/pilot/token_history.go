@@ -37,6 +37,10 @@ type taskUsageTail struct {
 // Read the same scoped, settled sources as the detailed report. Snapshot
 // immutable call tails under the scheduler lock, then group outside it.
 func (e *Engine) TokenHistoryView(actor AccessEntry, prior string) (TaskView, error) {
+	return e.tokenView(actor, prior, false)
+}
+
+func (e *Engine) tokenView(actor AccessEntry, prior string, today bool) (TaskView, error) {
 	e.mu.Lock()
 	actor, ok := e.currentActorLocked(actor)
 	if !ok {
@@ -45,19 +49,34 @@ func (e *Engine) TokenHistoryView(actor AccessEntry, prior string) (TaskView, er
 	}
 	e.day()
 	tag := actor.ViewTag(e.revisionPulse.tag)
-	etag := digest([]any{"token-history-v3", tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day})
-	view := TaskView{StateTag: tag, ETag: `"tokens.` + etag + `"`}
+	salt, prefix := "token-history-v3", `"tokens.`
+	if today {
+		salt, prefix = "token-today-v1", `"token_today.`
+	}
+	etag := digest([]any{salt, tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day})
+	view := TaskView{StateTag: tag, ETag: prefix + etag + `"`}
 	if view.ETag == prior {
 		e.mu.Unlock()
 		return view, nil
 	}
-	h := tokenHistory{View: "token_history", Mode: e.db.Mode, Planning: e.showPlanning(actor), Day: e.db.Day, From: tokenStart(e.db.Day), Rows: []tokenHistoryRow{}}
+	h := tokenHistory{Mode: e.db.Mode, Planning: e.showPlanning(actor), Day: e.db.Day, Rows: []tokenHistoryRow{}}
+	if today {
+		h.View, h.From = "token_today", h.Day
+	} else {
+		h.View, h.From = "token_history", tokenStart(h.Day)
+	}
 	var tasks []taskUsageTail
 	var plans []PlanRecord
 	if h.Mode == "live" {
 		h.Partial = e.fault != nil
 		if a := e.db.TokenArchive; a != nil {
-			for _, r := range a.Rows {
+			// Archive buckets are sorted by day first. The dashboard needs
+			// only the final day's buckets under the scheduling lock.
+			start := 0
+			if today {
+				start, _ = slices.BinarySearchFunc(a.Rows, tokenBucket{Day: h.Day}, compareTokenBucket)
+			}
+			for _, r := range a.Rows[start:] {
 				if actor.AllowsRepo(r.Repo) && (r.Kind == "task" || h.Planning) && r.Day >= h.From && r.Day <= h.Day {
 					h.Rows = append(h.Rows, tokenHistoryRow{tokenBucket: r, Archived: r.Calls})
 				}
@@ -90,10 +109,20 @@ func (e *Engine) TokenHistoryView(actor AccessEntry, prior string) (TaskView, er
 		}
 	}
 	e.mu.Unlock()
-	h.merge(tasks, plans)
+	representable := h.merge(tasks, plans)
 	var err error
-	view.Body, err = json.Marshal(h)
-	return view, err
+	if today {
+		if !representable {
+			return TaskView{}, errTokenToday
+		}
+		view.Body, err = h.todayJSON()
+	} else {
+		view.Body, err = json.Marshal(h)
+	}
+	if err != nil {
+		return TaskView{}, err
+	}
+	return view, nil
 }
 
 // A legacy task can have a lifetime charge but no matching receipts. A
@@ -117,14 +146,17 @@ func tokenHistoryCostGap(booked, retained float64) bool {
 	return micros(booked) != micros(retained)
 }
 
-func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) {
+// A detailed history marks an unrepresentable bucket as partial. The
+// single dashboard number must not silently omit such a charge.
+func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) bool {
+	representable := true
 	type key struct{ day, repo, kind string }
 	rows := make(map[key]int, len(h.Rows))
 	for i, r := range h.Rows {
 		// These are copies of the stored buckets. Keep their exact values
 		// before adding retained calls, including charges too small to
 		// recover by subtracting the retained cost from the merged total.
-		if r.Archived > 0 {
+		if r.Archived > 0 && h.View != "token_today" {
 			h.Rows[i].ArchivedUsage = &tokenArchivedUsage{Input: r.Input, Output: r.Output, Cost: r.Cost}
 		}
 		rows[key{r.Day, r.Repo, r.Kind}] = i
@@ -160,12 +192,14 @@ func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) {
 			last, lastIndex = k, i
 			if !h.Rows[i].add(c, estimated) {
 				h.Partial = true
+				representable = false
 			}
 			return
 		}
 		r := tokenHistoryRow{tokenBucket: tokenBucket{Day: date, Repo: repo, Kind: kind}}
 		if !r.add(c, estimated) {
 			h.Partial = true
+			representable = false
 			return
 		}
 		last, lastIndex = k, len(h.Rows)
@@ -175,20 +209,23 @@ func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) {
 	for _, t := range tasks {
 		// Compare the lifetime total against all retained dates, including
 		// expired calls. A full tail may already have rolled into the archive.
-		var retained float64
+		var retained costSum
 		for _, c := range t.calls {
 			add(t.repo, "task", c, false)
 			if c.Status != "simulated" {
-				retained += c.Cost
+				retained.add(c.Cost)
 				t.recent = t.recent || date >= h.From
 			}
 		}
-		if t.recent && len(t.calls) < taskCallLimit && tokenHistoryCostGap(t.cost, retained) {
+		if t.recent && len(t.calls) < taskCallLimit && tokenHistoryCostGap(t.cost, retained.value()) {
 			h.Partial = true
 		}
 	}
 	for _, p := range plans {
 		add(p.Repo, "planning", p.Call, p.Estimated)
 	}
-	slices.SortFunc(h.Rows, func(a, b tokenHistoryRow) int { return compareTokenBucket(a.tokenBucket, b.tokenBucket) })
+	if h.View != "token_today" {
+		slices.SortFunc(h.Rows, func(a, b tokenHistoryRow) int { return compareTokenBucket(a.tokenBucket, b.tokenBucket) })
+	}
+	return representable
 }

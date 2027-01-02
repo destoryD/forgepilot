@@ -183,6 +183,7 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 | POST /api/goals/plan/replay | 1.103.0 起，仅管理员。原预览输入加 idempotency_key，精确找回原请求。仅返回仍可读取的成功草稿，replayed 为 true。无匹配时返回 404，不改查其他请求，不调用模型 |
 | GET /api/goals/plan/history | 仅管理员。返回 plans 数组，包含 repo、estimate_usd、estimated、call 和可选 [rejection](#规划拒绝原因)，不返回输入、草稿或幂等键 |
 | GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |
+| GET /api/state?view=token_today | [看板今日 Token](#看板今日-token)，仅返回当前身份可见的 UTC 当日合计 |
 | GET /api/state?view=report | 运行报告的只读快照，按授权仓库返回 `tasks[].agent_calls`。仅未限制仓库的实仓管理员可读 `planning_calls[].call`。独立规划已占满 64 个保留位置时，这些管理员可见 `planning_at_cap: true`，运行中的回执仍不返回。读取 `usage.prompt_tokens` 和 `usage.completion_tokens`，可选的 `cache_read_tokens`、`cache_write_tokens` 已含在输入中 |
 | GET /api/state?view=usage | [Token 用量](reports.md#token-用量)与[费用分析](reports.md#费用分析)的[留存用量快照](#留存用量快照)，返回已授权的调用、标签和今日账本 |
 | GET /api/state?view=usage&goal={id} | [单个目标用量](#单个目标用量)，按计划顺序返回各步骤的累计费用和留存调用 |
@@ -343,6 +344,19 @@ Content-Type: application/json
 - 每项含 `task_id`、`kind`（`approval` 待审、`publishing` 已授权或待核对、`pull` 原 PR 尚未确认结束）、`shared`（当前受影响路径数）、`paths`（按文件名排序的前 5 条）。可选 `pr_number`、`same_patch`（两份待发布内容相同）、`tree_conflict`（文件与目录冲突）。
 - `blocked:true` 时不能批准。未阻止时，具有审批权限的身份可读取 `revision`，它绑定该身份、服务启动、配置、当前审批和全部相关路径与发布证据。存储故障时不提供确认版本。
 - `POST /api/decide` 批准时，在原字段上加 `"overlap_confirmed":true` 和 `"overlap_revision":"当前 revision"`。服务端在同一把锁内重新核验，缺少确认、清单失效或禁止批准返回 409。应重新获取详情并由审批人核对。无重叠及退回均省略两项。成功仅授权排队，审计动作 `publication.overlap` 与排队记录一起保存。
+
+## 看板今日 Token
+
+开发分支支持 `GET /api/state?view=token_today` 和 `GET /api/v1/state?view=token_today`。无需提交日期，额外参数或重复视图返回 400。接口沿用[长期趋势](#token-长期趋势)的可见范围。
+
+```json
+{"view":"token_today","mode":"live","day":"2026-06-17","planning":true,"partial":false,"calls":3,"missing":1,"estimated":1,"archived":1,"input":11000,"output":1500}
+```
+
+- `day` 为 UTC 记账日。`planning` 表示是否包含独立规划，仅不限仓库的实仓管理员有此范围。演示模式返回零计数。
+- `calls` 统计已结算调用，含失败和已归档的调用。`missing` 表示用量未记录，`estimated` 表示含估算，`archived` 为已移出明细窗口的调用。这三项均包含在 `calls` 内，彼此可能重叠。
+- `input` 包含缓存读写，和 `output` 相加是已记录总量。示例有两条用量记录，合计 12,500 Token。若 `partial` 为真，已知数据可能不完整。所有调用均缺报时不能据零值判断没有消耗。
+- 独立 `ETag` 用于条件请求，先复验授权，再决定是否返回 304。用 `X-State-Tag` 及 `day` 与看板摘要核对。返回错误、越权或状态不匹配时清除旧数字。调用次数或合计超出安全整数范围返回 500，不返回伪造的零用量。
 
 ## 留存用量快照
 

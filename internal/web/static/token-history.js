@@ -137,10 +137,10 @@
 
   // Keep only view preferences and a return position across reloads. Do
   // not merge the aggregate with the separately authorized detail report.
-  window.ForgeTokenHistory=(root,status,onTrace)=>{
+  window.ForgeTokenHistory=(root,status,onTrace,today=false)=>{
     const el=id=>root.querySelector("#tokens-history-"+id);
     const set=(id,text)=>{el(id).textContent=text;};
-    const choice={...defaults};
+    const choice={...defaults,period:today?"1":defaults.period};
     let source,report,returnTo,preferredMetric="tokens";
     // A refresh, page change or metric switch can detach a control before
     // its event runs. Only the controls in the current view can act.
@@ -174,7 +174,7 @@
       root.innerHTML=`
         <section class="tu-filters" aria-label="筛选长期用量">
           <label>统计时段<select id="tokens-history-period">
-            <option value="month">本月至今</option><option value="30">近 30 天</option>
+            <option value="1">今日</option><option value="month">本月至今</option><option value="30">近 30 天</option>
             <option value="90">近 90 天</option><option value="366">近 366 天</option>
           </select></label>
           <label>仓库<select id="tokens-history-repo"></select></label>

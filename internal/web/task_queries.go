@@ -118,6 +118,11 @@ func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
 			reply(w, 400, "error", pilot.ErrInvalidTaskQuery.Error())
 			return
 		}
+		if view == "token_today" {
+			v, err := e.TokenTodayView(identity(r), r.Header.Get("If-None-Match"))
+			writeTaskView(w, v, err)
+			return
+		}
 		if view == "summary" || view == "report" || view == "usage" {
 			writeEncodedView(w, r, view == "summary", func(prior string) (pilot.TaskView, error) {
 				if q.Has("goal") {

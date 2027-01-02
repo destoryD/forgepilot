@@ -1,5 +1,14 @@
 # 测试与验收
 
+## 看板和任务用量
+
+在开发分支运行 `go test ./internal/pilot ./internal/web -run 'TestTokenToday|TestTokenHistory'` 和 `node scripts/test-token-data.cjs`。两套 API 路径验证日切、归档、缺报、独立规划可见范围、条件读取、撤权和溢出。完整 Edge 回归包含 `scripts/test-today-tokens.cjs` 与 `scripts/test-task-usage.cjs`。
+
+- 桌面和 320 像素宽的隔离样例中，从看板的 12,500 Token 打开今日趋势，再返回，原任务搜索词保留。另测零调用、全缺报、日期或权限不一致、失败重试。独立的任务样例包含 4 次调用、输入 10,000、输出 2,500、缓存读写 2,000 和 300，留存费用 0.625 美元、累计 0.75 美元。检查弹窗和独立页面。
+- 断网 Linux 虚拟机中从 1.106.0 升级到开发构建，重建 Compose 服务后仍为 67 次模拟调用、1,675 Token，其中 3 次归档。看板和同日趋势相符，条件读取返回 304，受托人看不到独立规划，撤权返回 401。重建和查询未增加模型请求。
+- 可用 `go test ./internal/pilot -run '^$' -bench '^BenchmarkTokenHistory$/.*/^(today|full)$' -benchmem -benchtime=15x -count=3` 比较相同调用量下的响应。Windows 本地 i5-12600KF、`GOMAXPROCS=3`，100 仓库、1 万任务、10 万调用。分布在 100 天时，今日与完整趋势的三次运行中位数分别约为 3.24 ms 和 15.44 ms，响应为 171 和 2,480,118 字节。集中在同一天时分别约为 5.68 ms 和 5.80 ms，响应为 177 和 26,118 字节。仅测服务端生成快照和编码，不含传输与渲染。非 304 读取仍扫描可见任务的留存调用，结果供复测参照。
+
+
 ## 连续小额扣费
 
 运行 `go test ./internal/pilot -run 'TestPlannerDailyLimitAfterRepeatedSettlements|TestDailySpend|TestGoalPlanningQuoteWindow'`。
