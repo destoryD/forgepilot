@@ -10,6 +10,8 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 
 开发分支的自带网关在 `POST /runs` 返回 `completed` 前按最终编码长度检查 [256 KiB 响应上限](providers.md#生成结果超过响应上限)。恰好达到上限的结果照常返回。超出后返回 HTTP 200、`status=failed` 与原始已校验的 `usage`，不含 `output`。该回执表明请求已经执行，不能按未执行拒绝处理。
 
+`usage` 保持原有字段。自带网关把[已核实的兼容缓存命中](providers.md#sdk-缓存计量)计入 `cache_read_tokens`，命中量已包含在 `input_tokens` 中。若两个缓存计数都未提供，响应省略拆分。任一有效计数为零时仍保留拆分。
+
 `POST /runs` 的 HTTP 502 响应在 `status=unknown` 时允许携带[已校验的用量](providers.md#云端-agent-sdk)。控制面只将计数用于结算。不得从中取得补丁、审批或规划步骤。直连生成请求的[部分计量](call-recovery.md#非-200-响应报告用量)也会阻止自动重发。任务记录的 `estimated` 表示计量是否含估算，独立于调用的成功或失败。
 
 批量提交遇到响应丢失且仓库已停用时，可将冻结的原请求（含 `idempotency_key` 和 `preview_id`）发给 `POST /api/tasks/bulk/preview`。同一身份且仍在访问范围内的匹配回执返回 `replayed: true` 和原 `batch_id`。缺少回执时可能得到新预览。不能据此推断提交从未到达，请先核对任务与审计记录。该预览接口不会创建任务。

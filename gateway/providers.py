@@ -61,6 +61,13 @@ def count(obj, key, default=None):
     return value
 
 
+def cache_count(obj, key):
+    """Optional cache counters may be null. An actual zero is still a report."""
+    if isinstance(obj, dict) and obj.get(key) is None:
+        return None
+    return count(obj, key)
+
+
 def wire_usage(sdk, body, *, error_response=False):
     """Reject coercions and missing totals before the SDK can replace them with zero."""
     if not isinstance(body, dict) or ("error" in body and not error_response):
@@ -76,23 +83,29 @@ def wire_usage(sdk, body, *, error_response=False):
             details = {}
         if not isinstance(details, dict):
             raise ValueError("invalid prompt token details")
-        has_read = details.get("cached_tokens") is not None
-        has_write = details.get("cache_write_tokens") is not None
-        read = count(details, "cached_tokens") if has_read else 0
-        write = count(details, "cache_write_tokens") if has_write else 0
-        has_cache = has_read or has_write
+        read = cache_count(details, "cached_tokens")
+        write = cache_count(details, "cache_write_tokens")
+        # DeepSeek-compatible servers can also report the same reads
+        # at the top level. Misses are not billable cache writes.
+        hit = cache_count(u, "prompt_cache_hit_tokens")
+        miss = cache_count(u, "prompt_cache_miss_tokens")
+        if hit is not None:
+            if read is not None and hit != read:
+                raise ValueError("conflicting cache reads")
+            read = hit
+        if miss is not None and (read is None or read + miss != prompt):
+            raise ValueError("inconsistent cache misses")
         if count(u, "total_tokens") != prompt + output:
             raise ValueError("inconsistent token total")
     elif sdk == "pydantic-anthropic":
         u = body["usage"]
-        read = count(u, "cache_read_input_tokens", 0)
-        write = count(u, "cache_creation_input_tokens", 0)
-        has_cache = "cache_read_input_tokens" in u or "cache_creation_input_tokens" in u
-        prompt = count(u, "input_tokens") + read + write
+        read = cache_count(u, "cache_read_input_tokens")
+        write = cache_count(u, "cache_creation_input_tokens")
+        prompt = count(u, "input_tokens") + (read or 0) + (write or 0)
         output = count(u, "output_tokens")
         split = u.get("cache_creation")
-        if split is not None and write != (count(split, "ephemeral_5m_input_tokens", 0)
-                                            + count(split, "ephemeral_1h_input_tokens", 0)):
+        if split is not None and (write or 0) != (count(split, "ephemeral_5m_input_tokens", 0)
+                                                   + count(split, "ephemeral_1h_input_tokens", 0)):
             raise ValueError("inconsistent cache writes")
     elif sdk == "pydantic-google":
         u = body["usageMetadata"]
@@ -104,17 +117,16 @@ def wire_usage(sdk, body, *, error_response=False):
             raise ValueError("ambiguous token counters")
         prompt = count(u, "promptTokenCount")
         output = count(u, "candidatesTokenCount") + count(u, "thoughtsTokenCount", 0)
-        read, write = count(u, "cachedContentTokenCount", 0), 0
-        has_cache = "cachedContentTokenCount" in u
+        read, write = cache_count(u, "cachedContentTokenCount"), None
         if count(u, "toolUsePromptTokenCount", 0) or count(u, "totalTokenCount") != prompt + output:
             raise ValueError("inconsistent token total")
     else:
         raise ValueError("unsupported SDK")
-    if prompt < 1 or read + write > prompt or max(prompt, output) > 2**63 - 1:
+    if prompt < 1 or (read or 0) + (write or 0) > prompt or max(prompt, output) > 2**63 - 1:
         raise ValueError("inconsistent token counters")
     receipt = {"input_tokens": prompt, "output_tokens": output}
-    if has_cache:
-        receipt.update(cache_read_tokens=read, cache_write_tokens=write)
+    if read is not None or write is not None:
+        receipt.update(cache_read_tokens=read or 0, cache_write_tokens=write or 0)
     return receipt
 
 
@@ -187,7 +199,6 @@ class OneCall(http.AsyncBaseTransport):
                 raise ValueError("provider returned no confirmed result")
             if response.status_code != 200:
                 raise ValueError("provider returned no confirmed result")
-            answer = http.Response(200, content=bytes(buf), headers={"content-type": "application/json"})
             result = json.loads(buf.decode("utf-8"), object_pairs_hook=unique)
             self.receipt = wire_usage(self.target.sdk, result)
             self.failed = terminal_failure(self.target.sdk, result)
@@ -196,7 +207,15 @@ class OneCall(http.AsyncBaseTransport):
                 # receipt when the provider intentionally returned no text.
                 raise ValueError("provider stopped generation")
             self.complete = self.finished(result)
-            return answer
+            if self.target.sdk == "openai-agents":
+                usage = result["usage"]
+                details = usage.get("prompt_tokens_details") or {}
+                if usage.get("prompt_cache_hit_tokens") is not None and details.get("cached_tokens") is None:
+                    # The SDK only counts the nested representation. Supply
+                    # the validated alias so the usual four-way check runs.
+                    usage["prompt_tokens_details"] = {**details, "cached_tokens": self.receipt["cache_read_tokens"]}
+                    return http.Response(200, json=result)
+            return http.Response(200, content=bytes(buf), headers={"content-type": "application/json"})
         finally:
             await response.aclose()
 

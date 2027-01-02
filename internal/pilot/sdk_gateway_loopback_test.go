@@ -151,6 +151,27 @@ func TestSDKGatewayLoopback(t *testing.T) {
 		}
 		checkCallSpend(t, total, r.cost(oversized.Usage))
 		t.Logf("POST /runs alias=%s oversized receipt failed with original usage and no replay", alias)
+
+		// Flat Chat cache hits are a subset of the input. Null cache
+		// counters on the other adapters leave the entire input ordinary.
+		cached, err := c.Review(t.Context(), task, proposal)
+		expected = append(expected, alias)
+		want = agent.Usage{Input: 43, Output: 10}
+		wantCost, wantRead := .000136, 0.0
+		if name == "oa" {
+			want.CacheRead = 18
+			wantCost, wantRead = .000109, .000009
+		}
+		if err != nil || !cached.Approved || cached.Feedback != "ok" || cached.Usage != want ||
+			cached.Usage.CacheReported() != (name == "oa") || !slices.Equal(sent, expected) {
+			t.Fatalf("%s incorrect cache read or dispatch count: %+v %v", alias, cached.Usage, err)
+		}
+		cost, cacheRead, cacheWrite = r.charges(cached.Usage)
+		checkCallSpend(t, wantCost, cost)
+		checkCallSpend(t, wantRead, cacheRead)
+		checkCallSpend(t, 0, cacheWrite)
+		t.Logf("POST /runs alias=%s verified cache presence=%v read=%d cost_usd=%.6f", alias,
+			cached.Usage.CacheReported(), cached.Usage.CacheRead, cost)
 	}
 	// A null prompt_tokens_details leaves all 43 input tokens billable at
 	// the ordinary price. Even a valid-looking approval is unusable on 429.

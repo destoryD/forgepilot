@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import socket
 
-from test_providers import ALIASES, MODELS, answer, target
+from test_providers import ALIASES, MODELS, answer, cache_answer, target
 import uvicorn
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -42,11 +42,20 @@ async def once(pinned):
                 output = '{"approved":' + "\t" * (128 * 1024) + 'true,"feedback":"ok"}'
                 assert len(output.encode()) < 256 * 1024 < len(JSONResponse(output).body)
                 return JSONResponse(answer(sdk, MODELS[sdk], output))
+            if turn == 5:
+                result = cache_answer(sdk, None, None, stopped=False)
+                if sdk == "openai-agents":
+                    result["usage"].update(prompt_cache_hit_tokens=18, prompt_cache_miss_tokens=25)
+                elif sdk == "pydantic-anthropic":
+                    result["usage"].update(cache_creation_input_tokens=None, cache_read_input_tokens=None)
+                else:
+                    result["usageMetadata"]["cachedContentTokenCount"] = None
+                return JSONResponse(result)
             result = answer(sdk, MODELS[sdk])
-            if sdk == "openai-agents" and turn in (5, 6):
+            if sdk == "openai-agents" and turn in (6, 7):
                 # Compatible servers may send complete totals but no breakdown.
                 result["usage"]["prompt_tokens_details"] = None
-            if turn == 3 or (sdk == "openai-agents" and turn == 6):
+            if turn == 3 or (sdk == "openai-agents" and turn == 7):
                 # A valid-looking approval must not survive an HTTP failure.
                 result["error"] = {"message": "private-upstream"}
                 return JSONResponse(result, status_code=429 if sdk == "openai-agents" else 503)
@@ -69,7 +78,7 @@ async def once(pinned):
                 "go", "test", "-tags=sdkloopback", "-count=1", "-v", "-run",
                 "^TestSDKGatewayLoopback$", "./internal/pilot", env=env,
                 cwd=Path(__file__).resolve().parents[1])
-            expected = [sdk for sdk in MODELS for _ in range(4)] + ["openai-agents"] * 2
+            expected = [sdk for sdk in MODELS for _ in range(5)] + ["openai-agents"] * 2
             if await proc.wait() != 0 or calls != expected:
                 raise SystemExit("gateway integration failed")
         finally:

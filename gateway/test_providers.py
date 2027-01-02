@@ -249,6 +249,87 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                     data["usage"]["prompt_tokens_details"] = details
                     await self.run_wire(sdk, json.dumps(data), expect_unknown=True, status=status)
 
+    async def check_cache_result(self, sdk, data, split, status, stopped):
+        expected = {"input_tokens": 43, "output_tokens": 10}
+        if split is not None:
+            expected.update(cache_read_tokens=split[0], cache_write_tokens=split[1])
+        result = await self.run_wire(sdk, json.dumps(data), status=status)
+        if status != 200:
+            self.assertEqual(result, {"status": "unknown", "usage": expected})
+        elif stopped:
+            self.assertEqual(result, {"status": "failed", "usage": expected})
+        else:
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["usage"], expected)
+            self.assertEqual(json.loads(result["output"]), {"approved": True, "feedback": "ok"})
+
+    async def test_nullable_native_cache_counters(self):
+        cases = {
+            "pydantic-anthropic": [(None, None), (0, None), (None, 0), (2, None), (None, 3), (43, None)],
+            "pydantic-google": [(None, None), (0, None), (2, None)],
+        }
+        for sdk, pairs in cases.items():
+            for read, write in pairs:
+                for status, stopped in ((200, False), (200, True), (503, False)):
+                    with self.subTest(sdk=sdk, read=read, write=write, status=status, stopped=stopped):
+                        data = cache_answer(sdk, read, write, stopped)
+                        if sdk == "pydantic-anthropic":
+                            data["usage"].update(cache_read_input_tokens=read, cache_creation_input_tokens=write)
+                        else:
+                            data["usageMetadata"]["cachedContentTokenCount"] = read
+                        split = None if read is None and write is None else (read or 0, write or 0)
+                        await self.check_cache_result(sdk, data, split, status, stopped)
+
+    async def test_native_required_counts_stay_strict(self):
+        cases = {
+            "pydantic-anthropic": {"input_tokens": None, "output_tokens": None, "cache_read_input_tokens": "0",
+                                   "cache_creation_input_tokens": False, "cache_creation": {"ephemeral_5m_input_tokens": None}},
+            "pydantic-google": {"promptTokenCount": None, "candidatesTokenCount": None, "totalTokenCount": None,
+                                "cachedContentTokenCount": "0"},
+        }
+        for sdk, changes in cases.items():
+            for key, value in changes.items():
+                with self.subTest(sdk=sdk, key=key):
+                    data = cache_answer(sdk, None, None, stopped=False)
+                    data.get("usage", data.get("usageMetadata"))[key] = value
+                    for status in (200, 503):
+                        await self.run_wire(sdk, json.dumps(data), expect_unknown=True, status=status)
+
+    async def test_deepseek_cache_receipts(self):
+        sdk = "openai-agents"
+        hit, miss, details = "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "prompt_tokens_details"
+        # The OpenAI SDK can supply a default zero for a missing nested
+        # counter. A verified top-level hit still counts exactly once.
+        for fields, split in (
+            ({hit: 18, miss: 25}, (18, 0)),
+            ({hit: 0, miss: 43}, (0, 0)),
+            ({hit: 43}, (43, 0)),
+            ({hit: None, miss: None}, None),
+            ({hit: 18, details: {"cached_tokens": 18}}, (18, 0)),
+            ({miss: 25, details: {"cached_tokens": 18}}, (18, 0)),
+            ({hit: 18, miss: 25, details: {"cached_tokens": None, "cache_write_tokens": 3}}, (18, 3)),
+        ):
+            for status, stopped in ((200, False), (200, True), (429, False)):
+                with self.subTest(fields=fields, status=status, stopped=stopped):
+                    data = cache_answer(sdk, None, None, stopped)
+                    data["usage"].update(fields)
+                    await self.check_cache_result(sdk, data, split, status, stopped)
+
+    async def test_deepseek_rejects_unconfirmed_cache(self):
+        sdk = "openai-agents"
+        hit, miss, details = "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "prompt_tokens_details"
+        for fields in (
+            {miss: 25}, {hit: 18, miss: 26}, {hit: 18, details: {"cached_tokens": 0}},
+            {hit: 0, details: {"cached_tokens": 18}}, {hit: 42, details: {"cache_write_tokens": 2}},
+            {hit: 18, details: {"cached_tokens": 17}}, {hit: 18, miss: 25, "total_tokens": None},
+            {hit: True}, {hit: -1}, {hit: "18"}, {hit: 44}, {hit: 18, miss: 25.0}, {hit: 43, miss: False},
+        ):
+            with self.subTest(fields=fields):
+                data = cache_answer(sdk, None, None, stopped=False)
+                data["usage"].update(fields)
+                for status in (200, 429):
+                    await self.run_wire(sdk, json.dumps(data), expect_unknown=True, status=status)
+
     async def test_openai_cache_write(self):
         sdk = "openai-agents"
         data = answer(sdk, MODELS[sdk])

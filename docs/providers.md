@@ -128,6 +128,14 @@ writer=$(docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/ven
 | [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | 普通输入加上缓存读取和创建构成总输入。若提供缓存创建时长明细，还要与创建总量核对 |
 | [Gemini](https://aistudio.google.com/api-reference/generate-content) | 在单轮无工具模式下，提示、候选输出和思考用量之和等于总数。缓存读取已包含在提示中 |
 
+### SDK 缓存计量
+
+开发分支的自带网关可通过 `openai-agents` 识别 DeepSeek 兼容回执中的 `usage.prompt_cache_hit_tokens`。它与 `prompt_tokens_details.cached_tokens` 表示同一批读取，两者同时出现时必须一致。`prompt_cache_miss_tokens` 仅用于核对输入总量，不能按缓存写入计费。若只报告未命中却没有任何读取计数，网关不会反推折扣。
+
+假设每百万 Token 的普通输入、读取和输出单价分别为 2、0.5 和 5 美元。输入 43，其中读取 18，输出 10。普通输入是 25，合计 0.000109 美元。若没有可用的缓存拆分，同样的输入输出按普通价格记 0.000136 美元。
+
+Anthropic 的 `cache_read_input_tokens`、`cache_creation_input_tokens` 和 Gemini 的 `cachedContentTokenCount` 为 `null` 时，按未提供该项处理。数值 0 仍是明确的计数。必填总量、缓存拆分之和、别名冲突、负数和类型检查仍然生效。错误响应的用量只能用于核账。升级网关前已入账的记录不会重新计价。
+
 ### 空缓存明细
 
 `openai-agents` 网关要求 `prompt_tokens`、`completion_tokens` 和 `total_tokens` 均为整数且总数吻合。兼容服务返回的 `prompt_tokens_details` 可以缺失或为 `null`。其中 `cached_tokens`、`cache_write_tokens` 也可分别为 `null`，表示该项未提供。至少一项提供了有效数字才算上报拆分，包括明确提供的 0。两项都未提供时，全部输入按普通输入单价核算。

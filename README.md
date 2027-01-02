@@ -117,7 +117,7 @@ curl -fsS http://127.0.0.1:8080/readyz
 | OpenAI Agents SDK、Pydantic AI 对接 Anthropic 或 Google | [部署可选网关](docs/providers.md#linux-部署-sdk-网关) · [角色别名](gateway/agents.example.json) · [控制面配置](gateway/forgepilot.example.json) |
 | 自有 SDK 服务 | 按[同步网关协议](docs/providers.md#自建-sdk-网关协议)提供 `GET /models` 与 `POST /runs` |
 
-网关每次只运行一个角色的一轮模型请求。厂商密钥放在网关侧。需要防止旧任务误用改绑后的模型时，可启用[固定别名](docs/providers.md#固定云端-agent)。可[按别名限制输出 Token](docs/providers.md#别名输出上限)。1.105.0 可在[模型服务商](docs/provider-center-ui.md#核对-sdk-输出上限11050)核对编码、审查、规划和独立拆解的请求量与网关上限。
+网关每次只运行一个角色的一轮模型请求。厂商密钥放在网关侧。需要防止旧任务误用改绑后的模型时，可启用[固定别名](docs/providers.md#固定云端-agent)。可[按别名限制输出 Token](docs/providers.md#别名输出上限)。1.105.0 可在[模型服务商](docs/provider-center-ui.md#核对-sdk-输出上限11050)核对编码、审查、规划和独立拆解的请求量与网关上限。 通过[网关用量核对](docs/providers.md#网关用量核对)检查超长回执和[缓存计费](docs/providers.md#sdk-缓存计量)。
 
 在[模型服务商](docs/provider-center-ui.md)中，可按「仅返修」「CI 失败」等条件筛选角色和备用模型。首选密钥发生切换后，重新读取目录即可核对当前密钥能看到的模型。在[留存调用](docs/provider-center-ui.md#按模型查看用量)中可按模型核对 Token、缓存覆盖、延迟和费用。
 
