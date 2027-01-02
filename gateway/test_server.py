@@ -268,6 +268,34 @@ class GatewayEndpointTests(unittest.IsolatedAsyncioTestCase):
         self.check(await self.submit(), 200, failed)
         self.run_job.assert_awaited_once()
 
+    async def test_encoded_response_limit_retains_only_verified_usage(self):
+        # Measure the envelope, including UTF-8, escaped output and counters.
+        # Keep the wire limit independent of the implementation under test.
+        limit = 256 * 1024
+        prefix = '私有"\n\\' * 20000
+        for usage in (USAGE, {"input_tokens": 43, "output_tokens": 10, "cache_read_tokens": 2},
+                      {"input_tokens": 43, "output_tokens": 10}):
+            with self.subTest(usage=usage):
+                self.run_job.reset_mock()
+                body = ANSWER | {"usage": usage, "output": prefix}
+                encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+                self.assertLess(len(encoded), limit)
+                body["output"] += "x" * (limit - len(encoded))
+                self.run_job.return_value = body
+                exact = await self.submit()
+                self.check(exact, 200, body)
+                self.assertEqual(len(exact.content), limit)
+                self.run_job.assert_awaited_once()
+                self.run_job.reset_mock()
+
+                over = body["output"] + "x"
+                self.assertLess(len(over.encode()), limit)
+                self.run_job.return_value = body | {"output": over}
+                response = await self.submit()
+                self.assertLess(len(response.content), 512)
+                self.check(response, 200, {"status": "failed", "usage": usage})
+                self.run_job.assert_awaited_once()
+
     async def test_unknown_with_usage_remains_a_gateway_error(self):
         for usage, extra in ((USAGE, {}), ({"input_tokens": 43, "output_tokens": 0},
                                            {"output": "private result", "error": KEY})):

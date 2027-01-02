@@ -37,11 +37,16 @@ async def once(pinned):
             if turn == 2:
                 # Successful, metered model run, but no review decision.
                 return JSONResponse(answer(sdk, MODELS[sdk], '{"feedback":"unclear"}'))
+            if turn == 4:
+                # A valid approval fits in raw text but not as a JSON string.
+                output = '{"approved":' + "\t" * (128 * 1024) + 'true,"feedback":"ok"}'
+                assert len(output.encode()) < 256 * 1024 < len(JSONResponse(output).body)
+                return JSONResponse(answer(sdk, MODELS[sdk], output))
             result = answer(sdk, MODELS[sdk])
-            if sdk == "openai-agents" and turn in (4, 5):
+            if sdk == "openai-agents" and turn in (5, 6):
                 # Compatible servers may send complete totals but no breakdown.
                 result["usage"]["prompt_tokens_details"] = None
-            if turn == 3 or (sdk == "openai-agents" and turn == 5):
+            if turn == 3 or (sdk == "openai-agents" and turn == 6):
                 # A valid-looking approval must not survive an HTTP failure.
                 result["error"] = {"message": "private-upstream"}
                 return JSONResponse(result, status_code=429 if sdk == "openai-agents" else 503)
@@ -64,7 +69,7 @@ async def once(pinned):
                 "go", "test", "-tags=sdkloopback", "-count=1", "-v", "-run",
                 "^TestSDKGatewayLoopback$", "./internal/pilot", env=env,
                 cwd=Path(__file__).resolve().parents[1])
-            expected = [sdk for sdk in MODELS for _ in range(3)] + ["openai-agents"] * 2
+            expected = [sdk for sdk in MODELS for _ in range(4)] + ["openai-agents"] * 2
             if await proc.wait() != 0 or calls != expected:
                 raise SystemExit("gateway integration failed")
         finally:

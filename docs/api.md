@@ -8,6 +8,8 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 
 自带网关对已确认的截断、内容拒绝和要求续写的结果返回 `failed` 与核实后的用量，不提交下一轮。用量冲突、计数类型错误或字段重复时返回 HTTP 502 和 `unknown`，交由控制面核账。`server.py --check` 仅在部署端检查，不新增 HTTP 管理接口。
 
+开发分支的自带网关在 `POST /runs` 返回 `completed` 前按最终编码长度检查 [256 KiB 响应上限](providers.md#生成结果超过响应上限)。恰好达到上限的结果照常返回。超出后返回 HTTP 200、`status=failed` 与原始已校验的 `usage`，不含 `output`。该回执表明请求已经执行，不能按未执行拒绝处理。
+
 `POST /runs` 的 HTTP 502 响应在 `status=unknown` 时允许携带[已校验的用量](providers.md#云端-agent-sdk)。控制面只将计数用于结算。不得从中取得补丁、审批或规划步骤。直连生成请求的[部分计量](call-recovery.md#非-200-响应报告用量)也会阻止自动重发。任务记录的 `estimated` 表示计量是否含估算，独立于调用的成功或失败。
 
 批量提交遇到响应丢失且仓库已停用时，可将冻结的原请求（含 `idempotency_key` 和 `preview_id`）发给 `POST /api/tasks/bulk/preview`。同一身份且仍在访问范围内的匹配回执返回 `replayed: true` 和原 `batch_id`。缺少回执时可能得到新预览。不能据此推断提交从未到达，请先核对任务与审计记录。该预览接口不会创建任务。

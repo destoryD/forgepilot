@@ -18,6 +18,8 @@ from providers import BASES, Target, UnsupportedSettings, invoke, unique
 ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 MODEL_ID = re.compile(ALIAS.pattern + r"(?:@[0-9a-f]{64})?")
 MAX_BODY = 2 << 20
+# Matches maxResponse in internal/agent/client.go, including JSON escaping.
+MAX_RESPONSE = 256 << 10
 
 
 def bound_alias(name, target):
@@ -158,7 +160,12 @@ def app_for(token, targets, run=invoke, concurrency=4):
                         # A verified meter does not establish a run result.
                         # Retain the existing 502 contract and omit all text.
                         return reply({"status": "unknown", "usage": result["usage"]}, 502)
-                    return reply(result)
+                    response = reply(result)
+                    if result.get("status") == "completed" and len(response.body) > MAX_RESPONSE:
+                        # The control plane discards oversized bodies in full.
+                        # Keep the verified meter, never a partial answer.
+                        return reply({"status": "failed", "usage": result["usage"]})
+                    return response
             except UnsupportedSettings:
                 return reply({"status": "rejected"}, 400)
             except Exception:

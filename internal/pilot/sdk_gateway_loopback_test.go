@@ -40,6 +40,7 @@ func TestSDKGatewayLoopback(t *testing.T) {
 	defer tr.CloseIdleConnections()
 	var sent []string
 	var alias string
+	var lastStatus int
 	wire := settingsTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Scheme != "http" || r.URL.Host != "127.0.0.1:"+m[1] || r.URL.User != nil || r.URL.RawQuery != "" ||
 			r.Header.Get("Authorization") != "Bearer "+key {
@@ -70,7 +71,11 @@ func TestSDKGatewayLoopback(t *testing.T) {
 		default:
 			return nil, errors.New("unexpected SDK method or endpoint")
 		}
-		return tr.RoundTrip(r)
+		resp, err := tr.RoundTrip(r)
+		if resp != nil {
+			lastStatus = resp.StatusCode
+		}
+		return resp, err
 	})
 	c := &agent.Client{BaseURL: base, Protocol: agent.ProtocolAgentSDK, APIKey: key, Model: "unused-writer",
 		HTTPClient: &http.Client{Transport: wire, Timeout: 10 * time.Second}}
@@ -137,6 +142,15 @@ func TestSDKGatewayLoopback(t *testing.T) {
 		checkCallSpend(t, total, r.cost(uncertain.Usage))
 		expected = append(expected, alias, alias, alias)
 		t.Logf("POST /runs alias=%s metered upstream error stopped without automatic replay", alias)
+		oversized, err := c.Review(t.Context(), task, proposal)
+		expected = append(expected, alias)
+		if lastStatus != http.StatusOK || !errors.Is(err, agent.ErrSDKRunFailed) || agent.IsTransient(err) ||
+			agent.UncertainResult(err) || oversized != (agent.Review{Usage: want}) || !slices.Equal(sent, expected) {
+			t.Fatalf("%s oversized receipt: HTTP %d usage=%+v approved=%v sent=%v err=%v",
+				alias, lastStatus, oversized.Usage, oversized.Approved, sent, err)
+		}
+		checkCallSpend(t, total, r.cost(oversized.Usage))
+		t.Logf("POST /runs alias=%s oversized receipt failed with original usage and no replay", alias)
 	}
 	// A null prompt_tokens_details leaves all 43 input tokens billable at
 	// the ordinary price. Even a valid-looking approval is unusable on 429.

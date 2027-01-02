@@ -14,7 +14,7 @@ import (
 )
 
 func TestAgentSDKBindingRecovery(t *testing.T) {
-	for _, scenario := range []string{"merged-during-catalog", "crash-after-rejection", "charged-failure", "writer-rejection", "writer-charged"} {
+	for _, scenario := range []string{"merged-during-catalog", "crash-after-rejection", "charged-failure", "writer-rejection", "writer-charged", "writer-oversized"} {
 		t.Run(scenario, func(t *testing.T) {
 			old, repo := liveHarness(t)
 			cfg := sdkGatewayConfig(old.defaults)
@@ -43,6 +43,10 @@ func TestAgentSDKBindingRecovery(t *testing.T) {
 				calls = append(calls, strings.Split(job.Model, "@")[0])
 				output := `{"summary":"fix","edits":[{"path":"src/y","before":"old","after":"new"}]}`
 				if reject && ((job.Model == cfg.Model) == strings.HasPrefix(scenario, "writer-")) {
+					if scenario == "writer-oversized" {
+						// Gateway discarded the oversized answer after metering it.
+						return catalogResponse(200, `{"status":"failed","usage":{"input_tokens":43,"output_tokens":10,"cache_read_tokens":2,"cache_write_tokens":3}}`), nil
+					}
 					if scenario == "charged-failure" || scenario == "writer-charged" {
 						return catalogResponse(200, `{"status":"failed","usage":{"input_tokens":9,"output_tokens":0}}`), nil
 					}
@@ -95,7 +99,7 @@ func TestAgentSDKBindingRecovery(t *testing.T) {
 				if strings.HasPrefix(scenario, "writer-") {
 					wantStatus, n = "running", 1
 				}
-				if scenario == "charged-failure" || scenario == "writer-charged" {
+				if scenario == "charged-failure" || scenario == "writer-charged" || scenario == "writer-oversized" {
 					wantErr = agent.ErrSDKRunFailed
 				}
 				if err := e.execute(sub, job, &result{}); !errors.Is(err, wantErr) {
@@ -126,6 +130,16 @@ func TestAgentSDKBindingRecovery(t *testing.T) {
 				task = e.find(job.ID)
 				if e.step(t.Context()) || task.Status != "failed" || len(calls) != n || e.db.Spent != before {
 					t.Fatal("restart re-executed closed attempt")
+				}
+				if scenario == "writer-oversized" {
+					h := readTokenHistory(t, e, AdminEntry())
+					if h.Partial || len(h.Rows) != 1 || h.Rows[0].Calls != 1 || h.Rows[0].Failed != 1 ||
+						h.Rows[0].Estimated != 0 || h.Rows[0].Input != 43 || h.Rows[0].Output != 10 ||
+						h.Rows[0].Read != 2 || h.Rows[0].Write != 3 || h.Rows[0].Coverage.Reported != 1 {
+						t.Fatalf("lost metered failure: %+v", h)
+					}
+					// 38 ordinary inputs at 2, 2 reads at 1, 3 writes at 4, 10 outputs at 3.
+					checkCallSpend(t, .000120, before, task.Cost, task.Calls[0].Cost, h.Rows[0].Cost)
 				}
 				if err := e.Action(task.ID, "retry"); err != nil || task.Feedback != "" || !e.step(t.Context()) || len(calls) != n+2 || task.Status != "pr_open" {
 					t.Fatal("manual retry", err, task.Status, task.Error, calls)
