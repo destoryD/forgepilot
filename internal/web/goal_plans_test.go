@@ -24,6 +24,47 @@ type goalPlanTransport func(*http.Request) (*http.Response, error)
 
 func (f goalPlanTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestGoalPlanBudgetHTTP(t *testing.T) {
+	const repo = "fixture/checkout"
+	const brief = `{"repo":"fixture/checkout","title":"Reconcile payments"}`
+	for _, limit := range []float64{.062655, .062656} {
+		cfg := pilot.Defaults()
+		cfg.Mode, cfg.Data, cfg.Model, cfg.Endpoint = "live", t.TempDir(), "writer", "https://model.invalid/v1"
+		cfg.InputPrice, cfg.OutputPrice = 2, 10
+		cfg.Team = &pilot.AgentTeam{Planner: pilot.OptionalAgent{Enabled: true, Profile: agent.Profile{
+			ContextKiB: 8, AttemptUSD: limit,
+		}}}
+		cfg.Repos = []pilot.Repo{{Name: repo, Base: "main", Paths: []string{"src/"}, Image: "fixture", Command: []string{"check"}}}
+		e := openTokenHistoryEngine(t, cfg, func(*http.Request) (*http.Response, error) {
+			t.Fatal("a quote must not dispatch a model request")
+			return nil, nil
+		})
+		h := Handler(e, fixtureRoot)
+		reader, _, err := e.MintForRepos("reader", "viewer", 1, []string{repo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{"goals/plan/preview", "v1/goals/plan/preview"} {
+			if body := accountHTTP(t, h, reader, path, brief, 403); strings.Contains(body, "0.062656") {
+				t.Fatal("viewer received planning pricing")
+			}
+			if limit < .062656 {
+				body := accountHTTP(t, h, fixtureRoot, path, brief, 409)
+				if !strings.Contains(body, "$0.062656") || !strings.Contains(body, "规划角色单次预算上限") ||
+					strings.Contains(body, "0.062655") || strings.Contains(body, "revision") {
+					t.Fatal("unexpected fixed limit response", body)
+				}
+				continue
+			}
+			var q pilot.PlanQuote
+			body := accountHTTP(t, h, fixtureRoot, path, brief, 200)
+			if json.Unmarshal([]byte(body), &q) != nil || q.Estimate != limit || len(q.Revision) != 64 {
+				t.Fatal("exact limit rejected or priced incorrectly")
+			}
+		}
+	}
+}
+
 func TestGoalPlanHTTP(t *testing.T) {
 	const (
 		admin       = "fixture-admin-authentication"

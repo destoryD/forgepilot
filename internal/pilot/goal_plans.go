@@ -69,6 +69,34 @@ func goalOutputLimit(p agent.Profile) int {
 	return tighterCap(p.MaxTokens, agent.GoalMaxTokens)
 }
 
+// A valid task planner can still be too expensive for a standalone goal.
+// Test the fixed ceilings against an empty day before suggesting a wait.
+func (e *Engine) planBudgetError(cost float64, p *agent.Profile, load repoLoad) error {
+	fixed := func(scope string) error {
+		return fmt.Errorf("独立目标拆解需预留 $%g，超过%s预算上限。请提高该上限或调低规划模型的输出上限后重新预览", cost, scope)
+	}
+	remaining := func(scope string) error {
+		return fmt.Errorf("独立目标拆解需预留 $%g，%s今日剩余预算不足。请等待在途调用结算或 UTC 次日预算重置后重新预览", cost, scope)
+	}
+	switch {
+	case p.AttemptUSD > 0 && exceedsCostCeiling(cost, p.AttemptUSD):
+		return fixed("规划角色单次")
+	case !canReserveDaily(0, cost, e.cfg.Budget):
+		return fixed("全局每日")
+	case !canReserveDaily(0, cost, load.Budget):
+		return fixed("仓库每日")
+	case p.DailyUSD > 0 && !canReserveDaily(0, cost, p.DailyUSD):
+		return fixed("规划角色每日")
+	case !canReserveDaily(e.db.Spent+e.reserved, cost, e.cfg.Budget):
+		return remaining("全局")
+	case !canReserveDaily(load.Spent+load.Reserved, cost, load.Budget):
+		return remaining("仓库")
+	case p.DailyUSD > 0 && !canReserveDaily(e.dailyCommitted("planner"), cost, p.DailyUSD):
+		return remaining("规划角色")
+	}
+	return nil
+}
+
 // Use the configured planner's primary model and pricing only. No source,
 // history, free-form instructions or credentials are added to the brief.
 func (e *Engine) offerLocked(input planSelection) (planOffer, error) {
@@ -112,10 +140,8 @@ func (e *Engine) offerLocked(input planSelection) (planOffer, error) {
 	if !validCost(cost) || cost <= 0 || !goalField(p.Model, 256, false) {
 		return offer, errors.New("请检查规划模型名称及单价")
 	}
-	load := e.currentRepoLoad()[input.Repo]
-	if !canReserveDaily(e.db.Spent+e.reserved, cost, e.cfg.Budget) || !canReserveDaily(load.Spent+load.Reserved, cost, load.Budget) ||
-		p.AttemptUSD > 0 && exceedsCostCeiling(cost, p.AttemptUSD) || p.DailyUSD > 0 && !canReserveDaily(e.dailyCommitted("planner"), cost, p.DailyUSD) {
-		return offer, errors.New("全局、仓库或规划角色的剩余预算不足以覆盖估价")
+	if err := e.planBudgetError(cost, p, e.currentRepoLoad()[input.Repo]); err != nil {
+		return offer, err
 	}
 	provider := p.Provider
 	if provider == "" {

@@ -133,7 +133,23 @@
     return {from,to,repo,kind,archived,calls,planning,metric,partial,missing,estimated,input,output,cost_usd,
       ...(archived_usage?{archived_usage:{...archived_usage}}:{})};
   }
-  window.ForgeTokenHistoryData=Object.freeze({snapshot,summarize,traceScope,trend});
+  // The cost page can select an entire repo, never distribute its archived
+  // charges by model, status or role. Verify both independent reads first.
+  function costPeriod(usage,history,period,repo) {
+    const s=usage.data,h=history.data;
+    if(!usage.tag || usage.tag!==history.tag || s.demo || h.raw.mode!=="live" ||
+        s.end!==h.last || s.planning!==h.raw.planning) throw malformed;
+    if(!["month","1","7","30"].includes(period) ||
+        (repo && s.repos.get(repo.toLowerCase())!==repo)) throw malformed;
+    const selected=repo && (h.repos.get(repo.toLowerCase()) || repo);
+    const report=summarize(h,{period,unit:"month",repo:selected,kind:"all"});
+    if(report.partial || report.clipped) return;
+    const dayStart=day(report.from);
+    const calls=s.calls.filter(c=>c.day>=dayStart && c.status!=="simulated" && (!repo || c.repo===repo));
+    return window.ForgeTokenData.traceTotals({calls,planning:s.planning},
+      {...report.total,planning:report.planning,partial:false,tag:history.tag},usage.tag);
+  }
+  window.ForgeTokenHistoryData=Object.freeze({snapshot,summarize,traceScope,trend,costPeriod});
 
   // Keep only view preferences and a return position across reloads. Do
   // not merge the aggregate with the separately authorized detail report.

@@ -42,6 +42,15 @@
 .ag-retry {display:grid;gap:7px;grid-template-columns:minmax(0,1fr);padding:11px;background:var(--subtle);border:1px solid var(--line);border-radius:8px}
 .ag-retry-plan {font-size:12px;font-weight:600;line-height:1.55;color:var(--ink);font-variant-numeric:tabular-nums}
 .ag-card .ag-retry p {margin:0}
+.ag-plan-prices {
+  display:grid;gap:6px;background:var(--subtle);border:1px solid var(--line);border-radius:8px;
+  padding:11px;font-size:12px;font-variant-numeric:tabular-nums
+}
+.ag-plan-prices dl {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0}
+.ag-plan-prices dt {color:var(--muted)}
+.ag-plan-prices dd {margin:0;font-size:15px;font-weight:620;color:var(--ink)}
+.ag-card .ag-plan-prices p {margin:0}
+.ag-card p.ag-plan-warning {border-inline-start:3px solid #e47b34;padding-inline-start:9px;color:var(--ink);font-weight:600}
 .ag-body input:disabled {color:var(--muted);background:var(--subtle);cursor:not-allowed}
 .ag-body label {display:grid;min-width:0;gap:5px;font-size:13px;font-weight:530;color:#3a455a}
 .ag-body :is(input,select,textarea) {
@@ -80,6 +89,9 @@
   .ag-extra-head .btn {margin-left:0}
   .ag-order>span {width:100%}
   [data-ag-catalog] select {flex-basis:100%;min-width:0}
+}
+@container (max-width:300px) {
+  .ag-plan-prices dl {grid-template-columns:minmax(0,1fr)}
 }
 @media(forced-colors:active) {
   .ag-switch input[type=checkbox],#setup-wizard .ag-switch input[type=checkbox] {appearance:auto}

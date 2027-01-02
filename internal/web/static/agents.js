@@ -84,6 +84,45 @@
       inherited, priced:inputPrice > 0 && outputPrice > 0};
   }
 
+  // Match offerLocked in goal_plans.go. This is a separate, optional
+  // purchase, never part of a task's reservation or a reason to block save.
+  const goalOutputLimit=p=>Math.min(p.max_tokens || 4096,4096);
+  function plannerPrices(cfg,p,task) {
+    const output=goalOutputLimit(p);
+    const goal=resolve(cfg,"planner",{...p,context_kib:8,max_tokens:output,fallback:undefined});
+    const limits=[["角色单次预算",p.attempt_usd],["角色每日预算",p.daily_usd],["全局每日预算",cfg.daily_usd]];
+    const blocked=limits.filter(([,cap])=>exceedsCostCeiling(goal.cost,cap));
+    return {task:task.cost,goal:goal.cost,output,blocked};
+  }
+  function showPlannerPrices(card,cfg,p,task) {
+    const box=card.querySelector(".ag-plan-prices");
+    box.hidden=!p.enabled;
+    if(!p.enabled) return false;
+    const demo=cfg.mode==="demo";
+    const invalid=find(card,'input[type="number"]').some(el=>{
+      const key=el.dataset.key || el.dataset.fb;
+      return (roleBudget(key) || isPrice(key) || key==="max_tokens" || key==="context_kib") &&
+        (!el.validity.valid || losesAmount(el.value));
+    });
+    const quote=!demo && task.priced && !invalid && plannerPrices(cfg,p,task);
+    box.querySelector('[data-plan-cost="task"]').textContent=demo?"$0.00":quote?money(quote.task):"—";
+    box.querySelector('[data-plan-cost="goal"]').textContent=quote?money(quote.goal):"—";
+    box.querySelector(".ag-plan-basis").textContent=demo?"演示环境只模拟任务规划，不支持独立拆解。":
+      !quote?"请核对规划角色的参数和计费单价后再查看预留。":
+      (p.fallback?"任务规划含备用预留。":"")+`独立拆解只用规划主模型，固定 8 KiB 上下文，最多输出 ${quote.output} Token。`+
+      "仓库限制和当前可用余额以长期目标页的报价为准。";
+    const warning=box.querySelector(".ag-plan-warning");
+    const blocked=quote && quote.blocked.length>0;
+    warning.hidden=!blocked;
+    let text="";
+    if(blocked) {
+      const caps=quote.blocked.map(([name,n])=>name+" "+money(n)).join("、");
+      text=`独立拆解需要 ${money(quote.goal)}，超过${caps}。请提高相应上限或调低输出上限。`;
+    }
+    if(warning.textContent!==text) warning.textContent=text;
+    return !!blocked;
+  }
+
   const routeSources = {manual:"手动创建",goal:"长期目标",issue:"GitHub Issue",ci:"CI 失败",todo:"代码待办",
     fixme:"修复标记",missing_doc:"缺失文档",duplicate:"重复代码",missing_test:"缺失测试"};
   const complexities = {simple:"简单",standard:"标准",complex:"复杂"};
@@ -342,6 +381,14 @@
           <select aria-label="从目录选择模型" hidden></select><output></output>
           <span data-ag-limit="primary" role="status" hidden></span></div>` : ""}
         <p class="ag-pin" data-ag-pin="primary" hidden></p>
+        ${role==="planner" ? `<div class="ag-plan-prices" hidden>
+          <dl>
+            <div><dt>任务规划预留</dt><dd data-plan-cost="task"></dd></div>
+            <div><dt>独立拆解预留</dt><dd data-plan-cost="goal"></dd></div>
+          </dl>
+          <p class="ag-plan-basis"></p>
+          <p class="ag-plan-warning" role="status" hidden></p>
+        </div>`:""}
         <div class="ag-prompt-link">
           <label>提示词模板<select data-key="prompt_template"></select></label>
           <button type="button" class="ag-action" data-action="prompts" hidden>管理提示词库</button>
@@ -565,7 +612,7 @@
           };
           compare("任务",p.max_tokens || defaultOutput);
           // Standalone goal decomposition uses only the planner's primary.
-          if (!backup && role==="planner") compare("独立拆解",Math.min(p.max_tokens || 4096,4096));
+          if (!backup && role==="planner") compare("独立拆解",goalOutputLimit(p));
         }
         if (over) {
           const onlyGoal=!backup && role==="planner" && (p.max_tokens || defaultOutput)<=limit;
@@ -770,6 +817,7 @@
         const p = readCard(card);
         capabilities(card,cfg,p);
         const resolved = resolve(cfg,role,p);
+        const goalBlocked=role==="planner" && showPlannerPrices(card,cfg,p,resolved);
         if (allowModels) showOutputLimits(card,cfg,p,resolved.output);
         if (!optional(role) || p.enabled) priced &&= resolved.priced;
         const name = p.name || roles[role][0];
@@ -783,7 +831,7 @@
         }
         const stage = specialist(role) ? (p.stage==="plan" ? "分析" : "复审") + " · " : "";
         const scope=p.sources ? (p.sources.length===1 ? routeSources[p.sources[0]] : p.sources.length+" 个来源")+" · " : "";
-        const prefix=stage + (optional(role) && !p.enabled ? "未启用 · " : "") + scope;
+        const prefix=stage + (optional(role) && !p.enabled ? "未启用 · " : goalBlocked ? "独立拆解超限 · " : "") + scope;
         subtitle.textContent = prefix + (protocol(cfg,p.provider)==="agent_sdk" ? agentSDK.label(resolved.model) : resolved.model);
         subtitle.title = prefix + resolved.model;
         control(card,"model").placeholder = resolved.inherited ? "继承 · "+resolved.inherited : "填入模型 ID 或继承默认值";

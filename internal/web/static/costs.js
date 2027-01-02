@@ -85,10 +85,21 @@
             <label>阶段与角色<select id="costs-agent"></select></label>
           </div>
         </div>
-        <p id="costs-info" role="status"></p>
+        <div class="cs-readout">
+          <p id="costs-info" role="status"></p>
+          <button type="button" class="plain" id="costs-reconcile" aria-controls="costs-breakdown" aria-expanded="false" hidden>核对归档费用</button>
+        </div>
         <p id="costs-warning" hidden></p>
+        <section id="costs-breakdown" class="cs-card" aria-label="整期费用对账" hidden>
+          <dl>
+            <div><dt>整期费用</dt><dd id="costs-period-sum"></dd><small id="costs-period-count"></small></div>
+            <div><dt>留存明细</dt><dd id="costs-retained-sum"></dd><small id="costs-retained-count"></small></div>
+            <div><dt>已归档</dt><dd id="costs-archived-sum"></dd><small id="costs-archived-count"></small></div>
+          </dl>
+        </section>
+        <p id="costs-reconcile-note" role="status" hidden></p>
         <dl class="cs-stats">
-          <div><dt>调用费用合计</dt><dd id="costs-total"></dd></div>
+          <div><dt>留存调用费用</dt><dd id="costs-total"></dd></div>
           <div><dt>未标估算</dt><dd id="costs-unmarked"></dd></div>
           <div><dt>估算金额</dt><dd id="costs-estimated"></dd></div>
           <div><dt>备用调用</dt><dd id="costs-fallback"></dd></div>
@@ -121,6 +132,7 @@
     const period=el("period"),group=el("group"),kind=el("kind");
     const all="", pageSize=8;
     let s,active,validated,ranking=[],totals,chosen,rankPage=0,callPage=0;
+    let reading,history,expanded=false;
     const choices=new Map();
     const display=(dim,key)=>dim==="repo"?key:s[dim+"s"].get(key);
     function setOptions(id,options,previous) {
@@ -256,6 +268,82 @@
       el("advanced").setAttribute("aria-expanded",String(!el("extra").hidden));
       return n;
     }
+    const reconcile=el("reconcile"),note=el("reconcile-note");
+    function resetComparison() {
+      reading?.abort();
+      reading=undefined;
+      reconcile.hidden=true;
+      reconcile.disabled=false;
+      reconcile.setAttribute("aria-expanded","false");
+      reconcile.textContent="核对归档费用";
+      el("breakdown").hidden=true;
+      for(const key of ["period","retained","archived"]) {
+        el(key+"-sum").textContent="";
+        el(key+"-count").textContent="";
+      }
+      note.hidden=true;
+      note.textContent="";
+    }
+    function comparison(eligible) {
+      resetComparison();
+      if(!eligible || !validated?.tag || s.demo || period.value==="all") return;
+      reconcile.hidden=false;
+      if(!expanded || !history) return;
+      const range={today:"1",week:"7",month:"month","30":"30"}[period.value];
+      let result;
+      try {
+        result=window.ForgeTokenHistoryData.costPeriod(validated,history,range,el("repo").value);
+      } catch {
+        comparisonError();
+        return;
+      }
+      note.hidden=false;
+      reconcile.textContent="收起对账";
+      reconcile.setAttribute("aria-expanded","true");
+      if(!result || result.retained.calls!==totals.terms.total ||
+          costMismatch(result.retained.cost_usd,totals.total,totals.terms.total)) {
+        note.textContent="历史范围不完整、缺少归档拆分或记录无法对齐。下方仅列留存费用，不推算差额。";
+        return;
+      }
+      for(const key of ["period","retained","archived"]) {
+        const row=result[key];
+        el(key+"-sum").textContent=usd(row.cost_usd,row.calls);
+        const used=row.input+row.output;
+        el(key+"-count").textContent=count(row.calls)+" 次调用 · "+
+          (row.calls && !used?"未记录用量":"已记录 "+count(used)+" Token");
+      }
+      el("breakdown").hidden=false;
+      note.textContent="整期费用已包含归档部分。下方分类和排名仅统计留存调用。";
+    }
+    function comparisonError(status) {
+      rememberFilters();
+      clearSnapshot();
+      el("error").hidden=false;
+      el("error").textContent=status===403?"当前身份无权核对费用，请刷新后重试。":
+        "费用记录或可见范围已变化，或长期数据不可用。请刷新后重新核对。";
+    }
+    reconcile.onclick=async()=>{
+      if(!s || active || reading || reconcile.hidden) return;
+      if(history) {
+        expanded=!expanded;
+        comparison(true);
+        return;
+      }
+      const controller=reading=new AbortController();
+      reconcile.disabled=true;
+      note.textContent="正在核对整期和归档费用…";
+      note.hidden=false;
+      try {
+        const {data,tag}=await resource("tokens/history",undefined,controller.signal);
+        if(!page.open || reading!==controller) return;
+        history={data:window.ForgeTokenHistoryData.snapshot(data),tag};
+        reading=undefined;
+        expanded=true;
+        comparison(true);
+      } catch(err) {
+        if(page.open && reading===controller) comparisonError(err.status);
+      }
+    };
     function render() {
       if(!s) return;
       const unavailable=fields.some(id=>el(id).value==="!");
@@ -264,6 +352,8 @@
       const start=days[period.value];
       ({ranked:ranking,totals}=accumulate(unavailable?[]:s.calls,start,filters,group.value,kind.value));
       const fine=updateAdvanced();
+      comparison(!unavailable && !fine && kind.value==="all");
+      if(!s) return;
       for (const id of ["total","estimated","unmarked","fallback","failed"]) {
         el(id).textContent=unavailable?"—":usd(totals[id],totals.terms[id]);
       }
@@ -277,12 +367,12 @@
         el("extra").hidden=false;
         updateAdvanced();
       }
-      if(coverage || s.planningAtCap) warnings.push("部分任务或规划记录可能缺失。金额仅包含可见且可归入日期的调用。");
+      if(coverage || s.planningAtCap) warnings.push("部分调用可能已归档或缺少记录。费用排名仅统计能确定记账日期的留存明细。");
       if(missing) warnings.push("当前范围不含独立目标规划明细。");
       el("warning").hidden=!warnings.length;
       el("warning").textContent=warnings.join(" ");
       const range=period.value==="all"?"全部时间":start===s.end?date(s.end):date(start)+" 至 "+date(s.end);
-      el("info").textContent=(s.demo?"离线演示 · ":"")+range+" UTC · "+count(totals.calls)+" 次调用";
+      el("info").textContent=(s.demo?"离线演示 · ":"")+range+" UTC · 留存 "+count(totals.calls)+" 次调用";
       el("info").append(element("span","","读取于 "+stamp(s.snapshot)+" UTC"));
       const ledger=el("ledger");
       ledger.hidden=unavailable || period.value!=="today" || !!fine || kind.value!=="all" || !s.ledger.has(repo);
@@ -313,15 +403,21 @@
       ranks();
     }
     function clearSnapshot() {
+      resetComparison();
+      history=undefined;
+      expanded=false;
       s=totals=validated=undefined;
       ranking=[];
       available.clear();
       for(const id of [...fields,"groups","list","summary","name","info","ledger","warning","total","estimated","unmarked","fallback","failed","rank-pager","call-pager","note","empty"]) el(id).replaceChildren();
       el("content").hidden=true;
     }
+    function rememberFilters() {
+      if (s) for(const id of fields) choices.set(id,el(id).value);
+    }
     async function load() {
       if(active || !page.open) return;
-      if (s) for(const id of fields) choices.set(id,el(id).value);
+      rememberFilters();
       const prior=validated;
       clearSnapshot();
       el("error").hidden=true;

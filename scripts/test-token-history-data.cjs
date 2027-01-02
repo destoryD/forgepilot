@@ -19,6 +19,34 @@ const paid={...base,day:kept.day,kind:"planning",missing:1,estimated:1,failed:1,
 const zero={...base,day,repo:"demo/cart",missing:1,failed:1,...usage(0,0,0),archived_usage:usage(0,0,0)};
 const raw={view:"token_history",mode:"live",day,from,planning:true,partial:false,rows:[all,mixed,kept,paid,zero]};
 const original=structuredClone(raw);
+
+{
+  const {costPeriod}=window.ForgeTokenHistoryData;
+  const {day:utc}=window.ForgeReportData;
+  const tag="same-state",key=repo.toUpperCase();
+  const s={demo:false,end:utc(day),planning:true,repos:new Map([[repo,key],[zero.repo,zero.repo]]),
+    calls:[{...kept,repo:key,day:utc(kept.day),status:"ok"},{day:utc(day),status:"simulated",repo:key},
+      {day:utc(from),status:"failed",cost_usd:1,repo:key}]};
+  const current={data:s,tag},history={data:snapshot(raw),tag};
+  const result=costPeriod(current,history,"month","");
+  assert.deepEqual(result,{
+    period:{calls:3,...usage(11,2,.75)},retained:{calls:1,...usage(11,2,.25)},archived:{calls:2,...usage(0,0,.5)}
+  });
+  assert.equal(costPeriod(current,history,"month",key).period.calls,2);
+  assert.equal(costPeriod(current,history,"1",key).period.cost_usd,0);
+  assert.equal(costPeriod(current,history,"1",zero.repo).archived.calls,1);
+  assert.equal(costPeriod(current,history,"7",key),undefined,"clipped history");
+  for(const data of [{...raw,partial:true},{...raw,rows:[{...kept,cost_usd:.5}]},
+    {...raw,rows:[{...kept,input:12}]},{...raw,rows:[kept,paid].map(({archived_usage,...r})=>r)}]) {
+    assert.equal(costPeriod(current,{data:snapshot(data),tag},"month",key),undefined);
+  }
+  for(const d of [{...s,demo:true},{...s,planning:false},{...s,end:s.end-1}]) {
+    reject(()=>costPeriod({data:d,tag},history,"month",""));
+  }
+  for(const scope of ["","other"]) reject(()=>costPeriod({data:s,tag:scope},history,"month",""));
+  reject(()=>costPeriod(current,history,"all",""));
+  reject(()=>costPeriod(current,history,"month","unavailable/repo"));
+}
 const summarizeRows=(rows,options={},partial=false)=>summarize(snapshot({...raw,rows,partial}),
   {period:"30",unit:"month",kind:"all",repo:"",...options});
 

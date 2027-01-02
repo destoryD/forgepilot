@@ -640,6 +640,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await require("./test-rate-limit-retries.cjs")({page,url,id:task.id,snap});
       await require("./test-review-retry.cjs")({page,url,id:task.id,snap});
       await require("./test-review-budget.cjs")({page,url,id:task.id,snap});
+      await require("./test-goal-price.cjs")({page,url,snap});
       await require("./test-goal-context.cjs").detail({page,url,id:task.id,snap});
       await require("./test-schedule-limits.cjs")({page,url,headers,snap});
       await require("./test-pulls.cjs")({page,url,headers,snap});
@@ -752,6 +753,7 @@ async function main() {
     await click("#nav-theme");
     await require("./test-pages.cjs")({page,url,snap});
     await require("./test-costs.cjs")({page,url,snap});
+    await require("./test-cost-reconcile.cjs")({page,url,snap});
     await require("./test-token-usage.cjs")({page,url,snap});
     await require("./test-token-history.cjs")({page,url,snap});
     await require("./test-token-trace.cjs")({page,url,snap});
