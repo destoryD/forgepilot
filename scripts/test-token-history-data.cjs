@@ -4,7 +4,7 @@ global.window ??= {};
 require("../internal/web/static/report-data.js");
 require("../internal/web/static/token-data.js");
 require("../internal/web/static/token-history.js");
-const {snapshot,summarize,traceScope}=window.ForgeTokenHistoryData;
+const {snapshot,summarize,traceScope,trend}=window.ForgeTokenHistoryData;
 const reject=fn=>assert.throws(fn,e=>e===window.ForgeReportData.malformed);
 
 const repo="demo/checkout",from="2028-02-28",day="2028-03-02";
@@ -34,6 +34,22 @@ trace.archived_usage.input++;
 assert.equal(monthly.series[0].archived_usage.input,21);
 
 const daily=summarizeRows(raw.rows,{unit:"day"},true);
+{
+  const report=rows=>summarizeRows(rows,{unit:"day"});
+  const zeroSplit={...kept,cache_coverage:{known:1,reported:1}};
+  const read={...zeroSplit,read:3};
+  const old={...kept,day:from,write:5};
+  const r=report([old,read,{...read,day}]);
+  const original=structuredClone(r);
+  assert.equal(trend(r,"write").peak.from,from);
+  assert.equal(trend(r,"read").peak.from,kept.day,"keep the first positive tie");
+  assert.equal(trend(report([old]),"read").metric,"tokens");
+  assert.deepEqual(trend(report([zeroSplit]),"write"),{metric:"write",key:"write",peak:null});
+  assert.equal(trend(report([{...kept,output:0}]),"output").peak,null);
+  assert.equal(trend(report([paid]),"output").metric,"cost_usd");
+  assert.equal(trend(report([zero]),"read").metric,null);
+  assert.deepEqual(r,original,"selection must not rewrite history");
+}
 assert.equal(traceScope(daily,daily.series[1]).partial,true);
 assert.deepEqual(daily.series.map(b=>b.archived_usage),[all.archived_usage,mixed.archived_usage,paid.archived_usage,zero.archived_usage]);
 assert.deepEqual(summarizeRows(raw.rows,{kind:"task",repo}).total.archived_usage,usage(21,7,.375));

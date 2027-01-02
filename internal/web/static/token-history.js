@@ -14,6 +14,23 @@
     return number(reported)+" / "+number(known)+"（"+rate+"%）";
   }
   const defaults={period:"30",unit:"day",repo:"",kind:"all"};
+  const metrics={tokens:"用量",input:"输入",output:"输出",read:"缓存读取",write:"缓存写入",cost_usd:"费用"};
+  const cacheMetric=metric=>metric==="read" || metric==="write";
+  function available(total,metric) {
+    if(metric==="cost_usd") return total.cost_usd>0;
+    // A legacy positive count is still useful, even when the number
+    // of receipts with a cache breakdown is unknown.
+    if(cacheMetric(metric)) return total[metric]>0 || total.cache_coverage.reported>0;
+    return total.total>0;
+  }
+  function trend({total,series},preferred) {
+    if(!total.total && !total.cost_usd) return {metric:null,key:null,peak:null};
+    const metric=available(total,preferred)?preferred:total.total?"tokens":"cost_usd";
+    const key=metric==="tokens"?"total":metric;
+    // Never pick the first (possibly empty) date for an all-zero series.
+    const peak=series.reduce((p,b)=>b[key]>(p?.[key]??0)?b:p,null);
+    return {metric,key,peak};
+  }
   function parseDay(text) {
     const n=day(text);
     if(!Number.isInteger(n) || date(n)!==text || text.startsWith("0000-")) throw malformed;
@@ -116,7 +133,7 @@
     return {from,to,repo,kind,archived,calls,planning,metric,partial,missing,estimated,input,output,cost_usd,
       ...(archived_usage?{archived_usage:{...archived_usage}}:{})};
   }
-  window.ForgeTokenHistoryData=Object.freeze({snapshot,summarize,traceScope});
+  window.ForgeTokenHistoryData=Object.freeze({snapshot,summarize,traceScope,trend});
 
   // Keep only view preferences and a return position across reloads. Do
   // not merge the aggregate with the separately authorized detail report.
@@ -128,8 +145,8 @@
     // A refresh, page change or metric switch can detach a control before
     // its event runs. Only the controls in the current view can act.
     function bind(node,event,action) {
-      node[event]=()=>{
-        if(!root.hidden && node.isConnected && root.contains(node)) action();
+      node[event]=e=>{
+        if(!root.hidden && node.isConnected && root.contains(node)) action(e);
       };
     }
     function clear() {
@@ -233,16 +250,29 @@
               <div class="tu-legend" id="tokens-history-legend"><span>输入</span><span>输出</span></div>
               <select id="tokens-history-metric" aria-label="趋势指标">
                 <option value="tokens">Token 用量</option>
+                <option value="input">输入 Token</option>
+                <option value="output">输出 Token</option>
+                <option value="read">缓存读取</option>
+                <option value="write">缓存写入</option>
                 <option value="cost_usd">记账费用</option>
               </select>
             </div>
           </div>
-          <div id="tokens-history-chart" role="img"></div>
+          <div id="tokens-history-chart" role="slider" tabindex="0" aria-valuemin="1" aria-describedby="tokens-history-help"></div>
           <div id="tokens-history-axis" class="tu-line tu-context" aria-hidden="true"></div>
+          <div id="tokens-history-browse" class="tu-line">
+            <small id="tokens-history-help">点选图表或用左右方向键查看分期</small>
+            <div>
+              <button type="button" class="plain" id="tokens-history-earlier">上一期</button>
+              <button type="button" class="plain" id="tokens-history-later">下一期</button>
+              <button type="button" class="plain" id="tokens-history-to-peak">回到峰值</button>
+            </div>
+          </div>
           <div class="tu-line tu-history-peak">
             <p id="tokens-history-peak" role="status"></p>
             <span id="tokens-history-peak-action"></span>
           </div>
+          <p id="tokens-history-basis" hidden></p>
         </section>
         <div id="tokens-history-notes">
           <p>已归档 <strong id="tokens-history-archived"></strong> 次，指已移出调用明细、仍计入长期汇总的调用。失败或中断 <strong id="tokens-history-failed"></strong> 次。</p>
@@ -285,29 +315,27 @@
       // An interrupted call can have a booked cost without any token count.
       // Pick the available metric without losing the user's preference.
       const select=el("metric");
-      select.options[0].disabled=!m.total;
-      select.options[1].disabled=!m.cost_usd;
+      for(const option of select.options) option.disabled=!available(m,option.value);
       el("trend").hidden=!m.total && !m.cost_usd;
       report.metric=null;
       if(!el("trend").hidden) {
-        select.value=!m.total?"cost_usd":!m.cost_usd?"tokens":preferredMetric;
         bind(select,"onchange",()=>{
           preferredMetric=select.value;
           chart();
         });
-        chart();
+        chart(target?.point);
       }
       if(m.calls) rows(0,target);
       box.hidden=false;
       status("",!!m.calls);
       if(target) {
-        const button=target.peak?el("peak-detail"):root.querySelector(`[data-history-detail="${target.from}"]`);
+        const button=target.chart?el("point-detail")||el("peak-detail"):root.querySelector(`[data-history-detail="${target.from}"]`);
         button?.focus();
       }
     }
     const label=b=>b.from===b.to?b.from:b.from+" 至 "+b.to;
-    function traceAction(parent,b,peak=false) {
-      if(typeof onTrace!=="function") return;
+    function traceAction(parent,b,origin="row") {
+      if(!b.calls || typeof onTrace!=="function") return;
       if(b.archived===b.calls) {
         const note=document.createElement("small");
         note.textContent="已全部归档";
@@ -318,34 +346,47 @@
       button.type="button";
       button.className="plain tu-history-detail";
       button.textContent="查看留存明细";
-      button.setAttribute("aria-label","查看留存明细 · "+(peak?"峰值 ":"")+label(b));
-      if(peak) button.id="tokens-history-peak-detail";
+      button.setAttribute("aria-label","查看留存明细 · "+(origin==="peak"?"峰值 ":"")+label(b));
+      if(origin!=="row") button.id="tokens-history-"+origin+"-detail";
       else button.dataset.historyDetail=b.from;
       bind(button,"onclick",()=>{
         if(!report?.series.includes(b)) return;
-        // The chart need not peak on the currently visible list page.
-        returnTo={peak,from:peak?el("rows").firstElementChild?.dataset.historyFrom:b.from};
+        // Keep the list page separate from the date inspected on the chart.
+        returnTo=origin==="row"?{from:b.from}:{chart:true,from:el("rows").firstElementChild?.dataset.historyFrom,
+          point:origin==="point"?b.from:undefined};
         onTrace(traceScope(report,b));
       });
       parent.append(button);
     }
-    function chart() {
-      const {series,unit}=report;
-      report.metric=el("metric").value;
-      const cost=report.metric==="cost_usd";
-      const key=cost?"cost_usd":"total";
-      const peak=series.reduce((p,b)=>p[key]>=b[key]?p:b);
-      const title=(unit==="day"?"每日":"每月")+(cost?"费用":"用量");
+    function chart(restoreDate) {
+      const {series,unit,total}=report;
+      const {metric,key,peak}=trend(report,preferredMetric);
+      report.metric=el("metric").value=metric;
+      const cost=metric==="cost_usd",stack=metric==="tokens",cache=cacheMetric(metric);
+      const title=(unit==="day"?"每日":"每月")+metrics[metric];
       const notes=b=>(b.estimated?" · 估算 "+number(b.estimated)+" 次":"")+
         (b.missing?" · 用量未记录 "+number(b.missing)+" 次":"");
-      const caption=cost?"记账峰值 "+usd(peak.cost_usd,peak.calls)+" · "+label(peak)+notes(peak):
-        "已记录峰值 "+number(peak.total)+" Token · "+label(peak);
-      el("legend").hidden=cost;
+      const context=b=>cache?" · 拆分覆盖 "+coverage(b.cache_coverage):notes(b);
+      const caption=!peak?"已记录的"+metrics[metric]+"合计 0 Token，无峰值。":
+        (cost?"记账峰值 "+usd(peak.cost_usd,peak.calls):"已记录峰值 "+number(peak[key])+" Token")+
+        " · "+label(peak)+context(peak);
+      el("legend").hidden=!stack;
       set("title",title);
       set("peak",caption);
+      const incomplete=cache && total.cache_coverage.reported<total.calls;
+      el("basis").hidden=!incomplete;
+      set("basis",incomplete?"按已记录的缓存数量比较。缺少拆分时，空白处不代表用量为零。":"");
       el("peak-action").replaceChildren();
-      traceAction(el("peak-action"),peak,true);
       const graph=el("chart");
+      graph.hidden=el("axis").hidden=!peak;
+      el("browse").hidden=!peak || series.length===1;
+      el("axis").replaceChildren();
+      if(!peak) {
+        graph.replaceChildren();
+        for(const attr of ["aria-label","aria-valuemax","aria-valuenow","aria-valuetext"]) graph.removeAttribute(attr);
+        graph.onkeydown=graph.onclick=null;
+        return;
+      }
       graph.classList.toggle("tu-short",series.length<4);
       graph.setAttribute("aria-label",title+"，"+caption+"。各期数据见下方分期用量。");
       const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
@@ -357,23 +398,31 @@
         if(!bin[key]) return;
         const g=document.createElementNS(svg.namespaceURI,"g");
         const hint=document.createElementNS(svg.namespaceURI,"title");
-        hint.textContent=label(bin)+(cost?" · 记账费用 "+usd(bin.cost_usd,bin.calls)+notes(bin):
-          " · 输入 "+number(bin.input)+" · 输出 "+number(bin.output));
+        hint.textContent=label(bin)+(cost?" · 记账费用 "+usd(bin.cost_usd,bin.calls):
+          stack?" · 输入 "+number(bin.input)+" · 输出 "+number(bin.output):
+          " · "+metrics[metric]+" "+number(bin[key])+" Token")+context(bin);
         g.append(hint);
-        for(const k of cost?["cost_usd"]:["input","output"]) {
+        for(const k of stack?["input","output"]:[key]) {
           const rect=document.createElementNS(svg.namespaceURI,"rect");
           rect.setAttribute("class","tu-"+k);
           rect.setAttribute("width",width);
           rect.setAttribute("x",i*10+(10-width)/2);
           const height=bin[k]/peak[key]*100;
           rect.setAttribute("height",height);
-          rect.setAttribute("y",100-(k==="input"?height:bin[key]/peak[key]*100));
+          rect.setAttribute("y",100-(stack && k==="output"?bin.total/peak.total*100:height));
           g.append(rect);
         }
         svg.append(g);
       });
       graph.replaceChildren(svg);
-      el("axis").replaceChildren();
+      const describe=b=>{
+        if(!b.calls) return label(b)+" · "+(report.partial?"暂无可用记录":"暂无调用");
+        const value=cost?"记账费用 "+usd(b.cost_usd,b.calls):b.calls===b.missing?"用量未记录":
+          cache && !b[key] && !b.cache_coverage.reported?"无可核对的"+metrics[metric]+"记录":
+          stack?"输入 "+number(b.input)+" · 输出 "+number(b.output):metrics[metric]+" "+number(b[key])+" Token";
+        return label(b)+" · "+value+context(b);
+      };
+      inspect(series,peak,restoreDate,caption,describe);
       const ticks=series.length>2?[0,Math.floor(series.length/2),series.length-1]:series.map((_,i)=>i);
       for(const i of ticks) {
         const tick=document.createElement("span");
@@ -381,10 +430,48 @@
         el("axis").append(tick);
       }
     }
+    function inspect(series,peak,restoreDate,caption,describe) {
+      const graph=el("chart"), action=el("peak-action");
+      const earlier=el("earlier"),later=el("later"),reset=el("to-peak");
+      const peakIndex=series.indexOf(peak),last=series.length-1;
+      graph.setAttribute("aria-valuemax",series.length);
+      let current;
+      function select(index) {
+        index=Math.min(last,Math.max(0,index));
+        if(current===index) return;
+        current=index;
+        const b=series[index],value=b===peak?caption:describe(b);
+        graph.style.setProperty("--tu-position",100*(index+.5)/series.length+"%");
+        graph.setAttribute("aria-valuenow",index+1);
+        graph.setAttribute("aria-valuetext",value);
+        earlier.disabled=!index;
+        later.disabled=index===last;
+        reset.disabled=b===peak;
+        set("peak",value);
+        action.replaceChildren();
+        traceAction(action,b,b===peak?"peak":"point");
+      }
+      bind(earlier,"onclick",()=>select(current-1));
+      bind(later,"onclick",()=>select(current+1));
+      bind(reset,"onclick",()=>select(peakIndex));
+      bind(graph,"onclick",event=>{
+        const box=graph.getBoundingClientRect();
+        if(box.width) select(Math.floor((event.clientX-box.left)*series.length/box.width));
+      });
+      bind(graph,"onkeydown",event=>{
+        const moves={Home:0,End:last,ArrowLeft:current-1,ArrowDown:current-1,ArrowRight:current+1,
+          ArrowUp:current+1,PageDown:current-10,PageUp:current+10};
+        if(!Object.hasOwn(moves,event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+        event.preventDefault();
+        select(moves[event.key]);
+      });
+      const restored=restoreDate?series.findIndex(b=>b.from===restoreDate && b.calls>b.archived):-1;
+      select(restored<0?peakIndex:restored);
+    }
     function rows(start,target) {
       const size=8,list=report.series.filter(b=>b.calls).reverse();
       if(target) {
-        const index=list.findIndex(b=>b.from===target.from && (target.peak || b.calls>b.archived));
+        const index=list.findIndex(b=>b.from===target.from && (target.chart || b.calls>b.archived));
         if(index>=0) start=Math.floor(index/size)*size;
       }
       el("rows").replaceChildren(...list.slice(start,start+size).map(b=>{

@@ -160,8 +160,32 @@ module.exports=async ({page,url,snap})=>{
     assert.ok(label.includes(title) && label.includes(caption),label);
     assert.equal(await graph.locator("svg").count(),1);
     assert.equal(await graph.locator("g").count(),count);
-    assert.equal(await graph.locator("rect").count(),count*(metric==="cost_usd"?1:2));
-    assert.equal(await h("legend").isHidden(),metric==="cost_usd");
+    assert.equal(await graph.locator("rect").count(),count*(metric==="tokens"?2:1));
+    assert.equal(await h("legend").isHidden(),metric!=="tokens");
+  };
+  const component=async (base,metric,title,peak,count)=>{
+    await choose("metric",metric,base.total.total);
+    await trend(metric,title,peak,count);
+    // Compare every single bar against the original ordered series. Empty
+    // periods stay in the download but must not create zero-height bars.
+    const values=base.series.map(b=>b[metric]).filter(n=>n>0), max=Math.max(...values);
+    assert.equal(values.length,count);
+    const bars=await h("chart").locator("g").evaluateAll(nodes=>nodes.map(g=>{
+      const rects=g.querySelectorAll("rect");
+      return rects.length===1?Number(rects[0].getAttribute("height")):null;
+    }));
+    values.forEach((n,i)=>assert.ok(Math.abs(bars[i]-n/max*100)<1e-6,metric+" bar "+i));
+  };
+  const noWrites=async title=>{
+    assert.ok(await h("trend").isVisible());
+    assert.equal(await h("metric").inputValue(),"write");
+    assert.equal(await h("title").innerText(),title);
+    assert.ok(await h("legend").isHidden());
+    const caption=await h("peak").innerText();
+    assert.match(caption,/\b0 Token\b/);
+    assert.doesNotMatch(caption,/\d{4}-\d{2}/);
+    assert.equal(await h("peak-detail").count(),0);
+    assert.equal(await h("chart").locator("g,rect").count(),0);
   };
   const costShot=async name=>{
     await h("trend").evaluate(async node=>{
@@ -262,6 +286,55 @@ module.exports=async ({page,url,snap})=>{
     await page.setViewportSize({width:320,height:720});
     await trend("cost_usd","每日费用",/\$0\.625.*2027-01-01/,12);
     await costShot("mobile-token-history-cost");
+    await page.setViewportSize(desktop);
+    for(const [metric,title,peak] of [
+      ["input","每日输入",/7,200 Token · 2026-12-27/],
+      ["output","每日输出",/1,800 Token · 2026-12-27/],
+      ["read","每日缓存读取",/2,700 Token · 2026-12-27/],
+      ["write","每日缓存写入",/450 Token · 2026-12-27/]
+    ]) {
+      await component(dailyCost,metric,title,peak,11);
+      assert.equal(await h("page").innerText(),"2 / 2");
+      assert.deepEqual(await rows.allInnerTexts(),secondPage);
+    }
+    assert.deepEqual(await save(),{...dailyCost,metric:"write"});
+    await costShot("token-history-write");
+    await page.setViewportSize({width:320,height:720});
+    await trend("write","每日缓存写入",/450 Token · 2026-12-27/,11);
+    await costShot("mobile-token-history-write");
+    const plot=h("chart");
+    const point=async (position,expected)=>{
+      assert.equal(await plot.getAttribute("aria-valuenow"),String(position));
+      assert.match(await h("peak").innerText(),expected);
+      assert.equal(await plot.getAttribute("aria-valuetext"),await h("peak").textContent());
+    };
+    assert.equal(await plot.getAttribute("role"),"slider");
+    assert.equal(await plot.getAttribute("aria-valuemax"),"30");
+    await point(25,/450 Token · 2026-12-27/);
+    const bounds=await plot.boundingBox();
+    await plot.click({position:{x:bounds.width*27.5/30,y:16}});
+    await point(28,/2026-12-30.*缓存写入 50 Token/);
+    await h("later").click();
+    await point(29,/2026-12-31.*用量未记录/);
+    await plot.press("End");
+    await point(30,/2027-01-01.*缓存写入 115 Token/);
+    assert.ok(await h("later").isDisabled());
+    assert.match(await h("point-detail").getAttribute("aria-label"),/2027-01-01/);
+    await plot.press("Home");
+    await point(1,/2026-12-03.*缓存写入 100 Token.*覆盖 未知/);
+    assert.ok(await h("earlier").isDisabled());
+    await plot.press("ArrowRight");
+    await point(2,/2026-12-04.*暂无调用/);
+    assert.equal(await h("peak-action").innerText(),"");
+    await plot.press("PageUp");
+    await point(12,/2026-12-14/);
+    await plot.press("PageDown");
+    await plot.press("ArrowLeft");
+    await point(1,/2026-12-03/);
+    await h("to-peak").click();
+    await point(25,/450 Token · 2026-12-27/);
+    assert.ok(await h("to-peak").isDisabled());
+    assert.equal(await h("page").innerText(),"2 / 2");
     await choose("metric","tokens",48000);
     await trend("tokens","每日用量",/9,000 Token.*2026-12-27/,11);
     assert.equal(await h("page").innerText(),"2 / 2");
@@ -303,6 +376,11 @@ module.exports=async ({page,url,snap})=>{
     assert.deepEqual(yearly.total.cache_coverage,{known:25,reported:15,unknown:18});
     assert.deepEqual(yearly.series.at(-2).cache_coverage,{known:17,reported:9,unknown:12});
     assert.deepEqual(yearly.series.at(-1).cache_coverage,daily.series.at(-1).cache_coverage);
+    await component(yearly,"input","每月输入",/38,800 Token · 2026-12-01.*2026-12-31/,4);
+    await component(yearly,"output","每月输出",/10,200 Token · 2026-12-01.*2026-12-31/,4);
+    await component(yearly,"write","每月缓存写入",/2,300 Token · 2026-12-01.*2026-12-31/,2);
+    await component(yearly,"read","每月缓存读取",/13,850 Token · 2026-12-01.*2026-12-31/,2);
+    assert.deepEqual(await save(),{...yearly,metric:"read"});
 
     await h("reset").click();
     assert.equal(await h("metric").inputValue(),"tokens");
@@ -336,6 +414,12 @@ module.exports=async ({page,url,snap})=>{
     assert.equal(filtered.total.archived,2);
     assert.deepEqual(filtered.total.cache_coverage,{known:3,reported:3,unknown:1});
     await cache("650 / 150","3 / 3（100%）",0,1);
+    await component(filtered,"read","每日缓存读取",/350 Token · 2026-12-30/,2);
+    assert.match(await h("peak-detail").getAttribute("aria-label"),/2026-12-30/);
+    await component(filtered,"write","每日缓存写入",/100 Token · 2027-01-01/,2);
+    assert.match(await h("peak-detail").getAttribute("aria-label"),/2027-01-01/);
+    assert.deepEqual(await save(),{...filtered,metric:"write"});
+    await choose("metric","cost_usd",2600);
     assert.deepEqual(reads,[report,history],"filters, pagination and downloads must reuse the current snapshot");
 
     // Both selected dimensions disappear. Until reset, neither may widen to all.
@@ -441,6 +525,7 @@ module.exports=async ({page,url,snap})=>{
     const hit={...zero,day:"2026-12-31",repo:shop,kind:"planning",read:10};
     const legacy={...sample,day,kind:"planning",read:12,archived:1};
     await load({...data,rows:[zero,absent,hit,legacy]});
+    const cacheReads=reads.length;
     await stat("total",100);
     await cache("22 / 0","2 / 3（66.7%）",1,1);
     assert.match(await rowCache(0).innerText(),/12 \/ 0\s*拆分覆盖 未知 · 无法核对 1/);
@@ -449,20 +534,56 @@ module.exports=async ({page,url,snap})=>{
     assert.match(await rowCache(3).innerText(),/0 \/ 0\s*拆分覆盖 1 \/ 1（100%）/);
     const split=await save();
     assert.deepEqual(split.total.cache_coverage,{known:3,reported:2,unknown:1});
+    await component(split,"read","每日缓存读取",/12 Token · 2027-01-01/,2);
+    await h("chart").press("ArrowLeft");
+    await point(29,/缓存读取 10 Token/);
+    await h("earlier").click();
+    await point(28,/无可核对的缓存读取记录/);
+    await h("earlier").click();
+    await point(27,/缓存读取 0 Token/);
+    await choose("metric","write",100);
+    await noWrites("每日缓存写入");
+    assert.ok(await h("browse").isHidden());
+    assert.ok(await plot.isHidden());
+    assert.deepEqual(await save(),{...split,metric:"write"});
     await choose("unit","month",100);
+    await noWrites("每月缓存写入");
     assert.deepEqual((await save()).total,split.total);
     assert.match(await rowCache(1).innerText(),/拆分覆盖 2 \/ 3（66.7%） · 未见拆分 1/);
     await choose("kind","task",50);
     await cache("0 / 0","1 / 2（50.0%）",1,0);
     await choose("repo",checkout,25);
     await cache("0 / 0","1 / 1（100%）",0,0);
+    await noWrites("每月缓存写入");
     assert.deepEqual((await save()).total.cache_coverage,{known:1,reported:1,unknown:0});
     await choose("repo",shop,25);
     await cache("—","0 / 1（0%）",1,0);
-    assert.deepEqual((await save()).total.cache_coverage,{known:1,reported:0,unknown:0});
+    await trend("tokens","每月用量",/25 Token.*2026-12/,1);
+    for(const field of ["read","write"]) {
+      assert.ok(await h("metric").locator('option[value="'+field+'"]').isDisabled());
+    }
+    const noSplit=await save();
+    assert.deepEqual(noSplit.total.cache_coverage,{known:1,reported:0,unknown:0});
+    assert.equal(noSplit.metric,"tokens");
+    // A verified zero must restore the preferred metric, never a fake peak.
+    await choose("repo",checkout,25);
+    await noWrites("每月缓存写入");
+    await choose("repo",shop,25);
+    await choose("kind","all",50);
+    await noWrites("每月缓存写入");
+    await choose("metric","read",50);
+    await trend("read","每月缓存读取",/10 Token.*2026-12/,1);
+    assert.ok(await h("peak-detail").isVisible());
+    await choose("metric","write",50);
+    await noWrites("每月缓存写入");
     await h("reset").click();
+    assert.equal(await h("metric").inputValue(),"tokens");
     await choose("period","month",25);
     await cache("12 / 0","未知",0,1);
+    await choose("metric","read",25);
+    await trend("read","每日缓存读取",/12 Token · 2027-01-01/,1);
+    assert.equal(reads.length,cacheReads);
+    assert.deepEqual(unexpected,[]);
     await h("reset").click();
     await load({...data,rows:[{...absent,calls:2,read:10,archived:1}]});
     await cache("10 / 0","0 / 1（0%）",1,1);

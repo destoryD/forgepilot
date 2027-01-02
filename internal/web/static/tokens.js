@@ -429,7 +429,8 @@
     }
     function resetRanking() {
       el("group").selectedIndex=0;
-      el("sort").value=trace?.metric==="cost_usd"?"cost":"total";
+      const metric=trace?.metric;
+      el("sort").value=metric==="cost_usd"?"cost":metric && metric!=="tokens"?metric:"total";
     }
     function resetScope() {
       choices.clear();

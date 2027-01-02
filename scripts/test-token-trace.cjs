@@ -320,6 +320,74 @@ module.exports=async ({page,url,snap})=>{
     assert.equal(combined.trace_totals.retained.cost_usd,sample.usage.spent_usd);
     assert.notEqual(combined.trace_totals.period.cost_usd,combined.trace_totals.retained.cost_usd);
     console.log("Cross-repository 561-call rounding and unrounded export verified");
+
+    // Four different leaders over two dates. On either date the first
+    // receipt failed, with an absent split on one and a real zero on the other.
+    const components={...history,rows:[
+      row(freeDay,220,{calls:2,failed:1,output:46,read:75,write:2,cost_usd:.25,cache_coverage:{known:2,reported:1}}),
+      row(day,115,{calls:2,failed:1,output:120,read:4,write:80,cost_usd:.25,cache_coverage:{known:2,reported:2}})
+    ]};
+    const receipts={...report,spent_usd:.25,repositories:[repo],planning_calls:[],tasks:[
+      [freeDay,"prompt",120,1], [freeDay,"hit",100,45,75,2],
+      [day,"answer",15,100,4,0], [day,"fill",100,20,0,80]
+    ].map(([date,model,input,output,read,write],i)=>{
+      const c={...call(date,input,i%2?"ok":"failed"),model,usage:{prompt_tokens:input,completion_tokens:output,
+        cache_read_tokens:read,cache_write_tokens:write}};
+      return {...task(String(i+1),repo,c),status:i%2?"merged":"failed"};
+    })};
+    await load(el("trace-back"),components);
+    const scope={period:"90",unit:"day",repo,kind:"task"};
+    for(const [id,value] of Object.entries(scope)) await h(id).selectOption(value);
+    for(const [metric,date,peak,model,amount] of [
+      ["input",freeDay,220,"prompt",120],["output",day,120,"answer",100],
+      ["read",freeDay,75,"hit",75],["write",day,80,"fill",80]
+    ]) {
+      await h("metric").selectOption(metric);
+      assert.ok((await h("peak").innerText()).includes(peak+" Token · "+date));
+      await load(h("peak-detail"),receipts);
+      const ranking={period:"custom",from:date,to:date,repo:":"+repo,kind:"task",group:"model",sort:metric};
+      const leader=async()=>{
+        await selected(el,ranking);
+        assert.equal(await groups.first().locator("strong").innerText(),"local / "+model);
+        assert.equal(await groups.first().locator("b").innerText(),String(amount));
+        assert.equal(await el("name").innerText(),"local / "+model);
+      };
+      await leader();
+      await el("kind").selectOption("failed");
+      await selected(el,{...ranking,kind:"failed"});
+      assert.equal(await groups.count(),1);
+      if(metric==="read" || metric==="write") {
+        assert.equal(await groups.first().locator("b").innerText(),metric==="read"?"—":"0");
+      }
+      await el("group").selectOption("repo");
+      await el("sort").selectOption("calls");
+      await el("reset").click();
+      await leader();
+      const out=await download();
+      assert.deepEqual(out.trace,{from:date,to:date,repo,kind:"task"});
+      assert.deepEqual(out.trace_totals.retained,out.trace_totals.period);
+      assert.deepEqual([out.sort,out.group,out.metrics.calls,out.metrics[metric],out.groups[0].name,out.groups[0][metric]],
+        [metric,"model",2,peak,"local / "+model,amount]);
+      await load(el("trace-back"),components);
+      await selected(h,{...scope,metric});
+      assert.equal(await page.evaluate(()=>document.activeElement.id),"tokens-history-peak-detail");
+    }
+    console.log("Input, output, cache read and write peaks retain their ranking across trace resets and exports");
+    // Select a non-peak point. Only an explicitly opened detail may fetch.
+    await h("earlier").click();
+    assert.match(await h("peak").innerText(),/2027-01-14.*缓存写入 2 Token/);
+    await load(h("point-detail"),receipts);
+    await selected(el,{from:freeDay,to:freeDay,sort:"write",repo:":"+repo});
+    assert.equal(await el("name").innerText(),"local / hit");
+    await load(el("trace-back"),components);
+    assert.equal(await page.evaluate(()=>document.activeElement.id),"tokens-history-point-detail");
+    assert.match(await h("peak").innerText(),/2027-01-14.*缓存写入 2 Token/);
+    await load(h("point-detail"),receipts);
+    await load(el("trace-back"),{...components,rows:[components.rows[1]]});
+    assert.equal(await h("point-detail").count(),0);
+    assert.match(await h("peak").innerText(),/80 Token · 2027-01-15/);
+    assert.equal(await page.evaluate(()=>document.activeElement.id),"tokens-history-peak-detail");
+    console.log("Non-peak chart selection, authorization refresh and focus restoration verified");
   } finally {
     try { await open("tasks"); }
     finally { await page.unroute(api,guard); }

@@ -143,12 +143,32 @@
 }
 #tokens-history-cache-coverage {font-size:15px}
 #tokens-history-legend[hidden] {display:none}
+#tokens-page .tu-read {fill:#157c83}
+#tokens-page .tu-write {fill:#7853b5}
+[data-theme=dark] #tokens-page .tu-read {fill:#63cfcd}
+[data-theme=dark] #tokens-page .tu-write {fill:#bb9bf8}
+#tokens-page #tokens-history-basis {margin:10px 0 0}
 #tokens-page .tu-cost_usd {fill:#177d74}
 [data-theme=dark] #tokens-page .tu-cost_usd {fill:#50c7b8}
 #tokens-history-chart {
+  position:relative;cursor:crosshair;
   height:160px;margin:16px 0 6px;border-bottom:1px solid var(--tu-rail);
   background:repeating-linear-gradient(to bottom,var(--tu-rail) 0 1px,transparent 1px 40px)
 }
+#tokens-history-chart::after {
+  content:"";position:absolute;left:var(--tu-position);bottom:-1px;top:0;pointer-events:none;
+  border-left:1px dashed var(--ink);opacity:.65
+}
+#tokens-history-chart::before {
+  content:"";position:absolute;left:var(--tu-position);bottom:-4px;width:9px;height:9px;
+  transform:translateX(-50%);background:var(--ink);border-radius:50%;pointer-events:none;z-index:1
+}
+#tokens-history-chart:focus-visible {outline:2px solid var(--tu-in);outline-offset:4px}
+#tokens-history-browse {margin-top:10px}
+#tokens-history-browse>div {display:flex;gap:8px}
+#tokens-page #tokens-history-browse button {font-size:13px;padding:0 6px;min-height:32px}
+#tokens-history-browse button:disabled {color:var(--muted);opacity:.65}
+#tokens-page .tu-history-peak #tokens-history-peak {color:var(--ink);font-weight:570}
 #tokens-history-chart svg {display:block;width:100%;height:100%}
 #tokens-history-chart.tu-short,#tokens-history-chart.tu-short + #tokens-history-axis {
   max-width:270px;margin-inline:auto
@@ -194,6 +214,8 @@
   #tokens-trace:not([hidden]) ~ #tokens-content .tu-filters > label {flex-basis:100%}
   #tokens-trace:not([hidden]) ~ #tokens-content #tokens-reset {margin-left:auto}
   #tokens-page .tu-history-controls {display:contents}
+  #tokens-page #tokens-history-browse button {min-height:38px;flex:1}
+  #tokens-history-browse>div {width:100%;gap:4px}
   #tokens-history .tu-history-detail {min-height:38px}
   #tokens-history-legend {order:1;flex-basis:100%;justify-content:start}
   #tokens-page .tu-switch {width:100%}
