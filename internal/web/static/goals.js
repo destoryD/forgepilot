@@ -232,7 +232,15 @@
     ["unavailable","网关暂不可用，请检查网关状态，恢复后再发起新请求。"]
   ]);
   const planTokenFields=new Set(["prompt_tokens","completion_tokens","cache_read_tokens","cache_write_tokens"]);
-  const planTokens=n=>Number.isSafeInteger(n) && n>=0 ? n : "—";
+  function planMetrics({call,estimated}) {
+    const {prompt_tokens:input,completion_tokens:output}=call.usage||{};
+    const recorded=Number.isSafeInteger(input) && input>=0 && Number.isSafeInteger(output) && output>=0 &&
+      (input>0 || output>0);
+    // A recovered reservation has neither a token count nor a measured duration.
+    const ms=call.duration_ms, timed=call.status!=="interrupted" && !((estimated || call.estimated) && !recorded) &&
+      Number.isSafeInteger(ms) && ms>=0;
+    return (recorded ? input+" 输入 / "+output+" 输出" : "用量未记录")+" · "+(timed ? (ms/1000).toFixed(2)+" 秒" : "耗时未知");
+  }
   function planRejection({rejection,estimated,call}) {
     // A zero price alone does not prove the model never ran.
     const reason=rejectionReasons.get(rejection), usage=call.usage;
@@ -275,8 +283,7 @@
         cost.textContent=reason ? "未执行 · 未计费" : (labels[call.status] || "未知状态")+" · "+(Number.isFinite(amount) ?
           (running?"预估 ":estimated?"按估算记账 ":"")+planMoney(amount) : "待核对");
         meta.textContent=new Date(call.time).toLocaleString("zh-CN")+
-          (running ? "" : " · "+planTokens(call.usage?.prompt_tokens)+" 输入 / "+planTokens(call.usage?.completion_tokens)+
-            " 输出 · "+(call.duration_ms/1000).toFixed(2)+" 秒");
+          (running || reason ? "" : " · "+planMetrics(record));
         li.append(name,cost);
         if (reason) {
           const hint=document.createElement("span");

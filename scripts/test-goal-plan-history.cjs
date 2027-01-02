@@ -31,8 +31,10 @@ module.exports=async ({page,url,snap})=>{
     plan("request",{cost_usd:0.03,usage:{...usage,prompt_tokens:10}}),
     plan("unavailable",{cost_usd:0.08},{estimated:true}),
     plan("request",{status:"running"}),
-    plan("request",{status:"interrupted",cost_usd:0.08},{estimated:true}),
+    plan("request",{status:"interrupted",duration_ms:0,cost_usd:0.08},{estimated:true}),
     plan("request",{status:"ok"}),
+    plan(undefined,{usage:{...usage,completion_tokens:9},duration_ms:undefined}),
+    plan(undefined,{usage:{...usage,prompt_tokens:7}},{estimated:true}),
     ...[sentinel,"__proto__","constructor",["request"],{reason:sentinel},null].map(code=>plan(code)),
     ...[true,undefined,null,"false"].map(estimated=>plan("binding",{},{estimated})),
     ...[{estimated:true},{cost_usd:"0"},{cost_usd:0.01},{cache_read_usd:0.01},{cache_write_usd:0.01},
@@ -62,7 +64,10 @@ module.exports=async ({page,url,snap})=>{
       await hints.nth(2).waitFor();
       assert.equal(await toggle.getAttribute("aria-expanded"),"true");
       assert.equal(await rows.count(),3);
-      for(const row of await rows.all()) assert.match(await row.innerText(),/未执行 · 未计费/);
+      for(const row of await rows.all()) {
+        assert.match(await row.innerText(),/未执行 · 未计费/);
+        assert.doesNotMatch(await row.locator("small").innerText(),/输入|输出|用量|耗时|秒/);
+      }
       assert.match(await hints.nth(0).innerText(),/绑定已失效.*重新读取目录.*单价/);
       assert.match(await hints.nth(1).innerText(),/网关拒绝了请求.*凭据.*请求参数/);
       assert.match(await hints.nth(2).innerText(),/网关暂不可用.*恢复后.*新请求/);
@@ -82,7 +87,15 @@ module.exports=async ({page,url,snap})=>{
     const expected=["失败 · $0.00","失败 · $0.03","失败 · 按估算记账 $0.08","进行中 · 预估 $0.08",
       "已中断 · 按估算记账 $0.08","成功 · $0.00"];
     for(const [i,label] of expected.entries()) assert.equal(await rows.nth(i).locator("span").innerText(),label);
-    assert.match(await rows.nth(1).innerText(),/10 输入 \/ 0 输出/);
+    const meta=i=>rows.nth(i).locator("small").innerText();
+    assert.match(await meta(0),/用量未记录 · 0\.12 秒$/);
+    assert.match(await meta(1),/10 输入 \/ 0 输出 · 0\.12 秒$/);
+    assert.match(await meta(2),/用量未记录 · 耗时未知$/);
+    assert.doesNotMatch(await meta(3),/输入|输出|用量|耗时|秒/);
+    assert.match(await meta(4),/用量未记录 · 耗时未知$/);
+    assert.match(await meta(6),/0 输入 \/ 9 输出 · 耗时未知$/);
+    assert.match(await meta(7),/7 输入 \/ 0 输出 · 0\.12 秒$/);
+    assert.doesNotMatch(text,/\b0 输入 \/ 0 输出|NaN 秒/);
     plans=null;
     await refresh.click();
     await history.getByText("暂时无法读取调用记录，请刷新重试。",{exact:true}).waitFor();
