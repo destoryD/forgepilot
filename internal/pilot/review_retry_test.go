@@ -172,7 +172,7 @@ func TestReviewRetryRestartsAndRechecksAllReviewers(t *testing.T) {
 	}
 	q := reviewQuote(t, x)
 	cost := 0.0
-	for _, r := range x.cfg.attemptRoles(x.db.Tasks[0].Source, false) {
+	for _, r := range x.cfg.attemptRoles(x.db.Tasks[0].Repo, x.db.Tasks[0].Source, false) {
 		if r.stage == "review" {
 			cost += r.estimate()
 		}

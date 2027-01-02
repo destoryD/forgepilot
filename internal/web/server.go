@@ -178,8 +178,8 @@ func loggedHandler(logger *observability.Logger, e *pilot.Engine, token string, 
 		if !decode(w, r, &p) {
 			return
 		}
-		if p.ReviewGuard != "" {
-			reply(w, http.StatusBadRequest, "error", "预览设置变更时请勿提交重审确认凭据")
+		if p.ReviewGuard != "" || p.ConfirmRoleScopes {
+			reply(w, http.StatusBadRequest, "error", "预览设置变更时请勿提交重审确认凭据或仓库范围确认")
 			return
 		}
 		impact, err := e.PreviewSettingsImpact(p)

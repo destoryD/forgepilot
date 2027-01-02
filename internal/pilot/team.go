@@ -27,11 +27,12 @@ type OptionalAgent struct {
 	Enabled bool `json:"enabled"`
 }
 type Specialist struct {
-	AdviceFrom AdviceSources     `json:"advice_from,omitzero"`
-	Sources    SpecialistSources `json:"sources,omitempty"`
-	When       string            `json:"when,omitempty"`
-	Parallel   bool              `json:"parallel,omitempty"`
-	DependsOn  []string          `json:"depends_on,omitempty"`
+	AdviceFrom   AdviceSources          `json:"advice_from,omitzero"`
+	Sources      SpecialistSources      `json:"sources,omitempty"`
+	Repositories SpecialistRepositories `json:"repositories,omitempty"`
+	When         string                 `json:"when,omitempty"`
+	Parallel     bool                   `json:"parallel,omitempty"`
+	DependsOn    []string               `json:"depends_on,omitempty"`
 	OptionalAgent
 	Name  string `json:"name"`
 	Stage string `json:"stage"`
@@ -142,6 +143,11 @@ func (c Config) validateAgents() error {
 		return err
 	}
 	for _, s := range team.Specialists {
+		for _, repo := range s.Repositories {
+			if _, ok := c.repo(repo); !ok {
+				return fmt.Errorf("%s 引用了未部署的仓库，请核对仓库名与大小写", s.Name)
+			}
+		}
 		if err := check(s.Name, s.Profile); err != nil {
 			return err
 		}

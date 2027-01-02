@@ -37,7 +37,7 @@ func (p routeEstimates) reviewRevision(revision string, t *Task, choice TaskEsti
 	if choice.Blocked || choice.MaxAttemptUSD == 0 {
 		return revision
 	}
-	rate := p.rates(t.Source).prices[choice.Route]
+	rate := p.rates(t.Repo, t.Source).prices[choice.Route]
 	raw := rate.reviewFirst
 	if t.Feedback != "" {
 		raw = rate.reviewRepair

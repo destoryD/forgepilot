@@ -338,8 +338,10 @@ def check_model_settings(values, version=CURRENT_SCHEMA):
 
     def target(row, *, specialist=False):
         if isinstance(row, dict):
-            require(specialist or not any(key.translate(FIELD_FOLD) == "advice_from" for key in row),
-                    "Invalid specialist advice placement")
+            if not specialist:
+                fields = {key.translate(FIELD_FOLD) for key in row}
+                require("advice_from" not in fields, "Invalid specialist advice placement")
+                require("repositories" not in fields, "Invalid specialist repository placement")
             nonnull(row, ("model", "provider"))
             for key in MODEL_RATES:
                 amount(row, key, "model price")
@@ -453,6 +455,13 @@ SPECIALIST_SOURCE_PROBE = (b'{"mode":"demo","agents":{"specialists":['
                            b'{"name":"Audit","stage":"review","enabled":false,"sources":["issue"]}]}}')
 SPECIALIST_ADVICE_PROBE = (b'{"mode":"demo","agents":{"specialists":['
                            b'{"name":"Audit","stage":"review","enabled":false,"advice_from":[]}]}}')
+SPECIALIST_REPOSITORY_PROBE = (b'{"mode":"demo","agents":{"specialists":['
+                               b'{"name":"Audit","stage":"review","enabled":false,"repositories":["demo/checkout"]}]}}')
+SPECIALIST_FILTER_PROBES = {
+    "sources": ("task source", SPECIALIST_SOURCE_PROBE),
+    "advice_from": ("advice", SPECIALIST_ADVICE_PROBE),
+    "repositories": ("repository", SPECIALIST_REPOSITORY_PROBE),
+}
 
 
 def has_specialist_filter(state, key):
@@ -466,6 +475,13 @@ def valid_advice_name(name):
 
 
 def check_specialist_filters(role, version):
+    if "repositories" in role:
+        # The actual deployment is checked by the target, never assumed for
+        # a historical role that may reference a retired repository.
+        names = role["repositories"]
+        require(version >= 10 and role.get("stage") in ("plan", "review")
+                and isinstance(names, list) and 0 < len(names) <= 256 and all(map(valid_repo, names))
+                and len({name.lower() for name in names}) == len(names), "Invalid specialist repositories")
     if "sources" in role:
         sources = role["sources"]
         require(version >= 10 and isinstance(sources, list) and 0 < len(sources) <= len(SPECIALIST_SOURCES)
@@ -1195,16 +1211,13 @@ def validate_image(image, mode, raw, state, config):
             probe(image, check, UNEXPLAINED_CI_PROBE)
         except ValueError as exc:
             raise ValueError("Cannot verify manual CI diagnostics policy support in the target image") from exc
-    if has_specialist_filter(state, "sources"):
+    for key, (label, sample) in SPECIALIST_FILTER_PROBES.items():
+        if not has_specialist_filter(state, key):
+            continue
         try:
-            probe(image, check, SPECIALIST_SOURCE_PROBE)
+            probe(image, check, sample)
         except ValueError as exc:
-            raise ValueError("Cannot verify specialist task source support in the target image") from exc
-    if has_specialist_filter(state, "advice_from"):
-        try:
-            probe(image, check, SPECIALIST_ADVICE_PROBE)
-        except ValueError as exc:
-            raise ValueError("Cannot verify specialist advice support in the target image") from exc
+            raise ValueError(f"Cannot verify specialist {label} support in the target image") from exc
     probe(image, check, config)
     values = (state.get("settings") or {}).get("values") or {}
     if values:
@@ -1620,7 +1633,7 @@ class Deployment:
             image = self.recovery_image(source)
             if ("scan_receipts" in state or has_schedule_counts(state) or any(policy_overrides(state))
                     or any(retry_records(state)) or any(goal_context_records(state))
-                    or has_specialist_filter(state, "sources") or has_specialist_filter(state, "advice_from")
+                    or any(has_specialist_filter(state, key) for key in SPECIALIST_FILTER_PROBES)
                     or any(unexplained_ci_settings(values) for values in settings_overrides(state))):
                 image = image_id(image or self.helper)
                 validate_image(image, self.mode, source, state, self.config_bytes())

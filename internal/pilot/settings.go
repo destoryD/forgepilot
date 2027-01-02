@@ -54,11 +54,12 @@ type preferences struct {
 	Changes []Event           `json:"changes"`
 }
 type SettingsPatch struct {
-	ReviewGuard string `json:"review_guard,omitempty"`
-	Rollback    string `json:"rollback,omitempty"`
-	Revision    string `json:"revision"`
-	Values      fields `json:"values"`
-	Reset       bool   `json:"reset"`
+	ConfirmRoleScopes bool   `json:"confirm_role_scopes,omitempty"`
+	ReviewGuard       string `json:"review_guard,omitempty"`
+	Rollback          string `json:"rollback,omitempty"`
+	Revision          string `json:"revision"`
+	Values            fields `json:"values"`
+	Reset             bool   `json:"reset"`
 }
 type RuntimeInfo struct {
 	Ready    bool      `json:"ready"`
@@ -303,12 +304,34 @@ func changedPolicyFields(before, after fields, live bool) fields {
 // SettingsImpact describes the settings revision that was checked, before
 // any write. Do not expose the identities or contents of saved proposals.
 type SettingsImpact struct {
-	Revision      string `json:"revision"`
-	QueuedReviews int    `json:"queued_reviews"`
-	ReviewGuard   string `json:"review_guard"`
+	RoleScopeChanges int    `json:"role_scope_changes,omitempty"`
+	Revision         string `json:"revision"`
+	QueuedReviews    int    `json:"queued_reviews"`
+	ReviewGuard      string `json:"review_guard"`
 }
 
 var ErrSettingsImpactChanged = errors.New("排队中的单次重审或设置内容已变化，请重新核对后再保存")
+
+// Older editors can fetch the current revision after a server upgrade yet
+// drop fields they don't recognize when rebuilding the whole team. Require
+// explicit confirmation before losing an existing restriction. A renamed
+// or removed role has no stable identifier to associate with its successor.
+func changedRoleScopes(before, after AgentTeam) int {
+	changes := 0
+	for _, old := range before.Specialists {
+		if old.Repositories == nil {
+			continue
+		}
+		same := slices.ContainsFunc(after.Specialists, func(next Specialist) bool {
+			return next.Name == old.Name && len(next.Repositories) == len(old.Repositories) &&
+				coversSelection(old.Repositories, next.Repositories)
+		})
+		if !same {
+			changes++
+		}
+	}
+	return changes
+}
 
 type settingsChange struct {
 	candidate Config
@@ -389,7 +412,8 @@ func (e *Engine) prepareSettingsLocked(req SettingsPatch) (settingsChange, error
 		}
 	}
 	change.impact = SettingsImpact{
-		Revision: req.Revision, QueuedReviews: len(change.reviews),
+		RoleScopeChanges: changedRoleScopes(e.cfg.team(), candidate.team()),
+		Revision:         req.Revision, QueuedReviews: len(change.reviews),
 		ReviewGuard: e.settingsReviewGuard(req, candidate, change.reviews),
 	}
 	return change, nil
@@ -403,7 +427,7 @@ func (e *Engine) PreviewSettingsImpact(req SettingsPatch) (SettingsImpact, error
 }
 
 // UpdateSettings preserves the trusted in-process interface. HTTP callers
-// must use ApplySettings to require confirmation of revoked review grants.
+// must use ApplySettings to confirm review grants and role scope changes.
 func (e *Engine) UpdateSettings(req SettingsPatch) error {
 	_, err := e.applySettings(req, false)
 	return err
@@ -421,6 +445,9 @@ func (e *Engine) applySettings(req SettingsPatch, requireGuard bool) (SettingsIm
 		return SettingsImpact{}, err
 	}
 	impact := change.impact
+	if requireGuard && impact.RoleScopeChanges > 0 && (!req.ConfirmRoleScopes || req.ReviewGuard == "") {
+		return SettingsImpact{}, errors.New("已有子 Agent 的仓库范围将改变，请刷新页面并明确确认范围调整后再保存")
+	}
 	if (req.ReviewGuard != "" || requireGuard && impact.QueuedReviews > 0) && req.ReviewGuard != impact.ReviewGuard {
 		return SettingsImpact{}, ErrSettingsImpactChanged
 	}

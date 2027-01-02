@@ -99,7 +99,7 @@ func contextLimitStage(cfg Config, repo Repo, t *Task) string {
 	if cfg.Mode != "live" {
 		return ""
 	}
-	job := Task{dispatch: &cfg, Source: t.Source, Feedback: t.Feedback}
+	job := Task{dispatch: &cfg, Repo: t.Repo, Source: t.Source, Feedback: t.Feedback}
 	waves, _, err := remainingWaves(job, cfg.route(job.Feedback != ""), t.ReviewSource != 0)
 	if err != nil {
 		return ""
@@ -146,7 +146,7 @@ func (c Config) reviewBlock(t *Task, draft reviewCandidate, choice TaskEstimate)
 	if int(draft.InputBytes) > agent.MaxReviewInputBytes {
 		return tooLarge, true
 	}
-	waves, err := roleWaves(Task{dispatch: &cfg, Source: t.Source, Feedback: t.Feedback}, cfg.route(repair).after)
+	waves, err := roleWaves(Task{dispatch: &cfg, Repo: t.Repo, Source: t.Source, Feedback: t.Feedback}, cfg.route(repair).after)
 	if err != nil || len(waves) == 0 {
 		return invalid, true
 	}

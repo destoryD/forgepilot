@@ -51,20 +51,28 @@ func validateRoleSpend(spend map[string]float64) error {
 
 // Use the same paths, conditions and price resolution as execution. Include
 // the fallback estimate once at dispatch, even when the main request succeeds.
-func (c Config) attemptRoles(source string, repair bool) []role {
+func (c Config) orderedRoles(repair bool) []role {
 	path := c.route(repair)
-	roles := append([]role{path.writer}, path.before...)
-	roles = append(roles, path.after...)
+	roles := make([]role, 1, 1+len(path.before)+len(path.after))
+	roles[0] = path.writer
+	roles = append(roles, path.before...)
+	return append(roles, path.after...)
+}
+
+func (team AgentTeam) specialist(name string) (int, *Specialist) {
+	for i := range team.Specialists {
+		if team.Specialists[i].Name == name {
+			return i, &team.Specialists[i]
+		}
+	}
+	return -1, nil
+}
+
+func (c Config) attemptRoles(repo, source string, repair bool) []role {
+	roles := c.orderedRoles(repair)
 	active := roles[:0]
 	for _, r := range roles {
-		skip := false
-		for _, s := range c.team().Specialists {
-			if s.Name == r.name {
-				skip = !s.applies(source, repair)
-				break
-			}
-		}
-		if !skip {
+		if _, s := c.team().specialist(r.name); s == nil || s.applies(repo, source, repair) {
 			active = append(active, r)
 		}
 	}
@@ -72,7 +80,7 @@ func (c Config) attemptRoles(source string, repair bool) []role {
 }
 
 func (c Config) chargeableRoles(t *Task) []role {
-	roles := c.attemptRoles(t.Source, t.Feedback != "")
+	roles := c.attemptRoles(t.Repo, t.Source, t.Feedback != "")
 	if t.ReviewSource == 0 && t.reviewDraft == nil {
 		return roles
 	}

@@ -319,6 +319,7 @@
     "provider": "",
     "rate_limit_retries": "",
     "reasoning_effort": "",
+    "repositories": "[]",
     "response_format": "",
     "retry_delay_seconds": "",
     "sources": "[]",

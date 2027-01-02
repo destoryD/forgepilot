@@ -361,7 +361,7 @@ func TestRouteCapPrecisionManyRoles(t *testing.T) {
 	const capUSD = .892416
 	cfg := configurePrecisionTeam(exampleRouteConfig(t, capUSD, false), 32, "A", "B", "C", "D", "E")
 	var raw float64
-	for _, r := range cfg.withModelRoute(1).attemptRoles("manual", false) {
+	for _, r := range cfg.withModelRoute(1).attemptRoles(cfg.Repos[0].Name, "manual", false) {
 		raw += r.estimate()
 	}
 	t.Logf("sequential sum=%.17g cap=%.17g difference=%d ULP", raw, capUSD, math.Float64bits(raw)-math.Float64bits(capUSD))

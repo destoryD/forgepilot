@@ -17,7 +17,7 @@ func (c Config) reviewBudgetBlock(repo, source string, repair bool, choice TaskE
 	}
 	// Current configuration validation also checks every role on every
 	// route. Match the runtime gates here, including the fallback reserve.
-	for _, role := range c.withModelRoute(choice.Route).attemptRoles(source, repair) {
+	for _, role := range c.withModelRoute(choice.Route).attemptRoles(repo, source, repair) {
 		if role.stage != "review" {
 			continue
 		}

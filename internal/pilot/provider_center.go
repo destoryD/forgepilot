@@ -353,7 +353,11 @@ func (e *Engine) configuredProviders(cfg Config) []ProviderSummary {
 	specialists := make(map[string]ProviderBinding, len(team.Specialists))
 	for _, s := range team.Specialists {
 		if s.Enabled {
-			specialists[s.Name] = ProviderBinding{When: s.When, Sources: s.Sources}
+			b := ProviderBinding{When: s.When, Sources: s.Sources, RepoScoped: s.Repositories != nil}
+			if b.RepoScoped {
+				b.repoDigest = digest(s.Repositories)
+			}
+			specialists[s.Name] = b
 		}
 	}
 	var writer ProviderBinding

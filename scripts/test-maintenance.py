@@ -1761,6 +1761,7 @@ class Snapshots(unittest.TestCase):
         self.assertIn("goal_context_files", ops.FIELD_SPECS["pilot.Workflow"])
         self.assertIn("goal_context_files", ops.FIELD_SPECS["pilot.CallRecord"])
         self.assertEqual(ops.FIELD_SPECS["pilot.Specialist"]["sources"], ("sources", "[]"))
+        self.assertEqual(ops.FIELD_SPECS["pilot.Specialist"]["repositories"], ("repositories", "[]"))
         self.assertEqual(ops.FIELD_SPECS["pilot.Specialist"]["advice_from"], ("advice_from", "[]"))
         self.assertIn("max_new_tasks", ops.FIELD_SPECS["pilot.Schedule"])
         self.assertIn("scan_limit", ops.FIELD_SPECS["pilot.Workflow"])
@@ -1948,6 +1949,47 @@ class Snapshots(unittest.TestCase):
                 with self.subTest(history=history, options=options), self.assertRaises(ValueError):
                     ops.backup(raw, "demo")
                 with self.subTest(history=history, options=options), self.assertRaises(ValueError):
+                    d.restore(self.external_snapshot(raw))
+        self.assertFalse(self.path.exists())
+
+    def test_specialist_repositories_survive_backup_and_restore(self):
+        # History must stay portable even if all its repositories are retired.
+        for history in (False, True):
+            for selected in (["Demo/Checkout"], [f"Old-Org/Repo_{i}.git" for i in range(256)]):
+                options = {"stage": "plan" if history else "review", "repositories": selected}
+                settings = retry_settings("specialists", options, history)
+                state = dict(STATE, mode="live", schema_version=10, settings=settings, tasks=[])
+                raw = json.dumps(state).encode()
+                path = ops.backup(raw, "live")
+                restored = ops.snapshot(ops.restore_bytes(ops.verify(path, "live"), raw), "live")
+                self.assertEqual(restored["settings"], settings)
+                restored["restore_source_schema"] = 9
+                with self.assertRaisesRegex(ValueError, "Invalid specialist repositories"):
+                    ops.snapshot(json.dumps(restored).encode(), "live")
+
+    def test_invalid_specialist_repositories_rejected_before_backup_or_restore(self):
+        d = object.__new__(ops.Deployment)
+        d.mode = "demo"
+        invalid = (None, 0, False, "org/app", [], {}, [None], [[]], [{}], [True], [""], ["org"],
+                   ["org/app "], ["org/app/extra"], ["org/."], ["org/.."], ["org/app", "org/app"],
+                   ["org/app", "Org/App"], [f"org/app-{i}" for i in range(257)])
+        scope = {"repositories": ["org/app"]}
+        for history in (False, True):
+            cases = [(10, retry_settings("specialists", {"repositories": bad}, history)) for bad in invalid]
+            cases += [(9, retry_settings("specialists", scope, history)),
+                      (10, retry_settings("specialists", {"Repositories": ["org/app"]}, history)),
+                      (10, retry_settings("main", {"Repositories": ["org/app"]}, history)),
+                      (10, retry_settings("specialists", dict(scope, stage="code"), history))]
+            for values in model_targets(scope):
+                if next(ops.specialist_profiles(values), {}).get("repositories"):
+                    continue
+                entry = {"values": values}
+                cases.append((10, {"history": [entry]} if history else entry))
+            for schema, settings in cases:
+                raw = json.dumps(dict(STATE, schema_version=schema, settings=settings)).encode()
+                with self.subTest(schema=schema, settings=settings), self.assertRaises(ValueError):
+                    ops.backup(raw, "demo")
+                with self.subTest(schema=schema, settings=settings), self.assertRaises(ValueError):
                     d.restore(self.external_snapshot(raw))
         self.assertFalse(self.path.exists())
 
@@ -3487,6 +3529,100 @@ class Compatibility(unittest.TestCase):
                 ops.validate_image(self.new, "demo", raw, state, json.dumps(base).encode())
             with self.assertRaisesRegex(ValueError, "Invalid original mounted configuration"):
                 ops.verify_rollback_config(self.old, json.dumps(dict(base, mode="live")).encode(), {})
+
+    def reject_specialist_repositories(self, image, command, data=None):
+        if data == ops.SPECIALIST_REPOSITORY_PROBE:
+            raise ValueError("old image")
+        return self.inspect(image, command, data)
+
+    def test_specialist_repositories_restore_checks_disabled_and_retired_roles(self):
+        self.d.offline = Mock(return_value=["mock"])
+        self.probe.side_effect = self.reject_specialist_repositories
+        for history in (False, True):
+            repo = "retired/project" if history else "demo/checkout"
+            settings = retry_settings("specialists", {"repositories": [repo]}, history)
+            state = dict(STATE, schema_version=10, tasks=[], settings=settings)
+            path = ops.backup(json.dumps(state).encode(), "demo")
+            with self.assertRaisesRegex(ValueError, "specialist repository support"):
+                self.d.restore(path)
+            self.probe.assert_called_with(self.new, ops.CONFIG_CHECK, ops.SPECIALIST_REPOSITORY_PROBE)
+        self.run.assert_not_called()
+        self.d.offline.assert_not_called()
+        self.probe.side_effect = self.inspect
+        self.probe.reset_mock()
+        self.d.read_offline.return_value = ops.restore_bytes(state)
+        self.d.restore(path)
+        configs = [c.args[2] for c in self.probe.call_args_list if "-check -config" in c.args[1]]
+        self.assertEqual(configs, [ops.SPECIALIST_REPOSITORY_PROBE, b'{"mode":"demo"}'])
+        self.assertEqual(json.loads(configs[0])["agents"]["specialists"][0]["repositories"], ["demo/checkout"])
+        self.assertEqual(json.loads(self.run.call_args.kwargs["data"])["settings"], settings)
+
+    def test_specialist_repositories_rollback_rechecks_target_after_stop(self):
+        settings = retry_settings("specialists", {"repositories": ["retired/project"]}, history=True)
+        before = dict(STATE, mode="live", schema_version=10, tasks=[], settings=settings)
+        path, _ = self.live_checkpoint(before)
+        self.running = self.new
+        self.d.current.return_value = self.d.read_offline.return_value = path.read_bytes()
+        self.probe.side_effect = self.reject_specialist_repositories
+        with self.assertRaisesRegex(ValueError, "specialist repository support"):
+            self.d.rollback()
+        self.probe.assert_called_with(ops.rollback_tag(self.old), ops.CONFIG_CHECK, ops.SPECIALIST_REPOSITORY_PROBE)
+        self.run.assert_not_called()
+
+        def reject_after_stop(image, command, data=None):
+            if self.run.called:
+                return self.reject_specialist_repositories(image, command, data)
+            return self.inspect(image, command, data)
+
+        self.probe.side_effect = reject_after_stop
+        with self.assertRaisesRegex(ValueError, "specialist repository support"):
+            self.d.rollback()
+        self.run.assert_called_once_with(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+
+    def test_specialist_repositories_upgrade_rechecks_late_edit(self):
+        self.prebuilt_fixture()
+        settings = retry_settings("specialists", {"repositories": ["sample/offline"]})
+        raw = json.dumps(dict(STATE, mode="live", schema_version=10, settings=settings, tasks=[])).encode()
+        self.d.read_offline.return_value = raw
+        self.probe.side_effect = self.reject_specialist_repositories
+        with self.assertRaisesRegex(ValueError, "specialist repository support"):
+            self.d.prebuilt("upgrade")
+        self.run.assert_any_call(*self.d.compose, "stop")
+        self.d.start.assert_not_called()
+        self.assertEqual(self.d.upgrade_backup(self.d.read_release())[0], raw)
+
+    def test_specialist_repositories_probe_precedes_settings_reset(self):
+        role = {"repositories": ["sample/offline"], "sources": ["issue"], "advice_from": []}
+        settings = dict(retry_settings("specialists", role), base="a"*64)
+        state = dict(STATE, mode="live", schema_version=10, tasks=[], settings=settings)
+        base = {"mode": "live", "repositories": [{"name": "sample/offline"}]}
+        raw, config = json.dumps(state).encode(), json.dumps(base).encode()
+        self.probe.side_effect = self.reject_specialist_repositories
+        with patch.object(ops, "target_discards_settings", return_value=True) as reset:
+            with self.assertRaisesRegex(ValueError, "specialist repository support"):
+                ops.validate_image(self.old, "live", raw, state, config)
+            reset.assert_not_called()
+        self.probe.side_effect = self.inspect
+        ops.validate_image(self.new, "live", raw, state, config)
+        self.assertEqual(json.loads(self.probe.call_args.args[2]), {**base, **settings["values"]})
+
+    def test_specialist_repositories_keep_deployment_list_separate(self):
+        base = {"mode": "live", "repositories": [{"name": "sample/offline", "daily_usd": 1}]}
+        state = dict(STATE, mode="live", tasks=[], schema_version=9,
+                     settings=retry_settings("specialists", {"prompt": "repositories"}))
+        raw, config = json.dumps(state).encode(), json.dumps(base).encode()
+        self.probe.side_effect = self.reject_specialist_repositories
+        ops.validate_image(self.old, "live", raw, ops.snapshot(raw, "live"), config)
+        self.assertEqual(json.loads(self.probe.call_args.args[2])["repositories"], base["repositories"])
+        self.assertFalse(any(c.args[2] == ops.SPECIALIST_REPOSITORY_PROBE for c in self.probe.call_args_list))
+        for bad in (None, [], ["retired/app", "Retired/App"], base["repositories"]):
+            values = retry_settings("specialists", {"repositories": bad})["values"]
+            invalid = json.dumps(dict(base, **values)).encode()
+            with self.assertRaisesRegex(ValueError, "Invalid specialist repositories"):
+                ops.validate_image(self.new, "live", raw, state, invalid)
+            with self.assertRaisesRegex(ValueError, "Invalid original mounted configuration"):
+                ops.verify_rollback_config(self.old, invalid, {})
 
     def reject_specialist_advice(self, image, command, data=None):
         if data == ops.SPECIALIST_ADVICE_PROBE:

@@ -18,7 +18,7 @@ var (
 	configObject = jsoncheck.New("pilot.Config", configFieldsSchema()).WithFieldCheck(validPolicyField)
 )
 
-// Historical settings tolerate extensions. Reserve advice_from on model
+// Historical settings tolerate extensions. Reserve role filters on model
 // records so a misplaced restriction cannot be mistaken for an extension.
 // Keep the manifest limited to fields the application can actually write.
 func storedPolicySchema() *jsoncheck.Schema {
@@ -26,6 +26,7 @@ func storedPolicySchema() *jsoncheck.Schema {
 	for _, record := range []string{"agent.Profile", "pilot.OptionalAgent", "agent.Fallback", "pilot.ModelTarget"} {
 		spec[record] = maps.Clone(spec[record])
 		spec[record]["advice_from"] = "[]"
+		spec[record]["repositories"] = "[]"
 	}
 	return jsoncheck.New("pilot.State", spec).WithFieldCheck(validPolicyField)
 }
@@ -59,7 +60,7 @@ func validPolicyField(record, field string, token json.Token) bool {
 		}
 	case "agent.Profile", "pilot.OptionalAgent", "pilot.Specialist", "agent.Fallback", "pilot.ModelTarget":
 		switch field {
-		case "advice_from":
+		case "advice_from", "repositories":
 			return record == "pilot.Specialist" && token == json.Delim('[')
 		case "model", "provider", "when":
 			_, ok := token.(string)

@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"forgepilot/internal/agent"
+	"forgepilot/internal/forge"
 )
 
 // An omitted list is unrestricted, including for legacy tasks. A supplied
@@ -41,23 +42,68 @@ func (sources *SpecialistSources) UnmarshalJSON(raw []byte) error {
 }
 
 func (sources SpecialistSources) covers(child SpecialistSources) bool {
-	if sources == nil {
+	return coversSelection(sources, child)
+}
+
+// Validate the shape even on inactive settings revisions. Membership in
+// the current deployment is checked only on activation in validateAgents.
+type SpecialistRepositories []string
+
+func (repos SpecialistRepositories) valid() bool {
+	if repos == nil {
+		return true
+	}
+	if len(repos) == 0 || len(repos) > 256 {
+		return false
+	}
+	seen := make(map[string]bool, len(repos))
+	for _, repo := range repos {
+		key := strings.ToLower(repo)
+		if !forge.ValidTarget(repo, "main") || seen[key] {
+			return false
+		}
+		seen[key] = true
+	}
+	return true
+}
+
+func (repos *SpecialistRepositories) UnmarshalJSON(raw []byte) error {
+	var list []string
+	if json.Unmarshal(raw, &list) != nil || list == nil || !SpecialistRepositories(list).valid() {
+		return errors.New("子 Agent 需指定 1–256 个不重复的有效仓库")
+	}
+	*repos = list
+	return nil
+}
+
+// Selecting every present value still excludes values added in the future.
+func coversSelection(parent, child []string) bool {
+	if parent == nil {
 		return true
 	}
 	if child == nil {
 		return false
 	}
-	for _, source := range child {
-		if !slices.Contains(sources, source) {
+	for _, name := range child {
+		if !slices.Contains(parent, name) {
 			return false
 		}
 	}
 	return true
 }
 
-func (s Specialist) applies(source string, repair bool) bool {
-	return (s.Sources == nil || slices.Contains(s.Sources, source)) &&
-		(s.When == "" || s.When == "first" && !repair || s.When == "repair" && repair)
+func (s Specialist) scoped() bool {
+	return s.Repositories != nil || s.Sources != nil
+}
+
+func (s Specialist) appliesWhen(repair bool) bool {
+	return s.When == "" || s.When == "first" && !repair || s.When == "repair" && repair
+}
+
+func (s Specialist) applies(repo, source string, repair bool) bool {
+	return (s.Repositories == nil || slices.Contains(s.Repositories, repo)) &&
+		(s.Sources == nil || slices.Contains(s.Sources, source)) &&
+		s.appliesWhen(repair)
 }
 
 // Nil keeps the original behaviour. An explicitly empty list turns off
@@ -125,6 +171,9 @@ func validateOrchestration(team AgentTeam) error {
 		if !s.Sources.valid() {
 			return fmt.Errorf("%s 的任务来源必须为非空、不重复的有效来源列表", s.Name)
 		}
+		if !s.Repositories.valid() {
+			return fmt.Errorf("%s 需指定 1–256 个不重复的有效仓库", s.Name)
+		}
 		if s.When != "" && s.When != "first" && s.When != "repair" {
 			return fmt.Errorf("%s 的执行条件必须为首次或返修", s.Name)
 		}
@@ -143,6 +192,9 @@ func validateOrchestration(team AgentTeam) error {
 			if !parent.Sources.covers(s.Sources) {
 				return fmt.Errorf("%s 的前置角色 %s 未覆盖全部所选任务来源", s.Name, name)
 			}
+			if !coversSelection(parent.Repositories, s.Repositories) {
+				return fmt.Errorf("%s 的前置角色 %s 未覆盖全部所选仓库", s.Name, name)
+			}
 			seen[name] = true
 		}
 		if !s.AdviceFrom.valid() {
@@ -158,6 +210,9 @@ func validateOrchestration(team AgentTeam) error {
 			}
 			if s.Enabled && !parent.Enabled || parent.When != "" && parent.When != s.When || !parent.Sources.covers(s.Sources) {
 				return fmt.Errorf("%s 的建议来源 %s 未启用或未覆盖执行条件和任务来源", s.Name, name)
+			}
+			if !coversSelection(parent.Repositories, s.Repositories) {
+				return fmt.Errorf("%s 的建议来源 %s 未覆盖全部所选仓库", s.Name, name)
 			}
 		}
 		previous[s.Name] = s
@@ -178,7 +233,7 @@ func roleWaves(t Task, roles []role) ([][]role, error) {
 	position := map[string]int{}
 	for _, r := range roles {
 		s := custom[r.name]
-		if !s.applies(t.Source, repair) {
+		if !s.applies(t.Repo, t.Source, repair) {
 			continue
 		}
 		n := len(waves)

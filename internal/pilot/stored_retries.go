@@ -17,7 +17,7 @@ func checkStoredRoles(raw json.RawMessage, schema int) error {
 	profiles := []agent.Profile{team.Main, team.Reviewer, team.Repair.Profile, team.Planner.Profile}
 	hasSources := false
 	for _, s := range team.Specialists {
-		hasSources = hasSources || s.Sources != nil || s.AdviceFrom != nil
+		hasSources = hasSources || s.Sources != nil || s.AdviceFrom != nil || s.Repositories != nil
 		profiles = append(profiles, s.Profile)
 	}
 	if hasSources && (schema < 10 || len(team.Specialists) > 6 || validateOrchestration(team) != nil) {

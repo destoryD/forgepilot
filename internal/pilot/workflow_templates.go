@@ -114,8 +114,8 @@ func (r workflowRecipe) apply(team AgentTeam, sources SpecialistSources) (AgentT
 		existing := -1
 		for i, s := range team.Specialists {
 			if strings.Contains(s.Prompt, mark) {
-				if !slices.Equal(s.Sources, sources) {
-					return team, nil, errors.New("已有模板角色的任务来源与所选范围不同，请先在 Agent 控制台核对来源")
+				if s.Repositories != nil || !slices.Equal(s.Sources, sources) {
+					return team, nil, errors.New("已有模板角色的任务来源或仓库与所选范围不同，请先在 Agent 控制台核对范围")
 				}
 				if existing >= 0 || s.Stage != step.stage || s.When != "" {
 					return team, nil, errors.New("模板角色重复或执行条件不匹配，请先核对已有子角色")
@@ -237,9 +237,9 @@ func previewRole(r role, demo bool) workflowRole {
 // The caller has applied the selected route and repository policy. A
 // previously tested patch skips planning and coding, but keeps every
 // applicable review wave, including the original first/repair condition.
-func previewStages(c Config, source string, repair, reviewOnly bool, choice TaskEstimate) (workflowAttempt, error) {
+func previewStages(c Config, repo, source string, repair, reviewOnly bool, choice TaskEstimate) (workflowAttempt, error) {
 	out := workflowAttempt{TaskEstimate: choice, Reserved: choice.AttemptUSD}
-	task := Task{dispatch: &c, Source: source}
+	task := Task{dispatch: &c, Repo: repo, Source: source}
 	if repair {
 		task.Feedback = "repair"
 	}
@@ -290,7 +290,7 @@ func (view *Engine) previewBudgets(out *WorkflowPreview) {
 		// Keep the route's accepted quote, including any cap rounding.
 		// A shared shortfall and a role shortfall can clear independently.
 		a.BudgetGate = view.dailyBudgetGate(loads, out.Repo, a.AttemptUSD)
-		for _, r := range cfg.withModelRoute(a.Route).attemptRoles(out.Source, repair) {
+		for _, r := range cfg.withModelRoute(a.Route).attemptRoles(out.Repo, out.Source, repair) {
 			if r.profile.DailyUSD <= 0 || reviewOnly && r.stage != "review" {
 				continue
 			}
@@ -406,11 +406,11 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 			warn(fmt.Sprintf("%s时路由 #%d 未通过预算检查，改用默认角色组。", phase, choice.MatchedRoute))
 		}
 	}
-	out.First, err = previewStages(cfg.withModelRoute(first.Route), req.Source, false, false, first)
+	out.First, err = previewStages(cfg.withModelRoute(first.Route), req.Repo, req.Source, false, false, first)
 	if err != nil {
 		return WorkflowPreview{}, err
 	}
-	out.Repair, err = previewStages(cfg.withModelRoute(repair.Route), req.Source, true, false, repair)
+	out.Repair, err = previewStages(cfg.withModelRoute(repair.Route), req.Repo, req.Source, true, false, repair)
 	if err != nil {
 		return WorkflowPreview{}, err
 	}
@@ -419,7 +419,7 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 		// setting. Always quote both review-only paths independently.
 		previewReview := func(isRepair bool) (*workflowAttempt, error) {
 			choice := prices.selectStage(req.Repo, req.Source, req.Complexity, isRepair, true)
-			attempt, err := previewStages(cfg.withModelRoute(choice.Route), req.Source, isRepair, true, choice)
+			attempt, err := previewStages(cfg.withModelRoute(choice.Route), req.Repo, req.Source, isRepair, true, choice)
 			if err != nil {
 				return nil, err
 			}

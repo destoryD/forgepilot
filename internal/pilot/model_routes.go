@@ -212,15 +212,40 @@ type TaskEstimate struct {
 }
 
 type routeEstimate struct{ first, repair, reviewFirst, reviewRepair, cap float64 }
-type sourceRates struct {
+type teamRates struct {
 	prices, precise []routeEstimate
+}
+
+// Each bit corresponds to one of the six specialist slots. An unrestricted
+// axis matches legacy values and future repositories as well.
+type roleMatches struct {
+	any   uint8
+	named map[string]uint8
+}
+
+func (m *roleMatches) add(names []string, bit uint8) {
+	if names == nil {
+		m.any |= bit
+	}
+	for _, name := range names {
+		m.named[name] |= bit
+	}
+}
+
+type scopedRates struct {
+	repos, sources roleMatches
+	teams          map[uint8]teamRates
+}
+
+func (s *scopedRates) key(repo, source string) uint8 {
+	return (s.repos.any | s.repos.named[repo]) & (s.sources.any | s.sources.named[source])
 }
 
 type routeEstimates struct {
 	matches   map[routeCondition]int
 	prices    []routeEstimate
 	precise   []routeEstimate
-	bySource  map[string]sourceRates
+	scoped    *scopedRates
 	daily     float64
 	repoDaily map[string]float64
 }
@@ -246,57 +271,104 @@ func (c Config) routeEstimates() routeEstimates {
 	if c.Mode == "demo" {
 		return p
 	}
-	// Only named sources need an extra table. An unrestricted team keeps
-	// the original single table. A legacy source uses unrestricted roles.
-	for _, s := range c.team().Specialists {
-		if !s.Enabled || len(s.Sources) == 0 {
+	// A single route can have different prices for different combinations
+	// of eligible roles. Price each combination once, before sharing the
+	// snapshot. Empty keys stand for unlisted repositories and sources.
+	for i, s := range c.team().Specialists {
+		if !s.Enabled || !s.scoped() {
 			continue
 		}
-		if p.bySource == nil {
-			p.bySource = make(map[string]sourceRates)
+		if p.scoped == nil {
+			p.scoped = &scopedRates{
+				repos:   roleMatches{named: map[string]uint8{"": 0}},
+				sources: roleMatches{named: map[string]uint8{"": 0}},
+				teams:   make(map[uint8]teamRates),
+			}
 		}
-		for _, source := range s.Sources {
-			if _, ok := p.bySource[source]; !ok {
-				rates := sourceRates{slices.Clone(p.prices), slices.Clone(p.precise)}
-				rates.price(c, source)
-				p.bySource[source] = rates
+		p.scoped.repos.add(s.Repositories, 1<<i)
+		p.scoped.sources.add(s.Sources, 1<<i)
+	}
+	if groups := p.scoped; groups != nil {
+		for repo := range groups.repos.named {
+			for source := range groups.sources.named {
+				key := groups.key(repo, source)
+				if key == 0 || groups.teams[key].prices != nil {
+					continue
+				}
+				groups.teams[key] = teamRates{slices.Clone(p.prices), slices.Clone(p.precise)}
 			}
 		}
 	}
-	sourceRates{p.prices, p.precise}.price(c, "")
+	p.price(c)
 	return p
 }
 
-func (p routeEstimates) rates(source string) sourceRates {
-	if rates, ok := p.bySource[source]; ok {
-		return rates
+func (p routeEstimates) rates(repo, source string) teamRates {
+	if p.scoped != nil {
+		if key := p.scoped.key(repo, source); key != 0 {
+			return p.scoped.teams[key]
+		}
 	}
-	return sourceRates{p.prices, p.precise}
+	return teamRates{p.prices, p.precise}
 }
 
-func (p sourceRates) price(c Config, source string) {
+type rolePrice struct {
+	cost     float64
+	required uint8
+	review   bool
+}
+
+// Resolve each model and fallback once per route and phase. Scopes change
+// which charges are included, never the corresponding model settings.
+func (p routeEstimates) price(c Config) {
+	base := teamRates{p.prices, p.precise}
 	for i := range p.prices {
 		cfg := c.withModelRoute(i)
 		for _, repair := range []bool{false, true} {
-			var all, reviews [10]float64
-			full, review := all[:0], reviews[:0]
-			var amount, reviewAmount float64
-			for _, r := range cfg.attemptRoles(source, repair) {
-				charge := r.estimate()
-				amount += charge
-				full = append(full, charge)
-				if r.stage == "review" {
-					reviewAmount += charge
-					review = append(review, charge)
+			var costs [10]rolePrice
+			terms := costs[:0]
+			for _, r := range cfg.orderedRoles(repair) {
+				var bit uint8
+				if slot, s := cfg.team().specialist(r.name); s != nil {
+					if !s.appliesWhen(repair) {
+						continue
+					}
+					if s.scoped() {
+						bit = 1 << slot
+					}
+				}
+				terms = append(terms, rolePrice{r.estimate(), bit, r.stage == "review"})
+			}
+			base.set(i, repair, 0, terms)
+			if p.scoped != nil {
+				for key, rates := range p.scoped.teams {
+					rates.set(i, repair, key, terms)
 				}
 			}
-			// Keep the original order for ordinary quotes and the historical
-			// minimum budget. Compensated totals disambiguate cap boundaries.
-			p.prices[i].set(repair, amount, reviewAmount)
-			if p.precise != nil {
-				p.precise[i].set(repair, sumCosts(full), sumCosts(review))
-			}
 		}
+	}
+}
+
+func (p teamRates) set(i int, repair bool, eligible uint8, terms []rolePrice) {
+	var all, reviews [10]float64
+	full, review := all[:0], reviews[:0]
+	var amount, reviewAmount float64
+	for _, r := range terms {
+		if r.required != 0 && r.required&eligible == 0 {
+			continue
+		}
+		amount += r.cost
+		full = append(full, r.cost)
+		if r.review {
+			reviewAmount += r.cost
+			review = append(review, r.cost)
+		}
+	}
+	// Keep the original order for ordinary quotes and the historical
+	// minimum budget. Compensated totals disambiguate cap boundaries.
+	p.prices[i].set(repair, amount, reviewAmount)
+	if p.precise != nil {
+		p.precise[i].set(repair, sumCosts(full), sumCosts(review))
 	}
 }
 
@@ -357,7 +429,7 @@ func (p routeEstimates) selectStage(repo, source, complexity string, repair, rev
 		}
 		return price.first
 	}
-	rates := p.rates(source)
+	rates := p.rates(repo, source)
 	limit := rates.prices[index].cap
 	quote := func(i int) float64 {
 		amount := cost(rates.prices[i])
@@ -394,9 +466,11 @@ func (p routeEstimates) repoMaximum(repo string, includeReview bool) float64 {
 	// Even when a cap blocks every dispatch, validate the unmodified team.
 	base := p.prices[0]
 	amount := max(base.first, base.repair)
-	for _, rates := range p.bySource {
-		base = rates.prices[0]
-		amount = max(amount, base.first, base.repair)
+	if p.scoped != nil {
+		for source := range p.scoped.sources.named {
+			base = p.rates(repo, source).prices[0]
+			amount = max(amount, base.first, base.repair)
+		}
 	}
 	if len(p.matches) == 0 {
 		return amount

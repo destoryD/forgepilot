@@ -22,7 +22,7 @@ func TestSpecialistSourcesValidation(t *testing.T) {
 		t.Fatal("writer must always run")
 	}
 	legacy := Specialist{Name: "Audit", Stage: "review"}
-	if !legacy.applies("", false) || !legacy.applies("unknown", true) || !legacy.Sources.covers(modelSources) {
+	if !legacy.applies("", "", false) || !legacy.applies("", "unknown", true) || !legacy.Sources.covers(modelSources) {
 		t.Fatal("legacy role narrowed")
 	}
 	team := AgentTeam{Specialists: []Specialist{legacy}}
@@ -31,7 +31,7 @@ func TestSpecialistSourcesValidation(t *testing.T) {
 	}
 	team.Specialists[0].Sources = slices.Clone(modelSources)
 	role := team.Specialists[0]
-	if role.applies("unknown", true) || role.Sources.covers(nil) || !role.applies("goal", true) {
+	if role.applies("", "unknown", true) || role.Sources.covers(nil) || !role.applies("", "goal", true) {
 		t.Fatal("explicit selection must be preserved")
 	}
 	raw := teamJSON(t, team)
