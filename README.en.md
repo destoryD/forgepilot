@@ -10,6 +10,7 @@
 <p align="center">
   <a href="README.md">简体中文</a> · English<br>
   <a href="#quick-start">Start</a> ·
+  <a href="#check-token-usage-and-costs">Token usage</a> ·
   <a href="#connect-a-repository">Deploy</a> ·
   <a href="docs/README.md">Docs</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
@@ -29,9 +30,11 @@ Choose one of the following setups. The dashboard and detailed guides are in Chi
 
 ### Linux with Docker Compose
 
+**Before [upgrading to the 1.107.0 preview](docs/deployment.md#从-11060-升级到-11070main-预览)**, pause scheduling, wait for active tasks to finish, and back up the data volume. Update the maintenance scripts and state field list together. If you use the bundled SDK gateway, update its image to retain usage from [oversized replies](docs/providers.md#生成结果超过响应上限) and improve [cache accounting](docs/providers.md#sdk-缓存计量). Existing charges stay unchanged. Before rolling back, check compatibility with [scheduled scan counts](docs/deployment.md#定时扫描计数兼容性) and [usage archives](docs/deployment.md#token-用量页面).
+
 Stable releases publish [GHCR images](docs/docker.md#从-ghcr-拉取镜像) for Linux AMD64 and ARM64. Use the server and runner from the same release. The `--prebuilt` installer checks the pair before starting either service. See [offline installation](docs/docker.md#使用预构建镜像) for isolated servers. To copy both pull commands, choose **从 GHCR 拉取** in the last step of the deployment wizard and enter a stable version or paste the full preview tag from Actions.
 
-When the version changes on `main`, [GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) uploads `X.Y.Z-preview-<12-character-commit>` to GitHub Packages. See a [verified preview](https://github.com/destoryD/forgepilot/actions/runs/53125315421) for package links and pull commands by tag or digest. Only [stable releases](docs/deployment.md#发布-docker-镜像) publish `X.Y.Z`. Only the release marked Latest updates `latest`.
+When the version changes on `main`, [GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) uploads preview images to GitHub Packages. Copy the full tag and pull commands from a successful run. See [`1.106.0-preview-0e8390a3b475`](https://github.com/destoryD/forgepilot/actions/runs/53207603744) for a verified example. Only [stable releases](docs/deployment.md#发布-docker-镜像) publish `X.Y.Z`. Only the release marked Latest updates `latest`.
 
 To build from source, use a local Linux Docker Engine with BuildKit, the Compose plugin supporting `up --wait` and `--wait-timeout`, Git, and `flock` from util-linux. The first build needs network access.
 
@@ -75,16 +78,23 @@ The demo exercises scheduling, policy checks, Go parsing, type checking of non-t
 - [Discover work](docs/discovery.md) from labelled issues, failing CI, TODO and FIXME markers, and missing Go tests or docs. Preview candidates, [schedule scans](docs/schedules.md#每日任务名额) and check how many tasks you can still queue for the day.
 - [Filter and copy tasks](docs/navigation.md) without losing your place in the list. If a filter becomes unavailable, choose a replacement or clear the filters.
 - [Plan larger changes](docs/goals.md) as dependent tasks. Search goals, tasks and milestones, filter by repository or progress, and see which steps are blocked. Large boards load the selected plan in full and keep other step titles and milestones searchable. [Pause, resume or prioritize queued steps](docs/goals.md#管理排队步骤) by milestone. You can [recover the exact planning request](docs/goal-planning-ui.md#按原请求找回) after a lost response and [verify the base branch](docs/goals.md#核对基准分支) before queueing tasks.
-- [Configure agents](docs/agents.md) for planning, coding, repair, review and up to six custom roles. Select providers, fallbacks, execution order and parallel groups. [Limit a custom role to task sources](docs/orchestration.md#按来源选择角色) such as issues or failed CI runs and preview the cost for each source. [Choose which planning notes](docs/orchestration.md#选择规划建议) reach each custom role or turn off direct input. [Scope a workflow template to one source](docs/workflow-templates.md#限定任务来源) across repositories, for example to add dependency analysis and review only for issues. Applying a workflow keeps temporarily disabled dependencies and retry delays on existing roles.
-- [Review requested changes](docs/task-controls.md#人工退回与重试) before retrying an existing PR. ForgePilot combines the current PR feedback with the operator’s note. A missing model verdict stops automated retries so you can check the charges and review team first.
+- [Configure agents](docs/agents.md) for planning, coding, repair, review and up to six custom roles. Choose primary and fallback models, parallel groups and [which planning notes to share](docs/orchestration.md#选择规划建议). Preview roles and costs by [task source](docs/orchestration.md#按来源选择角色). [Limit a template to one source](docs/workflow-templates.md#限定任务来源) to add dependency analysis and review only to GitHub issues across repositories.
+- [Review requested changes](docs/task-controls.md#人工退回与重试) before retrying an existing PR. ForgePilot combines PR feedback with the operator’s note. Retries [before a patch exists](docs/call-recovery.md#生成补丁前的重试) or [after a review service outage](docs/configuration.md#审查服务恢复后) preserve the original stage and feedback. Rerunning the task can incur new charges.
 - [Retry a review](docs/agents.md#单次重审) when the input exceeds a reviewer's context limit or the gateway declines the request. Adjust the configuration and confirm the cost to retest and review a retained patch without repeating the coding pass.
 - [Follow each PR](docs/github.md) and update its branch after an actionable check failure or review request.
 - If work [stops before publication](docs/call-recovery.md#发布前中断), check the branch and charges first. Manual retries preserve the first-pass or repair workflow and the original feedback. Running the task again may incur new charges.
-- [Analyze token usage](docs/reports.md#token-用量) by model, agent, repository, provider or task. [Compare inputs, outputs, cache reads and writes](docs/reports.md#按输入输出和缓存排行). Trace [daily or monthly peaks](docs/reports.md#从峰值查看留存明细) over 366 days, [rank retained calls by cost](docs/reports.md#按记账费用排序) and [reconcile archived charges](docs/reports.md#核对整期和归档费用).
-- [Track costs](docs/allowance.md) by repository, role and model. Check [prices and limits](docs/configuration.md#预算金额) when importing a configuration. ForgePilot stops automatic retries even when an error reports only a token total. Review [interrupted calls](docs/call-recovery.md#非-200-响应报告用量) and [planning history](docs/goal-planning-ui.md#规划被网关拒绝) before retrying requests that may have incurred charges.
+- [Control costs](docs/allowance.md) with [prices and limits](docs/configuration.md#预算金额). A [role budget](docs/allowance.md#角色预算边界) can exactly match the combined primary and fallback reserve. Reaching the per-call or daily limit stops fallback calls. Check [interrupted calls](docs/call-recovery.md#非-200-响应报告用量) and [planning history](docs/goal-planning-ui.md) before retrying.
 - [Recover a rejected plan](docs/goal-planning-ui.md#规划被网关拒绝) by requesting a new quote after the gateway confirms it never started the run. Only explicit confirmation sends a new paid request.
-- [Check how many tasks were queued](docs/schedules.md#中断后的新增数) before a scheduled scan stopped. Before upgrading to 1.106.0, back up the volume and update the maintenance scripts. Check [schedule count compatibility](docs/deployment.md#定时扫描计数兼容性) and [usage archive compatibility](docs/deployment.md#token-用量页面) before rolling back.
+- [Check how many tasks were queued](docs/schedules.md#中断后的新增数) before a scheduled scan stopped.
 - [Delegate access](docs/access.md) through local accounts or repository-scoped tokens.
+
+## Check token usage and costs
+
+Open **分析与通知 → Token 用量** (`#/tokens`). [Call details](docs/reports.md#token-用量) default to the last seven UTC days. Rank usage by model, role, repository, provider or task and export a JSON summary. Simulated calls are excluded.
+
+- **Find expensive calls.** In **长期趋势**, compare [daily or monthly peaks](docs/reports.md#按输入输出和缓存查看趋势) over the last 366 days. Choose **记账费用**, then **查看留存明细** to [rank retained calls by cost](docs/reports.md#按记账费用排序). [Period totals](docs/reports.md#核对整期和归档费用) include archived calls. Failed requests can incur charges even when token counts are missing.
+- **Check cache usage.** [Compare input, output, cache reads and writes](docs/reports.md#按输入输出和缓存排行). Total tokens equal input plus output. Input already includes cache reads and writes. Check [reporting coverage](docs/reports.md#核对用量覆盖) before concluding that a model had no cache hits.
+- **Check one goal.** In **长期目标**, select a goal and click [**查看 Token 用量**](docs/reports.md#查看单个目标的用量). Compare each step’s cumulative cost with the cost of its retained calls. Each step keeps up to 100 calls. Cumulative costs include older calls and exclude independent planning.
 
 ## Connect a repository
 
@@ -109,7 +119,7 @@ Once both services are healthy, label one open issue with the configured label (
 ### Models and SDKs
 
 - [Direct protocols](docs/providers.md#选择服务地址) support OpenAI-compatible endpoints, Anthropic and Gemini. See the [basic](config.example.json) and [multi-agent](examples/multi-agent.json) configurations.
-- The optional [SDK gateway](docs/providers.md#linux-部署-sdk-网关) runs OpenAI Agents SDK or Pydantic AI for Anthropic and Google. Each request runs one turn for one role. Keep vendor keys on the gateway and optionally [pin aliases](docs/providers.md#固定云端-agent) to a specific deployment. Set an [output limit per alias](docs/providers.md#别名输出上限) and compare primary and fallback limits in the agent editor. Version 1.105.0 also flags [bindings that exceed a gateway limit](docs/provider-center-ui.md#核对-sdk-输出上限11050) before you run a task. Check [oversized replies](docs/providers.md#生成结果超过响应上限) and [cache accounting](docs/providers.md#sdk-缓存计量) when reconciling charges.
+- The optional [SDK gateway](docs/providers.md#linux-部署-sdk-网关) runs OpenAI Agents SDK or Pydantic AI for Anthropic and Google. Each request runs one turn for one role. Keep vendor keys on the gateway and optionally [pin aliases](docs/providers.md#固定云端-agent) to a specific deployment. Set an [output limit per alias](docs/providers.md#别名输出上限) and [check each role against the gateway limit](docs/provider-center-ui.md#核对-sdk-输出上限11050) before running a task.
 - A custom service can implement [the synchronous SDK contract](docs/providers.md#自建-sdk-网关协议) using `GET /models` and `POST /runs`.
 
 In the [provider view](docs/provider-center-ui.md), filter primary and fallback bindings by task source, round or route. If the preferred key changes, refresh the catalog to check the models listed for the current key. The view also shows [retained usage by model](docs/provider-center-ui.md#按模型查看用量), including cache coverage, token counts, latency and cost.

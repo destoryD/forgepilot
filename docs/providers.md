@@ -114,7 +114,7 @@ writer=$(docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/ven
 
 #### 生成结果超过响应上限
 
-开发分支的自带网关在发送成功结果前，检查整个 UTF-8 JSON 响应是否超过 256 KiB（262,144 字节）。上限包括状态、用量和转义后的输出。换行、引号和反斜杠较多的补丁，即使原文小于上限，也可能超出可传输的大小。模型的输出 Token 上限无法保证响应字节数。
+1.107.0 自带网关在发送成功结果前，检查整个 UTF-8 JSON 响应是否超过 256 KiB（262,144 字节）。上限包括状态、用量和转义后的输出。换行、引号和反斜杠较多的补丁，即使原文小于上限，也可能超出可传输的大小。模型的输出 Token 上限无法保证响应字节数。
 
 超过上限时，网关只返回 `failed` 和已核实的用量。系统不会截取补丁、采纳审批意见或自动重发。先查看该次调用的记账金额，再缩小变更范围或拆分任务。手动重试会产生新的请求。
 
@@ -134,7 +134,7 @@ writer=$(docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/ven
 
 ### SDK 缓存计量
 
-开发分支的自带网关可通过 `openai-agents` 识别 DeepSeek 兼容回执中的 `usage.prompt_cache_hit_tokens`。它与 `prompt_tokens_details.cached_tokens` 表示同一批读取，两者同时出现时必须一致。`prompt_cache_miss_tokens` 仅用于核对输入总量，不能按缓存写入计费。若只报告未命中却没有任何读取计数，网关不会反推折扣。
+1.107.0 自带网关可通过 `openai-agents` 识别 DeepSeek 兼容回执中的 `usage.prompt_cache_hit_tokens`。它与 `prompt_tokens_details.cached_tokens` 表示同一批读取，两者同时出现时必须一致。`prompt_cache_miss_tokens` 仅用于核对输入总量，不能按缓存写入计费。若只报告未命中却没有任何读取计数，网关不会反推折扣。
 
 假设每百万 Token 的普通输入、读取和输出单价分别为 2、0.5 和 5 美元。输入 43，其中读取 18，输出 10。普通输入是 25，合计 0.000109 美元。若没有可用的缓存拆分，同样的输入输出按普通价格记 0.000136 美元。
 

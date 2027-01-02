@@ -10,6 +10,7 @@
 <p align="center">
   简体中文 · <a href="README.en.md">English</a><br>
   <a href="#快速开始">快速开始</a> ·
+  <a href="#核对-token-用量与费用">Token 用量</a> ·
   <a href="#接入真实项目">实仓接入</a> ·
   <a href="docs/README.md">文档</a> ·
   <a href="CONTRIBUTING.md">参与贡献</a>
@@ -29,11 +30,11 @@
 
 ### Linux 服务器部署
 
-升级到 1.106.0 前请备份数据卷，并同步更新维护脚本。回退旧镜像前需检查[定时扫描计数兼容性](docs/deployment.md#定时扫描计数兼容性)和[用量归档兼容性](docs/deployment.md#token-用量页面)。
+**[升级到 1.107.0 预览版](docs/deployment.md#从-11060-升级到-11070main-预览)前**，暂停调度，等在途任务结束后备份数据卷，配套更新维护脚本和字段清单。使用自带 SDK 网关时还需更新网关镜像，才能保留[超长回执中的用量](docs/providers.md#生成结果超过响应上限)并改进[缓存计量](docs/providers.md#sdk-缓存计量)。历史费用不会重算。回退前检查[定时扫描计数](docs/deployment.md#定时扫描计数兼容性)和[用量归档](docs/deployment.md#token-用量页面)的兼容性。
 
 正式版可从 [GHCR 拉取镜像](docs/docker.md#从-ghcr-拉取镜像)，支持 Linux AMD64 和 ARM64。实仓部署请使用同一正式版的控制面和执行器，`--prebuilt` 会先核对镜像。隔离网络可用[离线部署](docs/docker.md#使用预构建镜像)。在「部署与服务商 → 打开向导」最后一步选 **从 GHCR 拉取**，可输入正式版本号或粘贴 Actions 预览标签，复制配套的拉取命令。
 
-`main` 版本号变更时，[GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 会上传 `X.Y.Z-preview-提交前12位` 到 GitHub Packages。在[已验证的预览运行](https://github.com/destoryD/forgepilot/actions/runs/53125315421)中可查看包链接和拉取命令。只有[正式发版](docs/deployment.md#发布-docker-镜像)会写入 `X.Y.Z`，且仅当前正式版会更新 `latest`。
+`main` 版本号变更时，[GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 会将预览镜像上传到 GitHub Packages。请从成功的运行记录复制完整标签和拉取命令，可参考已验证的 [`1.106.0-preview-0e8390a3b475`](https://github.com/destoryD/forgepilot/actions/runs/53207603744)。只有[正式发版](docs/deployment.md#发布-docker-镜像)会写入 `X.Y.Z`，且仅当前正式版会更新 `latest`。
 
 以下命令从源码构建，首次需要联网。准备 Git、Docker Engine、BuildKit、支持 `up --wait` 和 `--wait-timeout` 的 Docker Compose 插件，以及 util-linux 的 `flock`。
 
@@ -79,13 +80,20 @@ go run ./cmd/forgepilot
 | [批量维护多个仓库](docs/discovery.md) | 从 Issue、失败的 CI、TODO、FIXME 或缺少测试与文档的代码发现候选。预览、去重、批量创建，按仓库[定时扫描并核对每日名额](docs/schedules.md#每日任务名额)。中断后可核实[已入队的数量](docs/schedules.md#中断后的新增数) |
 | [筛选和复制任务](docs/navigation.md) | 从速览复制任务后保留原列表位置。筛选项消失时可重新选择或清除，避免误看其他仓库的任务 |
 | [拆分长期目标](docs/goals.md) | 按里程碑和任务依赖拆分需求，按[仓库和进度筛选](docs/goals.md#查找长期目标)，[批量调整排队步骤](docs/goals.md#管理排队步骤)。可以[按原请求找回草稿](docs/goal-planning-ui.md#按原请求找回)，若网关明确拒绝且未计费，可[重新估价](docs/goal-planning-ui.md#规划被网关拒绝) |
-| [安排 Agent 分工](docs/agents.md) | 分别配置规划、编码、返修、审查和最多 6 个自定义角色。按阶段选择模型、备用服务和并行依赖。子角色可[选择规划建议](docs/orchestration.md#选择规划建议)，也可关闭直接接收。按[任务来源](docs/orchestration.md#按来源选择角色)指定哪些角色参与，试算首次、返修和重审的费用。可[按来源应用模板](docs/workflow-templates.md#限定任务来源)，例如只为 Issue 增加依赖维护的分析与复核。保留原角色暂存的依赖和重试等待时间 |
-| [核对退回意见](docs/task-controls.md#人工退回与重试) | 已有 PR 的返修会合并最新 PR 反馈与人工意见。审查模型未给出有效结论时停止自动重发，人工可先核对费用和原审查角色 |
+| [安排 Agent 分工](docs/agents.md) | 配置规划、编码、返修、审查和最多 6 个自定义角色。选择主备模型、并行依赖和[规划建议](docs/orchestration.md#选择规划建议)。按[任务来源](docs/orchestration.md#按来源选择角色)试算角色和费用，或[限定模板来源](docs/workflow-templates.md#限定任务来源)，例如仅为各仓库的 GitHub Issue 增加依赖分析和复核 |
+| [核对退回意见](docs/task-controls.md#人工退回与重试) | 已有 PR 的返修会合并最新 PR 反馈与人工意见。[补丁生成前](docs/call-recovery.md#生成补丁前的重试)或[审查服务故障后](docs/configuration.md#审查服务恢复后)重试时保留原阶段和修改意见。整单重试可能再次计费 |
 | [复用已测试的补丁](docs/agents.md#单次重审) | 审查输入超限或网关明确拒绝时，可保留符合条件的补丁。调整配置、核对角色和费用后，单独复测和重审，省去重新编码 |
 | [跟进草稿 PR](docs/github.md) | 跟踪 CI 与审查反馈，返修时更新原分支。[发布登记前中断](docs/call-recovery.md#发布前中断)时先核账，手动重试保留原审查阶段和反馈 |
-| [分析 Token 用量](docs/reports.md#token-用量) | 按模型、角色、仓库、服务商或任务[比较输入输出和缓存读写](docs/reports.md#按输入输出和缓存排行)。从 366 天内的[费用峰值](docs/reports.md#从峰值查看留存明细)查找[最贵的调用](docs/reports.md#按记账费用排序)，[核对留存与归档](docs/reports.md#核对整期和归档费用)，检查[用量和缓存覆盖](docs/reports.md#核对用量覆盖)并导出 |
-| [控制费用](docs/allowance.md) | 配置[单价与预算](docs/configuration.md#预算金额)，按仓库、角色和模型查费用。错误响应仅报告总消耗时也会停止重发。发生中断后，[核对调用](docs/call-recovery.md#非-200-响应报告用量)与[规划记录](docs/goal-planning-ui.md#规划被网关拒绝)，确认费用后再决定是否重试 |
+| [控制费用](docs/allowance.md) | 配置[单价与预算](docs/configuration.md#预算金额)。[角色预算](docs/allowance.md#角色预算边界)可恰好覆盖主备预留，达到单次或每日上限后停止调用备用模型。中断后先[核对调用](docs/call-recovery.md#非-200-响应报告用量)与[规划记录](docs/goal-planning-ui.md)，再决定是否重试 |
 | [团队协作](docs/access.md) | 给本地账户和委派令牌划分仓库范围与操作权限，记录审批和配置变更 |
+
+## 核对 Token 用量与费用
+
+打开 **分析与通知 → Token 用量**（`#/tokens`）。[调用明细](docs/reports.md#token-用量)默认展示最近 7 个 UTC 记账日，可按模型、角色、仓库、服务商或任务排行，导出 JSON 汇总。演示调用不计入用量。
+
+- **找出最贵的调用。** 在「长期趋势」查看近 366 天内的[每日或每月峰值](docs/reports.md#按输入输出和缓存查看趋势)。选择「记账费用」，再点「查看留存明细」，调用会[按费用降序排列](docs/reports.md#按记账费用排序)。[整期合计](docs/reports.md#核对整期和归档费用)包含已归档调用，排行只覆盖仍有明细的调用。未记录 Token 的失败请求也可能产生费用。
+- **看缓存用了多少。** [比较输入、输出和缓存读写](docs/reports.md#按输入输出和缓存排行)。总 Token 等于输入加输出，缓存读写已计入输入。没有拆分数据时先看[上报覆盖次数](docs/reports.md#核对用量覆盖)，无法据此确认缓存命中为零。
+- **核对一个目标。** 在「长期目标」选中计划，点 [**查看 Token 用量**](docs/reports.md#查看单个目标的用量)，逐步比较累计费用和留存费用。每步最多保留 100 次调用，累计费用包含已移出明细的调用。独立拆分目标的规划费用另计。
 
 ## 接入真实项目
 
@@ -117,7 +125,7 @@ curl -fsS http://127.0.0.1:8080/readyz
 | OpenAI Agents SDK、Pydantic AI 对接 Anthropic 或 Google | [部署可选网关](docs/providers.md#linux-部署-sdk-网关) · [角色别名](gateway/agents.example.json) · [控制面配置](gateway/forgepilot.example.json) |
 | 自有 SDK 服务 | 按[同步网关协议](docs/providers.md#自建-sdk-网关协议)提供 `GET /models` 与 `POST /runs` |
 
-网关每次只运行一个角色的一轮模型请求。厂商密钥放在网关侧。需要防止旧任务误用改绑后的模型时，可启用[固定别名](docs/providers.md#固定云端-agent)。可[按别名限制输出 Token](docs/providers.md#别名输出上限)。1.105.0 可在[模型服务商](docs/provider-center-ui.md#核对-sdk-输出上限11050)核对编码、审查、规划和独立拆解的请求量与网关上限。 通过[网关用量核对](docs/providers.md#网关用量核对)检查超长回执和[缓存计费](docs/providers.md#sdk-缓存计量)。
+网关每次只运行一个角色的一轮模型请求。厂商密钥放在网关侧。需要防止旧任务误用改绑后的模型时，可启用[固定别名](docs/providers.md#固定云端-agent)。可[按别名限制输出 Token](docs/providers.md#别名输出上限)，并在[模型服务商](docs/provider-center-ui.md#核对-sdk-输出上限11050)核对各角色的请求量与网关上限。
 
 在[模型服务商](docs/provider-center-ui.md)中，可按「仅返修」「CI 失败」等条件筛选角色和备用模型。首选密钥发生切换后，重新读取目录即可核对当前密钥能看到的模型。在[留存调用](docs/provider-center-ui.md#按模型查看用量)中可按模型核对 Token、缓存覆盖、延迟和费用。
 

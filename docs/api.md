@@ -8,7 +8,7 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 
 自带网关对已确认的截断、内容拒绝和要求续写的结果返回 `failed` 与核实后的用量，不提交下一轮。用量冲突、计数类型错误或字段重复时返回 HTTP 502 和 `unknown`，交由控制面核账。`server.py --check` 仅在部署端检查，不新增 HTTP 管理接口。
 
-开发分支的自带网关在 `POST /runs` 返回 `completed` 前按最终编码长度检查 [256 KiB 响应上限](providers.md#生成结果超过响应上限)。恰好达到上限的结果照常返回。超出后返回 HTTP 200、`status=failed` 与原始已校验的 `usage`，不含 `output`。该回执表明请求已经执行，不能按未执行拒绝处理。
+1.107.0 的自带网关在 `POST /runs` 返回 `completed` 前按最终编码长度检查 [256 KiB 响应上限](providers.md#生成结果超过响应上限)。恰好达到上限的结果照常返回。超出后返回 HTTP 200、`status=failed` 与原始已校验的 `usage`，不含 `output`。该回执表明请求已经执行，不能按未执行拒绝处理。
 
 `usage` 保持原有字段。自带网关把[已核实的兼容缓存命中](providers.md#sdk-缓存计量)计入 `cache_read_tokens`，命中量已包含在 `input_tokens` 中。若两个缓存计数都未提供，响应省略拆分。任一有效计数为零时仍保留拆分。
 
@@ -362,7 +362,7 @@ Content-Type: application/json
 
 ## 单个目标用量
 
-开发分支支持 `GET /api/state?view=usage&goal={id}` 和 `GET /api/v1/state?view=usage&goal={id}`。从 `GET /api/goals` 的 `goals[].id` 取 16 位小写十六进制目标编号。所有获准查看该仓库的角色均可读取。凭据无效返回 401，目标不存在或仓库不可见统一返回 404。
+1.107.0 支持 `GET /api/state?view=usage&goal={id}` 和 `GET /api/v1/state?view=usage&goal={id}`。从 `GET /api/goals` 的 `goals[].id` 取 16 位小写十六进制目标编号。所有获准查看该仓库的角色均可读取。凭据无效返回 401，目标不存在或仓库不可见统一返回 404。
 
 响应的 `view` 为 `goal_usage`，`goal_id` 为请求的目标编号。
 

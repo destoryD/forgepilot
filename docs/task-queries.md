@@ -34,7 +34,7 @@
 | `/api/state?view=usage` | [精简用量快照](api.md#留存用量快照)。保留调用顺序、角色与模型、费用、缓存拆分和授权可见的独立规划 |
 | `/api/state?view=usage&goal={id}` | [单个目标用量](api.md#单个目标用量)。`id` 使用目标编号，返回 `view` 为 `goal_usage` 的步骤快照 |
 
-请求完整状态时可直接使用 `/api/state`。开发分支对状态查询中的空参数段返回 400，包括末尾单独的 `?` 或 `&`。反向代理须完整转发 `view` 和 `goal`，避免丢失目标范围。
+请求完整状态时可直接使用 `/api/state`。1.107.0 对状态查询中的空参数段返回 400，包括末尾单独的 `?` 或 `&`。反向代理须完整转发 `view` 和 `goal`，避免丢失目标范围。
 
 摘要每条包含 `id`、`title`、`repo`、`source`、`status`、`archived`、`prioritized`、`attempt`、`max_attempts`、`created_at`、`updated_at`、`next_run`、`pr_number`、`pr_url`、`cost_usd`。可选字段有 `paused`、`labels`、`goal_id`、`depends_on` 和 `issue_number`。审批、复制任务和查看补丁都须先读取最新详情。
 
