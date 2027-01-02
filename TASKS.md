@@ -26,6 +26,8 @@
 - [x] P0 [角色预算边界](docs/testing.md#角色预算边界)。消除主备合计的浮点误拦截，并阻止已耗尽角色额度后的备用请求。
 - [x] P1 [小额账本差额](docs/testing.md#小额账本差额)。费用页、运行报告及 JSON 差额标记使用相同规则。
 
+- [x] 1.107.0 的 [CI](https://github.com/destoryD/forgepilot/actions/runs/53231583965)、[Compose](https://github.com/destoryD/forgepilot/actions/runs/53231583963) 和 [GitHub Packages 上传与回拉](https://github.com/destoryD/forgepilot/actions/runs/53231583974/job/164847377076) 均通过。匿名核对 `1.107.0-preview-da0cb0b0471f` 的 server、runner、gateway 双架构清单，Linux AMD64 和 ARM64 均在列，实际索引摘要与上传结果一致。未更新 `latest`。
+
 ## 1.106.0 批次验收
 
 - [x] P1 [汇总费用显示](docs/testing.md#小额费用显示)。核对同一组调用的两种加总顺序、站内预算提醒与原始导出。
