@@ -3,6 +3,8 @@
 package pilot
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -216,4 +218,186 @@ func TestSDKGatewayLoopback(t *testing.T) {
 	if !slices.Equal(sent, expected) {
 		t.Fatal("unexpected request sequence", sent)
 	}
+	t.Run("workflow", func(t *testing.T) {
+		runSDKWorkflow(t, base, key, aliases, pinned)
+	})
+}
+
+// Exercise the persisted scheduler path as well as isolated client calls.
+// The repository, test command and publication destination are all local fixtures.
+func runSDKWorkflow(t *testing.T, base, key string, aliases map[string]string, pinned bool) {
+	old, repo := liveHarness(t)
+	cfg := old.defaults
+	cfg.Data, cfg.Approval = t.TempDir(), true
+	cfg.Protocol, cfg.Endpoint = agent.ProtocolAgentSDK, base
+	cfg.Model, cfg.Reviewer = aliases["claude"], aliases["gemini"]
+	profile := func(model string) agent.Profile {
+		return agent.Profile{Model: model, MaxTokens: 1536, InputPrice: 2, OutputPrice: 5, CacheReadPrice: .5, CacheWritePrice: 4}
+	}
+	cfg.Team = &AgentTeam{Main: profile(cfg.Model), Reviewer: profile(cfg.Reviewer),
+		Planner: OptionalAgent{Enabled: true, Profile: profile(aliases["oa"])}}
+	roles := []struct {
+		stage, role, alias      string
+		read, write             int
+		readUSD, writeUSD, cost float64
+	}{
+		{"plan", "planner", "oa", 18, 0, .000009, 0, .000109},
+		{"code", "main", "claude", 2, 3, .000001, .000012, .000139},
+		{"review", "reviewer", "gemini", 0, 0, 0, 0, .000136},
+	}
+	transport := &http.Transport{Proxy: nil}
+	defer transport.CloseIdleConnections()
+	var posts, catalogs, checks int
+	wantCatalogs := 0
+	if pinned {
+		wantCatalogs = 1
+	}
+	wire := settingsTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "Bearer "+key {
+			return nil, errors.New("unexpected workflow credential")
+		}
+		switch {
+		case r.Method == "GET" && r.URL.String() == base+"/models":
+			catalogs++
+		case r.Method == "POST" && r.URL.String() == base+"/runs":
+			if posts >= len(roles) || r.GetBody == nil {
+				return nil, errors.New("unexpected workflow generation")
+			}
+			want := roles[posts]
+			posts++
+			body, err := r.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			defer body.Close()
+			var run struct {
+				Model, Input string
+				Limit        int `json:"max_output_tokens"`
+			}
+			var input struct {
+				Advice  string
+				Files   map[string]string `json:"file_excerpts"`
+				Changes []struct{ Path, Before, After string }
+			}
+			if json.NewDecoder(body).Decode(&run) != nil || run.Model != aliases[want.alias] || run.Limit != 1536 ||
+				json.Unmarshal([]byte(run.Input), &input) != nil {
+				return nil, errors.New("unexpected workflow model, output limit or input for " + want.role)
+			}
+			if want.stage == "review" {
+				if checks != 1 || len(input.Changes) != 1 || input.Changes[0].Path != "src/y" ||
+					input.Changes[0].Before != "old" || input.Changes[0].After != "new" {
+					return nil, errors.New("reviewer did not receive the tested change")
+				}
+			} else if checks != 0 || input.Files["src/y"] != "old" || len(input.Changes) != 0 ||
+				want.stage == "code" && !strings.Contains(input.Advice, "verify-y-transition") {
+				return nil, errors.New("missing workflow source or advice for " + want.role)
+			}
+		default:
+			return nil, errors.New("unexpected workflow destination")
+		}
+		return transport.RoundTrip(r)
+	})
+	client := &agent.Client{APIKey: key, HTTPClient: &http.Client{Transport: wire, Timeout: 10 * time.Second}}
+	open := func() *Engine {
+		e, err := Open(cfg, repo, client, func(ctx context.Context, image string, cmd []string, files map[string]string) (string, error) {
+			checks++
+			return old.test(ctx, image, cmd, files)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { e.Close() })
+		return e
+	}
+	e := open()
+	// Keep the daily ledger stable if the loopback run spans UTC midnight.
+	e.db.Day = now().AddDate(0, 0, 1).Format(time.DateOnly)
+	if n, err := e.Scan(t.Context(), "issue"); err != nil || n != 1 {
+		t.Fatal("scan", n, err)
+	}
+	sub, job, ok := e.claim(t.Context())
+	if !ok {
+		t.Fatal("task not claimed")
+	}
+	checkCallSpend(t, .710272, e.reserved)
+	e.work(t.Context(), sub, job)
+	ready := e.find(job.ID)
+	approval, journal := ready.ApprovalID, ready.JournalDigest
+	_, viewer, err := e.MintForRepos("meter reader", "viewer", 1, []string{job.Repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(e *Engine) {
+		t.Helper()
+		task := e.find(job.ID)
+		pub := e.db.Pending[job.ID]
+		if task.Status != "awaiting_approval" || approval == "" || task.ApprovalID != approval ||
+			task.Summary != "Update y" || task.JournalDigest != journal || digest(pub) != journal ||
+			pub.Original["src/y"] != "old" || pub.Changes["src/y"] != "new" || len(repo.publications) != 0 || e.step(t.Context()) {
+			t.Fatal("approval gate", task.Status, task.Error)
+		}
+		if posts != 3 || checks != 1 || catalogs != wantCatalogs || len(e.db.Inflight) != 0 || e.reserved != 0 || len(task.Calls) != 3 {
+			t.Fatalf("posts=%d tests=%d catalogs=%d inflight=%d reserved=%f calls=%d", posts, checks, catalogs, len(e.db.Inflight), e.reserved, len(task.Calls))
+		}
+		for i, want := range roles {
+			c := task.Calls[i]
+			u := agent.Usage{Input: 43, Output: 10, CacheRead: want.read, CacheWrite: want.write}
+			if c.Stage != want.stage || c.Model != aliases[want.alias] || c.Status != "ok" || c.Estimated || c.Usage != u {
+				t.Fatalf("%s call %d has incorrect stage or usage", want.role, i)
+			}
+			checkCallSpend(t, want.readUSD, c.CacheReadUSD)
+			checkCallSpend(t, want.writeUSD, c.CacheWriteUSD)
+			checkCallSpend(t, want.cost, c.Cost, e.db.RoleSpend[want.role])
+		}
+		attempts := e.db.History[job.ID]
+		if len(attempts) != 1 || attempts[0].Calls != 3 || attempts[0].Decision != "" || attempts[0].Review == "" {
+			t.Fatal("missing approval history")
+		}
+		checkCallSpend(t, .000384, task.Cost, e.db.Spent, e.db.RepoSpend[task.Repo], attempts[0].Cost)
+		h := readTokenHistory(t, e, viewer)
+		if h.Partial || h.Planning || len(h.Rows) != 1 {
+			t.Fatal("unexpected scoped token history", h)
+		}
+		row := h.Rows[0]
+		if row.Repo != job.Repo || row.Kind != "task" || row.Calls != 3 || row.Input != 129 || row.Output != 30 ||
+			row.Read != 20 || row.Write != 3 || row.Coverage.Known != 3 || row.Coverage.Reported != 2 {
+			t.Fatal("incorrect task usage", row)
+		}
+		checkCallSpend(t, .000384, row.Cost)
+		if bytes.Contains(callSnapshot(t, e), []byte(key)) {
+			t.Fatal("credential persisted")
+		}
+	}
+	check(e)
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e = open()
+	check(e)
+	if err := e.DecideWithOverlap(viewer, job.ID, approval, "approve", "", OverlapConfirmation{}); err == nil || !strings.Contains(err.Error(), "审批权限") {
+		t.Fatal("expected a permission denial for the usage reader", err)
+	}
+	check(e)
+	if err := e.RevokeToken(viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := e.TokenHistoryView(viewer, ""); !errors.Is(err, ErrAccountCredentials) || v.Body != nil {
+		t.Fatal("revoked reader retained access to history")
+	}
+	if err := e.Decide(job.ID, approval, "approve", ""); err != nil || !e.step(t.Context()) ||
+		len(repo.publications) != 1 || digest(repo.publications[0]) != journal || len(e.db.Pending) != 0 ||
+		posts != 3 || checks != 1 || e.find(job.ID).Status != "pr_open" {
+		t.Fatal("local publication after approval", err)
+	}
+	checkCallSpend(t, .000384, e.db.Spent)
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	e = open()
+	if e.step(t.Context()) || len(repo.publications) != 1 || len(e.db.Pending) != 0 || e.find(job.ID).Status != "pr_open" ||
+		posts != 3 || checks != 1 || catalogs != wantCatalogs {
+		t.Fatal("approved publication was lost or replayed on restart")
+	}
+	checkCallSpend(t, .000384, e.db.Spent)
+	t.Log("three SDK roles, 159 tokens, 0.000384 USD, scoped viewer, restart and one approved local publication verified")
 }

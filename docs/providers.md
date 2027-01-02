@@ -128,6 +128,10 @@ writer=$(docker compose -p forgepilot-sdk run --rm --no-deps -T gateway /opt/ven
 | [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | 普通输入加上缓存读取和创建构成总输入。若提供缓存创建时长明细，还要与创建总量核对 |
 | [Gemini](https://aistudio.google.com/api-reference/generate-content) | 在单轮无工具模式下，提示、候选输出和思考用量之和等于总数。缓存读取已包含在提示中 |
 
+### 按角色分配不同 SDK
+
+可以在同一网关中为规划、编码和审查分别配置不同的模型别名。先核对目录里的输出上限，再在角色配置中选择对应别名并填写该模型的单价。新建一条需审批的任务，在用量分析中按任务核对三个角色的费用。缓存读写已经包含在输入中。要在无云账户的环境验证这一流程，参见[跨 SDK 工作流](testing.md#跨-sdk-工作流)。
+
 ### SDK 缓存计量
 
 开发分支的自带网关可通过 `openai-agents` 识别 DeepSeek 兼容回执中的 `usage.prompt_cache_hit_tokens`。它与 `prompt_tokens_details.cached_tokens` 表示同一批读取，两者同时出现时必须一致。`prompt_cache_miss_tokens` 仅用于核对输入总量，不能按缓存写入计费。若只报告未命中却没有任何读取计数，网关不会反推折扣。

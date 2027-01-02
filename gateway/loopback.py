@@ -29,10 +29,26 @@ async def once(pinned):
         async def provider(request):
             sdk = ALIASES[request.path_params["alias"]]
             body = await request.body()
-            assert b"private-fixture-value" not in body and b"src/count.go" in body
+            assert b"private-fixture-value" not in body
             assert b"offline-gateway-test-key" not in body
             assert any("test-upstream-credential" in value for value in request.headers.values())
             calls.append(sdk)
+            if b"src/y" in body:
+                # One engine task, with the output of each stage used by the next.
+                if sdk == "openai-agents":
+                    data = answer(sdk, MODELS[sdk], '{"advice":"verify-y-transition"}')
+                    data["usage"].pop("prompt_tokens_details")
+                    data["usage"].update(prompt_cache_hit_tokens=18, prompt_cache_miss_tokens=25)
+                elif sdk == "pydantic-anthropic":
+                    assert b"verify-y-transition" in body
+                    data = answer(sdk, MODELS[sdk],
+                                  '{"summary":"Update y","edits":[{"path":"src/y","before":"old","after":"new"}]}')
+                else:
+                    assert b"old" in body and b"new" in body
+                    data = answer(sdk, MODELS[sdk])
+                    data["usageMetadata"]["cachedContentTokenCount"] = None
+                return JSONResponse(data)
+            assert b"src/count.go" in body
             turn = calls.count(sdk)
             if turn == 2:
                 # Successful, metered model run, but no review decision.
@@ -79,6 +95,7 @@ async def once(pinned):
                 "^TestSDKGatewayLoopback$", "./internal/pilot", env=env,
                 cwd=Path(__file__).resolve().parents[1])
             expected = [sdk for sdk in MODELS for _ in range(5)] + ["openai-agents"] * 2
+            expected += list(MODELS)  # planner, writer, reviewer
             if await proc.wait() != 0 or calls != expected:
                 raise SystemExit("gateway integration failed")
         finally:
