@@ -12,9 +12,20 @@
     // below a half-microdollar. Correct only display ties, never the ledger.
     const micros=n*1e6;
     const gap=Math.floor(micros)+.5-micros;
-    const tolerance=Math.min(2*Number.EPSILON*micros,1e-6);
+    // A task retains up to 100 calls, a plan window 64. Allow the
+    // rounding error of a full tail, capped at one trillionth of a dollar.
+    const tolerance=Math.min(64*Number.EPSILON*micros,1e-6);
     if (micros<Number.MAX_SAFE_INTEGER && gap>=0 && gap<=tolerance) n=Math.ceil(micros)/1e6;
     return "$"+dollars.format(n || 0);
+  }
+  // A tiny second charge can disappear in the floating-point sum.
+  // Both pages know whether more than one group has a positive cost.
+  function costShare(cost,total,split) {
+    if(!total) return "—";
+    if(!cost) return "0.0%";
+    if(!split) return "100.0%";
+    const fraction=cost/total;
+    return fraction<.001?"＜0.1%":fraction>.999?"＞99.9%":(fraction*100).toFixed(1)+"%";
   }
   // Allow summation noise, but never call visibly different charges equal.
   function costMismatch(a,b) {
@@ -198,5 +209,5 @@
     const entries=Array.from(models);
     return provider===undefined?entries:entries.filter(([key])=>JSON.parse(key)[0]===provider);
   }
-  window.ForgeReportData = Object.freeze({snapshotOf,usageSnapshotOf,readReport,readUsage,modelOptions,malformed,usd,costMismatch,date,day,pullKey,reviewRejected});
+  window.ForgeReportData = Object.freeze({snapshotOf,usageSnapshotOf,readReport,readUsage,modelOptions,malformed,usd,costShare,costMismatch,date,day,pullKey,reviewRejected});
 })();

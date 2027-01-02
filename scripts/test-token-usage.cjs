@@ -193,10 +193,45 @@ module.exports = async ({page,url,snap}) => {
     assert.equal(await calls.count(),5);
     await groups.filter({hasText:"compass-1"}).click();
     assert.equal(await calls.count(),1);
-    for (const [sort,top] of [["read","harbor"],["output","harbor"],["calls","harbor"],["input","aurora"],["total","aurora"]]) {
+    const rank=async (sort,top)=>{
       await choose("sort",sort,59600);
       assert.ok((await groups.first().innerText()).includes(top+" / atlas-2"),sort);
+    };
+    const details=async (order,values)=>{
+      assert.ok((await el("detail-summary").innerText()).includes(order),order);
+      assert.deepEqual(await calls.locator("b").allTextContents(),values,order);
+    };
+    for(const mobile of [false,true]) {
+      if(mobile) await page.setViewportSize({width:320,height:720});
+      await rank("input","aurora");
+      await details("按输入降序",["输入 11,000","输入 7,000","输入 7,000","输入 6,000"]);
+      // Equal inputs use the more recent receipt, not the fixture order.
+      assert.match(await calls.nth(1).innerText(),/2026-06-16/);
+      assert.match(await calls.nth(2).innerText(),/2026-06-11/);
+      await rank("read","harbor");
+      await details("按缓存读取降序",["缓存读取 4,200","缓存读取 2,800","缓存读取 2,100","缓存读取 1,800","缓存读取 —"]);
+      await rank("output","harbor");
+      await details("按输出降序",["输出 1,700","输出 1,500","输出 1,200","输出 1,100","输出 —"]);
+      await rank("calls","harbor");
+      await details("按时间倒序",["5,000 Token","用量未记录","3,300 Token","7,700 Token","5,200 Token"]);
+      await rank("write","aurora");
+      await groups.filter({hasText:"harbor"}).click();
+      // The newer missing receipt must rank below a measured cache miss.
+      await details("按缓存写入降序",["缓存写入 300","缓存写入 200","缓存写入 100","缓存写入 0","缓存写入 —"]);
+      assert.match(await calls.first().innerText(),/harbor \/ atlas-2.*market\/catalog.*7,700 Token/s);
+      await layout();
+      await el(mobile?"detail":"breakdown").evaluate(n=>n.scrollIntoView({block:"start"}));
+      await snap(mobile?"mobile-tokens-cache-write":"tokens-cache-write");
+      const [file]=await Promise.all([page.waitForEvent("download"),el("export").click()]);
+      const data=JSON.parse(fs.readFileSync(await file.path(),"utf8"));
+      assert.equal(data.sort,"write");
+      assert.equal(data.metrics.write,2200);
+      assert.deepEqual(data.groups.map(g=>[g.name,g.write]),[
+        ["aurora / atlas-2",1500],["harbor / atlas-2",600],["aurora / compass-1",100]
+      ]);
     }
+    await page.setViewportSize(desktop);
+    await rank("total","aurora");
     for (const [group,size] of [["agent",3],["repo",2],["provider",2],["task",3]]) {
       await choose("group",group,59600);
       assert.equal(await groups.count(),size,group);

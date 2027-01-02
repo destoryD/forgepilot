@@ -1,19 +1,10 @@
 "use strict";
 (() => {
-  const {readUsage,modelOptions,date,usd,malformed}=window.ForgeReportData;
-  const {analyze,bounds,dimensions,hasMetric,retained,traceTotals}=window.ForgeTokenData;
+  const {readUsage,modelOptions,date,usd,costShare,malformed}=window.ForgeReportData;
+  const {analyze,bounds,dimensions,hasMetric,callMetric,callOrder,retained,traceTotals}=window.ForgeTokenData;
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const number=n=>n.toLocaleString("zh-CN");
   const percent=(a,b)=>b?(100*a/b).toFixed(1)+"%":"—";
-  // Fees can span many orders of magnitude. A tiny positive charge can
-  // even disappear from the total when added to a much larger amount.
-  function costShare(cost,total,split) {
-    if(!total) return "—";
-    if(!cost) return "0.0%";
-    if(!split) return "100.0%";
-    const fraction=cost/total;
-    return fraction<.001?"＜0.1%":fraction>.999?"＞99.9%":percent(cost,total);
-  }
   const value=(row,field="total")=>row.reported?number(row[field]):"—";
   const interval=b=>b.start===b.end?date(b.start):date(b.start)+" 至 "+date(b.end);
   const rangeLabel=b=>interval(b)+" · "+(b.reported?
@@ -125,8 +116,8 @@
                 </select>
                 <select id="tokens-sort" aria-label="排行依据">
                   <option value="total">总 Token</option><option value="input">输入</option>
-                  <option value="output">输出</option><option value="read">缓存读取</option><option value="calls">调用次数</option>
-                  <option value="cost">记账费用</option>
+                  <option value="output">输出</option><option value="read">缓存读取</option>
+                  <option value="write">缓存写入</option><option value="calls">调用次数</option><option value="cost">记账费用</option>
                 </select>
               </div>
               <p id="tokens-cost-basis" hidden></p>
@@ -186,12 +177,17 @@
       const r=result.ranked[selected];
       if(!r) return;
       set("name",r.name);
-      const order=el("sort").value==="cost"?"按费用降序":"按用量降序";
+      const field=el("sort").value;
+      const metric=el("sort").selectedOptions[0].textContent;
+      const order=field==="calls"?"按时间倒序":field==="cost"?"按费用降序":"按"+metric+"降序";
+      const component=["input","output","read","write"].includes(field);
       set("detail-summary",number(r.calls)+" 次调用 · "+(r.reported?number(r.total)+" Token":"用量未记录")+" · "+usd(r.cost)+" · "+order);
       el("calls").replaceChildren(...r.rows.slice(callStart,callStart+size).map(c=>{
         const li=node("li"),top=node("div","tu-line"),meta=node("div","tu-meta");
-        const used=c.input+c.output;
-        top.append(node("strong","",s.agents.get(c.agent)),node("b","",used?number(used)+" Token":"用量未记录"));
+        const used=c.input+c.output, total=used?number(used)+" Token":"用量未记录";
+        const amount=callMetric(c,field);
+        const primary=component?metric+" "+(amount===null?"—":number(amount)):total;
+        top.append(node("strong","",s.agents.get(c.agent)),node("b","",primary));
         const flags=[c.rejected?"要求修改":({ok:"成功",failed:"失败",interrupted:"中断"})[c.status]];
         if(c.fallback) flags.push("备用");
         if(c.estimated) flags.push(used?"含估算":"费用估算");
@@ -204,9 +200,13 @@
             else notify("任务已不可用，请刷新 Token 用量。",true);
           }));
         } else if(c.task!==null) meta.append(node("span","","任务 "+c.task.slice(0,8)));
-        li.append(top,node("span","tu-sub",s.models.get(c.model)+" · "+c.repo));
-        if(used) li.append(node("span","tu-sub","输入 "+number(c.input)+" · 输出 "+number(c.output)+
-          (c.cacheReported?" · 缓存读 / 写 "+number(c.read)+" / "+number(c.write):"")));
+        li.append(top,node("span","tu-sub",s.models.get(c.model)+" · "+c.repo+(component?" · "+total:"")));
+        if(used) {
+          const usage=node("span","tu-sub tu-usage");
+          usage.append(node("span","","输入 "+number(c.input)),node("span","","输出 "+number(c.output)));
+          if(c.cacheReported) usage.append(node("span","","缓存读 / 写 "+number(c.read)+" / "+number(c.write)));
+          li.append(usage);
+        }
         li.append(meta);
         return li;
       }));
@@ -215,9 +215,7 @@
     function choose(index,jump) {
       selected=index;
       callStart=0;
-      const byCost=el("sort").value==="cost";
-      result.ranked[index].rows.sort((a,b)=>
-        (byCost ? b.cost_usd-a.cost_usd : (b.input+b.output)-(a.input+a.output)) || b.at-a.at);
+      result.ranked[index].rows.sort(callOrder(el("sort").value));
       for(const item of el("groups").children) item.setAttribute("aria-pressed",String(+item.dataset.tokenGroup===index));
       showCalls();
       if(jump && matchMedia("(max-width:820px)").matches) el("name").focus();

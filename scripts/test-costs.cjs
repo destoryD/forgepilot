@@ -288,12 +288,38 @@ module.exports = async ({page,url,snap}) => {
     await select("provider","p:extra10",1);
     const unknownProvider=liveReport();
     delete unknownProvider.tasks[0].agent_calls.at(-1).provider;
+    // A separate May role keeps the existing month and request counts intact.
+    const past=unknownProvider.tasks[0];
+    past.agent_calls.unshift(...[1.5,.000504,0].map((cost_usd,i)=>({
+      ...past.agent_calls[0],provider:["aurora","harbor",""][i],name:"对账",cost_usd,
+      status:i===1?"ok":"failed",fallback:i===2
+    })));
+    past.cost_usd+=1.500504;
     await refresh(unknownProvider);
     await el("warning").waitFor();
     assert.equal(await groups.count(),0,"an unavailable filter must not broaden the scope");
     assert.equal(await calls.count(),0,"unavailable provider must not match unknown providers");
     assert.equal(await page.locator("#costs-call-pager button").count(),0);
     assert.equal(await el("total").innerText(),"—");
+    await el("reset").click();
+    await total(10);
+    await el("advanced").click();
+    await el("agent").selectOption(JSON.stringify(["code","对账"]));
+    await el("period").selectOption("all");
+    const shares=async (kind,expected)=>{
+      await el("kind").selectOption(kind);
+      assert.deepEqual(await groups.locator(".cs-line:last-child > span:last-child").allInnerTexts(),expected);
+      const accessible=await groups.locator("meter:visible").evaluateAll(nodes=>nodes.map(n=>n.getAttribute("aria-valuetext")));
+      assert.deepEqual(accessible,kind==="fallback"?[]:expected);
+    };
+    for(const viewport of [desktop,{width:320,height:680}]) {
+      await page.setViewportSize(viewport);
+      await shares("all",["＞99.9%","＜0.1%","0.0%"]);
+      await screenshot();
+      await shares("failed",["100.0%","0.0%"]);
+      await shares("fallback",["—"]);
+    }
+    await page.setViewportSize(desktop);
     await el("reset").click();
     await total(10);
     await refresh({...report,view:"summary"});

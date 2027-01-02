@@ -83,7 +83,7 @@ go run ./cmd/forgepilot
 | [核对退回意见](docs/task-controls.md#人工退回与重试) | 已有 PR 的返修会合并最新 PR 反馈与人工意见。审查模型未给出有效结论时停止自动重发，人工可先核对费用和原审查角色 |
 | [复用已测试的补丁](docs/agents.md#单次重审) | 审查输入超限或网关明确拒绝时，可保留符合条件的补丁。调整配置、核对角色和费用后，单独复测和重审，省去重新编码 |
 | [跟进草稿 PR](docs/github.md) | 跟踪 CI 与审查反馈，返修时更新原分支。[发布登记前中断](docs/call-recovery.md#发布前中断)时先核账，手动重试保留原审查阶段和反馈 |
-| [分析 Token 用量](docs/reports.md#token-用量) | 按服务商、模型、角色、仓库和任务排查消耗。查看近 366 天的日月趋势，从[用量或费用峰值追溯留存调用](docs/reports.md#从峰值查看留存明细)。按[记账费用排序](docs/reports.md#按记账费用排序)，找出未上报 Token 的高费用调用，[核对整期、留存与归档](docs/reports.md#核对整期和归档费用)，检查[用量和缓存拆分覆盖次数](docs/reports.md#核对用量覆盖)并导出 |
+| [分析 Token 用量](docs/reports.md#token-用量) | 按模型、角色、仓库、服务商或任务[比较输入输出和缓存读写](docs/reports.md#按输入输出和缓存排行)。从 366 天内的[费用峰值](docs/reports.md#从峰值查看留存明细)查找[最贵的调用](docs/reports.md#按记账费用排序)，[核对留存与归档](docs/reports.md#核对整期和归档费用)，检查[用量和缓存覆盖](docs/reports.md#核对用量覆盖)并导出 |
 | [控制费用](docs/allowance.md) | 配置[单价与预算](docs/configuration.md#预算金额)，按仓库、角色和模型查费用。错误响应仅报告总消耗时也会停止重发。发生中断后，[核对调用](docs/call-recovery.md#非-200-响应报告用量)与[规划记录](docs/goal-planning-ui.md#规划被网关拒绝)，确认费用后再决定是否重试 |
 | [团队协作](docs/access.md) | 给本地账户和委派令牌划分仓库范围与操作权限，记录审批和配置变更 |
 

@@ -2,6 +2,7 @@
 const assert=require("node:assert/strict");
 global.window ??= {};
 require("../internal/web/static/report-data.js");
+require("../internal/web/static/token-data.js");
 require("../internal/web/static/token-history.js");
 const {snapshot,summarize,traceScope}=window.ForgeTokenHistoryData;
 const reject=fn=>assert.throws(fn,e=>e===window.ForgeReportData.malformed);
@@ -41,6 +42,41 @@ for(const b of [retained.total,...retained.series,traceScope(retained,retained.s
   assert.ok(!Object.hasOwn(b,"archived_usage"));
 }
 assert.deepEqual(raw,original,"summaries must not mutate the authenticated snapshot");
+
+{
+  // At $0.50/$1.25 per million, 69 equal planning charges land on a
+  // half-microdollar. History starts with the five evicted receipts, while
+  // the detail view adds those five after summing the 64 retained calls.
+  const {usageSnapshotOf,usd}=window.ForgeReportData;
+  const {retained,traceTotals}=window.ForgeTokenData;
+  const tag="same-snapshot",kind="planning",charge=(340*.5+82*1.25)/1e6;
+  assert.equal(charge,.0002725);
+  const sum=n=>usage(n*340,n*82,Array(n).fill(charge).reduce((a,b)=>a+b,0));
+  const row={...base,kind,day,calls:69,archived:5,...sum(69),archived_usage:sum(5)};
+  const history=summarizeRows([row],{unit:"day",repo,kind});
+  history.metric="cost_usd";
+  const scope={...traceScope(history,history.series.at(-1)),tag};
+  const report=usageSnapshotOf({view:"usage",mode:"live",day,spent_usd:row.cost_usd,
+    repo_limits:{},repositories:[repo],tasks:[],planning_at_cap:true,
+    labels:[{stage:"goal",name:"规划",provider:"default",model:"planner-v1"}],
+    planning_calls:Array.from({length:64},()=>({repo,estimated:false,
+      call:{label:0,time:day+"T12:00:00Z",status:"ok",...sum(1)}}))});
+  const slice=retained(report,scope);
+  assert.deepEqual([scope.calls,scope.input,scope.output,slice.calls.length],[69,23460,5658,64]);
+  const combined=sum(64).cost_usd+row.archived_usage.cost_usd;
+  assert.notEqual(scope.cost_usd,combined,"fixture must exercise different summation orders");
+  assert.deepEqual(traceTotals(slice,scope,tag),{
+    period:{calls:69,...sum(69)},retained:{calls:64,...sum(64)},archived:{calls:5,...sum(5)}
+  });
+  assert.equal(usd(scope.cost_usd),"$0.018803");
+  assert.equal(usd(combined),"$0.018803");
+  // A genuine charge below the rounding boundary still cannot reconcile.
+  const lower=.01880249999;
+  assert.equal(usd(lower),"$0.018802");
+  assert.equal(traceTotals(slice,{...scope,cost_usd:lower},tag),undefined);
+  assert.equal(traceTotals(slice,{...scope,input:scope.input-1,output:scope.output+1},tag),undefined);
+  assert.equal(traceTotals(slice,scope,"new-snapshot"),undefined);
+}
 
 // A missing split at either end of a month leaves its subtotal unknown.
 // Other months and filtered views still have their own independent evidence.

@@ -6,7 +6,7 @@ global.window ??= {};
 require("../internal/web/static/report-data.js");
 require("../internal/web/static/token-data.js");
 const {snapshotOf,day,date,malformed}=window.ForgeReportData;
-const {analyze,bounds,dimensions,hasMetric,retained}=window.ForgeTokenData;
+const {analyze,bounds,dimensions,hasMetric,callMetric,callOrder,retained}=window.ForgeTokenData;
 
 {
   const {traceTotals}=window.ForgeTokenData;
@@ -176,6 +176,32 @@ assert.equal(namesBy("total")[0],"unreported");
 assert.equal(namesBy("calls")[0],"unknown");
 assert.equal(namesBy("input").at(-2),"output-only");
 assert.equal(namesBy("input").at(-1),"unknown");
+{
+  const mix=snapshotOf({...report,tasks:[task("metrics",shop,
+    call(end+"T09:00:00Z",100,1,.25,{name:"large"}),
+    call(end+"T08:00:00Z",20,0,.50,{name:"read"},{cache_read_tokens:15,cache_write_tokens:0}),
+    call(end+"T07:00:00Z",20,30,.50,{name:"write"},{cache_read_tokens:0,cache_write_tokens:12}),
+    call(end+"T10:00:00Z",0,0,1,{name:"missing",estimated:true,status:"failed"}),
+    call(end+"T11:00:00Z",0,15,0,{name:"only-output"}),
+    call(end+"T06:00:00Z",40,5,.125,{name:"invalid"},{cache_write_tokens:41})
+  )]});
+  const list=sort=>analyze(mix,{...bounds(mix,"today"),group:"agent",sort}).ranked;
+  const writes=list("write");
+  assert.deepEqual(writes.slice(0,2).map(r=>r.write),[12,0]);
+  assert.deepEqual(writes.map(r=>hasMetric(r,"write")),[true,true,false,false,false,false]);
+  const single=analyze(mix,{...bounds(mix,"today"),group:"model",sort:"write"}).ranked[0];
+  const names=rows=>rows.map(c=>JSON.parse(c.agent)[1]);
+  const order=field=>names(single.rows.sort(callOrder(field)));
+  assert.deepEqual(order("write"),["write","read","only-output","missing","large","invalid"]);
+  assert.deepEqual(single.rows.map(c=>callMetric(c,"write")),[12,0,null,null,null,null]);
+  assert.deepEqual(order("read").slice(0,2),["read","write"]);
+  assert.deepEqual(order("input"),["large","invalid","read","write","only-output","missing"]);
+  assert.deepEqual(order("output"),["write","only-output","invalid","large","read","missing"]);
+  assert.deepEqual(order("calls"),["only-output","missing","large","read","write","invalid"]);
+  assert.deepEqual(order("cost"),["missing","read","write","large","invalid","only-output"]);
+  assert.deepEqual(order("total"),["large","write","invalid","read","only-output","missing"]);
+  assert.deepEqual(names(mix.calls),["large","read","write","missing","only-output","invalid"]);
+}
 // Match Usage.CacheReported even if an older report explicitly includes
 // a zero alongside output only. A split requires positive input.
 const outputOnly=snapshotOf({...report,tasks:[task("output",shop,

@@ -1,12 +1,11 @@
 "use strict";
 (() => {
-  const {readUsage,modelOptions,malformed,usd,costMismatch,date}=window.ForgeReportData;
+  const {readUsage,modelOptions,malformed,usd,costShare,costMismatch,date}=window.ForgeReportData;
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const states={ok:"成功",failed:"失败",interrupted:"中断",simulated:"模拟"};
   const failed=c=>c.status==="failed" || c.status==="interrupted";
   const kinds={all:()=>true,estimated:c=>c.estimated,fallback:c=>c.fallback,failed,rejected:c=>c.rejected};
   const count=n=>n.toLocaleString("zh-CN");
-  const ratio=(n,d)=>d?(n*100/d).toFixed(1)+"%":"—";
   const stamp=s=>new Date(s).toISOString().slice(0,19).replace("T"," ");
   const element=(tag,cls,content)=>{
     const node=document.createElement(tag);
@@ -206,6 +205,7 @@
     }
     function ranks() {
       const start=rankPage*pageSize;
+      const split=ranking[1]?.total>0;
       const buttons=ranking.slice(start,start+pageSize).map((row,i)=>{
         const b=element("button","cs-rank");
         b.type="button";
@@ -215,9 +215,12 @@
         name.append(element("strong","",display(group.value,row.key)),element("strong","",usd(row.total)));
         const meter=element("meter");
         meter.min=0;meter.max=totals.total||1;meter.value=row.total;
+        const share=costShare(row.total,totals.total,split);
+        meter.hidden=!totals.total;
         meter.setAttribute("aria-label","费用占比");
+        meter.setAttribute("aria-valuetext",share);
         const sub=element("span","cs-line");
-        sub.append(element("span","",count(row.rows.length)+" 次调用"),element("span","",ratio(row.total,totals.total)));
+        sub.append(element("span","",count(row.rows.length)+" 次调用"),element("span","",share));
         b.append(name,meter,sub);
         b.onclick=()=>{
           select(start+i);
