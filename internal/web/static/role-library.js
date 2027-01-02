@@ -74,7 +74,7 @@
   function profile(p,role,cfg) {
     const optional = ["planner","repair","specialist"].includes(role);
     const custom = role==="specialist";
-    record(p,[...fieldNames,...(optional ? ["enabled"] : []),...(custom ? ["stage","name","when","parallel","depends_on","sources","advice_from"] : [])]);
+    record(p,[...fieldNames,...(optional ? ["enabled"] : []),...(custom ? ["stage","name","when","parallel","depends_on","sources","repositories","advice_from"] : [])]);
     if(optional) check(typeof p.enabled==="boolean","可选角色必须指定布尔值 enabled。");
     if(custom) check(typeof p.name==="string" && p.name.trim() && ["plan","review"].includes(p.stage),"请检查子 Agent 名称与执行阶段。");
     check(!p.retry_delay_seconds || p.rate_limit_retries>0,"请先启用限流重试，再设置首次等待。");
@@ -86,7 +86,7 @@
     const routes = [p,...(p.fallback?[p.fallback]:[])];
     for(const route of routes) {
       for(const [key,value] of Object.entries(route)) {
-        if(["fallback","enabled","parallel","depends_on","sources","advice_from"].includes(key)) continue;
+        if(["fallback","enabled","parallel","depends_on","sources","repositories","advice_from"].includes(key)) continue;
         if(key==="rate_limit_retries" || key==="retry_delay_seconds") {
           const max=key==="rate_limit_retries" ? 2 : 60;
           check(Number.isInteger(value) && value>=0 && value<=max,"限流重试次数应为 0–2 的整数，首次等待应为 0–60 秒的整数。");
@@ -128,9 +128,15 @@
     for(const role of fixed) profile(team[role],role,config);
     if(team.specialists!==undefined) {
       check(Array.isArray(team.specialists) && team.specialists.length<=6,"最多可配置 6 个自定义子 Agent。");
+      const repos=new Set((cfg.repositories || []).map(r=>r.name));
       const previous = new Map([["规划",{stage:"plan",enabled:team.planner.enabled}],["审查",{stage:"review",enabled:true}]]);
       for(const s of team.specialists) {
         profile(s,"specialist",config);
+        if(s.repositories!==undefined) {
+          check(window.ForgeOrchestration.validRepos(s.repositories) && s.repositories.every(name=>repos.has(name)),
+            "请指定 1–256 个不重复、已配置的仓库，名称区分大小写。不限仓库时请省略 repositories。");
+          for(const name of s.repositories) cleanText(name);
+        }
         if (s.advice_from!==undefined) {
           check(window.ForgeOrchestration.validAdvice(s.advice_from),
             "规划建议来源必须是无重复的角色名称数组。不接收请填 []，接收全部已完成批次请省略 advice_from。");
@@ -154,6 +160,7 @@
             check(parent && parent.stage===s.stage && (!s.enabled || parent.enabled) && (!parent.when || s.when===parent.when),
               "请检查前置角色的名称、顺序、阶段、启用状态和执行条件。");
             check(window.ForgeOrchestration.coversSources(parent,s),"前置角色的任务来源须覆盖当前角色的所有来源。");
+            check(window.ForgeOrchestration.coversRepositories(parent,s),"前置角色须覆盖当前角色的所有适用仓库。");
           }
         }
         previous.set(s.name,s);
@@ -195,7 +202,7 @@
           <input type="file" hidden accept=".json,application/json" data-rl="import">
           <small>JSON · 128 KiB 以内</small>
         </div>
-        <p>角色文件包含模型参数、建议来源、附加指令和模板 ID。模板正文请单独导出，迁移时先导入提示词库。请勿填写敏感信息。</p>
+        <p>角色文件包含适用仓库、模型参数、建议来源、附加指令和模板 ID。模板正文请单独导出，迁移时先导入提示词库。请勿填写敏感信息。</p>
         <p data-rl="notice" aria-live="polite" hidden></p>
       </div>`;
     root.querySelector(".ag-preview").after(box);
@@ -304,7 +311,7 @@
         allowed(agents,config());
         const file = new Blob([JSON.stringify({schema,agents},null,2)+"\n"],{type:"application/json"});
         check(file.size<=limit,"角色文件超过 128 KiB，请精简附加指令。");
-        if(!window.confirm("导出全部角色、模型 ID、单价和附加指令？请先确认其中没有敏感信息。")) return;
+        if(!window.confirm("导出全部角色、适用仓库、模型 ID、单价和附加指令？请先确认其中没有敏感信息。")) return;
         const link = document.createElement("a");
         link.href = URL.createObjectURL(file);
         link.download = "forgepilot-roles.v1.json";

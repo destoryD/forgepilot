@@ -7,6 +7,20 @@
 .ag-card .orch-source-list {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(136px,100%),1fr));column-gap:8px}
 .ag-card .orch-sources button {margin:4px 0 6px;min-height:32px}
 .ag-card .orch-sources summary:focus-visible {outline:2px solid var(--brand);outline-offset:1px;border-radius:4px}
+.ag-card .orch-repos {display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.ag-card .orch-repos p {margin:3px 0}
+.ag-card .orch-repo-tools {display:flex;align-items:center;flex-wrap:wrap;gap:3px 12px}
+.ag-card .orch-repo-tools [data-orch=repo-search] {flex:1 1 132px}
+.ag-card [data-orch=repo-list] {
+  max-height:196px;overflow:auto;overscroll-behavior:contain;margin-top:5px;padding-inline:4px;
+  background:var(--nav-paper);border-radius:7px
+}
+.ag-card [data-orch=repo-list] .orch-check {min-width:0;padding:5px 4px;line-height:1.5}
+.ag-card [data-orch=repo-list] .orch-warning {color:#ad412a}
+.ag-card [data-orch=repo-list] .orch-check:has(input:disabled) {color:var(--muted);cursor:not-allowed}
+.ag-preview [data-route-repo] {max-width:22em}
+.ag-preview .orch-guide {overflow-wrap:anywhere}
+[data-theme=dark] .ag-card .orch-box .orch-warning {color:#ffbaab}
 .ag-card .orch-box label.orch-check {display:flex;gap:7px;min-height:36px;align-items:center;overflow-wrap:anywhere;cursor:pointer}
 .ag-card .orch-box .orch-check input[type=checkbox],#setup-wizard .ag-card .orch-box .orch-check input[type=checkbox] {
   display:block;flex:none;width:16px;height:16px;min-height:0;margin:0;padding:0;accent-color:var(--brand);cursor:pointer

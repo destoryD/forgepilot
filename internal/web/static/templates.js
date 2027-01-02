@@ -16,6 +16,18 @@
     }
     return true;
   }
+  // Both recipe modes apply across repositories. Never re-enable a marked
+  // scoped specialist or let an older response discard a draft restriction.
+  function keepsRepositories(template,draft,returned) {
+    const before=draft?.specialists || [],after=returned?.specialists || [];
+    for(let i=0;i<Math.max(before.length,after.length);i++) {
+      const a=before[i],b=after[i];
+      if(a?.repositories===undefined && b?.repositories===undefined) continue;
+      if(!a || !b || a.name!==b.name || a.stage!==b.stage || !sameProfile(a.repositories,b.repositories)) return false;
+      if(template && ["plan","review"].some(stage=>a.prompt?.includes("[ForgePilot/"+template+"/"+stage+"]"))) return false;
+    }
+    return true;
+  }
   // Older servers may ignore template_scope and return a global recipe.
   // Only append or re-enable marked roles. Preserve other draft fields verbatim.
   function scopedTeam(input,res,draft) {
@@ -350,7 +362,10 @@
         const res=await window.pilotAPI("/api/workflows/preview",input);
         if (!root.isConnected || version!==id) return;
         if (!currentRequest()) return reset("参数已更改，请重新试算。");
-        const agents=input.template_scope && res?.template_scope==="source" ? scopedTeam(input,res,read().agents) : res?.agents;
+        const draft=read().agents;
+        if(!keepsRepositories(input.template,draft,res?.agents))
+          throw new Error("试算结果与角色的适用仓库不符，请核对仓库范围和服务端版本。");
+        const agents=input.template_scope && res?.template_scope==="source" ? scopedTeam(input,res,draft) : res?.agents;
         if (res?.template_scope!==input.template_scope || input.template_scope && !agents)
           throw new Error("试算结果与所选来源或模板不符，请确认服务端版本后重新试算。");
         result=input.template_scope ? {...res,agents} : res;

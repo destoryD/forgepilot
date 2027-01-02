@@ -1357,6 +1357,7 @@ async function main() {
     await require("./test-role-budget-input.cjs")({page,snap});
     await require("./test-role-drafts.cjs")({page,snap});
     await require("./test-specialist-sources.cjs")({page,snap});
+    await require("./test-specialist-repositories.cjs")({page,url,snap});
     await require("./test-advice-sources.cjs")({page,url,saved,snap});
     await require("./test-route-editor.cjs")({page,snap});
     const roleAction=key=>'#pref-agents [data-rl="'+key+'"]';

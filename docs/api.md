@@ -47,6 +47,13 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 `values.disabled_repos` 可填空数组来启用全部仓库，不接受 `null`。当前没有停用仓库时重复提交空数组不会生成新版本。若没有其他实际改动，设置影响预览不会列出待撤销的重审授权，执行历史对比也不会把等效列表列为差异。
 
 
+## 子 Agent 的适用仓库
+
+可在 `values.agents.specialists[]` 提交 `"repositories":["demo/checkout"]`。省略时匹配所有仓库。数组接受 1 至 256 个已部署仓库的精确名称，禁止空值、空数组、通配符和大小写重复。固定角色、备用模型和模型路由目标不能设置此字段。保存时仍须提交完整的 `agents`。此字段仅筛选执行角色，不改变用户访问范围。
+
+`POST /api/v1/workflows/preview` 以顶层 `repo`、`source` 及首次或返修条件筛选批次和预留。模板无法直接写入限定仓库的步骤。试算、任务分配、目标首轮和单次重审复用相同的角色条件。详见[操作示例](orchestration.md#按仓库选择角色)。
+
+
 ## 子 Agent 的任务来源
 
 管理员向 `POST /api/v1/settings` 或 `POST /api/v1/workflows/preview` 提交最新 `revision` 和完整的 `values.agents`。在每个自定义角色里可指定 `"sources":["issue","ci"]`。取值与约束见[来源条件](orchestration.md#按来源选择角色)。内置角色不接受该字段。角色停用时仍要通过校验。
@@ -80,9 +87,9 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 - 恢复部署默认值时提交 `reset: true`。
 - 恢复历史版本时提交 `rollback`，其值为目标版本 ID。
 
-返回 `revision`、非负整数 `queued_reviews` 和 64 位小写十六进制 `review_guard`。预览不撤销授权，不保存设置，不写操作审计。请求预览时带非空的 `review_guard` 返回 400。
+返回 `revision`、非负整数 `queued_reviews` 和 64 位小写十六进制 `review_guard`。已限定仓库的子角色改变仓库集合、改名或移除时，还返回 `role_scope_changes`，表示受影响的原角色数量。仅调整列表顺序不计入。预览不撤销授权，不保存设置，不写操作审计。预览时传非空 `review_guard` 或 `confirm_role_scopes: true` 返回 400。
 
-用户确认后，在相同请求中加入原样的 `review_guard`，提交到 `POST /api/v1/settings` 或 `POST /api/settings`。实际变更涉及未领取的单次重审授权时必须带此字段。没有影响时仍兼容未提供该字段的旧客户端。只要提供就会核对。设置版本、预期操作或重审授权变化导致的冲突返回 409。重新读取并预览，勿自动重放确认。
+用户确认后，在相同请求中加入原样的 `review_guard`，提交到 `POST /api/v1/settings` 或 `POST /api/settings`。当 `queued_reviews` 或 `role_scope_changes` 大于零时必须携带凭据。后者大于零还须明确提交 `"confirm_role_scopes":true`。同样适用于重置和回滚。没有这两类影响时兼容未提供凭据的旧客户端。只要提供就会核对。漏确认、版本变化、预期操作或重审授权不一致均返回 409。请重新读取并预览，勿自动重放确认。
 
 预览和实际提交的请求体分别限制为 512 KiB。保存时需要为 `review_guard` 留出空间。超限返回 413，可移除多余的空格或缩小本次提交的字段范围后重新预览。预览不会写入访问审计，实际保存即使因冲突失败也可能记录操作尝试。
 

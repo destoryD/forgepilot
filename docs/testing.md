@@ -1,5 +1,16 @@
 # 测试与验收
 
+## 按仓库选择子角色
+
+运行 `go test ./internal/pilot ./internal/web -run 'Test(SpecialistRepositories|RoleScopeConfirmationHTTP|SettingsImpactHTTP)'`、`node scripts/test-report-data.cjs`、`python3 -I -B scripts/test-maintenance.py` 和[真实浏览器测试](../scripts/test-ui.cjs)。检查以下情形。
+
+- 三仓共享 Issue 规则。需要额外复核的仓库在首选报价超过上限时回退，首轮预留 0.199456 美元。另一仓使用首选规则，预留 0.197920 美元。额外角色日限耗尽时，只阻塞需要它的任务。覆盖返修、重启后单次重审、首轮目标预估和小上下文审查在收费前拦截。
+- 历史设置允许已下线的仓库，激活时再校验。非空名单、依赖覆盖、固定角色误放字段、模板范围冲突和服务商摘要均有回归。两条 API 路径拒绝旧客户端遗漏限制、漏确认、换请求内容或重用旧版本。
+- Edge 使用隔离控制面验证搜索 86 个仓库、保留跨页勾选、导入、向导改名、实际保存与重新读取、取消和确认、恢复默认值。桌面和 320 像素布局均检查横向溢出。浏览器脚本为 `scripts/test-specialist-repositories.cjs`，由 `scripts/test-ui.cjs` 调用。
+- 离线 Linux AMD64 Compose 从 1.108.0 升至开发构建。指定仓库的 Issue 首轮预留由 0.461376 变为 0.613120 美元，同仓目标和其他仓库仍为 0.461376 美元。两次重建覆盖重置、历史回滚、旧窗口写入及凭据错配 409。旧镜像在当前或仅历史版本带条件时都被维护脚本拦截。模拟模型请求为零。
+- `go test ./internal/pilot -run '^TestSpecialistRepositoriesRateGroups$' -bench '^BenchmarkSpecialistRepositoriesRates$' -benchmem` 覆盖 256 仓、32 条路由、6 个子角色。Windows AMD64 本机三轮各 3 次，优化后每次构造与求最大值约 2.0–2.2 毫秒，分配约 665 KB。此数据只供复测参考。
+
+
 ## 1.108.0 容器升级与重建
 
 在断网的 Linux AMD64 虚拟机（QEMU）内使用 Docker Compose 和同一数据卷，从 1.107.0 升级至 1.108.0。上游使用本地模型模拟服务，未产生真实费用或 PR。

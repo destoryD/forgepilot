@@ -122,11 +122,11 @@
 #pref-prompt::backdrop {background:#17223e61}
 #pref-prompt-copy {padding:20px 22px;font-size:14px;overflow:auto;overflow-wrap:anywhere}
 #pref-prompt-copy .pf-deltas {padding:0;margin-top:8px}
-#pref-review-impact {padding:13px 15px;background:#fff6e6;border:1px solid #efd7aa;color:#844306;border-radius:10px;line-height:1.65}
-#pref-review-impact:not(:last-child) {margin-bottom:14px}
-#pref-review-impact strong {display:block;text-wrap:balance}
-#pref-review-impact p {margin:4px 0 0;font-size:13px;text-wrap:balance}
-[data-theme=dark] #pref-review-impact {background:#45361e;color:#ffda9e;border-color:#795d34}
+:is(#pref-review-impact,#pref-role-scope-impact) {padding:13px 15px;background:#fff6e6;border:1px solid #efd7aa;color:#844306;border-radius:10px;line-height:1.65}
+:is(#pref-review-impact,#pref-role-scope-impact):not(:last-child) {margin-bottom:14px}
+:is(#pref-review-impact,#pref-role-scope-impact) strong {display:block;text-wrap:balance}
+:is(#pref-review-impact,#pref-role-scope-impact) p {margin:4px 0 0;font-size:13px;text-wrap:balance}
+[data-theme=dark] :is(#pref-review-impact,#pref-role-scope-impact) {background:#45361e;color:#ffda9e;border-color:#795d34}
 #pref-prompt footer {flex-wrap:wrap}
 @media (max-width:740px) {
   #settings {max-height:100dvh;height:100dvh;width:100%;max-width:100%;border-radius:0;border:0}

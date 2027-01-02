@@ -362,4 +362,57 @@ console.log("Fixed daily limits, shared repository routes and compensated team p
   assert.equal(budget(cfg).required,goal);
 }
 console.log("Source-specific role reservations, shared routes, review and caps verified");
+{
+  const {budget,routeEstimate}=window.ForgeAgents;
+  const a="team/checkout", b="team/catalog", c="team/stock";
+  const cfg={mode:"live",model:"base",input_per_million_usd:2,output_per_million_usd:10,
+    repositories:[{name:a},{name:b},{name:c}],agents:{specialists:[
+      {enabled:true,stage:"review",repositories:[a,b],sources:["issue"],when:"first"},
+      {enabled:true,stage:"plan",repositories:[b],sources:["goal"],when:"repair",input_per_million_usd:8}
+    ]}};
+  const cache=new Map();
+  const quote=(repo,source="issue",phase="first")=>routeEstimate(cfg,repo,source,"standard",phase,cache);
+  const base=quote(c).attempt_usd, audit=quote(a).attempt_usd, plan=quote(b,"goal","repair").attempt_usd;
+  assert.ok(base<audit && audit<plan);
+  assert.equal(quote(b).attempt_usd,audit);
+  assert.equal(quote(c).attempt_usd,base);
+  assert.equal(quote("team/new").attempt_usd,base);
+  assert.equal(quote(a,"issue","repair").attempt_usd,base);
+  assert.equal(quote(b,"goal").attempt_usd,base);
+  assert.equal(quote(b,"legacy").attempt_usd,base);
+  assert.equal(cache.size,3);
+  assert.equal(budget(cfg).required,plan);
+  assert.equal(budget(cfg,a).required,audit);
+  assert.equal(budget(cfg,c).required,base);
+  assert.equal(budget(cfg,b,"issue").required,audit);
+  assert.equal(budget(cfg,b,"manual").required,base);
+  const rule={source:"issue",reviewer:{model:"premium",input_per_million_usd:3},max_attempt_usd:audit};
+  cfg.model_routes=[rule];
+  cache.clear();
+  for(const order of [[a,b,c],[c,b,a]]) {
+    cfg.repositories=order.map(name=>({name}));
+    assert.equal(quote(c).route,1);
+    assert.equal(quote(a).matched_route,1);
+    assert.equal(quote(a).route,0);
+    assert.equal(quote(b).attempt_usd,audit);
+    assert.equal(quote(c).route,1);
+    assert.equal(budget(cfg).required,plan);
+    assert.equal(budget(cfg,undefined,"issue").required,audit);
+    assert.ok(budget(cfg,c).review<budget(cfg,b).review);
+    assert.equal(budget(cfg).review,budget(cfg,a).review);
+  }
+  // Six slots have at most 64 price combinations per route, even when
+  // many repositories share a role and additional sources are unknown.
+  const names=Array.from({length:256},(_,i)=>"group/r"+i);
+  cfg.repositories=names.map(name=>({name}));
+  cfg.agents.specialists=Array.from({length:6},(_,i)=>({enabled:true,stage:"review",
+    repositories:names.filter((_,j)=>j & (1<<i)),sources:i%2 ? ["issue","ci"] : undefined}));
+  delete cfg.model_routes;
+  cache.clear();
+  for (const repo of names) for (const source of ["issue","ci","unknown"]) quote(repo,source);
+  assert.equal(cache.size,64);
+  assert.equal(budget(cfg).required,quote(names[63]).attempt_usd);
+  assert.equal(budget(cfg,names[0]).required,base);
+}
+console.log("Repository-specific prices, shared routes and bounded team cache verified");
 require("./test-token-data.cjs");

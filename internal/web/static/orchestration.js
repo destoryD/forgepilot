@@ -11,8 +11,103 @@
   const sources = card => Array.from(card.querySelectorAll('[data-orch="source"]'));
   const coversSources = (parent,child) => !parent.sources ||
     !!child.sources && child.sources.every(id=>parent.sources.includes(id));
+  const coversRepositories = (parent,child) => !parent.repositories ||
+    !!child.repositories && child.repositories.every(name=>parent.repositories.includes(name));
+  const repoScopes=new WeakMap();
+  const validRepos=list=>Array.isArray(list) && list.length>0 && list.length<=256 &&
+    list.every(name=>typeof name==="string" && /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/.test(name) &&
+      ![".",".."].includes(name.split("/")[1])) &&
+    new Set(list.map(name=>name.toLowerCase())).size===list.length;
   const phases = {plan:"规划", review:"审查"};
   const conditions = ["", "first", "repair"];
+
+  // The search results are a window onto the selection. Reading only
+  // visible checks would lose earlier picks and widen imported scopes.
+  function mountRepos(card,profile,source) {
+    const mode=field(card,"repo-mode"), query=field(card,"repo-search");
+    const list=field(card,"repo-list"), only=field(card,"repo-only");
+    mode.value=profile.repositories===undefined ? "all":"selected";
+    const initial=mode.value==="all" ? repoScopes.get(source)?.picked :
+      validRepos(profile.repositories) ? profile.repositories : [];
+    const state={picked:new Set(initial),limit:40};
+    repoScopes.set(card,state);
+    query.onkeydown=e=>{if(e.key==="Enter") e.preventDefault();};
+    query.oninput=only.oninput=e=>{
+      e.stopPropagation();
+      state.limit=40;
+      renderRepos(card,state);
+    };
+    field(card,"repo-more").onclick=()=>{
+      const start=list.childElementCount;
+      state.limit+=40;
+      renderRepos(card,state);
+      list.children[start]?.querySelector("input")?.focus();
+    };
+    list.oninput=e=>{
+      const input=e.target;
+      if(input.checked) state.picked.add(input.value);
+      else state.picked.delete(input.value);
+      if(!state.names.has(input.value) || only.checked) {
+        state.dirty=true;
+        if(document.activeElement===input) query.focus({preventScroll:true});
+      }
+    };
+  }
+  function renderRepos(card,state) {
+    const {names,picked}=state;
+    const query=field(card,"repo-search").value.trim().toLowerCase();
+    const only=field(card,"repo-only").checked, list=field(card,"repo-list");
+    const matches=name=>name.toLowerCase().includes(query);
+    const visible=[...picked].filter(name=>!names.has(name) || matches(name));
+    let more=false;
+    if(!only) {
+      let extra=0;
+      for(const name of names) {
+        if(picked.has(name) || !matches(name)) continue;
+        // Keep an exact match visible even behind many similar names.
+        if(query && name.toLowerCase()===query) visible.unshift(name);
+        else if(++extra<=state.limit) visible.push(name);
+        else {
+          more=true;
+          if(!query) break;
+        }
+      }
+    }
+    list.replaceChildren(...visible.map(name=>{
+      const label=document.createElement("label"),input=document.createElement("input");
+      label.className="orch-check";
+      input.type="checkbox";
+      input.dataset.orch="repo";
+      input.value=name;
+      input.checked=picked.has(name);
+      input.disabled=!input.checked && picked.size>=256;
+      const stale=!names.has(name);
+      if(stale) label.classList.add("orch-warning");
+      label.append(input,document.createTextNode(name+(stale?" · 已失效，取消勾选以移除":"")));
+      return label;
+    }));
+    const note=field(card,"repo-note");
+    note.textContent=!visible.length?"没有匹配的仓库。":"";
+    note.hidden=!note.textContent;
+    field(card,"repo-more").hidden=!more;
+    state.dirty=false;
+  }
+  function refreshRepos(card,names,key) {
+    const state=repoScopes.get(card), box=field(card,"repo-picker");
+    const active=field(card,"repo-mode").value==="selected";
+    const redraw=active && (box.hidden || state.key!==key || state.dirty);
+    state.names=names;
+    state.key=key;
+    box.hidden=!active;
+    if(!active) return;
+    if(redraw) renderRepos(card,state);
+    const count=state.picked.size;
+    const summary=field(card,"repo-count"),text="已选 "+count+" 个，最多 256 个。仅在仓库和任务来源都匹配时运行。新增仓库不会自动加入。";
+    if(summary.textContent!==text) summary.textContent=text;
+    for(const input of box.querySelectorAll('[data-orch="repo"]')) {
+      input.disabled=!input.checked && count>=256;
+    }
+  }
 
   function mount(card, profile, source) {
     const box = document.createElement("div");
@@ -30,6 +125,22 @@
         <div class="orch-source-list" role="group" aria-label="适用的任务来源"></div>
         <button type="button" class="ag-action" data-orch="all-sources">恢复所有来源</button>
       </details>
+      <div class="orch-repos">
+        <label>适用仓库<select data-orch="repo-mode">
+          <option value="all">所有仓库（含新增仓库）</option>
+          <option value="selected">指定仓库</option>
+        </select></label>
+        <div data-orch="repo-picker" hidden>
+          <p data-orch="repo-count" role="status"></p>
+          <div class="orch-repo-tools">
+            <input type="search" data-orch="repo-search" aria-label="搜索适用仓库" placeholder="搜索仓库名称" autocomplete="off">
+            <label class="orch-check"><input type="checkbox" data-orch="repo-only">仅看已选</label>
+          </div>
+          <div data-orch="repo-list" role="group" aria-label="指定仓库"></div>
+          <button type="button" class="ag-action" data-orch="repo-more" hidden>显示更多仓库</button>
+          <p data-orch="repo-note" role="status" hidden></p>
+        </div>
+      </div>
       <p class="orch-note"></p>
       <fieldset hidden><legend>等待以下角色完成</legend><div class="orch-options"></div></fieldset>
       <div class="orch-advice">
@@ -46,6 +157,7 @@
         <p>仅控制直接传入此角色的规划建议，不改变执行顺序。单独复测和重审时没有规划输入。</p>
       </div>`;
     card.querySelector(".ag-body .ag-pair").after(box);
+    mountRepos(card,profile,source);
     const when = field(card,"when");
     if (profile.when && !conditions.includes(profile.when)) when.add(new Option("无效的执行条件", profile.when));
     when.value = profile.when || "";
@@ -104,6 +216,9 @@
     if (when) value.when = when;
     const selected = sources(card).filter(el=>el.checked).map(el=>el.value);
     if (selected.length) value.sources=selected;
+    // An unfinished selection stays invalid until resolved. Only an
+    // explicit switch back to all repositories removes this field.
+    if(field(card,"repo-mode").value!=="all") value.repositories=[...repoScopes.get(card).picked];
     if (field(card,"parallel").checked) {
       value.parallel = true;
       const deps = selectedDependencies(card);
@@ -124,6 +239,13 @@
     const when = field(card,"when");
     when.removeAttribute("aria-invalid");
     if (!conditions.includes(when.value)) problem(when,"请选择有效的执行条件。");
+    const scope=field(card,"repo-mode");
+    scope.removeAttribute("aria-invalid");
+    if(profile.repositories!==undefined) {
+      if(!validRepos(profile.repositories)) problem(scope,"请指定 1–256 个不重复的有效仓库，或切换到所有仓库。");
+      else if(profile.repositories.some(name=>!repoScopes.get(card).names.has(name)))
+        problem(scope,"指定仓库已失效，请移除失效项或核对仓库名称和大小写。");
+    }
     for (const el of checks(card)) {
       el.removeAttribute("aria-invalid");
       if (profile.parallel && el.dataset.problem) {
@@ -165,7 +287,8 @@
         !review && item.parallel && !item.depends_on?.includes(name) ? "未设为等待角色" :
         item.enabled && !parent.enabled ? "角色未启用" :
         parent.when && parent.when!==item.when ? "执行条件不匹配" :
-        !coversSources(parent,item) ? "任务来源不匹配" : "";
+        !coversSources(parent,item) ? "任务来源不匹配" :
+        !coversRepositories(parent,item) ? "仓库不匹配" : "";
       candidates.set(name,reason);
     }
     for (const name of selected) {
@@ -203,8 +326,8 @@
     const selected = item.depends_on || [];
     const candidates = new Map(previous.filter(v => v.stage === item.stage && v.name).map(v => [v.name,v]));
     for (const name of selected) if (!candidates.has(name)) candidates.set(name,null);
-    const signature = JSON.stringify([item.parallel,item.enabled,item.when,item.stage,item.sources,
-      [...candidates].map(([name,v]) => [name,v?.enabled,v?.when,v?.sources,!!v])]);
+    const signature = JSON.stringify([item.parallel,item.enabled,item.when,item.stage,item.sources,item.repositories,
+      [...candidates].map(([name,v]) => [name,v?.enabled,v?.when,v?.sources,v?.repositories,!!v])]);
     box.querySelector("fieldset").hidden = !item.parallel || candidates.size === 0;
     const held = item.parallel ? 0 : checks(card).filter(el => el.checked).length;
     box.querySelector(".orch-note").textContent = item.parallel ?
@@ -219,10 +342,12 @@
     area.replaceChildren();
     for (const [name, node] of candidates) {
       const incompatibleSource = node && !coversSources(node,item);
+      const incompatibleRepo = node && !coversRepositories(node,item);
       const issue = !node ? "请取消已删除、改名、移到后面或跨阶段的依赖。" :
         item.enabled && !node.enabled ? "请先启用前置角色，或取消此依赖。" :
         node.when && node.when !== item.when ? "前置角色的条件须覆盖当前角色的执行条件。" :
-        incompatibleSource ? "前置角色的任务来源须覆盖当前角色的所有来源。" : "";
+        incompatibleSource ? "前置角色的任务来源须覆盖当前角色的所有来源。" :
+        incompatibleRepo ? "前置角色须覆盖当前角色的所有适用仓库。" : "";
       const label = document.createElement("label"), input = document.createElement("input");
       input.type = "checkbox";
       input.dataset.orch = "depends";
@@ -238,19 +363,21 @@
       }
       label.append(input, document.createTextNode(name + (issue ? " · 不可用" : "")));
       if (incompatibleSource) label.append("（来源不匹配）");
+      if (incompatibleRepo) label.append("（仓库不匹配）");
       area.append(label);
     }
   }
 
   // Use the card index as the editing target. Names are still editable,
   // including transient duplicates and empty values in an unfinished draft.
-  function groups(agents, stage, when, source, recheck=false) {
+  function groups(agents, stage, when, source, repo, recheck=false) {
     const roles = [];
     if (stage === "review" || agents.planner?.enabled) {
       roles.push({name:phases[stage],role:stage==="plan" ? "planner" : "reviewer"});
     }
     for (const [index,s] of (agents.specialists || []).entries()) {
-      if (s.enabled && s.stage===stage && (!s.when || s.when===when) && (!s.sources || s.sources.includes(source))) {
+      if (s.enabled && s.stage===stage && (!s.when || s.when===when) && (!s.sources || s.sources.includes(source)) &&
+          (!s.repositories || s.repositories.includes(repo))) {
         roles.push({name:s.name,role:"specialist",index,parallel:s.parallel,depends_on:s.depends_on,
           advice:recheck ? undefined : s.advice_from});
       }
@@ -307,11 +434,12 @@
   function drawRoute(root,team) {
     const route = root.querySelector(".ag-route");
     const source = root.querySelector("[data-route-source]").value;
+    const repo=root.querySelector("[data-route-repo]").value;
     const recheck = root.querySelector('[data-route-view="review"]').getAttribute("aria-pressed")==="true";
     const items = team.specialists || [];
     // Avoid replacing focused controls when unrelated fields are refreshed.
-    const signature = JSON.stringify([source,recheck,team.planner?.enabled,team.repair?.enabled,
-      items.map(s=>[s.enabled,s.name,s.stage,s.when,s.parallel,s.depends_on,s.sources,{advice:s.advice_from}])]);
+    const signature = JSON.stringify([source,repo,recheck,team.planner?.enabled,team.repair?.enabled,
+      items.map(s=>[s.enabled,s.name,s.stage,s.when,s.parallel,s.depends_on,s.sources,s.repositories,{advice:s.advice_from}])]);
     if (route.dataset.signature===signature) return;
     route.dataset.signature=signature;
     route.replaceChildren();
@@ -323,8 +451,8 @@
       row.dataset.routePhase = when;
       title.textContent = label;
       row.append(title);
-      const plans = recheck ? {waves:[]} : groups(team,"plan",when,source);
-      const reviews = groups(team,"review",when,source,recheck);
+      const plans = recheck ? {waves:[]} : groups(team,"plan",when,source,repo);
+      const reviews = groups(team,"review",when,source,repo,recheck);
       const problem = plans.invalid || reviews.invalid;
       if (problem) {
         const warning = document.createElement("div");
@@ -349,17 +477,26 @@
       }
       route.append(row);
     }
-    root.querySelector(".orch-guide").textContent = "当前预览「"+window.ForgeAgents.routeSources[source]+"」。选择角色可编辑。"+
+    root.querySelector(".orch-guide").textContent = "当前预览"+(repo?" "+repo+" · ":"")+"「"+window.ForgeAgents.routeSources[source]+"」。选择角色可编辑。"+
       (parallel ? "同组角色可并行，实际并发受服务商、模型和角色名额限制。" : "")+
       (recheck ? "先核对原补丁的基准，再复测并按原轮次审查。单次重审没有规划输入，发布前须人工批准。" : "");
   }
 
-  function refresh(root, team) {
+  function refresh(root, team, repositories, previewRepo) {
+    const names=new Set((repositories || []).map(r=>r.name).filter(Boolean));
+    const key=JSON.stringify([...names]),select=root.querySelector("[data-route-repo]");
+    if(select.dataset.options!==key) {
+      select.dataset.options=key;
+      select.replaceChildren(...Array.from(names,name=>new Option(name,name)));
+      if(names.has(previewRepo)) select.value=previewRepo;
+      select.disabled=!names.size;
+    }
     const cards = root.querySelectorAll('[data-role="specialist"]');
     const previous = [{name:phases.plan,stage:"plan",enabled:team.planner?.enabled},{name:phases.review,stage:"review",enabled:true}];
     const items = team.specialists || [];
     const plans=[previous[0],...items.filter(s=>s.stage==="plan")];
     for (const [i,item] of items.entries()) {
+      refreshRepos(cards[i],names,key);
       dependencyInputs(cards[i],item,previous);
       adviceInputs(cards[i],item,plans,previous);
       previous.push(item);
@@ -374,5 +511,6 @@
     drawRoute(root,team);
   }
 
-  window.ForgeOrchestration = {mount, read, selectedDependencies, validate, refresh, chooseView, drawRoute, coversSources, validAdvice};
+  window.ForgeOrchestration = {mount, read, selectedDependencies, validate, refresh, chooseView, drawRoute,
+    coversSources, coversRepositories, validAdvice, validRepos};
 })();

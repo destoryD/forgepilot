@@ -573,7 +573,8 @@
     byId("prompt-title").textContent = title;
     byId("prompt-copy").innerHTML = copy;
     byId("prompt-copy").scrollTop = 0;
-    if (byId("review-impact")) byId("prompt").setAttribute("aria-describedby","pref-review-impact");
+    const notices=["review-impact","role-scope-impact"].filter(name=>byId(name));
+    if (notices.length) byId("prompt").setAttribute("aria-describedby",notices.map(name=>"pref-"+name).join(" "));
     else byId("prompt").removeAttribute("aria-describedby");
     byId("accept").textContent = action;
     byId("latest").hidden = !alternate;
@@ -712,16 +713,25 @@
           approvalWarning(data.changes) + (dirty() ? "<p>未保存的编辑将被丢弃。</p>" : "") +
           '<ul class="pf-deltas">' + items + '</ul>';
       }
-      if (!isDemo()) {
-        message("正在核对排队中的单次重审…");
+      const scoped=snapshot.config.agents?.specialists?.some(p=>p.repositories);
+      if (!isDemo() || scoped && (body.values?.agents || body.reset || body.rollback)) {
+        message("正在核对角色范围和排队中的单次重审…");
         const impact = await window.pilotAPI("/api/settings/impact",body);
         if (!unchanged()) return;
+        const changes=impact?.role_scope_changes===undefined ? 0 : impact.role_scope_changes;
         if (!impact || !impact.revision || impact.revision !== body.revision ||
+            !Number.isSafeInteger(changes) || changes < 0 || changes > 6 ||
             !Number.isSafeInteger(impact.queued_reviews) || impact.queued_reviews < 0 ||
             typeof impact.review_guard !== "string" || !/^[0-9a-f]{64}$/.test(impact.review_guard)) {
           throw new Error("无法核实设置变更的影响，未写入修改。请刷新后重新核对。");
         }
         body = {...body,review_guard:impact.review_guard};
+        if (changes>0) {
+          body.confirm_role_scopes=true;
+          dialog ??= {title:"确认调整子 Agent 的仓库范围？",action:"确认并保存",copy:""};
+          dialog.copy = `<div id="pref-role-scope-impact"><strong>涉及 ${changes} 个已限定仓库的子 Agent</strong>
+            <p>角色的仓库范围、名称或保留状态将改变。选择“所有仓库”会包含以后新增的仓库，可能增加模型用量和费用。</p></div>` + dialog.copy;
+        }
         if (impact.queued_reviews > 0) {
           dialog ??= {title:"确认保存设置？",action:"保存并撤销授权",copy:""};
           dialog.copy = `<div id="pref-review-impact"><strong>将撤销 ${impact.queued_reviews} 项排队中的单次重审授权</strong>

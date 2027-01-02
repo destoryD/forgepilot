@@ -779,7 +779,9 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     // Do not call getValue() from this callback or validate incomplete input here.
     let promptCache;
     function optionsConfig() {
-      const cfg = {mode: 'live'};
+      const cfg = {mode: 'live',repositories:all('.setup-repo').map(row=>({
+        name:row.querySelector('[name="name"]').value.trim(),daily_usd:repoBudget(row.querySelector('[name="repo_budget"]'))
+      }))};
       const raw=value('prompts');
       if (raw) {
         if (promptCache?.raw!==raw) {
@@ -801,9 +803,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       return agentEditor ? agentEditor.getValue() : initialAgents;
     }
     function workflowConfig(strict=false) {
-      const cfg={...optionsConfig(),agents:agentValue(),repositories:all('.setup-repo').map(row=>({
-        name:row.querySelector('[name="name"]').value.trim(),daily_usd:repoBudget(row.querySelector('[name="repo_budget"]'))
-      }))};
+      const cfg={...optionsConfig(),agents:agentValue()};
       if (strict===true && cfg.invalidPrompts) problem(get('prompts'),cfg.invalidPrompts);
       if (value('routes')) {
         try {cfg.model_routes=window.ForgeRoutes.parse(value('routes'), cfg);}
@@ -912,6 +912,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
     function validate(index) {
       const panel = panels[index];
       for (const input of panel.querySelectorAll('input, textarea')) {
+        if(input.matches('[data-orch="repo-search"]')) continue;
         const text = input.value.trim();
         if (secretPattern.test(text)) {
           if (input.closest('#setup-agents')) agentEditor?.focusError(input);
@@ -1003,6 +1004,11 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
       step = to;
       error.hidden = true;
       draw();
+      if (step === 1) {
+        agentEditor?.refresh();
+        agentEditor?.validate();
+        updateHints();
+      }
       if (step === 2) {workflowEditor?.refresh?.();updateHints();}
       const body = dlg.querySelector('.body');
       body.scrollTop = 0;
@@ -1064,7 +1070,7 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
         get('agents-panel').hidden = !window.ForgeAgents;
         get('workflow-panel').hidden = !window.ForgeWorkflow;
         agentEditor = window.ForgeAgents?.mount(get('agents'), draft.agents || {}, editorChanged, {
-          config: optionsConfig, allowModels: false,
+          config: optionsConfig, allowModels: false, defaultRoutes:true,
         });
         workflowEditor = window.ForgeWorkflow?.mount(get('workflow'), draft.workflow || {}, editorChanged, {
           config: workflowConfig,

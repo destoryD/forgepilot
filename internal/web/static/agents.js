@@ -152,7 +152,17 @@
     }
     return index;
   }
-  function projected(cfg,index,source="") {
+  // Six specialist slots bound the number of price combinations. Omit the
+  // source only when grouping repositories for the full budget scan.
+  function specialistMask(cfg,repo,source) {
+    let mask=0;
+    for (const [i,p] of (cfg.agents?.specialists || []).entries()) {
+      if (p.enabled && (!p.repositories || p.repositories.includes(repo)) &&
+          (source===undefined || !p.sources || p.sources.includes(source))) mask|=1<<i;
+    }
+    return mask;
+  }
+  function projected(cfg,index,source="",repo="",mask=specialistMask(cfg,repo,source)) {
     const team = cfg.agents || {}, rule = cfg.model_routes?.[index-1] || {};
     // Overlay only the winning rule on the selected roles. Leave cfg intact
     // so implicit review/repair models still inherit the original writer.
@@ -174,8 +184,7 @@
       if (cfg.mode==="demo") return {full:[],review:[]};
       const full=[(when==="repair" ? repairer : main).cost], review=[reviewer.cost];
       if (team.planner?.enabled) full.push(resolve(cfg,"planner",team.planner).cost);
-      const enabled = (team.specialists || []).filter(p=>p.enabled && (!p.when || p.when===when) &&
-        (!p.sources || p.sources.includes(source)));
+      const enabled = (team.specialists || []).filter((p,i)=>(mask & (1<<i)) && (!p.when || p.when===when));
       for (const p of enabled) if (p.stage==="plan") full.push(resolve(cfg,"specialist",p).cost);
       for (const p of enabled) if (p.stage==="review") review.push(resolve(cfg,"specialist",p).cost);
       return {full:full.concat(review),review};
@@ -205,16 +214,14 @@
     new BigUint64Array(value.buffer)[0]+=2n;
     return value[0];
   }
-  // Different sources can match the same route but run different roles.
-  function priceKey(cfg,source,index) {
-    return cfg.agents?.specialists?.some(p=>p.enabled && p.sources?.includes(source)) ? source+":"+index : index;
+  function teamPrice(cfg,repo,source,index,cache) {
+    const mask=specialistMask(cfg,repo,source);
+    const key=index+":"+mask;
+    if (!cache.has(key)) cache.set(key,projected(cfg,index,source,repo,mask));
+    return cache.get(key);
   }
   function routeEstimate(cfg,repo,source,complexity,phase,cache=new Map(),repoDaily) {
-    const price=index=>{
-      const key=priceKey(cfg,source,index);
-      if (!cache.has(key)) cache.set(key,projected(cfg,index,source));
-      return cache.get(key);
-    };
+    const price=index=>teamPrice(cfg,repo,source,index,cache);
     if (phase==="repair" || phase==="review_repair" || source==="ci") complexity="complex";
     const index=match(cfg,repo,source,complexity);
     const limit=cfg.model_routes?.[index-1]?.max_attempt_usd || 0;
@@ -276,26 +283,14 @@
     const kinds = source===undefined ? ["",...Object.keys(routeSources)] : [source];
     const cache=new Map(), reviews=new Map();
     let required=0, review=0;
-    // Include the default team even when all routes block. Mutually
-    // exclusive specialists never count against the same reservation.
-    for (const kind of kinds) {
-      const key=priceKey(cfg,kind,0);
-      if (cache.has(key)) continue;
-      const base=projected(cfg,0,kind);
-      cache.set(key,base);
-      required=Math.max(required,base.reserve);
-      if (!cfg.model_routes?.length) review=Math.max(review,base.review_first,base.review_repair);
-    }
-    if (!cfg.model_routes?.length) {
-      return {required,review,highest:required,warning:""};
-    }
-    const named = new Set(cfg.model_routes.map(rule=>rule.repo));
-    // Unnamed repositories can share quotes if their fixed daily budgets
-    // cover the same generic caps. At most one extra group per generic rule.
-    const caps=cfg.model_routes.filter(rule=>!rule.repo && rule.max_attempt_usd>0)
+    const rules=cfg.model_routes || [];
+    const named = new Set(rules.map(rule=>rule.repo));
+    // Generic routes can share prices only for the same eligible team
+    // and the same set of caps covered by fixed daily limits.
+    const caps=rules.filter(rule=>!rule.repo && rule.max_attempt_usd>0)
       .map(rule=>rule.max_attempt_usd).sort((a,b)=>a-b);
     const groupFor=r=>repo!==undefined || named.has(r.name) ? r.name :
-      caps.find(cap=>r.daily_usd>0 && r.daily_usd<cap);
+      specialistMask(cfg,r.name)+":"+caps.findIndex(cap=>r.daily_usd>0 && r.daily_usd<cap);
     const repositories=repo===undefined ? cfg.repositories || [] :
       [cfg.repositories?.find(r=>r.name===repo) || {name:repo}];
     const targets=new Map();
@@ -310,6 +305,13 @@
         if (!retry.blocked) local=Math.max(local,retry.attempt_usd);
       }
       for (const kind of kinds) {
+        // Include the unrouted team even if all matching routes block.
+        const base=teamPrice(cfg,target.name,kind,0,cache);
+        required=Math.max(required,base.reserve);
+        if (!rules.length) {
+          local=Math.max(local,base.review_first,base.review_repair);
+          continue;
+        }
         for (const level of kind==="ci" ? ["complex"] : Object.keys(complexities)) {
           include(kind,level,"first");
         }
@@ -318,6 +320,7 @@
       reviews.set(group,local);
       review=Math.max(review,local);
     }
+    if (!rules.length) return {required,review,highest:required,warning:""};
     let warning=reviewLimit(review,cfg.daily_usd);
     if (!warning) {
       for (const r of repositories) {
@@ -831,7 +834,8 @@
         }
         const stage = specialist(role) ? (p.stage==="plan" ? "分析" : "复审") + " · " : "";
         const scope=p.sources ? (p.sources.length===1 ? routeSources[p.sources[0]] : p.sources.length+" 个来源")+" · " : "";
-        const prefix=stage + (optional(role) && !p.enabled ? "未启用 · " : goalBlocked ? "独立拆解超限 · " : "") + scope;
+        const repos=p.repositories ? (p.repositories.length ? p.repositories.length+" 个仓库" : "待选仓库")+" · " : "";
+        const prefix=stage + (optional(role) && !p.enabled ? "未启用 · " : goalBlocked ? "独立拆解超限 · " : "") + repos + scope;
         subtitle.textContent = prefix + (protocol(cfg,p.provider)==="agent_sdk" ? agentSDK.label(resolved.model) : resolved.model);
         subtitle.title = prefix + resolved.model;
         control(card,"model").placeholder = resolved.inherited ? "继承 · "+resolved.inherited : "填入模型 ID 或继承默认值";
@@ -856,8 +860,8 @@
         const retry=p.rate_limit_retries ? ` · 限流重试上限 ${p.rate_limit_retries} 次` : "";
         card.querySelector(".ag-summary").textContent = `${p.context_kib || resolved.context} KiB 上下文 · ${p.max_tokens || resolved.output} Token 输出 · ${p.timeout_seconds || 180} 秒${retry} · ${price}`;
       }
-      window.ForgeOrchestration.refresh(root,cfg.agents);
-      const scope = cfg.repositories ? "最高预留 " : "默认角色预留 ";
+      window.ForgeOrchestration.refresh(root,cfg.agents,cfg.repositories,previewRepo);
+      const scope = cfg.repositories && !options.defaultRoutes ? "最高预留 " : "默认角色预留 ";
       root.querySelector(".ag-total").textContent = cfg.mode==="demo" ? "$0.00 · 演示" :
         priced ? scope+money(reservation(cfg))+" / 次" : "单价未配置";
       root.querySelector('[data-action="add"]').disabled = custom.length>=6;
@@ -942,15 +946,16 @@
           }
           // Recipes extend a team. Keep any explicit input restriction,
           // including an intentionally empty list, on existing roles.
-          const advice=readCard(card).advice_from;
-          if (advice!==undefined) next.advice_from=advice;
+          const {advice_from,repositories}=readCard(card);
+          if (advice_from!==undefined) next.advice_from=advice_from;
+          if (repositories!==undefined) next.repositories=repositories;
         }
         target[key]=next;
       }
       setValue(draft,prior);
     }
 
-    let previewSource = "manual";
+    let previewSource = "manual",previewRepo;
     function setValue(value = {},prior=[]) {
       for (const box of find(root,"[data-ag-catalog]")) resetCatalog(box);
       root.innerHTML = `<div class="ag-agents">
@@ -960,12 +965,13 @@
               <button type="button" data-route-view="full" aria-pressed="true">完整执行</button>
               <button type="button" data-route-view="review" aria-pressed="false">单次重审</button>
             </div>
+            <label>预览仓库<select data-route-repo></select></label>
             <label>预览来源<select data-route-source></select></label>
           </div>
           <div class="ag-route" role="group" aria-label="执行路线" tabindex="-1"></div>
           <p class="orch-guide"></p>
           <p>${config().mode==="demo" ? "本地演示用内置样例模拟完整执行，不产生费用。单次重审仅供预览，模型配置在实仓部署后生效。" :
-            !config().repositories ? "这里显示默认角色的预留额。导入模型路由后，请以实仓向导的预算预估为准。" :
+            options.defaultRoutes || !config().repositories ? "这里显示默认角色的预留额。导入模型路由后，请以实仓向导的预算预估为准。" :
             "完整执行与单次重审分别试算，取较高预留额。下方为默认角色，匹配结果请见模型路由。"}</p>
         </div>
         <div class="ag-fixed"></div>
@@ -994,8 +1000,9 @@
       changed();
     }
     root.oninput = e => {
-      if (e.target.matches("[data-route-source]")) {
-        previewSource=e.target.value;
+      if (e.target.matches("[data-route-source],[data-route-repo]")) {
+        if(e.target.hasAttribute("data-route-repo")) previewRepo=e.target.value;
+        else previewSource=e.target.value;
         return window.ForgeOrchestration.drawRoute(root,getValue());
       }
       const card = e.target.closest(".ag-card");
