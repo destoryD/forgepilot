@@ -49,7 +49,7 @@ type Task struct {
 	routeCap      float64            // frozen winning cap, including a return to default profiles
 	ApprovalID    string             `json:"approval_id,omitempty"`
 	reservation   float64
-	charges       costSum // in-memory compensation for Cost, seeded from the saved total
+	charges       costSum   // in-memory compensation for Cost, seeded from the saved total
 	ID            string    `json:"id"`
 	Key           string    `json:"key"`
 	Title         string    `json:"title"`
