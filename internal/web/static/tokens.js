@@ -97,7 +97,11 @@
             <label>阶段与角色<select id="tokens-agent"></select></label>
           </div>
         </section>
-        <div class="tu-line tu-context"><span id="tokens-period-label"></span><span id="tokens-coverage" role="status"></span></div>
+        <div class="tu-line tu-context">
+          <span id="tokens-period-label"></span><span id="tokens-coverage" role="status"></span>
+          <button id="tokens-csv" class="plain" type="button" disabled aria-describedby="tokens-csv-note">导出逐笔 CSV</button>
+        </div>
+        <p id="tokens-csv-note" role="status" hidden></p>
         <p id="tokens-warning" hidden></p>
         <div id="tokens-results">
           <dl class="tu-stats">
@@ -153,7 +157,7 @@
     const el=id=>page.querySelector("#tokens-"+id);
     const set=(id,text)=>{el(id).textContent=text;};
     const size=6;
-    let s,active,result,selected,groupStart,callStart,back,validated;
+    let s,active,result,selected,groupStart,callStart,back,validated,csvCheck;
     let longTerm=false,returning=false,trace,historyTag,ledger,goalLedger;
     const history=window.ForgeTokenHistory(el("history"),(error,canExport)=>{
       set("error",error);
@@ -322,6 +326,12 @@
       set("advanced",(el("extra").hidden?"更多筛选":"收起筛选")+(fine?" ("+fine+")":""));
     }
     function clearResults() {
+      csvCheck?.abort();
+      csvCheck=undefined;
+      el("csv").disabled=true;
+      set("csv","导出逐笔 CSV");
+      el("csv-note").hidden=true;
+      set("csv-note","");
       result=undefined;
       el("export").disabled=true;
       el("results").hidden=true;
@@ -460,6 +470,11 @@
       chart();
       groups();
       el("export").disabled=!m.calls && !bookedOnly();
+      el("csv").disabled=!m.calls || !validated;
+      if(m.calls) {
+        set("csv","导出逐笔 CSV（"+number(m.calls)+" 条）");
+        if(!validated) csvNote("无法验证数据版本，逐笔导出需要服务端返回 ETag。");
+      }
     }
     function clear() {
       validated=undefined;
@@ -596,14 +611,60 @@
         metrics:result.total,trend:result.bins.map(({start,end,...m})=>({from:date(start),to:date(end),...m})),
         groups:result.ranked.map(({key,rows,...entry})=>entry)};
     }
+    function download(blob,name) {
+      const a=node("a");
+      a.href=URL.createObjectURL(blob);
+      a.download=name;
+      a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    }
     el("export").onclick=()=>{
       const data=longTerm?history.exportData():details();
       if(!data) return;
-      const a=node("a");
-      a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)+"\n"],{type:"application/json"}));
-      a.download="forgepilot-tokens-"+(longTerm?"history-":"")+data.from+"-"+data.to+".json";
-      a.click();
-      setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+      download(new Blob([JSON.stringify(data,null,2)+"\n"],{type:"application/json"}),
+        "forgepilot-tokens-"+(longTerm?"history-":"")+data.from+"-"+data.to+".json");
+    };
+    function csvNote(message) {
+      set("csv-note",message);
+      el("csv-note").hidden=false;
+    }
+    el("csv").onclick=async()=>{
+      if(active || csvCheck || longTerm || !validated || !result?.total.calls) return;
+      const controller=csvCheck=new AbortController();
+      const prior=validated;
+      el("csv").disabled=true;
+      csvNote("正在核对当前权限和用量记录…");
+      const current=()=>page.open && controller===csvCheck;
+      function blocked(message) {
+        clear();
+        set("error",message);
+        el("error").hidden=false;
+      }
+      try {
+        // Only a matching authenticated 304 can authorize the exact rows
+        // being viewed. A 200 may narrow the scope or remap label indices.
+        const next=goalID?await readGoalUsage(goalID,controller.signal,prior):await readUsage(controller.signal,prior);
+        if(!current()) return;
+        if(next.data!==prior.data || next.etag!==prior.etag) {
+          blocked("用量记录或可见范围已变化。请刷新并核对筛选后再导出。");
+          return;
+        }
+      } catch(err) {
+        if(current()) blocked(err.status===403 || err.status===404 ?
+          "当前身份无法读取这些用量记录，已取消导出。":"未能验证用量记录，请刷新后重试。");
+        return;
+      }
+      try {
+        const parts=window.ForgeTokenData.callCSV(s,result,el("sort").value);
+        download(new Blob(parts,{type:"text/csv;charset=utf-8"}),
+          "forgepilot-token-calls-"+date(result.start)+"-"+date(result.end)+".csv");
+        csvNote("已生成 "+number(result.total.calls)+" 条留存调用。空白用量表示未知，缓存已计入输入。");
+      } catch {
+        csvNote("无法生成 CSV，请缩小日期范围后重试。");
+      } finally {
+        csvCheck=undefined;
+        el("csv").disabled=false;
+      }
     };
     for(const id of [...dimensions,"group","kind","meter","sort","period","from","to"]) el(id).onchange=()=>{
       if(["period","from","to"].includes(id)) back=undefined;

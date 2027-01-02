@@ -80,6 +80,8 @@
 #tokens-page :is(#tokens-empty,#tokens-history-empty) {text-align:center}
 .tu-line,.tu-meta,.tu-legend,#tokens-page nav {display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap}
 .tu-line > *, .tu-filters label {min-width:0}
+#tokens-page #tokens-csv {min-height:34px}
+#tokens-page #tokens-csv:disabled {color:var(--muted);cursor:default}
 .tu-filters {
   grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) minmax(0,1fr) auto auto;
   align-items:end;gap:12px 16px

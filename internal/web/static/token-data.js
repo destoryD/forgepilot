@@ -15,7 +15,11 @@
   }
   // Missing ranks below a real zero. Only sort the selected group's own
   // list, never the snapshot used by other filters and exports.
-  const callOrder=field=>(a,b)=>(callMetric(b,field)??-1)-(callMetric(a,field)??-1) || b.at-a.at;
+  // Date.parse resolves offsets but truncates Go's RFC3339Nano timestamps
+  // to milliseconds. Compare only the remaining fraction when those tie.
+  const subMillis=time=>Number((time.match(/\.\d{3}(\d{1,6})/)?.[1] || "").padEnd(6,"0"));
+  const callOrder=field=>(a,b)=>(callMetric(b,field)??-1)-(callMetric(a,field)??-1) ||
+    b.at-a.at || subMillis(b.time)-subMillis(a.time);
   const kinds={
     all:()=>true, task:c=>c.task!==null, planning:c=>c.task===null,
     fallback:c=>c.fallback, failed:c=>c.status==="failed" || c.status==="interrupted",
@@ -176,5 +180,35 @@
       (r.capped || r.omitted || r.mismatch)) || (includePlanning && s.planningAtCap);
     return {start,end,span,width,total,previous,bins,ranked,simulated,incomplete};
   }
-  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions,hasMetric,callMetric,callOrder,retained,traceTotals,taskTotals,goalTotals});
+  // Quoting alone does not stop spreadsheet applications from evaluating
+  // formulas. Protect text fields even when preceded by invisible characters.
+  function csvText(value) {
+    if(!value) return "";
+    if(/^[\s\p{Cc}\p{Cf}]*[=+@\-＝＋＠－]/u.test(value) || /^[\t\r\n]/.test(value)) value="'"+value;
+    return /[",;\r\n]/.test(value)?'"'+value.replaceAll('"','""')+'"':value;
+  }
+  // Emit only the authorized, filtered receipt columns. Use chunks so a
+  // large selection does not need a second full-size string before download.
+  function* callCSV(s,result,sort) {
+    yield "\uFEFFday_utc,time,repo,task_id,goal_id,step,stage,agent,provider,model,status,source,review_rejection_recorded,fallback,estimated,"+
+      "usage_reported,input_tokens,output_tokens,total_tokens,cache_status,cache_read_tokens,cache_write_tokens,cost_usd\r\n";
+    const lines=[],order=callOrder(sort);
+    for(const group of result.ranked) for(const c of group.rows.slice().sort(order)) {
+      const [stage,agent]=JSON.parse(c.agent);
+      const [provider,model]=JSON.parse(c.model);
+      const reported=!kinds.missing(c);
+      lines.push([date(c.day),c.time,csvText(c.repo),csvText(c.task),csvText(s.goal?.id),s.steps?.get(c.task),
+        csvText(stage),csvText(agent),csvText(provider),csvText(model),c.status,c.task===null?"planning":"task",
+        c.rejected,c.fallback,c.estimated,reported,
+        reported?c.input:null,reported?c.output:null,reported?c.input+c.output:null,
+        c.cacheInvalid?"invalid":c.cacheReported?"reported":"unknown",
+        c.cacheReported?c.read:null,c.cacheReported?c.write:null,c.cost_usd].join(",")+"\r\n");
+      if(lines.length===512) {
+        yield lines.join("");
+        lines.length=0;
+      }
+    }
+    if(lines.length) yield lines.join("");
+  }
+  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions,hasMetric,callMetric,callOrder,retained,traceTotals,taskTotals,goalTotals,callCSV});
 })();

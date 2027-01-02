@@ -1,5 +1,10 @@
 # 测试与验收
 
+## 逐笔下载
+
+运行 `node scripts/test-token-data.cjs` 检查跨时区的同毫秒排序、筛选后所有分组、单目标步骤映射、缺报和真实零、公式前缀、文本引号、极小费用及 810 条跨分块记录。Edge 套件的 `scripts/test-token-csv.cjs` 在两种分页都超出一页时验证 7 组共 14 条，逐字段读取浏览器下载文件，在桌面和 320 像素窄屏核对界面。条件校验为 304 才允许下载，403、快照更新、筛选切换及缺少版本标识均不生成旧文件。
+
+
 ## 看板和任务用量
 
 在开发分支运行 `go test ./internal/pilot ./internal/web -run 'TestTokenToday|TestTokenHistory'` 和 `node scripts/test-token-data.cjs`。两套 API 路径验证日切、归档、缺报、独立规划可见范围、条件读取、撤权和溢出。完整 Edge 回归包含 `scripts/test-today-tokens.cjs` 与 `scripts/test-task-usage.cjs`。

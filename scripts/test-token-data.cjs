@@ -71,6 +71,55 @@ const select=(snapshot,options)=>analyze(snapshot,{...month,...options});
 const query=options=>select(s,options);
 const reject=fn=>assert.throws(fn,error=>error===malformed);
 
+const csv=(snapshot,options={})=>{
+  const result=select(snapshot,options);
+  const text=[...window.ForgeTokenData.callCSV(snapshot,result,options.sort || "total")].join("");
+  assert.equal(text[0],"\uFEFF");
+  const lines=text.slice(1).split("\r\n");
+  assert.equal(lines.pop(),"");
+  const headers=lines.shift().split(",");
+  assert.equal(lines.length,result.total.calls);
+  // The labels in this helper contain no CSV delimiters. Check quoted
+  // labels separately against their exact encoded bytes below.
+  return lines.map(line=>{
+    const fields=line.split(",");
+    assert.equal(fields.length,headers.length);
+    return Object.fromEntries(headers.map((k,i)=>[k,fields[i]]));
+  });
+};
+{
+  const stamps=["03:00:01.1+01:00","02:00:01.100111111Z","02:00:01.100888888Z","01:00:01.1002-01:00"];
+  const sample=snapshotOf({...report,tasks:[task("order",shop,...stamps.map(t=>call(end+"T"+t,4,1,.1)))]});
+  const original=JSON.stringify(sample.calls);
+  for(const sort of ["calls","input","cost","total"]) {
+    assert.deepEqual(csv(sample,{sort}).map(c=>c.time),[2,3,1,0].map(i=>end+"T"+stamps[i]));
+  }
+  assert.equal(JSON.stringify(sample.calls),original);
+  const rows=csv(s,{filters:{repo:shop},kind:"task",sort:"calls"});
+  assert.equal(rows.length,3);
+  assert.deepEqual(rows.map(c=>[c.task_id,c.day_utc,c.usage_reported,c.input_tokens,c.output_tokens,c.total_tokens,
+    c.cache_status,c.cache_read_tokens,c.cache_write_tokens,c.cost_usd]),[
+    ["one",end,"true","20","0","20","reported","0","0","0.25"],
+    ["one",end,"false","","","","unknown","","","0.125"],
+    ["one",first,"true","120","30","150","reported","40","5","0.5"]
+  ]);
+  assert.equal(rows[1].estimated,"true");
+  const plans=csv(s,{kind:"planning"});
+  assert.ok(plans.every(c=>c.source==="planning" && !c.task_id && !c.step));
+  assert.equal(plans.find(c=>c.status==="interrupted").usage_reported,"false");
+  assert.deepEqual(csv(s,{filters:{provider:"not-visible"}}),[]);
+  assert.deepEqual(csv(snapshotOf({...raw,mode:"demo"})),[]);
+  const dangerous=snapshotOf({...report,tasks:[task("csv",shop,call(end,2,0,1e-14,
+    {name:'\u200b  =1+2,"A"\nB',stage:"+1",model:"＠x",provider:"\t-x",notes:"OMIT-ME"},
+    {cache_read_tokens:3}))]});
+  const encoded=[...window.ForgeTokenData.callCSV(dangerous,select(dangerous),"total")].join("");
+  assert.ok(encoded.includes(",'+1,\"'\u200b  =1+2,\"\"A\"\"\nB\",'\t-x,'＠x,ok,task,"));
+  assert.ok(encoded.endsWith(",invalid,,,1e-14\r\n"));
+  assert.ok(!encoded.includes("OMIT-ME"));
+  const many=snapshotOf({...report,tasks:Array.from({length:9},(_,i)=>task("t"+i,shop,...Array(90).fill(call(end,1,2,.1))))});
+  assert.equal(csv(many).length,810);
+}
+
 // A detail is one task, even when the dashboard knows about other tasks,
 // attempts and independent plans. Use the same receipts as the Token page.
 {
@@ -434,6 +483,9 @@ async function checkGoalUsage() {
   const goal={view:"goal_usage",goal_id:id,mode:"live",day:end,repo:shop,step_count:3,cost_usd:.1+.2,
     labels:wire.labels,tasks:wire.tasks};
   const original=structuredClone(goal), scope=goalUsageSnapshotOf(goal,id);
+  const receipts=csv(scope,{group:"task",sort:"calls"}).sort((a,b)=>a.step-b.step);
+  assert.deepEqual(receipts.map(c=>[c.goal_id,c.task_id,c.step,c.review_rejection_recorded]),
+    [[id,ids[0],"1","false"],[id,ids[2],"3","true"]]);
   assert.deepEqual(scope.goal,{id,repo:shop,step_count:3,cost_usd:.1+.2});
   assert.deepEqual([...scope.steps],ids.map((key,i)=>[key,i+1]));
   const ledger=window.ForgeTokenData.goalTotals(scope);
