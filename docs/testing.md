@@ -1,5 +1,12 @@
 # 测试与验收
 
+## Token 仓库排行和角色对比
+
+- `node scripts/test-report-data.cjs` 覆盖同时段筛选、同名不同阶段、闰日、仅上期有记录、微美元差额和未知计量。历史用例覆盖 128 个全归档仓库、仓库名大小写合并、权限收窄与导出结构。
+- `scripts/test-ui.cjs` 在 Edge 执行 `test-token-role-comparison.cjs` 与 `test-token-repo-ranking.cjs`。模拟 7 个角色，编码从 9,000 增至 24,150，审查从 11,000 降至 3,000。切换对比保留已选择的明细。缺报、估算、留存受限和撤权分别检查。
+- 仓库样本共 9 笔、10,000 Token，含 6 笔归档。留存排行第一为 `demo/shop`，长期排行第一为 `demo/checkout`，共 6,000 Token。一笔未报用量的失败调用占 16 美元记账额的 75%。检查日月切换、选中零写入仓库再返回、下载内容、权限变化和 320 像素窄屏。
+- `node scripts/bench-token-analysis.cjs` 对本地模拟快照预热 3 次再取 9 次中位数。Windows AMD64、Node 24.24.0 实测 10 万笔调用首次展开角色对比 2.51 毫秒、与分组同时汇总 6.20 毫秒。100 仓库 × 366 天归档汇总及排行 41.52 毫秒，已建索引后查询指定日 0.07 毫秒。只计数据计算时间，结果供复测参考。
+
 ## 按仓库选择子角色
 
 运行 `go test ./internal/pilot ./internal/web -run 'Test(SpecialistRepositories|RoleScopeConfirmationHTTP|SettingsImpactHTTP)'`、`node scripts/test-report-data.cjs`、`python3 -I -B scripts/test-maintenance.py` 和[真实浏览器测试](../scripts/test-ui.cjs)。检查以下情形。

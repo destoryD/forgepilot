@@ -138,16 +138,13 @@
     if(!Number.isFinite(retained.cost)) throw malformed;
     return {retained,steps};
   }
-  function analyze(s,{start,end,filters={},kind="all",meter="all",group="model",sort="total"}) {
+  function validate(s,{start,end,kind="all",meter="all"}) {
     if (!Number.isInteger(start)||!Number.isInteger(end)||start>end||end>s.end ||
-        ![...dimensions,"task"].includes(group) || !Object.hasOwn(kinds,kind) ||
-        !["all","measured","estimated"].includes(meter) ||
-        !["total","input","output","read","write","calls","cost"].includes(sort)) throw malformed;
-    const span=end-start+1, width=Math.ceil(span/31);
-    const bins=Array.from({length:Math.ceil(span/width)},(_,i)=>({
-      start:start+i*width,end:Math.min(end,start+(i+1)*width-1),...empty()
-    }));
-    const total=empty(),previous=empty(),groups=new Map();
+        !Object.hasOwn(kinds,kind) || !["all","measured","estimated"].includes(meter)) throw malformed;
+  }
+  function scan(s,{start,end,filters={},kind="all",meter="all",compareRoles=false},visit) {
+    const span=end-start+1;
+    const roles=compareRoles?new Map():null;
     const match=Object.entries(filters);
     let simulated=0;
     for (const c of s.calls) {
@@ -158,7 +155,39 @@
       }
       if (!kinds[kind](c) || (meter==="estimated" && !c.estimated) ||
           (meter==="measured" && (c.estimated || kinds.missing(c)))) continue;
-      if (c.day<start) {add(previous,c);continue;}
+      // Compare the same filtered calls even when the ranking groups by
+      // another dimension. Keep only counters for roles in either period.
+      if (roles) {
+        const key=c.agent;
+        let role=roles.get(key);
+        if (!role) {
+          role={key,name:label(s,"agent",key),current:empty(),previous:empty()};
+          roles.set(key,role);
+        }
+        add(c.day<start?role.previous:role.current,c);
+      }
+      visit?.(c);
+    }
+    return {simulated,roles:roles && Array.from(roles.values())};
+  }
+  // Expanding the comparison for the first time needs no new group lists,
+  // row sorting, chart or change to an export already being authorized.
+  function roleTotals(s,options) {
+    validate(s,options);
+    return scan(s,{...options,compareRoles:true}).roles;
+  }
+  function analyze(s,options) {
+    validate(s,options);
+    const {start,end,filters={},kind="all",group="model",sort="total"}=options;
+    if (![...dimensions,"task"].includes(group) ||
+        !["total","input","output","read","write","calls","cost"].includes(sort)) throw malformed;
+    const span=end-start+1, width=Math.ceil(span/31);
+    const bins=Array.from({length:Math.ceil(span/width)},(_,i)=>({
+      start:start+i*width,end:Math.min(end,start+(i+1)*width-1),...empty()
+    }));
+    const total=empty(),previous=empty(),groups=new Map();
+    const {simulated,roles}=scan(s,options,c=>{
+      if (c.day<start) {add(previous,c);return;}
       add(total,c);
       add(bins[Math.floor((c.day-start)/width)],c);
       const key=c[group];
@@ -166,7 +195,7 @@
       const row=groups.get(key);
       add(row,c);
       row.rows.push(c);
-    }
+    });
     if (!Number.isFinite(total.cost) || !Number.isFinite(previous.cost)) throw malformed;
     const ranked=Array.from(groups.values()).sort((a,b)=>Number(hasMetric(b,sort))-Number(hasMetric(a,sort)) || b[sort]-a[sort] ||
       b.total-a.total || b.calls-a.calls || a.name.localeCompare(b.name,"zh-CN"));
@@ -178,7 +207,9 @@
     const incomplete=s.issues.some(r=>(!filters.repo || filters.repo===r.repo) &&
       (r.planning ? includePlanning : includeTasks) &&
       (r.capped || r.omitted || r.mismatch)) || (includePlanning && s.planningAtCap);
-    return {start,end,span,width,total,previous,bins,ranked,simulated,incomplete};
+    const result={start,end,span,width,total,previous,bins,ranked,simulated,incomplete};
+    if (roles) result.roles=roles;
+    return result;
   }
   // Quoting alone does not stop spreadsheet applications from evaluating
   // formulas. Protect text fields even when preceded by invisible characters.
@@ -210,5 +241,5 @@
     }
     if(lines.length) yield lines.join("");
   }
-  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions,hasMetric,callMetric,callOrder,retained,traceTotals,taskTotals,goalTotals,callCSV});
+  window.ForgeTokenData=Object.freeze({analyze,roleTotals,bounds,dimensions,hasMetric,callMetric,callOrder,retained,traceTotals,taskTotals,goalTotals,callCSV});
 })();

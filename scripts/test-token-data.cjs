@@ -209,6 +209,59 @@ assert.deepEqual(result.bins.map(b=>[date(b.start),date(b.end),b.total]),[[first
 assert.equal(query(bounds(s,"today")).previous.total,265);
 assert.equal(query(bounds(s,"all")).previous.calls,0);
 assert.equal(query(bounds(s,"custom","2028-02-29","2028-02-29")).total.total,18);
+// Compare Mar 1–2 with Feb 28–29 UTC. The same name belongs to four
+// different stages, including an independently retained planning stream.
+{
+  assert.ok(!Object.hasOwn(result,"roles"));
+  const {roles,...unchanged}=query({compareRoles:true});
+  assert.deepEqual(unchanged,result);
+  assert.deepEqual(window.ForgeTokenData.roleTotals(s,month),roles);
+  for(const kind of ["failed","planning","missing","task"]) {
+    const filtered={...month,kind,meter:"measured",filters:{repo:tasks[0].repo}};
+    assert.deepEqual(window.ForgeTokenData.roleTotals(s,filtered),query({...filtered,compareRoles:true}).roles);
+  }
+  assert.throws(()=>window.ForgeTokenData.roleTotals(s,{...month,kind:"unknown"}));
+  const key=stage=>JSON.stringify([stage,"A"]);
+  const byStage=stage=>roles.find(r=>r.key===key(stage));
+  assert.equal(roles.length,4);
+  for (const [stage,name] of [["plan","规划"],["review","审查"],["code","编码"],["goal","目标规划"]]) {
+    const role=byStage(stage);
+    assert.equal(role.name,name+" / A");
+    assert.deepEqual(Object.keys(role).sort(),["current","key","name","previous"]);
+    for (const side of [role.current,role.previous]) assert.deepEqual(Object.keys(side).sort(),Object.keys(result.total).sort());
+  }
+  for (const field of Object.keys(result.total)) {
+    assert.equal(roles.reduce((n,r)=>n+r.current[field],0),result.total[field],field);
+    assert.equal(roles.reduce((n,r)=>n+r.previous[field],0),result.previous[field],field);
+  }
+  const compare=options=>query({...options,compareRoles:true}).roles;
+  const goal=byStage("goal");
+  assert.deepEqual(compare({kind:"planning"}),[goal]);
+  assert.deepEqual([goal.current.total,goal.current.missing,goal.current.estimated,goal.current.cost,
+    goal.previous.total,goal.previous.cost],[100,1,1,.375,8,.125]);
+  const tasksOnly=compare({kind:"task",meter:"measured",filters:{repo:shop,provider:"north"}});
+  const empty=select(snapshotOf(report)).total;
+  assert.equal(tasksOnly.length,3);
+  assert.deepEqual(tasksOnly.find(r=>r.key===key("plan")).previous,empty);
+  const code=tasksOnly.find(r=>r.key===key("code"));
+  assert.deepEqual(code.current,empty);
+  assert.deepEqual([code.previous.total,code.previous.cost,code.previous.fallback],[110,.75,1]);
+  const filtered=compare({kind:"failed",meter:"estimated",filters:{agent:key("code")}});
+  assert.equal(filtered.length,1);
+  const [missing]=filtered;
+  assert.deepEqual([missing.current.total,missing.current.missing,missing.current.cost],[0,1,.125]);
+  assert.deepEqual(select(snapshotOf({...raw,mode:"demo"}),{compareRoles:true}).roles,[]);
+  const partial=snapshotOf({...raw,planning_at_cap:true});
+  const capped=select(partial,{compareRoles:true});
+  assert.ok(capped.incomplete);
+  assert.deepEqual(capped.roles,roles);
+  assert.equal(select(partial,{compareRoles:true,kind:"task"}).incomplete,false);
+  const omitted=snapshotOf({...raw,tasks:[...tasks,task("undated",lib,call("",500,100,3))]});
+  const valid=select(omitted,{compareRoles:true});
+  assert.ok(valid.incomplete);
+  assert.deepEqual(valid.roles,roles);
+  assert.equal(select(omitted,{compareRoles:true,filters:{repo:shop}}).incomplete,false);
+}
 // Valid cache counters are already included in input. Invalid cache detail
 // must not erase reported input/output, or be counted as cache coverage.
 for (const rows of [result.ranked,result.bins]) {

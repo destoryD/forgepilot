@@ -32,6 +32,18 @@
   function costMismatch(a,b,terms=0) {
     return a!==b && (Math.abs(a-b)>1e-10*Math.max(1,a,b) || usd(a,terms)!==usd(b,terms));
   }
+  // The subtraction may lose precision relative to the two *original*
+  // amounts. Use their scale to recover presentation ties in the change
+  // column only. Preserve real sub-microdollar changes and raw charges.
+  function costChange(a,b,terms=0) {
+    const delta=a-b;
+    if(!a || !b || !delta) return delta;
+    const micros=Math.abs(delta)*1e6;
+    const tolerance=Math.min(Math.max(64,terms/2)*Number.EPSILON*Math.max(a,b)*1e6,1e-6);
+    if(micros<=tolerance && usd(a,terms)===usd(b,terms)) return 0;
+    const next=micros<1?1:Math.floor(micros)+.5;
+    return next>=micros && next-micros<=tolerance ? Math.sign(delta)*next/1e6 : delta;
+  }
   const stages = new Map([["code","编码"],["review","审查"],["plan","规划"],["goal","目标规划"]]);
   const pullKey = t => t.repo.toLowerCase()+"#"+t.pr_number;
   // A completed request and a positive review are independent outcomes.
@@ -249,5 +261,5 @@
     return provider===undefined?entries:entries.filter(([key])=>JSON.parse(key)[0]===provider);
   }
   window.ForgeReportData = Object.freeze({snapshotOf,usageSnapshotOf,goalUsageSnapshotOf,readReport,readUsage,readGoalUsage,
-    modelOptions,malformed,usd,costShare,costMismatch,date,day,pullKey,reviewRejected});
+    modelOptions,malformed,usd,costShare,costMismatch,costChange,date,day,pullKey,reviewRejected});
 })();

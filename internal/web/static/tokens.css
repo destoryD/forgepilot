@@ -3,6 +3,29 @@
   --tu-in:#346eae;--tu-out:#e68036;--tu-rail:#e6ebf1
 }
 #tokens-refresh {margin-left:auto}
+#tokens-roles-title {scroll-margin-top:calc(var(--page-top) + 18px)}
+#tokens-page #tokens-roles-range {margin:9px 0 3px;color:var(--ink);line-height:1.55}
+#tokens-page #tokens-roles-note {margin:0 0 12px;line-height:1.55}
+#tokens-roles table {width:100%;border-collapse:collapse;table-layout:fixed}
+#tokens-roles :is(th,td) {
+  padding:12px 8px;border-bottom:var(--page-rule);text-align:right;overflow-wrap:anywhere;white-space:normal;line-height:1.45
+}
+#tokens-roles thead th {background:var(--subtle);font-size:12px;font-weight:540;color:var(--muted)}
+#tokens-roles th:first-child {width:37%;text-align:left}
+#tokens-roles tbody th {font-weight:560}
+#tokens-roles tbody small {display:block;font-size:12px;color:var(--muted);font-weight:400;margin-top:2px}
+#tokens-roles tbody tr:last-child > * {border-bottom:0}
+#tokens-roles tbody td:nth-child(3) {font-weight:620}
+#tokens-roles .tu-gain {color:var(--nav-active)}
+#tokens-roles .tu-drop {color:var(--tu-in)}
+@media(max-width:680px) {
+  #tokens-roles table, #tokens-roles :is(thead,tbody) {display:block}
+  #tokens-roles tr {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  #tokens-roles :is(th,td) {padding:6px 4px;font-size:13px;text-align:left}
+  #tokens-roles th:first-child {grid-column:1/-1;width:auto;border-bottom:0;padding-top:10px}
+  #tokens-roles thead th:first-child {position:absolute;clip-path:inset(50%);width:1px;height:1px;padding:0}
+  #tokens-roles td {padding-bottom:10px}
+}
 #tokens-page :is(#tokens-export,#tokens-refresh) {height:36px}
 #tokens-page .tu-switch {
   display:flex;width:fit-content;max-width:100%;padding:3px;gap:3px;border-radius:10px;
@@ -265,4 +288,38 @@
 @media(max-width:380px) {
   #tokens-page :is(#tokens-refresh,#tokens-export) {font-size:12px;padding:0 6px}
   #tokens-page .tu-panel select {padding:0 5px}
+}
+
+/* The period and chart cursor share one repository ranking. */
+#tokens-history-ranking,#tokens-history-rank-title {scroll-margin-top:calc(var(--page-top) + 18px)}
+#tokens-page #tokens-history-rank-range {margin:6px 0 12px}
+#tokens-history-rank-all {min-height:34px}
+#tokens-history-rank-rows {list-style:none;padding:0}
+#tokens-history-rank-rows li {
+  display:grid;align-items:center;gap:8px 24px;border-top:var(--page-rule);padding:12px 0;
+  grid-template-columns:minmax(0,1fr) minmax(0,.9fr) minmax(0,1.5fr)
+}
+#tokens-history-rank-rows li:last-child {padding-bottom:0}
+#tokens-history-rank-rows small {display:block;word-break:keep-all;overflow-wrap:anywhere}
+.tu-rank-name {display:flex;align-items:baseline;gap:10px}
+.tu-rank-name small {flex:0 0 2ch;text-align:right}
+#tokens-page .tu-rank-name button {
+  display:block;min-width:0;min-height:34px;font-size:14px;line-height:1.5;text-align:left;white-space:normal;overflow-wrap:anywhere
+}
+#tokens-page .tu-rank-name button:disabled {opacity:1;color:var(--ink)}
+.tu-rank-name button:enabled:is(:hover,:focus-visible) {text-decoration:underline;text-underline-offset:3px}
+.tu-rank-amount {display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:6px 10px}
+.tu-rank-share {color:var(--muted);font-size:13px}
+.tu-rank-amount meter {width:100%;height:6px;border:0;border-radius:4px;background:var(--tu-rail);overflow:hidden}
+.tu-rank-amount meter::-webkit-meter-bar {height:6px;border:0;background:var(--tu-rail)}
+.tu-rank-amount meter::-webkit-meter-optimum-value {background:var(--tu-in)}
+.tu-rank-amount meter::-moz-meter-bar {background:var(--tu-in)}
+@media(max-width:900px) {
+  #tokens-history-rank-rows li {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px}
+  #tokens-history-rank-rows li>div:last-child {grid-column:1/-1;display:flex;flex-wrap:wrap;gap:2px 14px}
+}
+@media(max-width:600px) {
+  #tokens-history-rank-title {flex-basis:100%}
+  #tokens-history-rank-rows li {grid-template-columns:minmax(0,1fr);gap:7px;padding:10px 0}
+  #tokens-history-rank-all,#tokens-page .tu-rank-name button {min-height:38px}
 }

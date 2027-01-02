@@ -44,6 +44,15 @@ for(const amount of [detailSum,groupedSum,.08000050000001]) assert.equal(usd(amo
 assert.equal(usd(.08000049999999),"$0.08");
 assert.equal(usd(12345.1234564999),"$12,345.123456");
 assert.equal(usd(.0000009999999999),"＜$0.000001");
+{
+  const {costChange}=window.ForgeReportData;
+  for(const [a,b,expected] of [[.010001,.01,"$0.000001"],[.0100015,.01,"$0.000002"],
+    [.0100009,.01,"＜$0.000001"],[.01000000001,.01,"＜$0.000001"],[.3,.1+.2,"$0.00"],
+    [.010001499999,.01,"$0.000001"],[.0000009999999999,0,"＜$0.000001"]]) {
+    assert.equal(usd(Math.abs(costChange(a,b,2)),2),expected);
+    assert.equal(usd(Math.abs(costChange(b,a,2)),2),expected);
+  }
+}
 assert.equal(usd(-0),"$0.00");
 for(const amount of [null,undefined,-1,NaN,Infinity]) assert.equal(usd(amount),"—");
 {

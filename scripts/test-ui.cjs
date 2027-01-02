@@ -757,7 +757,9 @@ async function main() {
     await require("./test-costs.cjs")({page,url,snap});
     await require("./test-cost-reconcile.cjs")({page,url,snap});
     await require("./test-token-usage.cjs")({page,url,snap});
+    await require("./test-token-role-comparison.cjs")({page,url,snap});
     await require("./test-token-history.cjs")({page,url,snap});
+    await require("./test-token-repo-ranking.cjs")({page,url,snap});
     await require("./test-token-trace.cjs")({page,url,snap});
     await require("./test-token-csv.cjs")({page,url,snap});
     await require("./test-goal-usage.cjs")({page,url,snap});

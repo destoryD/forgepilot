@@ -99,6 +99,7 @@
         </section>
         <div class="tu-line tu-context">
           <span id="tokens-period-label"></span><span id="tokens-coverage" role="status"></span>
+          <button id="tokens-roles-toggle" class="plain" type="button" aria-controls="tokens-roles" aria-expanded="false" hidden>对比上期角色用量</button>
           <button id="tokens-csv" class="plain" type="button" disabled aria-describedby="tokens-csv-note">导出逐笔 CSV</button>
         </div>
         <p id="tokens-csv-note" role="status" hidden></p>
@@ -110,6 +111,21 @@
             <div><dt>输出 Token</dt><dd id="tokens-output"></dd><small id="tokens-output-share"></small></div>
             <div><dt>单次平均 Token</dt><dd id="tokens-average"></dd><small id="tokens-cost"></small></div>
           </dl>
+          <section id="tokens-roles" class="tu-panel" aria-labelledby="tokens-roles-title" hidden>
+            <div class="tu-line">
+              <h3 id="tokens-roles-title" tabindex="-1">角色对比</h3>
+              <select id="tokens-roles-metric" aria-label="角色对比指标">
+                <option value="total">总 Token</option><option value="cost">记账费用</option><option value="calls">调用次数</option>
+              </select>
+            </div>
+            <p id="tokens-roles-range"></p>
+            <p id="tokens-roles-note" role="status"></p>
+            <table aria-labelledby="tokens-roles-title" aria-describedby="tokens-roles-range tokens-roles-note">
+              <thead><tr><th scope="col">阶段与角色</th><th scope="col">上期</th><th scope="col">本期</th><th scope="col">变化</th></tr></thead>
+              <tbody id="tokens-roles-rows"></tbody>
+            </table>
+            <nav id="tokens-roles-pager" aria-label="角色对比翻页"></nav>
+          </section>
           <section id="tokens-trend" class="tu-panel" aria-labelledby="tokens-trend-title">
             <div class="tu-line"><h3 id="tokens-trend-title">用量趋势</h3>
               <div class="tu-legend"><span>输入</span><span>输出</span></div>
@@ -158,7 +174,7 @@
     const set=(id,text)=>{el(id).textContent=text;};
     const size=6;
     let s,active,result,selected,groupStart,callStart,back,validated,csvCheck;
-    let longTerm=false,returning=false,trace,historyTag,ledger,goalLedger;
+    let longTerm=false,returning=false,trace,historyTag,ledger,goalLedger,compareRoles=false;
     const history=window.ForgeTokenHistory(el("history"),(error,canExport)=>{
       set("error",error);
       el("error").hidden=!error;
@@ -275,6 +291,62 @@
       pager("group-pager",groupStart,result.ranked.length,n=>{groups(n);el("groups").firstChild.focus();});
       if(result.ranked.length) choose(start,false);
     }
+    function roleComparison() {
+      const expanded=compareRoles && !!result?.roles?.length;
+      el("roles-toggle").setAttribute("aria-expanded",String(expanded));
+      set("roles-toggle",expanded?"收起角色对比":"对比上期角色用量");
+      el("roles").hidden=!expanded;
+      if(!expanded) return;
+      const snapshot=result;
+      const {start,span,incomplete,roles}=snapshot,metric=el("roles-metric").value;
+      const cost=metric==="cost",tokens=metric==="total";
+      const format=(n,calls)=>cost?usd(n,calls):number(n);
+      function period(row) {
+        if(!row.calls) return incomplete?"无留存":"无调用";
+        if(tokens && !row.reported) return "—";
+        return format(row[metric],row.calls);
+      }
+      function evaluate({name,current:a,previous:b}) {
+        const notes=[];
+        if(!a.calls || !b.calls) notes.push(a.calls?"仅本期有记录":"仅上期有记录");
+        if(a.missing || b.missing) notes.push(number(a.missing+b.missing)+" 次用量缺报");
+        if(a.estimated || b.estimated) notes.push(number(a.estimated+b.estimated)+" 次含估算");
+        // A booked charge can be available without a token count. Call
+        // counts stay meaningful when an estimate replaces a receipt.
+        const comparable=!incomplete && !(tokens && (a.missing || b.missing)) &&
+          !(metric!=="calls" && (a.estimated || b.estimated));
+        const n=a.calls+b.calls;
+        const diff=cost?window.ForgeReportData.costChange(a.cost,b.cost,n):a[metric]-b[metric];
+        return {name,a,b,n,notes,comparable,diff};
+      }
+      const ordered=roles.map(evaluate).sort((x,y)=>Number(y.comparable)-Number(x.comparable) ||
+        (x.comparable && Math.abs(y.diff)-Math.abs(x.diff)) ||
+        Math.max(y.a[metric],y.b[metric])-Math.max(x.a[metric],x.b[metric]) || x.name.localeCompare(y.name,"zh-CN"));
+      const previous=interval({start:start-span,end:start-1});
+      set("roles-range","上期 "+previous+" · 本期 "+interval(snapshot)+" · UTC");
+      const hint=incomplete?"部分历史明细可能缺失。仅列两期留存值，按两期较高值排列，不计算差额。":
+        "按变化幅度排列。"+(tokens?"缺报或含估算的角色不计算 Token 差额。":
+          cost?"费用含未报告用量的调用，含估算的角色不计算费用差额。":"按已结算的留存调用计数，包含失败及中断。");
+      set("roles-note",number(ordered.length)+" 个角色 · "+hint);
+      function show(offset) {
+        if(snapshot!==result || !compareRoles || metric!==el("roles-metric").value) return;
+        el("roles-rows").replaceChildren(...ordered.slice(offset,offset+size).map(({name,a,b,n,notes,comparable,diff})=>{
+          const row=node("tr"),title=node("th","",name);
+          title.scope="row";
+          if(notes.length) title.append(node("small","",notes.join(" · ")));
+          const sign=diff>0?"+":diff<0?"−":"";
+          const change=comparable?sign+format(Math.abs(diff),n):"—";
+          row.append(title,node("td","",period(b)),node("td","",period(a)),
+            node("td",comparable && diff?(diff>0?"tu-gain":"tu-drop"):"",change));
+          return row;
+        }));
+        pager("roles-pager",offset,ordered.length,next=>{
+          show(next);
+          el("roles-title").focus();
+        });
+      }
+      show(0);
+    }
     function chart() {
       const {bins,width,span,total}=result;
       const high=Math.max(1,...bins.map(b=>b.total));
@@ -333,6 +405,9 @@
       el("csv-note").hidden=true;
       set("csv-note","");
       result=undefined;
+      el("roles").hidden=el("roles-toggle").hidden=true;
+      el("roles-toggle").setAttribute("aria-expanded","false");
+      for(const id of ["roles-rows","roles-range","roles-note","roles-pager"]) el(id).replaceChildren();
       el("export").disabled=true;
       el("results").hidden=true;
       el("warning").hidden=true;
@@ -425,8 +500,12 @@
         el("error").hidden=false;
         return;
       }
+      // A history trace contains only the chosen bin. Its truncated
+      // receipts cannot establish that the previous period had no calls.
+      const canCompare=!trace && !s.demo && el("period").value!=="all" &&
+        range.start-(range.end-range.start+1)>=window.ForgeReportData.day("0001-01-01");
       try {
-        result=analyze(s,{...range,filters:filters(),kind:el("kind").value,meter:el("meter").value,
+        result=analyze(s,{...range,compareRoles:canCompare && compareRoles,filters:filters(),kind:el("kind").value,meter:el("meter").value,
           group:el("group").value,sort:el("sort").value});
       } catch {
         set("error","无法精确汇总用量，请核对源记录。");
@@ -434,6 +513,8 @@
         return;
       }
       const {total:m,previous:p,incomplete}=result;
+      el("roles-toggle").hidden=!canCompare || !(m.calls || p.calls);
+      roleComparison();
       set("period-label",interval(range)+" · UTC");
       set("coverage",s.demo?"演示环境 · 模拟调用不计入用量":
         "已记录用量 "+number(m.reported)+" / "+number(m.calls)+" 次 · "+number(m.missing)+" 次未记录");
@@ -672,6 +753,8 @@
       render();
     };
     el("reset").onclick=()=>{
+      compareRoles=false;
+      el("roles-metric").value="total";
       for(const id of [...dimensions,"period","kind","meter"]) el(id).selectedIndex=0;
       resetRanking();
       if(goalID) {
@@ -699,6 +782,15 @@
       if(!trace) el("period").focus();
       else (el("trend").hidden ? el("trace") : el("chart").children[index] || el("trace")).focus();
     };
+    el("roles-toggle").onclick=()=>{
+      if(!result || el("roles-toggle").hidden) return;
+      result.roles??=window.ForgeTokenData.roleTotals(s,{start:result.start,end:result.end,
+        filters:filters(),kind:el("kind").value,meter:el("meter").value});
+      compareRoles=!compareRoles;
+      roleComparison();
+      el("roles-toggle").focus({preventScroll:true});
+    };
+    el("roles-metric").onchange=roleComparison;
     el("advanced").onclick=()=>{
       el("extra").hidden=!el("extra").hidden;
       toggleFilters();

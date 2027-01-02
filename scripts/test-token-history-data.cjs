@@ -4,7 +4,7 @@ global.window ??= {};
 require("../internal/web/static/report-data.js");
 require("../internal/web/static/token-data.js");
 require("../internal/web/static/token-history.js");
-const {snapshot,summarize,traceScope,trend}=window.ForgeTokenHistoryData;
+const {snapshot,summarize,rankedSummary,traceScope,trend}=window.ForgeTokenHistoryData;
 const reject=fn=>assert.throws(fn,e=>e===window.ForgeReportData.malformed);
 
 const repo="demo/checkout",from="2028-02-28",day="2028-03-02";
@@ -86,6 +86,70 @@ for(const b of [retained.total,...retained.series,traceScope(retained,retained.s
   assert.ok(!Object.hasOwn(b,"archived_usage"));
 }
 assert.deepEqual(raw,original,"summaries must not mutate the authenticated snapshot");
+
+{
+  // A fully archived repository still leads by cost. Mixed-case storage
+  // keys merge only within this authenticated response, at the first name.
+  const other="demo/warehouse",tiny="demo/small";
+  const old={...all,repo:other,read:3,...usage(50,2,9),archived_usage:usage(50,2,9)};
+  const split={...kept,read:0,write:5,cache_coverage:{known:1,reported:1}};
+  const unreported={...kept,repo:tiny,cache_coverage:{known:1,reported:0},...usage(1,90,1e-18)};
+  const rows=[old,split,{...mixed,repo:repo.toUpperCase()},unreported,zero,paid];
+  const source=snapshot({...raw,rows,partial:true}),saved=structuredClone(rows);
+  const choice={period:"30",unit:"month",kind:"all",repo:""};
+  const {report,rank}=rankedSummary(source,choice);
+  const exported=summarize(source,choice);
+  assert.deepEqual(report,exported,"the ranking must not change the JSON export");
+  assert.ok(report.partial && report.clipped);
+  const costs=rank("cost_usd");
+  assert.deepEqual(costs.map(r=>[r.repo,r.value,r.share]),[
+    [other,9,"85.7%"],[repo,1.5,"14.3%"],[tiny,1e-18,"＜0.1%"],[zero.repo,0,"0.0%"]
+  ]);
+  assert.deepEqual(costs.map(r=>[r.calls,r.archived,r.missing,r.estimated]),[[1,1,0,0],[5,3,2,2],[1,0,0,0],[1,1,1,0]]);
+  assert.deepEqual(costs[1].archived_usage,usage(5,3,.75));
+  assert.deepEqual(costs[1].cache_coverage,{known:1,reported:1,unknown:2});
+  // No usage is different from an explicit zero, including for an old
+  // read-only aggregate without the count of reported cache splits.
+  const values=(metric,point)=>rank(metric,point).map(r=>[r.repo,r.value]);
+  assert.deepEqual(values("tokens"),[[tiny,91],[other,52],[repo,43],[zero.repo,null]]);
+  assert.deepEqual(values("input"),[[other,50],[repo,32],[tiny,1],[zero.repo,null]]);
+  assert.deepEqual(values("output"),[[tiny,90],[repo,11],[other,2],[zero.repo,null]]);
+  assert.deepEqual(values("read"),[[other,3],[repo,0],[zero.repo,null],[tiny,null]]);
+  assert.deepEqual(values("write"),[[repo,5],[zero.repo,null],[tiny,null],[other,null]]);
+  assert.deepEqual(rank("read").map(r=>r.share),["100.0%","0.0%","—","—"]);
+  for(const k of ["total","input","output","cost_usd","calls","archived","missing","estimated"]) {
+    assert.equal(costs.reduce((sum,r)=>sum+r[k],0),report.total[k],k);
+  }
+  const feb=trend(report,"cost_usd").peak;
+  assert.deepEqual(values("cost_usd",feb),[[other,9],[repo,.75]]);
+  assert.deepEqual(values("tokens",report.series[1]),[[tiny,91],[repo,13],[zero.repo,null]]);
+  assert.deepEqual(rank("read",report.series[1]).map(r=>r.share),["—","—","—"],"zero denominator");
+  const single=rankedSummary(source,{...choice,repo,kind:"task"});
+  assert.deepEqual(single.rank("cost_usd").map(r=>[r.repo,r.value,r.archived]),[[repo,1,2]]);
+  const planning=rankedSummary(source,{...choice,kind:"planning"});
+  assert.deepEqual(planning.rank("cost_usd").map(r=>[r.repo,r.value,r.share]),[[repo,.5,"100.0%"]]);
+  assert.equal(planning.rank("tokens")[0].value,null);
+  assert.deepEqual(rankedSummary(source,{...choice,repo:other,period:"month"}).rank("tokens"),[]);
+  const restricted=snapshot({...raw,planning:false,rows:[old]});
+  const visible=rankedSummary(restricted,{...choice,unit:"day"});
+  assert.deepEqual(visible.rank("tokens").map(r=>r.repo),[other]);
+  assert.deepEqual(visible.rank("tokens",visible.report.series[1]),[],"no calls in this bin");
+  reject(()=>visible.rank("tokens",feb));
+  reject(()=>rank("cost"));
+  reject(()=>snapshot({...raw,planning:false,rows:[paid]}));
+  assert.deepEqual(report,exported);
+  assert.deepEqual(rows,saved);
+}
+
+{
+  // The full ranking spans every page, even when all calls are archived.
+  const rows=Array.from({length:128},(_,i)=>({...all,repo:"demo/project-"+i,
+    ...usage(i+1,0,0),archived_usage:usage(i+1,0,0)}));
+  const {rank,report}=rankedSummary(snapshot({...raw,rows}),{period:"30",unit:"day",kind:"task",repo:""});
+  assert.deepEqual(rank("tokens").map(r=>r.repo),rows.map(r=>r.repo).reverse());
+  assert.ok(rank("output",report.series[0]).every(r=>r.value===0 && r.share==="—"));
+  assert.equal(report.total.archived,128);
+}
 
 {
   // At $0.50/$1.25 per million, 69 equal planning charges land on a
@@ -186,4 +250,4 @@ for(const edge of [usage(Number.MAX_SAFE_INTEGER,0,0),usage(0,1,Number.MAX_VALUE
   const row={...all,...edge,archived_usage:edge};
   reject(()=>summarizeRows([row,{...row,day}]));
 }
-console.log("Token history archive splits, old rows, filtered UTC periods and trace payloads verified");
+console.log("Token history archive splits, repository rankings, filtered UTC periods and trace payloads verified");

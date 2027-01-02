@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const {day,date,usd,malformed}=window.ForgeReportData;
+  const {day,date,usd,costShare,malformed}=window.ForgeReportData;
   const counts=["calls","missing","estimated","failed","archived"];
   const fields=[...counts,"input","output","read","write"];
   const usageFields=["input","output","cost_usd"];
@@ -105,7 +105,7 @@
     c.unknown=target.calls-target.missing-c.known;
     if(!Number.isSafeInteger(target.total) || !Number.isFinite(target.cost_usd)) throw malformed;
   }
-  function summarize({raw,first,last,repos},choice) {
+  function summarize({raw,first,last,repos},choice,onRow) {
     const {period,unit,repo,kind}=choice;
     const requested=period==="month"?day(raw.day.slice(0,7)+"-01"):last-Number(period)+1;
     const start=Math.max(first,requested),total=empty(),series=[],bins=new Map();
@@ -122,10 +122,43 @@
       // Sum in source order. Regrouping floating-point costs by day or
       // month can otherwise change a displayed total at a rounding boundary.
       add(total,r);
+      onRow?.(bin,r);
     }
     const {view,day:end,mode,planning,partial}=raw;
     return {view,mode,day:end,from:date(start),to:end,timezone:"UTC",planning,partial,...choice,
       clipped:requested<first,total,series};
+  }
+  // Keep the repository index out of exports and cost reconciliation. A
+  // cursor move only needs the already filtered source rows for one bin.
+  function rankedSummary(source,choice) {
+    const period=new Map(),points=new Map();
+    function collect(groups,r) {
+      const repo=source.repos.get(r.repo.toLowerCase());
+      if(!groups.has(repo)) groups.set(repo,{repo,...empty()});
+      add(groups.get(repo),r);
+    }
+    const report=summarize(source,choice,(bin,r)=>{
+      collect(period,r);
+      if(!points.has(bin)) points.set(bin,[]);
+      points.get(bin).push(r);
+    });
+    function rank(metric,point) {
+      if(!Object.hasOwn(metrics,metric) || point && !report.series.includes(point)) throw malformed;
+      const groups=point?new Map():period;
+      if(point) for(const r of points.get(point) || []) collect(groups,r);
+      const key=metric==="tokens"?"total":metric;
+      const rows=Array.from(groups.values(),r=>{
+        // A billed call may have no usage. A positive legacy cache count
+        // is known, but its opposite field need not be a reported zero.
+        const known=metric==="cost_usd" || available(r,metric);
+        return {...r,value:known?r[key]:null};
+      });
+      rows.sort((a,b)=>(b.value??-1)-(a.value??-1) || a.repo.localeCompare(b.repo,"zh-CN"));
+      const total=(point || report.total)[key],split=rows[1]?.value>0;
+      for(const r of rows) r.share=r.value===null?"—":costShare(r.value,total,split);
+      return rows;
+    }
+    return {report,rank};
   }
   function traceScope(report,bin) {
     const {repo,kind,planning,metric,partial}=report;
@@ -149,7 +182,7 @@
     return window.ForgeTokenData.traceTotals({calls,planning:s.planning},
       {...report.total,planning:report.planning,partial:false,tag:history.tag},usage.tag);
   }
-  window.ForgeTokenHistoryData=Object.freeze({snapshot,summarize,traceScope,trend,costPeriod});
+  window.ForgeTokenHistoryData=Object.freeze({snapshot,summarize,rankedSummary,traceScope,trend,costPeriod});
 
   // Keep only view preferences and a return position across reloads. Do
   // not merge the aggregate with the separately authorized detail report.
@@ -158,6 +191,7 @@
     const set=(id,text)=>{el(id).textContent=text;};
     const choice={...defaults,period};
     let source,report,returnTo,preferredMetric="tokens";
+    let rank,point,rankScope="period";
     // A refresh, page change or metric switch can detach a control before
     // its event runs. Only the controls in the current view can act.
     function bind(node,event,action) {
@@ -166,7 +200,7 @@
       };
     }
     function clear() {
-      source=report=undefined;
+      source=report=rank=point=undefined;
       root.hidden=true;
       root.replaceChildren();
     }
@@ -213,6 +247,7 @@
       }
       bind(el("reset"),"onclick",()=>{
         preferredMetric="tokens";
+        rankScope="period";
         for(const [id,value] of Object.entries(defaults)) choice[id]=el(id).value=value;
         render();
       });
@@ -221,8 +256,8 @@
       returnTo=undefined;
     }
 
-    function render(target) {
-      report=undefined;
+    function render(target,rankDate) {
+      report=rank=point=undefined;
       const box=el("results");
       box.hidden=true;
       box.replaceChildren();
@@ -230,7 +265,7 @@
         return status("原筛选条件已不可用，请重新选择或重置。",false);
       }
       try {
-        report=summarize(source,choice);
+        ({report,rank}=rankedSummary(source,choice));
       } catch {
         return status("无法精确汇总长期用量，请核对源记录。",false);
       }
@@ -290,6 +325,24 @@
           </div>
           <p id="tokens-history-basis" hidden></p>
         </section>
+        <section class="tu-panel" id="tokens-history-ranking" aria-labelledby="tokens-history-rank-title">
+          <div class="tu-line">
+            <h3 id="tokens-history-rank-title" tabindex="-1">仓库贡献排行</h3>
+            <button type="button" class="plain" id="tokens-history-rank-all">返回全部仓库</button>
+            <select id="tokens-history-rank-scope" aria-label="仓库排行范围">
+              <option value="period">整个时段</option>
+              <option value="point">图中分期</option>
+            </select>
+          </div>
+          <p id="tokens-history-rank-range"></p>
+          <p id="tokens-history-rank-empty" hidden>当前范围暂无调用记录。</p>
+          <ol id="tokens-history-rank-rows"></ol>
+          <nav aria-label="仓库贡献排行翻页">
+            <button class="btn" id="tokens-history-rank-prev" type="button">上页</button>
+            <span id="tokens-history-rank-page" role="status"></span>
+            <button class="btn" id="tokens-history-rank-next" type="button">下页</button>
+          </nav>
+        </section>
         <div id="tokens-history-notes">
           <p>已归档 <strong id="tokens-history-archived"></strong> 次，指已移出调用明细、仍计入长期汇总的调用。失败或中断 <strong id="tokens-history-failed"></strong> 次。</p>
           <p>缓存读写已含在输入中。明确记录零也计入拆分覆盖。未见拆分表示明细未保留有效拆分。旧汇总可能只保留读写数量，无法核对次数。无用量记录的调用不计入覆盖率。</p>
@@ -328,6 +381,13 @@
       set("empty",demo?"演示环境的模拟调用不计入长期用量。":"当前范围没有匹配的调用记录，请调整时段或筛选条件。");
       el("notes").hidden=demo;
       el("list").hidden=!m.calls;
+      el("ranking").hidden=demo || (!m.calls && !choice.repo);
+      el("rank-all").hidden=!choice.repo;
+      bind(el("rank-all"),"onclick",()=>selectRepo(""));
+      bind(el("rank-scope"),"onchange",()=>{
+        rankScope=el("rank-scope").value;
+        ranking();
+      });
       // An interrupted call can have a booked cost without any token count.
       // Pick the available metric without losing the user's preference.
       const select=el("metric");
@@ -339,8 +399,8 @@
           preferredMetric=select.value;
           chart();
         });
-        chart(target?.point);
-      }
+        chart(target?.point,rankDate);
+      } else if(!el("ranking").hidden) ranking(rankDate);
       if(m.calls) rows(0,target);
       box.hidden=false;
       status("",!!m.calls);
@@ -350,6 +410,69 @@
       }
     }
     const label=b=>b.from===b.to?b.from:b.from+" 至 "+b.to;
+    function selectRepo(repo) {
+      const date=rankScope==="point"?point?.from:undefined;
+      choice.repo=el("repo").value=repo;
+      render(undefined,date);
+      el("rank-title")?.focus({preventScroll:true});
+      el("ranking")?.scrollIntoView({block:"nearest"});
+    }
+    function ranking(rankDate) {
+      // A selected repository can have only zero values (or no usage
+      // receipts). Keep its date even when there is no peak to draw.
+      if(rankDate) point=report.series.find(b=>b.from===rankDate);
+      const scope=el("rank-scope");
+      scope.options[1].disabled=!point;
+      scope.options[1].textContent=point && el("chart").hidden?"所选分期":"图中分期";
+      scope.value=point?rankScope:"period";
+      const bin=scope.value==="point"?point:undefined;
+      const metric=report.metric || preferredMetric,cost=metric==="cost_usd";
+      const ranked=rank(metric,bin),total=(bin || report.total)[metric==="tokens"?"total":metric];
+      const basis=(report.partial?" · 记录可能不完整":"")+
+        (metric!==preferredMetric?" · 原指标无可用数据，已切换为"+metrics[metric]:"");
+      set("rank-range",label(bin || report)+" · UTC · "+(cost?"记账费用":metrics[metric]+"（Token）")+
+        " · "+number(ranked.length)+" 个仓库 · 占比按已记录数值计算，含归档"+basis);
+      el("rank-empty").hidden=!!ranked.length;
+      const size=6,prev=el("rank-prev"),next=el("rank-next");
+      prev.parentElement.hidden=ranked.length<=size;
+      function page(start) {
+        el("rank-rows").replaceChildren(...ranked.slice(start,start+size).map((r,i)=>{
+          const row=document.createElement("li");
+          row.dataset.historyRepo=r.repo;
+          row.innerHTML=`<div class="tu-rank-name"><small></small><button type="button" class="plain"></button></div>
+            <div class="tu-rank-amount"><strong class="tu-rank-value"></strong><span class="tu-rank-share"></span>
+              <meter min="0" max="1"></meter></div>
+            <div><small class="tu-rank-note"></small><small class="tu-rank-cache"></small></div>`;
+          const find=selector=>row.querySelector(selector),button=find("button"),bar=find("meter");
+          find("small").textContent=number(start+i+1);
+          button.dataset.rankRepo=button.textContent=r.repo;
+          button.disabled=!!choice.repo;
+          button.setAttribute("aria-label",(choice.repo?"当前仓库 ":"筛选仓库 ")+r.repo);
+          bind(button,"onclick",()=>selectRepo(r.repo));
+          find(".tu-rank-value").textContent=r.value===null?"—":cost?usd(r.value,r.calls):number(r.value);
+          find(".tu-rank-share").textContent=r.share;
+          bar.hidden=r.share==="—";
+          if(!bar.hidden) {
+            bar.value=Math.min(1,r.value/total);
+            bar.setAttribute("aria-label",r.repo+" · "+metrics[metric]+"占比");
+            bar.setAttribute("aria-valuetext",r.share);
+          }
+          find(".tu-rank-note").textContent=number(r.calls)+" 次调用 · 已归档 "+number(r.archived)+
+            " 次 · 用量未记录 "+number(r.missing)+" 次"+(r.estimated?" · 估算 "+number(r.estimated)+" 次":"");
+          find(".tu-rank-cache").textContent=cacheNote(r.cache_coverage);
+          return row;
+        }));
+        prev.disabled=!start;
+        next.disabled=start+size>=ranked.length;
+        bind(prev,"onclick",()=>page(start-size));
+        bind(next,"onclick",()=>page(start+size));
+        set("rank-page",ranked.length?(1+start/size)+" / "+Math.ceil(ranked.length/size):"");
+      }
+      page(0);
+    }
+    const cacheNote=c=>"拆分覆盖 "+coverage(c)+
+      (c.known>c.reported?" · 未见拆分 "+number(c.known-c.reported):"")+
+      (c.unknown?" · 无法核对 "+number(c.unknown):"");
     function traceAction(parent,b,origin="row") {
       if(!b.calls || typeof onTrace!=="function") return;
       if(b.archived===b.calls) {
@@ -374,9 +497,10 @@
       });
       parent.append(button);
     }
-    function chart(restoreDate) {
+    function chart(restoreDate,rankDate) {
       const {series,unit,total}=report;
       const {metric,key,peak}=trend(report,preferredMetric);
+      point=undefined;
       report.metric=el("metric").value=metric;
       const cost=metric==="cost_usd",stack=metric==="tokens",cache=cacheMetric(metric);
       const title=(unit==="day"?"每日":"每月")+metrics[metric];
@@ -401,6 +525,7 @@
         graph.replaceChildren();
         for(const attr of ["aria-label","aria-valuemax","aria-valuenow","aria-valuetext"]) graph.removeAttribute(attr);
         graph.onkeydown=graph.onclick=null;
+        ranking(rankDate);
         return;
       }
       graph.classList.toggle("tu-short",series.length<4);
@@ -438,7 +563,7 @@
           stack?"输入 "+number(b.input)+" · 输出 "+number(b.output):metrics[metric]+" "+number(b[key])+" Token";
         return label(b)+" · "+value+context(b);
       };
-      inspect(series,peak,restoreDate,caption,describe);
+      inspect(series,peak,restoreDate,caption,describe,rankDate);
       const ticks=series.length>2?[0,Math.floor(series.length/2),series.length-1]:series.map((_,i)=>i);
       for(const i of ticks) {
         const tick=document.createElement("span");
@@ -446,7 +571,7 @@
         el("axis").append(tick);
       }
     }
-    function inspect(series,peak,restoreDate,caption,describe) {
+    function inspect(series,peak,restoreDate,caption,describe,rankDate) {
       const graph=el("chart"), action=el("peak-action");
       const earlier=el("earlier"),later=el("later"),reset=el("to-peak");
       const peakIndex=series.indexOf(peak),last=series.length-1;
@@ -466,6 +591,9 @@
         set("peak",value);
         action.replaceChildren();
         traceAction(action,b,b===peak?"peak":"point");
+        const update=!point || rankScope==="point";
+        point=b;
+        if(update) ranking();
       }
       bind(earlier,"onclick",()=>select(current-1));
       bind(later,"onclick",()=>select(current+1));
@@ -481,7 +609,8 @@
         event.preventDefault();
         select(moves[event.key]);
       });
-      const restored=restoreDate?series.findIndex(b=>b.from===restoreDate && b.calls>b.archived):-1;
+      // Repository drill-down works for fully archived periods too.
+      const restored=series.findIndex(b=>b.from===rankDate || b.from===restoreDate && b.calls>b.archived);
       select(restored<0?peakIndex:restored);
     }
     function rows(start,target) {
@@ -503,10 +632,7 @@
         item(label(b),number(b.calls)+" 次调用 · 已归档 "+number(b.archived)+" 次");
         traceAction(row.firstElementChild,b);
         item(b.calls>b.missing?number(b.total)+" Token":"用量未记录","输入 "+amount(b,"input")+" · 输出 "+amount(b,"output"));
-        const c=b.cache_coverage;
-        item("缓存读 / 写 "+cacheAmount(b),"拆分覆盖 "+coverage(c)+
-          (c.known>c.reported?" · 未见拆分 "+number(c.known-c.reported):"")+
-          (c.unknown?" · 无法核对 "+number(c.unknown):""),"tu-history-cache");
+        item("缓存读 / 写 "+cacheAmount(b),cacheNote(b.cache_coverage),"tu-history-cache");
         item(usd(b.cost_usd,b.calls),"估算 "+number(b.estimated)+" · 未记录 "+number(b.missing)+" · 失败 "+number(b.failed));
         return row;
       }));
