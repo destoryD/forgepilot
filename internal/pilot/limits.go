@@ -23,7 +23,12 @@ func (c Config) validateRepoLimits() error {
 		if !validCost(r.DailyUSD) || r.DailyUSD > 1e9 {
 			return fmt.Errorf("仓库 %s 的每日预算应为 0 至 10 亿美元，0 表示继承全局设置", r.Name)
 		}
-		if estimate := estimates.forRepo(r.Name); r.DailyUSD > 0 && r.DailyUSD < estimate {
+		if estimate := estimates.forRepo(r.Name); r.DailyUSD > 0 && exceedsCostCeiling(estimate, r.DailyUSD) {
+			// Hide a binary tail in the suggested budget only if the shorter
+			// decimal would itself cover this reservation.
+			if hint := math.Floor(estimate*1e8) / 1e8; hint > 0 && !exceedsCostCeiling(estimate, hint) {
+				estimate = hint
+			}
 			return fmt.Errorf("仓库 %s 的每日预算不足以预留一次执行费用（至少 $%g）", r.Name, estimate)
 		}
 	}

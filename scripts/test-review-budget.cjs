@@ -362,6 +362,42 @@ module.exports=async function reviewBudget({page,url,id,snap=async()=>{}}) {
     await page.click("#pref-accept");
     await page.waitForSelector("#task-workspace");
     console.log("Exact role caps and one-microdollar shortfalls verified in route and workflow previews");
+
+    // No route cap normalizes the default team's binary sum. Keep this
+    // fixture local to settings and the wizard, without submitting a change.
+    Object.assign(draft,{daily_usd:.29632,input_per_million_usd:2,output_per_million_usd:10,
+      model:"writer",review_model:"judge",model_endpoint:"https://model.invalid/v1",model_providers:[],model_key_envs:{},
+      agents:{main:{context_kib:48,max_tokens:4096},reviewer:{context_kib:64,max_tokens:1536}},
+      model_routes:[],repositories:[{name:repo,base:"main",paths:["src/"],daily_usd:.296319}]});
+    await reload();
+    await page.click("#settings-open");
+    await page.click("#pref-tab-routes");
+    assert.match(await page.innerText("#route-result.mr-error"),/仓库.*每日预算不足.*\$0\.29632/);
+    await page.click("#pref-close");
+    await page.waitForSelector("#task-workspace");
+    draft.repositories[0].daily_usd=.29632;
+    await page.click("#settings-open");
+    await page.click("#pref-tab-routes");
+    assert.equal(await page.locator("#route-result.mr-error").count(),0);
+    assert.match(await phase("first").innerText(),/预留 \$0\.29632/);
+    await page.click("#pref-tab-models");
+    await page.fill("#pref-daily_usd","0.296319");
+    assert.match(await page.innerText("#pref-error-daily_usd"),/预算不足/);
+    await page.fill("#pref-daily_usd","0.29632");
+    assert.equal(await page.getAttribute("#pref-daily_usd","aria-invalid"),"false");
+    await page.click("#pref-tab-deploy");
+    await page.click("#pref-wizard");
+    await page.click("#setup-next:enabled");
+    await page.fill("#setup-daily_usd","0.296319");
+    await page.click("#setup-next");
+    assert.match(await page.innerText("#setup-error"),/预算不足一次尝试.*至少 \$0\.29632。/);
+    await page.fill("#setup-daily_usd","0.29632");
+    await page.click("#setup-next");
+    await page.waitForSelector("#setup-require_approval");
+    await page.click("#setup-close");
+    await page.click("#pref-close");
+    await page.waitForSelector("#task-workspace");
+    console.log("Default team fits the exact daily budget in settings, the route editor and the wizard");
     assert.deepEqual(unexpected,[]);
     console.log("Review-only route caps, global and repository budgets, quotes and temporary balance verified");
   } finally {

@@ -184,7 +184,7 @@ func (c Config) Validate() error {
 	if c.Model == "" || c.Label == "" || len(c.Repos) == 0 || c.InputPrice <= 0 || c.OutputPrice <= 0 {
 		return errors.New("live mode requires model, issue_label, repositories and positive token prices")
 	}
-	if c.Budget < c.reservation() {
+	if exceedsCostCeiling(c.reservation(), c.Budget) {
 		return errors.New("daily_usd must cover at least one attempt at configured token prices")
 	}
 	seen := map[string]bool{}

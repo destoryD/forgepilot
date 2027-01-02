@@ -208,6 +208,14 @@ require("../internal/web/static/routes.js");
   const raw=.144576+.151744;
   const step=2**-54; // Adjacent binary64 prices between $0.25 and $0.50.
   assert.equal(raw-step,.29632);
+  // Daily settings validate the default team before any route can clamp it.
+  for (const scope of [undefined,repo]) {
+    const {required}=window.ForgeAgents.budget(cfg,scope);
+    assert.equal(required,raw);
+    for (const limit of [.29632,raw-2*step,raw-3*step,.296319]) {
+      assert.equal(window.ForgeAgents.exceedsCostCeiling(required,limit),limit<raw-2*step);
+    }
+  }
   for (const phase of ["first","repair","review_first","review_repair"]) {
     const review=phase.startsWith("review_");
     // In a standalone review the specialist replaces the writer's share.

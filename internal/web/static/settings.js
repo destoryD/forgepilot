@@ -517,7 +517,8 @@
         alert.textContent="部分重审无法提交。"+costs.warning;
         box.append(alert);
       }
-      if (!bad && !errors.daily_usd && values.daily_usd < costs.required) errors.daily_usd = "预算不足以启动一次执行。";
+      if (!bad && !errors.daily_usd && window.ForgeAgents.exceedsCostCeiling(costs.required,values.daily_usd))
+        errors.daily_usd = "预算不足以启动一次执行。";
     }
     for (const key of fields) {
       if (!specs[key]) continue;

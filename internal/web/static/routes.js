@@ -270,7 +270,7 @@
         error="请先在「模型与预算」中修正默认单价，再查看路由预估。";
       }
       if (!error && cfg.mode==="live") {
-        const bad=cfg.repositories?.find(r=>r.daily_usd && budget(cfg,r.name).required>r.daily_usd);
+        const bad=cfg.repositories?.find(r=>r.daily_usd && exceedsCostCeiling(budget(cfg,r.name).required,r.daily_usd));
         if (bad) error="仓库 "+bad.name+" 的每日预算不足以覆盖完整执行最高预留 "+money(budget(cfg,bad.name).required)+"。";
       }
       if (error) {

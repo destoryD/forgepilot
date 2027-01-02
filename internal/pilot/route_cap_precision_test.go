@@ -151,6 +151,56 @@ func TestRouteCapPrecisionSelection(t *testing.T) {
 	}
 }
 
+func TestDailyBudgetConfigPrecision(t *testing.T) {
+	// The default team alone exceeds the decimal quote by one binary64 step.
+	// No route cap is present to normalize the amount before validation.
+	for _, scope := range []string{"global", "repo"} {
+		t.Run(scope, func(t *testing.T) {
+			cfg := exampleRouteConfig(t, 0, false)
+			cfg.ModelRoutes = nil
+			quote := cfg.reservation()
+			if quote != math.Nextafter(exampleRouteCap, math.Inf(1)) || cfg.routeEstimates().forRepo(cfg.Repos[0].Name) != quote {
+				t.Fatalf("unexpected reservation %.17g", quote)
+			}
+			limit, message := &cfg.Budget, "daily_usd"
+			if scope == "repo" {
+				limit, message = &cfg.Repos[0].DailyUSD, "仓库 demo/checkout 的每日预算不足"
+			}
+			check := func(amount float64, blocked bool) {
+				t.Helper()
+				*limit = amount
+				err := cfg.Validate()
+				if (err != nil) != blocked || err != nil && !strings.Contains(err.Error(), message) {
+					t.Errorf("quote %.17g limit %.17g blocked=%v, got %v", cfg.reservation(), amount, blocked, err)
+				}
+				if scope == "repo" && amount == .296319 && err != nil && !strings.Contains(err.Error(), "至少 $0.29632）") {
+					t.Errorf("suggested budget exceeds the decimal quote: %v", err)
+				}
+			}
+			check(exampleRouteCap, false)
+			second := math.Nextafter(exampleRouteCap, 0)
+			check(second, false)
+			check(math.Nextafter(second, 0), true)
+			check(.296319, true)
+			*limit = exampleRouteCap
+			e, model := openPrecisionEngine(t, cfg)
+			if !e.step(t.Context()) {
+				t.Fatal("exactly funded default team did not run")
+			}
+			task := e.db.Tasks[0]
+			if task.Status != "awaiting_approval" || len(task.Calls) != 2 || len(model.publications) != 0 ||
+				e.reserved != 0 || exceedsCostCeiling(e.db.Spent, exampleRouteCap) || e.db.Spent < exampleRouteCap {
+				t.Fatal("daily quote and worker disagree", task.Status, task.Error, e.db.Spent)
+			}
+			if err := e.Create(task.Repo, "different task", ""); err != nil || e.step(t.Context()) {
+				t.Fatal("depleted daily budget admitted another task", err)
+			}
+			cfg.Team.Main.MaxTokens++
+			check(exampleRouteCap, true)
+		})
+	}
+}
+
 func TestRouteCapPrecisionRuntime(t *testing.T) {
 	e, _ := exampleRouteEngine(t, exampleRouteCap, false)
 	// Build the worker's holds directly so a quote regression cannot hide

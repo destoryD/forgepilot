@@ -1,5 +1,9 @@
 # 测试与验收
 
+## 默认团队每日预算
+
+运行 `go test ./internal/pilot -run 'TestDailyBudgetConfigPrecision|TestRouteCapPrecision'`、`node scripts/test-report-data.cjs` 和浏览器套件的 `test-review-budget.cjs`。不配置路由，给全局或仓库设置 0.296320 美元的日预算。核对设置、路由与向导正确接受，再执行编码、审查直至等待审批。第二个任务不得领取。调低一微美元、超出两个浮点步长或再申请一个输出 Token 应被拦截。
+
 ## 停机尝试次数
 
 运行 `go test ./internal/pilot -run TestAllowanceShutdownUsesAttemptCost`。此前调用每轮实际结算 1 美元，本轮 100 个缓存 Token 合计 10⁻¹⁶ 美元。任务累计金额的浮点表示不变时，仍按本轮回执消耗尝试次数。核对仍有余量、已用尽最后一次、最后一次零费用三种状态，重新加载快照后验证实际派发。

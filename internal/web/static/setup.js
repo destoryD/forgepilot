@@ -946,8 +946,13 @@ curl -q --noproxy '*' -fsS -w 'HTTP %{http_code}\\n' http://127.0.0.1:8080/ready
         workflowConfig(true);
         validateEditor('agents', agentEditor);
         const price = reservation(true);
-        if (Number.isFinite(price) && Number(value('daily_usd')) < price)
-          problem(get('daily_usd'), '预算不足一次尝试，请提高到至少 $' + Math.ceil(price * 1e8) / 1e8 + '。');
+        const {exceedsCostCeiling} = window.ForgeAgents;
+        if (Number.isFinite(price) && exceedsCostCeiling(price, Number(value('daily_usd')))) {
+          // Avoid suggesting an extra cent fraction for binary rounding alone.
+          const hint = Math.floor(price * 1e8) / 1e8;
+          const minimum = hint > 0 && !exceedsCostCeiling(price, hint) ? hint : Math.ceil(price * 1e8) / 1e8;
+          problem(get('daily_usd'), '预算不足一次尝试，请提高到至少 $' + minimum + '。');
+        }
         return keyEnvs;
       }
       if (index === 2) {
