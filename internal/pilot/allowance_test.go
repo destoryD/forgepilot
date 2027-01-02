@@ -348,3 +348,78 @@ func TestAllowancePaidShutdownConsumesAttempt(t *testing.T) {
 		t.Fatal("requeued task cannot run with next attempt allowance")
 	}
 }
+
+func TestAllowanceShutdownUsesAttemptCost(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		prior       int
+		paid        bool
+		wantAttempt int
+		wantStatus  string
+	}{
+		{"tiny charge", 1, true, 2, "queued"},
+		{"tiny charge on last attempt", 2, true, 3, "failed"},
+		{"unbilled last attempt", 2, false, 2, "queued"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _ := liveHarness(t)
+			applyPolicy(t, e, `{"agents":{"main":{"input_per_million_usd":20,"cache_read_per_million_usd":1e-12}}}`)
+			shutdown := func(usage agent.Usage) {
+				t.Helper()
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				sub, job, ok := e.claim(ctx)
+				if !ok {
+					t.Fatal("no task claimed")
+				}
+				if err := e.invoke(sub, job, job.dispatch.route(false).writer, func(Models) (agent.Usage, error) {
+					return usage, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				stop()
+				e.work(ctx, sub, job)
+			}
+			// Each previous dispatch actually settled a dollar. A subsequent
+			// 100-token cache hit costs less than half an ulp of that total.
+			for range tc.prior {
+				shutdown(agent.Usage{Input: 50000})
+			}
+			job := e.db.Tasks[0]
+			before := job.Cost
+			if before != float64(tc.prior) || job.Attempt != tc.prior {
+				t.Fatal("wrong prior charges", before, job.Attempt)
+			}
+			var usage agent.Usage
+			if tc.paid {
+				usage = agent.Usage{Input: 100, CacheRead: 100}
+			}
+			shutdown(usage)
+			check := func(e *Engine) {
+				t.Helper()
+				current := e.find(job.ID)
+				history := e.db.History[job.ID]
+				last := history[len(history)-1]
+				if last.Status != "interrupted" || last.Calls != 1 || last.Attempt != tc.prior+1 ||
+					(last.Cost > 0) != tc.paid || last.Cost != current.Calls[len(current.Calls)-1].Cost ||
+					current.Cost != before || len(e.db.Inflight) != 0 || e.reserved != 0 {
+					t.Fatal("unexpected shutdown receipt or hold", last, current.Cost, e.reserved)
+				}
+				if current.Attempt != tc.wantAttempt || current.Status != tc.wantStatus {
+					t.Fatalf("settled %g, lifetime %g: got attempt %d (%s), want %d (%s)",
+						last.Cost, current.Cost, current.Attempt, current.Status, tc.wantAttempt, tc.wantStatus)
+				}
+			}
+			check(e)
+			x, f := bootCallSnapshot(t, e, callSnapshot(t, e))
+			check(x)
+			if tc.wantStatus == "failed" {
+				if x.step(t.Context()) || len(f.requested) != 0 {
+					t.Fatal("exhausted attempt was automatically replayed")
+				}
+			} else if !x.step(t.Context()) || x.find(job.ID).Attempt != tc.wantAttempt+1 || len(f.requested) != 1 {
+				t.Fatal("next eligible attempt was not run exactly once")
+			}
+		})
+	}
+}

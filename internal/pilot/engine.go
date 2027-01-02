@@ -545,8 +545,9 @@ func (e *Engine) work(ctx, sub context.Context, t Task) {
 	case stopping && current.Status != "publishing":
 		interrupted = true
 		// A paid model request consumes its attempt even if graceful shutdown
-		// interrupts a later stage. Never silently reuse the allowance.
-		if current.Cost == t.Cost {
+		// interrupts a later stage. A small charge may round away in the
+		// lifetime total, so also check this dispatch's own receipts.
+		if current.Cost == t.Cost && (attempt == nil || attempt.Cost == 0) {
 			current.Attempt--
 		}
 		if current.Attempt >= current.Max {
