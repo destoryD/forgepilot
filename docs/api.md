@@ -185,6 +185,7 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 | GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |
 | GET /api/state?view=report | 运行报告的只读快照，按授权仓库返回 `tasks[].agent_calls`。仅未限制仓库的实仓管理员可读 `planning_calls[].call`。独立规划已占满 64 个保留位置时，这些管理员可见 `planning_at_cap: true`，运行中的回执仍不返回。读取 `usage.prompt_tokens` 和 `usage.completion_tokens`，可选的 `cache_read_tokens`、`cache_write_tokens` 已含在输入中 |
 | GET /api/state?view=usage | [Token 用量](reports.md#token-用量)与[费用分析](reports.md#费用分析)的[留存用量快照](#留存用量快照)，返回已授权的调用、标签和今日账本 |
+| GET /api/state?view=usage&goal={id} | [单个目标用量](#单个目标用量)，按计划顺序返回各步骤的累计费用和留存调用 |
 | GET /api/tokens/history | [Token 长期趋势](#token-长期趋势)，返回授权仓库最近 366 天内的每日用量、费用和覆盖情况 |
 | GET /api/issues | [本地 Issue 关联任务](task-queries.md#issue-查询)，支持 repo、status、q、archived、limit、cursor。默认不含归档，只读 |
 | GET /api/pulls | [关联 PR 分页与统计](task-queries.md#合并请求查询)，支持 repo、status、q、archived、limit、cursor。读取本地记录，不请求 GitHub |
@@ -357,7 +358,23 @@ Content-Type: application/json
 
 用 `labels[call.label]` 解析本次响应里的调用，索引从 0 开始。下次读取时同一个下标可以表示另一组标签。数组为空时返回 `[]`，无规划权限时省略 `planning_calls`。`read` 和 `write` 已包含在 `input` 中，明确的 0 与字段缺失含义不同。计算费用直接取 `cost_usd`。核对调用耗时、尝试次数和缓存分项金额时读取 `view=report`。
 
-两种快照和长期趋势各用独立的 `ETag`。相同授权范围内的同一状态仍可通过 `X-State-Tag` 核对。客户端不能把缺失标签或无效下标算作零用量。
+报告、留存用量、各目标用量和长期趋势分别使用独立的 `ETag`。相同授权范围内的同一状态仍可通过 `X-State-Tag` 核对。客户端不能把缺失标签或无效下标算作零用量。
+
+## 单个目标用量
+
+开发分支支持 `GET /api/state?view=usage&goal={id}` 和 `GET /api/v1/state?view=usage&goal={id}`。从 `GET /api/goals` 的 `goals[].id` 取 16 位小写十六进制目标编号。所有获准查看该仓库的角色均可读取。凭据无效返回 401，目标不存在或仓库不可见统一返回 404。
+
+响应的 `view` 为 `goal_usage`，`goal_id` 为请求的目标编号。
+
+| 字段 | 含义 |
+| --- | --- |
+| `mode`、`day`、`repo` | 运行模式、UTC 记账日和目标所属仓库 |
+| `step_count`、`cost_usd` | 步骤总数和全部步骤的累计费用，含已移出明细窗口的调用 |
+| `labels`、`tasks` | 沿用[留存用量快照](#留存用量快照)的字段和标签下标规则。每个步骤对应一项任务，按原计划顺序排列，含归档步骤。每步最多保留 100 次调用，没有留存调用时 `agent_calls` 为 `[]` |
+
+快照不含其他目标、独立规划或今日账本。累计费用与留存调用费用可能有差额，详见[查看单个目标的用量](reports.md#查看单个目标的用量)。
+
+`goal` 只能与 `view=usage` 一起提交。编号格式错误、空值、重复参数、未知参数或混用其他视图均返回 400。单独使用 `view=usage` 仍返回授权范围内所有仓库的用量。旧服务可能拒绝目标查询，客户端应核对响应中的 `view` 和 `goal_id`，读取失败或不匹配时停止展示，不要去掉 `goal` 重试。
 
 
 ## Token 长期趋势

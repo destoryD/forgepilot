@@ -1,6 +1,9 @@
 package pilot
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type usageView struct {
 	View          string                  `json:"view"`
@@ -13,6 +16,62 @@ type usageView struct {
 	Tasks         []usageTask             `json:"tasks"`
 	Planning      *[]usagePlan            `json:"planning_calls,omitempty"`
 	PlanningAtCap bool                    `json:"planning_at_cap,omitempty"`
+}
+
+// Neither independent plans nor daily ledger entries carry a goal ID.
+// Include only the lifetime step costs and their retained calls.
+type goalUsageView struct {
+	View      string       `json:"view"`
+	GoalID    string       `json:"goal_id"`
+	Mode      string       `json:"mode"`
+	Day       string       `json:"day"`
+	Repo      string       `json:"repo"`
+	StepCount int          `json:"step_count"`
+	Cost      float64      `json:"cost_usd"`
+	Labels    []usageLabel `json:"labels"`
+	Tasks     []usageTask  `json:"tasks"`
+}
+
+func (e *Engine) GoalUsageView(actor AccessEntry, id, prior string) (TaskView, error) {
+	if !goalQueueID(id) {
+		return TaskView{}, ErrInvalidTaskQuery
+	}
+	e.mu.Lock()
+	actor, ok := e.currentActorLocked(actor)
+	if !ok {
+		e.mu.Unlock()
+		return TaskView{}, ErrAccountCredentials
+	}
+	e.day()
+	// Admission and restore validate one repository and immutable step order.
+	// Unlike a board focus, a missing goal must never select a different one.
+	steps := e.goalSteps[id]
+	if len(steps) == 0 || !actor.AllowsRepo(steps[0].Repo) {
+		e.mu.Unlock()
+		return TaskView{}, ErrNoTask
+	}
+	tag := actor.ViewTag(e.revisionPulse.tag)
+	binding := digest([]any{tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day, id})
+	out := TaskView{StateTag: tag, ETag: `"goal_usage.` + binding + `"`}
+	if prior == out.ETag {
+		e.mu.Unlock()
+		return out, nil
+	}
+	data := goalUsageView{View: "goal_usage", GoalID: id, Mode: e.db.Mode, Day: e.db.Day, Repo: steps[0].Repo, StepCount: len(steps)}
+	report := reportView{Tasks: make([]reportTask, len(steps))}
+	checked := goalVisibility{}
+	for i, t := range steps {
+		report.Tasks[i] = e.reportTaskLocked(t, checked)
+		data.Cost += t.Cost
+	}
+	e.mu.Unlock()
+
+	report.redactCalls(e)
+	usage := report.usage()
+	data.Tasks, data.Labels = usage.Tasks, usage.Labels
+	var err error
+	out.Body, err = json.Marshal(data)
+	return out, err
 }
 
 type usageLabel struct {

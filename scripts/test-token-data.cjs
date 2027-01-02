@@ -393,3 +393,87 @@ const overflow=snapshotOf({...report,tasks:[task("overflow",shop,call(end,Number
 reject(()=>select(overflow));
 console.log("Token totals, UTC comparisons, cache coverage, filters, ranking and retention limits verified");
 require("./test-token-history-data.cjs");
+
+// A goal is a lifetime projection of ordered tasks, not a filtered daily
+// ledger. A step can have no calls or cost more than its retained tail.
+async function checkGoalUsage() {
+  const {goalUsageSnapshotOf,usageSnapshotOf,readGoalUsage,readUsage}=window.ForgeReportData;
+  const id="abcdef0123456789", other="0123456789abcdef";
+  const ids=["ff00000000000001","1100000000000002","9900000000000003"];
+  const wire=require("./usage-fixture.cjs")({...report,repositories:[shop],tasks:[
+    task(ids[0],shop,call(end,6,4,.1,{stage:"plan"},{cache_read_tokens:0})),
+    {...task(ids[1],shop),status:"queued"},
+    {...task(ids[2],shop,call(first,9,2,.05,{stage:"review",review_rejected:true})),cost_usd:.2}
+  ]});
+  const goal={view:"goal_usage",goal_id:id,mode:"live",day:end,repo:shop,step_count:3,cost_usd:.1+.2,
+    labels:wire.labels,tasks:wire.tasks};
+  const original=structuredClone(goal), scope=goalUsageSnapshotOf(goal,id);
+  assert.deepEqual(scope.goal,{id,repo:shop,step_count:3,cost_usd:.1+.2});
+  assert.deepEqual([...scope.steps],ids.map((key,i)=>[key,i+1]));
+  const ledger=window.ForgeTokenData.goalTotals(scope);
+  assert.deepEqual(ledger.steps.map(({step,task,cost_usd,retained:m})=>[step,task,cost_usd,m.calls,m.cost,m.total]),
+    [[1,ids[0],.1,1,.1,10],[2,ids[1],0,0,0,0],[3,ids[2],.2,1,.05,11]]);
+  assert.deepEqual([ledger.retained.calls,ledger.retained.total,ledger.retained.cost],[2,21,.1+.05]);
+  assert.deepEqual(scope.repos,new Map([[shop.toLowerCase(),shop]]));
+  assert.deepEqual(scope.ledger,new Map());
+  assert.deepEqual([scope.planning,scope.planningAtCap],[false,false]);
+  assert.deepEqual(scope.calls,usageSnapshotOf(wire).calls);
+  assert.equal(scope.calls[0].cacheReported,true);
+  assert.equal(scope.calls[1].rejected,true);
+  assert.equal(select(scope,{group:"task"}).incomplete,true);
+  assert.deepEqual(goal,original);
+  const idle={...goal,mode:"demo",tasks:[goal.tasks[1]],labels:[],step_count:1,cost_usd:0};
+  assert.equal(goalUsageSnapshotOf(idle,id).steps.get(ids[1]),1);
+  reject(()=>usageSnapshotOf(goal));
+  reject(()=>goalUsageSnapshotOf(wire,id));
+  reject(()=>goalUsageSnapshotOf(goal,other));
+  for (const mutate of [
+    r=>r.view="usage", r=>r.step_count=2, r=>r.step_count="3", r=>r.cost_usd=.3, r=>r.cost_usd=null,
+    r=>{r.tasks=[]; r.step_count=0; r.cost_usd=0;}, r=>r.tasks[0].id=ids[1], r=>r.tasks[1].id="bad",
+    r=>r.tasks[2].repo=lib, r=>r.tasks[1].repo=shop.toLowerCase(), r=>r.tasks[0].agent_calls[0].label=5,
+    r=>r.labels[0].stage="goal", r=>r.planning_calls=[], r=>r.planning_at_cap=false,
+    r=>r.spent_usd=0, r=>r.repo_limits={}, r=>r.repositories=[shop]
+  ]) {
+    const bad=structuredClone(goal);
+    mutate(bad);
+    reject(()=>goalUsageSnapshotOf(bad,id));
+  }
+
+  // Simulate resource returning the exact cached object only on a 304.
+  const signal=new AbortController().signal, originalResource=global.resource;
+  const path="state?view=usage&goal="+id, requests=[];
+  let response={data:goal,etag:"goal-a",tag:"state-a"};
+  global.resource=async (...args)=>{requests.push(args); return response;};
+  try {
+    for (const bad of [undefined,null,123,[id],"",id.toUpperCase(),id.slice(1),id+"0",id+"&goal="+other]) {
+      reject(()=>goalUsageSnapshotOf({...goal,goal_id:bad},bad));
+      await assert.rejects(readGoalUsage(bad,signal),e=>e===malformed);
+    }
+    assert.equal(requests.length,0);
+    const first=await readGoalUsage(id,signal);
+    assert.deepEqual(requests.pop(),[path,undefined,signal,undefined]);
+    assert.deepEqual([first.etag,first.tag,first.data.goal],["goal-a","state-a",scope.goal]);
+    const prior={...first,path};
+    response=first;
+    assert.equal((await readGoalUsage(id,signal,prior)).data,first.data);
+    assert.deepEqual(requests.pop(),[path,undefined,signal,prior]);
+    await assert.rejects(readGoalUsage(other,signal,prior),e=>e===malformed);
+    assert.deepEqual(requests.pop(),["state?view=usage&goal="+other,undefined,signal,undefined]);
+    await assert.rejects(readUsage(signal,prior),e=>e===malformed);
+    assert.deepEqual(requests.pop(),["state?view=usage",undefined,signal,undefined]);
+    for (const wrong of [{...prior,path:"state?view=usage"},{...prior,etag:"wrong"}]) {
+      await assert.rejects(readGoalUsage(id,signal,wrong),e=>e===malformed);
+      assert.equal(requests.pop()[3],undefined);
+    }
+    response={...first,etag:"wrong"};
+    await assert.rejects(readGoalUsage(id,signal,prior),e=>e===malformed);
+    response={data:{...goal,goal_id:other},etag:"goal-b",tag:"state-b"};
+    assert.equal((await readGoalUsage(other,signal,prior)).data.goal.id,other);
+    assert.equal(requests.pop()[3],undefined);
+  } finally {
+    if (originalResource===undefined) delete global.resource;
+    else global.resource=originalResource;
+  }
+  console.log("Goal usage step order, lifetime spend, repository scope and conditional reads verified");
+}
+checkGoalUsage().catch(error=>{console.error(error); process.exitCode=1;});

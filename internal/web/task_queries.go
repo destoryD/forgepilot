@@ -109,14 +109,20 @@ func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
 		})
 	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
-		q, ok := queryParams(r, "view")
-		if !ok {
+		q, ok := queryParams(r, "view", "goal")
+		view := q.Get("view")
+		// ParseQuery skips empty components. Never let an incomplete scoped
+		// request fall through to the full state or unrestricted usage view.
+		if !ok || q.Has("goal") && view != "usage" || r.URL.ForceQuery ||
+			r.URL.RawQuery != "" && strings.Count(r.URL.RawQuery, "&")+1 != len(q) {
 			reply(w, 400, "error", pilot.ErrInvalidTaskQuery.Error())
 			return
 		}
-		view := q.Get("view")
 		if view == "summary" || view == "report" || view == "usage" {
 			writeEncodedView(w, r, view == "summary", func(prior string) (pilot.TaskView, error) {
+				if q.Has("goal") {
+					return e.GoalUsageView(identity(r), q.Get("goal"), prior)
+				}
 				return e.StateView(identity(r), view, prior)
 			})
 			return

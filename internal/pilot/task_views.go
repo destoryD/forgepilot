@@ -167,6 +167,27 @@ type reportView struct {
 	Tasks         []reportTask            `json:"tasks"`
 }
 
+func (e *Engine) reportTaskLocked(t *Task, checked goalVisibility) reportTask {
+	calls := t.Calls
+	if len(calls) > 0 && e.hideTaskContent(t, checked) {
+		calls = hiddenCalls(calls)
+	}
+	return reportTask{t.stats(), calls}
+}
+
+// Redact only the detached rows, before building any usage label dictionary.
+func (report reportView) redactCalls(e *Engine) {
+	cache := publicTextCache{}
+	for i, task := range report.Tasks {
+		report.Tasks[i].Calls = cache.calls(e, task.Calls)
+	}
+	if report.Planning != nil {
+		for i, p := range *report.Planning {
+			(*report.Planning)[i].Call = cache.call(e, p.Call)
+		}
+	}
+}
+
 func (e *Engine) reportLocked(actor AccessEntry) reportView {
 	out := reportView{View: "report", Mode: e.db.Mode, Day: e.db.Day, Repos: []string{}, RepoLimits: map[string]reportLedger{}, Tasks: []reportTask{}}
 	if e.showPlanning(actor) {
@@ -199,11 +220,7 @@ func (e *Engine) reportLocked(actor AccessEntry) reportView {
 	checked := goalVisibility{}
 	for _, t := range e.db.Tasks {
 		if actor.AllowsRepo(t.Repo) {
-			calls := t.Calls
-			if len(calls) > 0 && e.hideTaskContent(t, checked) {
-				calls = hiddenCalls(calls)
-			}
-			out.Tasks = append(out.Tasks, reportTask{t.stats(), calls})
+			out.Tasks = append(out.Tasks, e.reportTaskLocked(t, checked))
 		}
 	}
 	return out
@@ -261,15 +278,7 @@ func (e *Engine) StateView(actor AccessEntry, view, prior string) (TaskView, err
 		summary.redactText()
 	}
 	if report, ok := value.(reportView); ok {
-		cache := publicTextCache{}
-		for i, task := range report.Tasks {
-			report.Tasks[i].Calls = cache.calls(e, task.Calls)
-		}
-		if report.Planning != nil {
-			for i, p := range *report.Planning {
-				(*report.Planning)[i].Call = cache.call(e, p.Call)
-			}
-		}
+		report.redactCalls(e)
 		if view == "usage" {
 			value = report.usage()
 		}

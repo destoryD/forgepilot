@@ -22,7 +22,7 @@
     missing:c=>!c.input && !c.output
   };
   const label=(s,group,key)=>group==="repo" ? key : group==="task" ?
-    (key===null?"独立目标规划":"任务 "+key) : s[group+"s"].get(key);
+    (key===null?"独立目标规划":s.steps?.has(key)?"步骤 "+s.steps.get(key)+" · "+key:"任务 "+key) : s[group+"s"].get(key);
   function bounds(s,period,from,to) {
     if (period==="custom") {
       const start=day(from),end=day(to);
@@ -104,6 +104,21 @@
     if (c.cacheReported) row.cacheReported++;
     if (!Number.isSafeInteger(row.total)) throw malformed;
   }
+  function goalTotals(s) {
+    const steps=Array.from(s.steps,([task,step])=>({
+      task,step,cost_usd:s.stepCosts[step-1],retained:empty()
+    }));
+    const retained=empty();
+    for(const c of s.calls) {
+      if(s.demo || c.status==="simulated") continue;
+      const row=steps[s.steps.get(c.task)-1];
+      if(!row) throw malformed;
+      add(row.retained,c);
+      add(retained,c);
+    }
+    if(!Number.isFinite(retained.cost)) throw malformed;
+    return {retained,steps};
+  }
   function analyze(s,{start,end,filters={},kind="all",meter="all",group="model",sort="total"}) {
     if (!Number.isInteger(start)||!Number.isInteger(end)||start>end||end>s.end ||
         ![...dimensions,"task"].includes(group) || !Object.hasOwn(kinds,kind) ||
@@ -146,5 +161,5 @@
       (r.capped || r.omitted || r.mismatch)) || (includePlanning && s.planningAtCap);
     return {start,end,span,width,total,previous,bins,ranked,simulated,incomplete};
   }
-  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions,hasMetric,callMetric,callOrder,retained,traceTotals});
+  window.ForgeTokenData=Object.freeze({analyze,bounds,dimensions,hasMetric,callMetric,callOrder,retained,traceTotals,goalTotals});
 })();

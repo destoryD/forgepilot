@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const {readUsage,modelOptions,date,usd,costShare,malformed}=window.ForgeReportData;
+  const {readUsage,readGoalUsage,modelOptions,date,usd,costShare,costMismatch,malformed}=window.ForgeReportData;
   const {analyze,bounds,dimensions,hasMetric,callMetric,callOrder,retained,traceTotals}=window.ForgeTokenData;
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const number=n=>n.toLocaleString("zh-CN");
@@ -22,7 +22,7 @@
     b.onclick=onClick;
     return b;
   }
-  function open() {
+  function open(goalID) {
     if(window.ForgePages.current) return;
     const page=node("section");
     page.id="tokens-page";
@@ -34,6 +34,22 @@
         <button id="tokens-export" class="btn" type="button" disabled>导出 JSON</button>
         <button id="tokens-close" type="button">返回</button>
       </header>
+      <section id="tokens-goal" class="tu-panel" aria-labelledby="tokens-goal-title" hidden>
+        <div class="tu-line">
+          <h3 id="tokens-goal-title"></h3>
+          <span id="tokens-goal-steps"></span>
+        </div>
+        <dl>
+          <div><dt>步骤累计费用</dt><dd id="tokens-goal-cost"></dd></div>
+          <div><dt>留存调用费用</dt><dd id="tokens-goal-retained"></dd></div>
+          <div><dt>留存调用次数</dt><dd id="tokens-goal-calls"></dd></div>
+        </dl>
+        <p id="tokens-goal-note"></p>
+        <details id="tokens-goal-breakdown">
+          <summary>逐步核对费用和 Token</summary>
+          <ol id="tokens-goal-rows"></ol>
+        </details>
+      </section>
       <div class="tu-switch" role="group" aria-label="用量视图">
         <button id="tokens-tab-detail" type="button" aria-pressed="true" aria-controls="tokens-content">调用明细</button>
         <button id="tokens-tab-history" type="button" aria-pressed="false" aria-controls="tokens-history">长期趋势</button>
@@ -138,7 +154,7 @@
     const set=(id,text)=>{el(id).textContent=text;};
     const size=6;
     let s,active,result,selected,groupStart,callStart,back,validated;
-    let longTerm=false,returning=false,trace,historyTag,ledger;
+    let longTerm=false,returning=false,trace,historyTag,ledger,goalLedger;
     const history=window.ForgeTokenHistory(el("history"),(error,canExport)=>{
       set("error",error);
       el("error").hidden=!error;
@@ -349,6 +365,35 @@
           "以本次读取为准，归档数量请返回趋势核对。")+extra);
       el("trace").hidden=false;
     }
+    function showGoal() {
+      const {goal}=s;
+      goalLedger=window.ForgeTokenData.goalTotals(s);
+      const {retained,steps}=goalLedger;
+      set("goal-title",goal.repo+" · 目标 "+goal.id);
+      set("goal-steps",number(goal.step_count)+" 个步骤");
+      set("goal-cost",usd(goal.cost_usd,retained.calls));
+      set("goal-retained",usd(retained.cost,retained.calls));
+      set("goal-calls",number(retained.calls));
+      const gap=goal.cost_usd-retained.cost;
+      const limits=m=>(m.missing?" · "+number(m.missing)+" 次用量未记录":"")+
+        (m.estimated?" · "+number(m.estimated)+" 次估算":"");
+      set("goal-note","含归档步骤，不含独立规划。下方筛选仅影响留存明细。"+
+        (retained.missing || retained.estimated?"留存调用"+limits(retained)+"。":"")+
+        (costMismatch(goal.cost_usd,retained.cost,retained.calls)?
+          "两项费用差额 "+usd(Math.abs(gap))+"，可逐步核对。":""));
+      el("goal-rows").replaceChildren(...steps.map(({step,task,cost_usd,retained:m})=>{
+        const row=node("li");
+        const mismatch=costMismatch(cost_usd,m.cost,m.calls);
+        const title=node("div");
+        title.append(node("strong","","步骤 "+step),node("small","",task));
+        const usage=m.calls?(m.reported?number(m.total)+" Token":"用量未记录"):"无留存调用";
+        row.append(title,node("span","","累计 "+usd(cost_usd,m.calls)),
+          node("span",mismatch?"tu-different":"","留存 "+usd(m.cost,m.calls)+(mismatch?" · 有差额":"")),
+          node("span","",usage+(m.calls?" · "+number(m.calls)+" 次":"")+limits(m)));
+        return row;
+      }));
+      el("goal").hidden=false;
+    }
     function render() {
       if(!s) return;
       clearResults();
@@ -382,7 +427,7 @@
       if(m.missing) warnings.push("未记录用量的调用仍可能产生费用，计算单次平均值时已排除这些调用。");
       if(m.invalidCache) warnings.push("有 "+m.invalidCache+" 次缓存拆分无效，仅计入原始输入和输出。");
       if(incomplete) warnings.push("部分历史记录可能缺失，统计仅覆盖留存明细。");
-      if(!s.demo && !s.planning) warnings.push("当前权限范围不含独立目标规划记录。");
+      if(!s.demo && !s.planning && !goalID) warnings.push("当前权限范围不含独立目标规划记录。");
       el("warning").hidden=!warnings.length;
       set("warning",warnings.join(""));
       for(const id of ["total","input","output"]) set(id,value(m,id));
@@ -401,7 +446,8 @@
         s.demo?"演示环境的模拟调用不产生实际 Token 用量。":
         "当前范围没有匹配的实仓调用，请调整时段或筛选条件。");
       el("breakdown").hidden=!m.calls;
-      set("notes","按 UTC 记账日汇总，每个任务最多保留 100 条调用，独立规划最多保留 64 条。"+
+      set("notes",goalID?"按 UTC 记账日汇总，每个步骤最多保留 100 条调用。已移出明细的调用不再按模型分摊。":
+        "按 UTC 记账日汇总，每个任务最多保留 100 条调用，独立规划最多保留 64 条。"+
         "费用包含所选范围内未记录用量的调用。统计不包含运行中的独立规划，实际费用以服务商账单为准。");
       el("results").hidden=false;
       chart();
@@ -416,6 +462,11 @@
       el("trace-ledger").replaceChildren();
       s=undefined;
       el("content").hidden=true;
+      el("goal").hidden=true;
+      goalLedger=undefined;
+      el("goal-rows").replaceChildren();
+      el("goal-breakdown").open=false;
+      for(const key of ["title","steps","cost","retained","calls","note"]) set("goal-"+key,"");
       el("trace").hidden=true;
       set("trace-title","");
       set("trace-note","");
@@ -428,7 +479,7 @@
       }
     }
     function resetRanking() {
-      el("group").selectedIndex=0;
+      el("group").value=goalID?"task":"model";
       const metric=trace?.metric;
       el("sort").value=metric==="cost_usd"?"cost":metric && metric!=="tokens"?metric:"total";
     }
@@ -454,6 +505,7 @@
       back=undefined;
     }
     function switchView(showHistory,target) {
+      if(goalID) return;
       returning=showHistory && !!trace;
       const changeScope=trace || target;
       trace=target;
@@ -466,7 +518,7 @@
     async function load(entering=false) {
       active?.abort();
       const controller=active=new AbortController();
-      const path=longTerm?"tokens/history":"state?view=usage";
+      const path=longTerm?"tokens/history":"state?view=usage"+(goalID?"&goal="+goalID:"");
       // Clear the page immediately. Only the same tab's in-flight request
       // may reuse its prior data, after a matching, authenticated 304.
       const prior=validated?.path===path?validated:undefined;
@@ -476,8 +528,8 @@
       el("loading").hidden=false;
       el("error").hidden=true;
       try {
-        const {data,etag,tag}=longTerm ? await resource(path,undefined,controller.signal,prior) :
-          await readUsage(controller.signal,prior);
+        const {data,etag,tag}=goalID ? await readGoalUsage(goalID,controller.signal,prior) :
+          longTerm ? await resource(path,undefined,controller.signal,prior) : await readUsage(controller.signal,prior);
         if(!page.open || active!==controller) return;
         if(etag) validated={path,etag,data};
         if(longTerm) {
@@ -493,6 +545,7 @@
           el("error").hidden=false;
           return;
         }
+        if(goalID) choices.set("repo",":"+s.goal.repo);
         if(trace?.repo) choices.set("repo",":"+s.repos.get(trace.repo.toLowerCase()));
         options("repo",new Map([...s.repos.values()].map(name=>[name,name])));
         for(const key of dimensions.slice(1)) options(key,s[key+"s"]);
@@ -502,12 +555,14 @@
           el("to").value=date(s.end);
         }
         el("content").hidden=false;
+        if(goalID) showGoal();
         if(trace) showTrace(tag);
         render();
       } catch(err) {
         if(!page.open || active!==controller) return;
         clear();
         set("error",err===malformed?"Token 数据不完整，请检查服务版本后刷新。":
+          goalID && err.status===404?"目标不存在或已不可见，请返回长期目标。":
           err.status===403?"当前身份无权读取报告。":"暂时无法读取用量，请刷新重试。");
         el("error").hidden=false;
       } finally {
@@ -526,6 +581,7 @@
     function details() {
       if(!result || !result.total.calls) return;
       return {from:date(result.start),to:date(result.end),timezone:"UTC",snapshot:s.snapshot,
+        ...(goalID?{goal:s.goal,goal_totals:goalLedger}:{}),
         ...(trace?{trace:{from:trace.from,to:trace.to,repo:trace.repo?s.repos.get(trace.repo.toLowerCase()):"",kind:trace.kind},
           trace_note:"追加筛选前，"+el("trace-note").textContent+"导出统计仅包含筛选后的留存调用。"}:{}),
         ...(ledger?{trace_totals:ledger}:{}),
@@ -550,6 +606,10 @@
     el("reset").onclick=()=>{
       for(const id of [...dimensions,"period","kind","meter"]) el(id).selectedIndex=0;
       resetRanking();
+      if(goalID) {
+        el("period").value="all";
+        el("repo").value=":"+s.goal.repo;
+      }
       if(trace) {
         el("period").value="custom";
         el("from").value=trace.from;
@@ -590,7 +650,19 @@
       page.remove();
     },{once:true});
     window.ForgePages.open(page);
+    if(goalID) {
+      set("title","目标用量");
+      el("close").setAttribute("aria-label","返回长期目标");
+      el("tab-detail").parentElement.hidden=true;
+      el("period").value="all";
+      el("repo").disabled=true;
+      el("kind").querySelector('option[value="planning"]').remove();
+      el("group").querySelector('option[value="repo"]').remove();
+      resetRanking();
+    }
     load();
   }
-  window.ForgeTokens={open};
+  window.ForgeTokens={open:()=>open(),openGoal:id=>{
+    if(typeof id==="string" && /^[0-9a-f]{16}$/.test(id)) open(id);
+  }};
 })();

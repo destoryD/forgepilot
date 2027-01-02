@@ -47,6 +47,7 @@
 #goal-selected .goal-caption {flex-wrap:wrap}
 #goal-selected .goal-caption h3 {font-size:19px;flex:1;min-width:0}
 #goal-selected .goal-caption strong {font-size:21px;font-weight:650}
+#goal-selected #goal-usage {font-size:13px;min-height:36px;padding:0 4px;margin-left:4px;color:var(--nav-active)}
 #goal-selected progress {margin-top:20px;height:7px}
 .goal-description {font-size:13px;white-space:pre-wrap;margin-top:12px}
 .goal-milestones {display:flex;gap:6px;margin-top:13px;flex-wrap:wrap}

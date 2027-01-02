@@ -79,7 +79,10 @@
   // Keep the full path as the history key. Task links are not menu entries
   // and the page must check visibility against the current signed-in state.
   const taskPath = /^tasks\/([0-9a-f]{16})$/;
+  const goalUsagePath = /^goals\/([0-9a-f]{16})\/usage$/;
   function resolveView(id) {
+    const usage = typeof id === "string" && goalUsagePath.exec(id);
+    if (usage) return {...items.get("tokens"),id,title:"目标用量",open:()=>window.ForgeTokens.openGoal(usage[1])};
     const match = typeof id === "string" && taskPath.exec(id);
     if (!match) return items.get(id);
     return {id,title:"任务详情",modal:"task-detail-page",taskID:match[1],open:window.ForgeTaskPage?.open};
@@ -253,6 +256,7 @@
   }
   function mark(id) {
     if (taskPath.test(id)) id = "tasks";
+    if (goalUsagePath.test(id)) id = "tokens";
     const anchor = items.get(id)?.near || id;
     destination = undefined;
     for (const b of panel.querySelectorAll("[data-nav]")) {
@@ -317,6 +321,7 @@
   }
   function pageClosed() {
     if (changing || !data || !state) return;
+    if (goalUsagePath.test(shown) && ready(items.get("goals"))) return go(items.get("goals"));
     const target=returnTo;
     returnTo=current;
     if (target==="system" && ready(items.get(target))) {
@@ -649,7 +654,9 @@
       requestAnimationFrame(resume);
     }
   }
-  window.ForgeNavigation = {refresh,setting,backToTasks,pendingSetting:()=>opening?.settings ? opening.id : "",open:(id,param)=>go(resolveView(id),param)};
+  window.ForgeNavigation = {refresh,setting,backToTasks,pendingSetting:()=>opening?.settings ? opening.id : "",
+    pendingGoal:()=>opening?.id==="goals"?goalUsagePath.exec(shown)?.[1]:undefined,
+    open:(id,param)=>go(resolveView(id),param)};
   window.addEventListener("forgepilot:logout",() => refresh({}));
   if (typeof state !== "undefined" && state) refresh({state,role: accessRole});
 })();

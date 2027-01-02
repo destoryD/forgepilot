@@ -32,6 +32,9 @@
 | `/api/tasks/{id}` | 单个任务对象，除完整响应中的公开内容外，按权限增加身份、发布进度、重审等详情专用字段。使用服务生成的 16 位小写十六进制 ID。任务不存在或仓库未授权时统一返回 404 |
 | `/api/state?view=report` | `view` 为 `report`。只含模式、UTC 日期、今日支出、可用仓库、仓库支出和报表所需任务及调用记录。限定仓库身份的今日支出是授权仓库账本之和 |
 | `/api/state?view=usage` | [精简用量快照](api.md#留存用量快照)。保留调用顺序、角色与模型、费用、缓存拆分和授权可见的独立规划 |
+| `/api/state?view=usage&goal={id}` | [单个目标用量](api.md#单个目标用量)。`id` 使用目标编号，返回 `view` 为 `goal_usage` 的步骤快照 |
+
+请求完整状态时可直接使用 `/api/state`。开发分支对状态查询中的空参数段返回 400，包括末尾单独的 `?` 或 `&`。反向代理须完整转发 `view` 和 `goal`，避免丢失目标范围。
 
 摘要每条包含 `id`、`title`、`repo`、`source`、`status`、`archived`、`prioritized`、`attempt`、`max_attempts`、`created_at`、`updated_at`、`next_run`、`pr_number`、`pr_url`、`cost_usd`。可选字段有 `paused`、`labels`、`goal_id`、`depends_on` 和 `issue_number`。审批、复制任务和查看补丁都须先读取最新详情。
 
@@ -130,11 +133,11 @@ GET /api/v1/tasks?repo=demo%2Fcheckout&status=queued&paused=true&archived=false&
 
 ## 缓存和权限
 
-看板摘要 `GET /api/state?view=summary`、调用报告 `GET /api/state?view=report`、用量快照 `GET /api/state?view=usage`、Token 趋势 `GET /api/tokens/history` 和相应的 `/api/v1/` 别名支持传输压缩。客户端显式接受 gzip 且未优先指定 identity 时，达到 16 KiB 的 JSON 会带 `Content-Encoding: gzip`。服务端先按当前权限筛选、脱敏，再压缩。浏览器自动解压，命令行可使用 `curl --compressed`。
+看板摘要 `GET /api/state?view=summary`、调用报告 `GET /api/state?view=report`、用量快照 `GET /api/state?view=usage`（含按目标查询）、Token 趋势 `GET /api/tokens/history` 和相应的 `/api/v1/` 别名支持传输压缩。客户端显式接受 gzip 且未优先指定 identity 时，达到 16 KiB 的 JSON 会带 `Content-Encoding: gzip`。服务端先按当前权限筛选、脱敏，再压缩。浏览器自动解压，命令行可使用 `curl --compressed`。
 
 保留 `Vary: Accept-Encoding`。参与压缩协商和直接返回原文的请求使用不同的 `ETag`，包括不足 16 KiB 的响应。对同一协商方式下的未变更数据，返回 304 时不重新生成正文。完整状态、任务列表和任务详情不经过该压缩路径。
 
-- 读取报告与长期趋势时，服务端在选取数据和检查 `ETag` 前，用同一把锁复核当前凭据。已撤销的凭据不能命中 304。管理员和全局查看者的实仓报告分别验证，即使两者的 `X-State-Tag` 一致。
+- 读取报告、用量快照与长期趋势时，服务端在选取数据和检查 `ETag` 前，用同一把锁复核当前凭据。已撤销的凭据不能命中 304。管理员和全局查看者的实仓报告分别验证，即使两者的 `X-State-Tag` 一致。单个目标用量还按目标编号分别验证，仓库授权撤销后不能沿用旧快照。
 - 每个成功响应包含 `ETag` 和 `X-State-Tag`。按当前账号和完整请求路径在内存中保留结果，重查时把原 `ETag` 原样放进 `If-None-Match`。304 没有正文，仍携带这两个响应头。反向代理应透传这些头并遵守 `Cache-Control: no-store`。
 - `X-State-Tag` 与同一身份的 `/api/events` 状态通知一致，用来判断摘要和详情是否属于同一代状态。不同视图使用不同的 `ETag`。任务详情内容未变时，其他任务的变更可使详情返回 304 和新的 `X-State-Tag`。单凭 `updated_at` 不能可靠发现标签或调用记录变化。
 - 切换账号、退出或令牌失效时清除内存缓存。详情的状态代号与摘要不一致时先重新同步。导致审批的操作必须携带实际审阅详情中的 `approval_id`。

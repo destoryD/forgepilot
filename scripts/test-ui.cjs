@@ -753,6 +753,7 @@ async function main() {
     await require("./test-token-usage.cjs")({page,url,snap});
     await require("./test-token-history.cjs")({page,url,snap});
     await require("./test-token-trace.cjs")({page,url,snap});
+    await require("./test-goal-usage.cjs")({page,url,snap});
     await require("./test-token-revalidate.cjs")(page);
     await require("./test-small-cost.cjs")(page,snap);
     await click("#nav-toggle");
@@ -1599,6 +1600,8 @@ async function main() {
     await page.setViewportSize({width:375,height:800});
     await layout("#goals-dialog");
     await snap("mobile-goal-create");
+    const usageRepo=await page.inputValue("#goal-repo");
+    assert.ok(usageRepo);
     await click("#goal-submit");
     await visible("[data-goal-id]");
     await layout("#goals-dialog");
@@ -1606,6 +1609,32 @@ async function main() {
     await page.setViewportSize({width:1360,height:880});
     await snap("goals");
     await page.waitForFunction(()=>document.querySelectorAll("[data-goal-task]").length===2);
+    const usageGoal=await page.getAttribute('[data-goal-id][aria-pressed="true"]',"data-goal-id");
+    await page.selectOption("#goal-filter-repo",usageRepo);
+    await page.selectOption("#goal-filter-state","active");
+    await fill("#goal-filter-query","基础逻辑");
+    await click("#goal-by-layer");
+    const goalResponse=page.waitForResponse(url+"/api/state?view=usage&goal="+usageGoal);
+    await click("#goal-usage");
+    const goalUsage=await (await goalResponse).json();
+    assert.deepEqual([goalUsage.view,goalUsage.mode,goalUsage.goal_id,goalUsage.tasks.length],["goal_usage","demo",usageGoal,2]);
+    await visible("#tokens-goal");
+    assert.equal(new URL(page.url()).hash,"#/goals/"+usageGoal+"/usage");
+    assert.equal(await page.innerText("#tokens-goal-calls"),"0");
+    assert.ok(await page.isDisabled("#tokens-export"));
+    assert.ok(await page.isHidden("#tokens-tab-history"));
+    await click("#tokens-close");
+    await visible("#goal-usage");
+    assert.equal(await page.innerText("#goal-selected-title"),"结算回归检查");
+    assert.equal(await page.getAttribute('[data-goal-id][aria-pressed="true"]',"data-goal-id"),usageGoal);
+    assert.equal(await page.inputValue("#goal-filter-query"),"基础逻辑");
+    assert.equal(await page.inputValue("#goal-filter-repo"),usageRepo);
+    assert.equal(await page.inputValue("#goal-filter-state"),"active");
+    assert.equal(await page.getAttribute("#goal-by-layer","aria-pressed"),"true");
+    assert.equal(await page.locator("#goal-tasks .goal-layer").count(),2);
+    await click("#goal-filter-reset");
+    await click("#goal-by-list");
+    console.log("Goal usage returned to the selected goal with its filters and dependency layout");
     // Exercise the actual demo's dependency projection as well as the
     // deterministic polling and blocked-graph fixtures in test-pages.
     await click("#goal-by-layer");
@@ -1620,6 +1649,17 @@ async function main() {
     assert.match(await page.innerText("#detail"),/核对支付判断/);
     await click("#detail [data-close]");
     await visible("#goals-dialog [data-goal-task]");
+    // Returning from a stale deep link must not substitute the first
+    // visible goal even when the board has a perfectly valid first row.
+    const unavailableGoal=usageGoal==="0".repeat(16)?"f".repeat(16):"0".repeat(16);
+    await page.evaluate(id=>window.ForgeNavigation.open("goals/"+id+"/usage"),unavailableGoal);
+    await visible("#tokens-error");
+    assert.match(await page.innerText("#tokens-error"),/目标不存在或已不可见/);
+    await click("#tokens-close");
+    await visible("#goal-reselect");
+    assert.equal(await page.locator("#goal-selected").count(),0);
+    await click("#goal-reselect");
+    await visible("#goal-usage");
     await click("#goal-close");
     await click("#pause");
     await page.waitForFunction(()=>state.paused && !mutating);

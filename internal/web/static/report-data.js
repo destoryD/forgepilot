@@ -63,13 +63,21 @@
   }
   const snapshotOf=state=>buildSnapshot(state,false);
   const usageSnapshotOf=state=>buildSnapshot(state,true);
-  function buildSnapshot(state,compact) {
-    if (state?.view!==(compact?"usage":"report") || !["demo","live"].includes(state.mode) ||
-        !Number.isFinite(day(state.day)) || date(day(state.day))!==state.day || !recorded(state.spent_usd) ||
+  const validID=id=>typeof id==="string" && /^[0-9a-f]{16}$/.test(id);
+  function goalUsageSnapshotOf(state,id) {
+    if (!validID(id) || state?.goal_id!==id || !text(state.repo) || !recorded(state.cost_usd) ||
+        !units(state.step_count) || !state.step_count || state.step_count>24 || state.step_count!==state.tasks?.length ||
+        ["repositories","repo_limits","spent_usd","planning_calls","planning_at_cap"].some(k=>Object.hasOwn(state,k))) throw malformed;
+    return buildSnapshot(state,true,id);
+  }
+  function buildSnapshot(state,compact,goalID) {
+    if (state?.view!==(goalID?"goal_usage":compact?"usage":"report") || !["demo","live"].includes(state.mode) ||
+        !Number.isFinite(day(state.day)) || date(day(state.day))!==state.day || !Array.isArray(state.tasks)) throw malformed;
+    if (!goalID && (!recorded(state.spent_usd) || !Array.isArray(state.repositories) ||
         (state.repo_limits!==undefined && (!state.repo_limits || typeof state.repo_limits!=="object" || Array.isArray(state.repo_limits))) ||
-        !optionalFlag(state.planning_at_cap) || !Array.isArray(state.tasks) || !Array.isArray(state.repositories)) throw malformed;
-    if (compact && (!Array.isArray(state.labels) || !state.repo_limits ||
-        state.labels.some(l=>!l || typeof l.stage!=="string" || typeof l.name!=="string" ||
+        !optionalFlag(state.planning_at_cap) || (compact && !state.repo_limits))) throw malformed;
+    if (compact && (!Array.isArray(state.labels) ||
+        state.labels.some(l=>!l || typeof l.stage!=="string" || (goalID && l.stage==="goal") || typeof l.name!=="string" ||
           typeof l.provider!=="string" || typeof l.model!=="string"))) throw malformed;
     const snapshot = new Date().toISOString();
     const end = day(state.day), demo = state.mode === "demo";
@@ -81,12 +89,15 @@
       if (!repos.has(key)) repos.set(key,name);
       return repos.get(key);
     }
-    for (const name of state.repositories) repository(name);
-    const ledger = new Map([["",state.spent_usd]]);
-    for (const [name,load] of Object.entries(state.repo_limits || {})) {
-      const repo=repository(name);
-      if (!recorded(load?.spent_usd) || ledger.has(repo)) throw malformed;
-      ledger.set(repo,load.spent_usd);
+    const ledger = new Map();
+    if (!goalID) {
+      for (const name of state.repositories) repository(name);
+      ledger.set("",state.spent_usd);
+      for (const [name,load] of Object.entries(state.repo_limits || {})) {
+        const repo=repository(name);
+        if (!recorded(load?.spent_usd) || ledger.has(repo)) throw malformed;
+        ledger.set(repo,load.spent_usd);
+      }
     }
 
     // Only register labels after a receipt passes the time and status
@@ -143,14 +154,19 @@
       return cost;
     }
 
-    const ids=new Set();
+    const ids=goalID ? new Map() : new Set();
+    let stepCost=0;
     for (const t of state.tasks) {
       if (!text(t?.id) || ids.has(t.id) || !text(t.status) || !recorded(t.cost_usd) ||
           !optionalString(t.source) || !optionalString(t.updated_at) || !optionalFlag(t.archived) ||
           (t.pr_number!=null && !units(t.pr_number)) || (t.attempt!==undefined && !units(t.attempt)) ||
           (compact && typeof t.created_at!=="string") ||
           ((compact || t.agent_calls!==undefined) && !Array.isArray(t.agent_calls))) throw malformed;
-      ids.add(t.id);
+      if (goalID) {
+        if (!validID(t.id) || t.repo!==state.repo) throw malformed;
+        ids.set(t.id,ids.size+1);
+        stepCost+=t.cost_usd;
+      } else ids.add(t.id);
       const repo = repository(t.repo);
       // Only this explicit task projection is part of the overview download.
       const summary = {
@@ -180,7 +196,10 @@
       const mismatch = costMismatch(tracked,summary.cost_usd);
       if (capped || omitted || mismatch) issues.push({repo,capped,omitted,mismatch});
     }
-    const planning=!demo && Object.hasOwn(state,"planning_calls");
+    // The server sums these same task totals in step order. Retained
+    // receipts may cover only part of the lifetime cost of a step.
+    if (goalID && stepCost!==state.cost_usd) throw malformed;
+    const planning=!goalID && !demo && Object.hasOwn(state,"planning_calls");
     if (planning) {
       if (!Array.isArray(state.planning_calls)) throw malformed;
       for (const p of state.planning_calls) {
@@ -191,24 +210,44 @@
         if (appendCall(call,repo,null,p.estimated || call.estimated===true)===null) issues.push({repo,omitted:1,planning:true});
       }
     }
-    return {snapshot,end,month:day(date(end).slice(0,7)+"-01"),demo,history,calls,issues,planning,
+    const result={snapshot,end,month:day(date(end).slice(0,7)+"-01"),demo,history,calls,issues,planning,
       planningAtCap:planning && (state.planning_at_cap===true || state.planning_calls.length>=64),
       repos,providers,models,agents,latest,ledger};
+    if (goalID) {
+      result.goal={id:goalID,repo:state.repo,step_count:state.step_count,cost_usd:stepCost};
+      result.steps=ids;
+      // The chronological task list can omit undated steps. The ordered
+      // amounts come from the authorized goal, even for steps with no calls.
+      result.stepCosts=state.tasks.map(t=>t.cost_usd);
+    }
+    return result;
   }
 
   // Each open page owns its own validated snapshot. resource only returns
   // the previous object after checking the session and a matching 304.
+  const validators=new WeakMap();
   async function readView(view,decode,signal,prior) {
-    const {etag,data,tag}=await resource("state?view="+view,undefined,signal,prior);
-    return {etag,tag,data:prior && data===prior.data ? data : decode(data)};
+    const path="state?view="+view, cached=validators.get(prior?.data);
+    if (!cached || cached.path!==path || cached.etag!==prior.etag ||
+        (prior.path!==undefined && prior.path!==path)) prior=undefined;
+    const {etag,data,tag}=await resource(path,undefined,signal,prior);
+    if (prior && data===prior.data && etag===prior.etag) return {etag,tag,data};
+    const result=decode(data);
+    if (etag) validators.set(result,{path,etag});
+    return {etag,tag,data:result};
   }
   const readReport=(signal,prior)=>readView("report",snapshotOf,signal,prior);
   const readUsage=(signal,prior)=>readView("usage",usageSnapshotOf,signal,prior);
+  async function readGoalUsage(id,signal,prior) {
+    if (!validID(id)) throw malformed;
+    return readView("usage&goal="+id,state=>goalUsageSnapshotOf(state,id),signal,prior);
+  }
   // A model's display name alone does not identify its provider. Preserve
   // the distinct unknown provider ("") when no filter is set (undefined).
   function modelOptions(models,provider) {
     const entries=Array.from(models);
     return provider===undefined?entries:entries.filter(([key])=>JSON.parse(key)[0]===provider);
   }
-  window.ForgeReportData = Object.freeze({snapshotOf,usageSnapshotOf,readReport,readUsage,modelOptions,malformed,usd,costShare,costMismatch,date,day,pullKey,reviewRejected});
+  window.ForgeReportData = Object.freeze({snapshotOf,usageSnapshotOf,goalUsageSnapshotOf,readReport,readUsage,readGoalUsage,
+    modelOptions,malformed,usd,costShare,costMismatch,date,day,pullKey,reviewRejected});
 })();

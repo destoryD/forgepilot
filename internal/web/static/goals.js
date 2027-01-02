@@ -151,6 +151,7 @@
   let board, selected, timer, serial = 0, counter = 0, loading = false, saving = false, dirty = false;
   let taskChoice = 0, layered = false;
   let lastRender, boardCache, boardRequest, focusTimer, baseRequest;
+  let usageOrigin, usageReturn;
   const filters=byId("goal-filters"), query=byId("goal-filter-query"), repoFilter=byId("goal-filter-repo");
   const stateFilter=byId("goal-filter-state"), clearFilter=byId("goal-filter-reset");
   const goalCount=byId("goal-filter-count"), prevPage=byId("goal-page-prev"), nextPage=byId("goal-page-next");
@@ -680,6 +681,7 @@
     dialog.close();
   }
   function reset() {
+    usageReturn=undefined;
     queueEdit=queueResult=queuePending=undefined;
     layered = false;
     setLookupOnly(false);
@@ -1030,7 +1032,9 @@
       <small>${escape(g.repo)} · ${escape(g.base)} · ${new Date(g.created_at).toLocaleDateString("zh-CN")}</small>
       ${g.description ? `<p class="goal-description">${escape(g.description)}</p>` : ""}
       <progress max="${count}" value="${g.completed}" aria-label="目标进度"></progress>
-      <div class="goal-caption"><small>${g.completed}/${count} 完成 · ${g.blocked} 受阻 · ${g.waiting} 等待依赖</small><small>费用 ${escape(money(g.cost_usd))}</small></div>
+      <div class="goal-caption"><small>${g.completed}/${count} 完成 · ${g.blocked} 受阻 · ${g.waiting} 等待依赖</small>
+        <small>费用 ${escape(money(g.cost_usd))}</small>
+        <button type="button" class="plain" id="goal-usage">查看 Token 用量</button></div>
       ${milestones ? `<div class="goal-milestones">${milestones}</div>` : ""}
       ${g.disabled && !done ? '<p class="goal-warning">仓库已停用、已移除或目标分支已变更，请检查设置。</p>' : ""}
       ${guide(plan)}
@@ -1070,16 +1074,16 @@
     byId("goal-recover").hidden=ai("history-toggle").hidden=true;
     closeHistory();
   }
-  function syncRepos(goals) {
+  function syncRepos(goals,original=repoFilter.value) {
     // Visible historical goals can belong to a disabled repository. Never
     // expose this list in the repository selector used for creation.
     const repos=[...new Set(goals.map(g=>g.repo))].sort();
-    const original=repoFilter.value;
     const missing=original && !repos.includes(original);
     if (missing) repos.push("unavailable");
-    if (repoFilter.length===repos.length+1 && repos.every((r,i)=>repoFilter.options[i+1].value===r)) return;
-    repoFilter.replaceChildren(new Option("全部仓库",""),...repos.map(r=>
-      new Option(r==="unavailable"?"原仓库已不可用":r,r)));
+    if (repoFilter.length!==repos.length+1 || repos.some((r,i)=>repoFilter.options[i+1].value!==r)) {
+      repoFilter.replaceChildren(new Option("全部仓库",""),...repos.map(r=>
+        new Option(r==="unavailable"?"原仓库已不可用":r,r)));
+    }
     repoFilter.value=missing?"unavailable":original;
   }
   function filteredPage(goals, move) {
@@ -1111,6 +1115,7 @@
     return page;
   }
   function updateFilter() {
+    usageReturn=undefined;
     taskChoice++;
     pageStart=0;
     selected=undefined;
@@ -1123,6 +1128,7 @@
     query.focus({preventScroll:true});
   };
   for (const [button,move] of [[prevPage,-1],[nextPage,1]]) button.onclick=()=>{
+    usageReturn=undefined;
     taskChoice++;
     render(move);
     const first=content.querySelector("[data-goal-id]");
@@ -1142,7 +1148,17 @@
     status(storage_fault ? "存储异常，暂时无法创建任务。" : !repositories.length ? "没有启用的仓库，请先检查系统设置。" :
       !remaining ? "今日任务额度已用完，UTC 零点重置。" : paused ? "调度已暂停，新建的任务会保留在队列中。" : "");
     const page=filteredPage(goals,move);
-    const active = page.find(g => g.id === selected) || page[0];
+    const active = page.find(g => g.id === selected) || (!usageReturn && page[0]);
+    // Never silently open a different plan on return, including after a
+    // poll changes which goals match the previous progress filter.
+    if (usageReturn && !active) {
+      if (lastRender!=="unavailable") {
+        lastRender="unavailable";
+        content.innerHTML=`<section class="goal-empty">${icon("tasks")}<h3>原目标已不可见或不符合当前筛选</h3>
+          <button type="button" class="btn" id="goal-reselect">清空筛选并重新选择</button></section>`;
+      }
+      return;
+    }
     selected = active?.id;
     // Large boards include one complete plan. Cancel earlier reads even
     // when the user switches back to the already expanded goal.
@@ -1210,7 +1226,14 @@
       if (chosen?.summary) throw new Error("未收到所选目标的完整步骤。");
       boardCache={...next,path};
       board=next.data;
-      syncRepos(board.goals);
+      const origin=usageReturn?.origin;
+      if (origin && origin.session===sessionID && rows.some(g=>g.id===origin.id && g.repo===origin.repo)) {
+        query.value=origin.query;
+        stateFilter.value=origin.phase;
+        layered=origin.layered;
+        syncRepos(board.goals,origin.filter);
+      } else syncRepos(board.goals);
+      if (usageReturn) usageReturn.origin=undefined;
       explain("");
       boardRequest=undefined;
       loading=false;
@@ -1368,6 +1391,7 @@
     byId("goal-refresh").disabled = false;
     explain("");
     if (nextID) {
+      usageReturn=undefined;
       clearBoard();
       resetFilters();
       selected = nextID;
@@ -1454,6 +1478,19 @@
     const target = event.target.closest("button");
     if (!target) return;
     if (target.closest("#goal-queue-box")) return queueClick(target.id);
+    if (target.id==="goal-reselect") {
+      resetFilters();
+      return updateFilter();
+    }
+    if (target.id==="goal-usage") {
+      const goal=board?.goals.find(g=>g.id===selected && !g.summary);
+      if (dialog.open && form.hidden && goal) {
+        usageOrigin={id:selected,repo:goal.repo,session:sessionID,query:query.value,
+          filter:repoFilter.value,phase:stateFilter.value,layered};
+        window.ForgeNavigation.open("goals/"+selected+"/usage");
+      }
+      return;
+    }
     if (target.id==="goal-by-layer" || target.id==="goal-by-list") {
       taskChoice++;
       layered = target.id==="goal-by-layer";
@@ -1464,6 +1501,7 @@
       step?.focus({preventScroll:true});
       step?.scrollIntoView({block:"center",inline:"nearest"});
     } else if (target.dataset.goalId) {
+      usageReturn=undefined;
       taskChoice++;
       selected = target.dataset.goalId;
       render();
@@ -1515,6 +1553,12 @@
   };
   byId("goal-close").onclick = close;
   byId("goals-open").onclick = () => {
+    const id=window.ForgeNavigation?.pendingGoal?.();
+    if (id) {
+      selected=id;
+      usageReturn={origin:usageOrigin?.id===id ? usageOrigin : undefined};
+    }
+    usageOrigin=undefined;
     window.ForgePages.open(dialog);
     status("正在加载目标…");
     load();
@@ -1522,6 +1566,11 @@
   };
   dialog.oncancel = event => {event.preventDefault();close();};
   dialog.onclose = reset;
-  window.addEventListener("forgepilot:logout",()=>{planningKeys.clear();selected=undefined; dialog.close();reset();});
+  // Only a direct trip to this goal's usage may carry filter text back.
+  window.addEventListener("forgepilot:route",event=>{
+    if (usageOrigin && event.detail.id!=="goals/"+usageOrigin.id+"/usage") usageOrigin=undefined;
+  });
+  window.addEventListener("pagehide",()=>{usageOrigin=undefined;});
+  window.addEventListener("forgepilot:logout",()=>{usageOrigin=undefined;planningKeys.clear();selected=undefined; dialog.close();reset();});
   window.addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue=true;}});
 })();
