@@ -30,11 +30,11 @@ Choose one of the following setups. The dashboard and detailed guides are in Chi
 
 ### Linux with Docker Compose
 
-**Before [upgrading to the 1.107.0 preview](docs/deployment.md#从-11060-升级到-11070main-预览)**, pause scheduling, wait for active tasks to finish, and back up the data volume. Update the maintenance scripts and state field list together. If you use the bundled SDK gateway, update its image to retain usage from [oversized replies](docs/providers.md#生成结果超过响应上限) and improve [cache accounting](docs/providers.md#sdk-缓存计量). Existing charges stay unchanged. Before rolling back, check compatibility with [scheduled scan counts](docs/deployment.md#定时扫描计数兼容性) and [usage archives](docs/deployment.md#token-用量页面).
+**Before [upgrading to the 1.108.0 preview](docs/deployment.md#从-11070-升级到-11080main-预览)**, pause scheduling, let running tasks finish and back up the data volume. The state format stays at 10. Reload the dashboard and refresh any unsubmitted goal estimates after upgrading. When upgrading from 1.106.0 or earlier, also check the [SDK gateway and usage changes](docs/deployment.md#从-11060-升级到-11070main-预览).
 
 Stable releases publish [GHCR images](docs/docker.md#从-ghcr-拉取镜像) for Linux AMD64 and ARM64. Use the server and runner from the same release. The `--prebuilt` installer checks the pair before starting either service. See [offline installation](docs/docker.md#使用预构建镜像) for isolated servers. To copy both pull commands, choose **从 GHCR 拉取** in the last step of the deployment wizard and enter a stable version or paste the full preview tag from Actions.
 
-When the version changes on `main`, [GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) uploads preview images to GitHub Packages. Copy the full tag and pull commands from a successful run. See [`1.106.0-preview-0e8390a3b475`](https://github.com/destoryD/forgepilot/actions/runs/53207603744) for a verified example. Only [stable releases](docs/deployment.md#发布-docker-镜像) publish `X.Y.Z`. Only the release marked Latest updates `latest`.
+When the version changes on `main`, [GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) uploads preview images to GitHub Packages. Copy the full tag and pull commands from a successful run. See [`1.107.0-preview-da0cb0b0471f`](https://github.com/destoryD/forgepilot/actions/runs/53231583974) for a verified example. Only [stable releases](docs/deployment.md#发布-docker-镜像) publish `X.Y.Z`. Only the release marked Latest updates `latest`.
 
 To build from source, use a local Linux Docker Engine with BuildKit, the Compose plugin supporting `up --wait` and `--wait-timeout`, Git, and `flock` from util-linux. The first build needs network access.
 
@@ -90,7 +90,12 @@ The demo exercises scheduling, policy checks, Go parsing, type checking of non-t
 
 ## Check token usage and costs
 
-Open **分析与通知 → Token 用量** (`#/tokens`). [Call details](docs/reports.md#token-用量) default to the last seven UTC days. Rank usage by model, role, repository, provider or task and export a JSON summary. Simulated calls are excluded.
+On the [task board](docs/reports.md#看板今日-token), switch between today and the current UTC month to see input, output and month-to-date charges. Open a task to compare retained usage with cumulative charges. Simulated calls are excluded.
+
+Open **分析与通知 → Token 用量** (`#/tokens`). [Call details](docs/reports.md#token-用量) default to the last seven UTC days. Rank usage by model, role, repository, provider or task.
+
+- **Reconcile a bill.** Export a JSON summary or [download a CSV](docs/reports.md#导出逐笔-csv) of all retained calls matching the filters across pages. Check the [cost report](docs/reports.md#费用分析) for charges that aged out of the details.
+- **Estimate a goal before queueing it.** In **长期目标 → 新建目标**, select [试算首轮预留](docs/goals.md#试算首轮预留) to check each step’s first attempt, route ceiling and available task slots. Estimates do not invoke a model.
 
 - **Find expensive calls.** In **长期趋势**, compare [daily or monthly peaks](docs/reports.md#按输入输出和缓存查看趋势) over the last 366 days. Choose **记账费用**, then **查看留存明细** to [rank retained calls by cost](docs/reports.md#按记账费用排序). [Period totals](docs/reports.md#核对整期和归档费用) include archived calls. Failed requests can incur charges even when token counts are missing.
 - **Check cache usage.** [Compare input, output, cache reads and writes](docs/reports.md#按输入输出和缓存排行). Total tokens equal input plus output. Input already includes cache reads and writes. Check [reporting coverage](docs/reports.md#核对用量覆盖) before concluding that a model had no cache hits.

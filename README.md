@@ -30,11 +30,11 @@
 
 ### Linux 服务器部署
 
-**[升级到 1.107.0 预览版](docs/deployment.md#从-11060-升级到-11070main-预览)前**，暂停调度，等在途任务结束后备份数据卷，配套更新维护脚本和字段清单。使用自带 SDK 网关时还需更新网关镜像，才能保留[超长回执中的用量](docs/providers.md#生成结果超过响应上限)并改进[缓存计量](docs/providers.md#sdk-缓存计量)。历史费用不会重算。回退前检查[定时扫描计数](docs/deployment.md#定时扫描计数兼容性)和[用量归档](docs/deployment.md#token-用量页面)的兼容性。
+**[升级到 1.108.0 预览版](docs/deployment.md#从-11070-升级到-11080main-预览)前**，暂停调度，等待在途任务结束并备份数据卷。状态格式仍为 10。升级后刷新页面，再次试算未提交的目标。若从 1.106.0 或更早版本升级，同时核对 [SDK 网关和回执兼容性](docs/deployment.md#从-11060-升级到-11070main-预览)。
 
 正式版可从 [GHCR 拉取镜像](docs/docker.md#从-ghcr-拉取镜像)，支持 Linux AMD64 和 ARM64。实仓部署请使用同一正式版的控制面和执行器，`--prebuilt` 会先核对镜像。隔离网络可用[离线部署](docs/docker.md#使用预构建镜像)。在「部署与服务商 → 打开向导」最后一步选 **从 GHCR 拉取**，可输入正式版本号或粘贴 Actions 预览标签，复制配套的拉取命令。
 
-`main` 版本号变更时，[GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 会将预览镜像上传到 GitHub Packages。请从成功的运行记录复制完整标签和拉取命令，可参考已验证的 [`1.106.0-preview-0e8390a3b475`](https://github.com/destoryD/forgepilot/actions/runs/53207603744)。只有[正式发版](docs/deployment.md#发布-docker-镜像)会写入 `X.Y.Z`，且仅当前正式版会更新 `latest`。
+`main` 版本号变更时，[GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 会将预览镜像上传到 GitHub Packages。请从成功的运行记录复制完整标签和拉取命令，可参考已验证的 [`1.107.0-preview-da0cb0b0471f`](https://github.com/destoryD/forgepilot/actions/runs/53231583974)。只有[正式发版](docs/deployment.md#发布-docker-镜像)会写入 `X.Y.Z`，且仅当前正式版会更新 `latest`。
 
 以下命令从源码构建，首次需要联网。准备 Git、Docker Engine、BuildKit、支持 `up --wait` 和 `--wait-timeout` 的 Docker Compose 插件，以及 util-linux 的 `flock`。
 
@@ -89,10 +89,15 @@ go run ./cmd/forgepilot
 
 ## 核对 Token 用量与费用
 
-打开 **分析与通知 → Token 用量**（`#/tokens`）。[调用明细](docs/reports.md#token-用量)默认展示最近 7 个 UTC 记账日，可按模型、角色、仓库、服务商或任务排行，导出 JSON 汇总。演示调用不计入用量。
+在[任务看板](docs/reports.md#看板今日-token)切换**今日**和**本月**，查看输入、输出和本月记账费用。打开任务详情可核对单项任务的留存用量与累计费用。演示调用不计入统计。
+
+打开 **分析与通知 → Token 用量**（`#/tokens`）。[调用明细](docs/reports.md#token-用量)默认展示最近 7 个 UTC 记账日，可按模型、角色、仓库、服务商或任务排行。
+
+- **下载账单明细。** 选择时段和仓库，导出 JSON 汇总或[逐笔 CSV](docs/reports.md#导出逐笔-csv)。CSV 包含所有分页的留存调用。滚出窗口的费用可在[费用分析](docs/reports.md#费用分析)中按时段核对。
 
 - **找出最贵的调用。** 在「长期趋势」查看近 366 天内的[每日或每月峰值](docs/reports.md#按输入输出和缓存查看趋势)。选择「记账费用」，再点「查看留存明细」，调用会[按费用降序排列](docs/reports.md#按记账费用排序)。[整期合计](docs/reports.md#核对整期和归档费用)包含已归档调用，排行只覆盖仍有明细的调用。未记录 Token 的失败请求也可能产生费用。
 - **看缓存用了多少。** [比较输入、输出和缓存读写](docs/reports.md#按输入输出和缓存排行)。总 Token 等于输入加输出，缓存读写已计入输入。没有拆分数据时先看[上报覆盖次数](docs/reports.md#核对用量覆盖)，无法据此确认缓存命中为零。
+- **先试算再创建。** 在「长期目标 → 新建目标」填好各步骤，点[试算首轮预留](docs/goals.md#试算首轮预留)，检查模型路由上限和任务名额。试算不调用模型。
 - **核对一个目标。** 在「长期目标」选中计划，点 [**查看 Token 用量**](docs/reports.md#查看单个目标的用量)，逐步比较累计费用和留存费用。每步最多保留 100 次调用，累计费用包含已移出明细的调用。独立拆分目标的规划费用另计。
 
 ## 接入真实项目

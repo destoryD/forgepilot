@@ -177,7 +177,7 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 | POST /api/tasks/{id}/identity | 仅部署管理员。传 `{"revision":"预览返回的64位摘要","confirmed":true}`。再次读取 GitHub，校验通过后保存并审计。返回 message。未核对、记录变化或已绑定返回 409，委派身份返回 403 |
 | GET /api/logs | 管理员和操作员。按 repo、task、agent、kind、q 过滤，使用 limit 和 cursor 翻页。返回 events、total、limit、next_cursor，支持 ETag，游标失效返回 409。[完整参数](execution-logs.md) |
 | GET /api/state | 模式、已启用仓库、并发、UTC 配额、任务、日志、补丁、各任务可用操作和最近扫描 |
-| POST /api/goals/plan/preview | 仅管理员。传 repo、title、description。1.103.0 只读返回 revision、receipt_window、provider、model、estimate_usd 和 remaining。可选 context_paths 为 1–8 个不同的当前索引路径。附带时额外返回按 UTF-8 字节排序的 context_paths、indexed_at、truncated 和 prompt_bytes。预算不足返回 409，开发分支区分[固定上限与剩余额度](goal-planning-ui.md#规划预算上限)，不返回余额。详见[规划调用](goal-planning-ui.md) |
+| POST /api/goals/plan/preview | 仅管理员。传 repo、title、description。1.103.0 只读返回 revision、receipt_window、provider、model、estimate_usd 和 remaining。可选 context_paths 为 1–8 个不同的当前索引路径。附带时额外返回按 UTF-8 字节排序的 context_paths、indexed_at、truncated 和 prompt_bytes。预算不足返回 409，1.108.0区分[固定上限与剩余额度](goal-planning-ui.md#规划预算上限)，不返回余额。详见[规划调用](goal-planning-ui.md) |
 | POST /api/goals/plan | 仅管理员。携带预览输入、revision、confirm 为 true 和 idempotency_key。包含 context_paths 时还要传 context_confirmed 为 true。选择变化、权限收紧或报价失效时请求被拒绝。可能产生费用，返回 steps、provider、model、cost_usd、estimated、remaining 及 replayed，不创建任务 |
 | POST /api/goals/plan/lookup | 仅管理员。使用完全相同的预览输入查找近期最近一条成功草稿，响应同上。无匹配时返回 404，不调用模型 |
 | POST /api/goals/plan/replay | 1.103.0 起，仅管理员。原预览输入加 idempotency_key，精确找回原请求。仅返回仍可读取的成功草稿，replayed 为 true。无匹配时返回 404，不改查其他请求，不调用模型 |
@@ -349,7 +349,7 @@ Content-Type: application/json
 
 ## 目标首轮试算
 
-开发分支支持 `POST /api/goals/estimate` 及 `/api/v1/goals/estimate`。管理员和操作员可在授权仓库提交与[创建目标](goals.md#api)相同的 JSON，建议带 `expected_base`。试算请求不接受 `preview_id`。清单解析和单次模型拆解报价仍分别使用 `goals/preview` 与 `goals/plan/preview`。
+1.108.0支持 `POST /api/goals/estimate` 及 `/api/v1/goals/estimate`。管理员和操作员可在授权仓库提交与[创建目标](goals.md#api)相同的 JSON，建议带 `expected_base`。试算请求不接受 `preview_id`。清单解析和单次模型拆解报价仍分别使用 `goals/preview` 与 `goals/plan/preview`。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -368,7 +368,7 @@ Content-Type: application/json
 
 ## 看板今日 Token
 
-开发分支支持 `GET /api/state?view=token_today` 和 `GET /api/v1/state?view=token_today`。无需提交日期，额外参数或重复视图返回 400。接口沿用[长期趋势](#token-长期趋势)的可见范围。
+1.108.0支持 `GET /api/state?view=token_today` 和 `GET /api/v1/state?view=token_today`。无需提交日期，额外参数或重复视图返回 400。接口沿用[长期趋势](#token-长期趋势)的可见范围。
 
 ```json
 {"view":"token_today","mode":"live","day":"2026-06-17","planning":true,"partial":false,"calls":3,"missing":1,"estimated":1,"archived":1,"input":11000,"output":1500}
@@ -381,7 +381,7 @@ Content-Type: application/json
 
 ## 看板本月 Token
 
-开发分支支持 `GET /api/state?view=token_month` 和 `GET /api/v1/state?view=token_month`。与[今日](#看板今日-token)使用相同字段、权限和条件读取规则。`view` 为 `token_month`，`from` 取当前 UTC 记账月的首日，`cost_usd` 是可见调用的已记账费用，含归档和未记录用量的收费调用。统计包括首尾两日，月度与今日各自使用独立的 `ETag`。不会按任务创建日或浏览器本地时区归月。
+1.108.0支持 `GET /api/state?view=token_month` 和 `GET /api/v1/state?view=token_month`。与[今日](#看板今日-token)使用相同字段、权限和条件读取规则。`view` 为 `token_month`，`from` 取当前 UTC 记账月的首日，`cost_usd` 是可见调用的已记账费用，含归档和未记录用量的收费调用。统计包括首尾两日，月度与今日各自使用独立的 `ETag`。不会按任务创建日或浏览器本地时区归月。
 
 ```json
 {"view":"token_month","mode":"live","day":"2027-06-17","planning":true,"partial":false,"calls":8,"missing":2,"estimated":1,"archived":2,"input":60000,"output":7500,"from":"2027-06-01","cost_usd":2.1305}

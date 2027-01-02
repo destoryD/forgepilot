@@ -1,5 +1,14 @@
 # 测试与验收
 
+## 1.108.0 容器升级与重建
+
+在断网的 Linux AMD64 虚拟机（QEMU）内使用 Docker Compose 和同一数据卷，从 1.107.0 升级至 1.108.0。上游使用本地模型模拟服务，未产生真实费用或 PR。
+
+- 旧版 65 笔独立规划调用合计 0.005850 美元。升级后重放最后一次请求，再追加两次。上游共收到 67 次，今日和本月均为 1,675 Token、0.006030 美元。留存 64 笔共 1,600 Token、0.005760 美元，归档 3 笔共 75 Token、0.000270 美元。
+- 重建后暂停调度，试算并确认两步目标，首轮预估 0.922752 美元。再次重建后重放同一请求，返回原目标，剩余名额仍为 18，未确认的旧报价返回 409，上游请求仍为 67 次。
+- 核对授权范围、条件读取 304 和撤权后 401，检查回退保护与备份。另在 AMD64、ARM64 两个 Linux 来宾分别验证非 root 运行、状态锁、模拟任务与重启恢复。
+
+
 ## 目标首轮试算
 
 运行 `go test ./internal/pilot ./internal/web -run 'Test(EstimateGoal|GoalEstimate|GoalsAPI|GoalQueue)'`。覆盖实际首次派发、双依赖复杂度、优先级、路由回退、阻塞、授权仓库、会话及配置变化、请求大小、跨日、并发占用任务名额、存储失败、重启和重放。两条 API 路径共用校验。
@@ -27,7 +36,7 @@
 
 用下述基准的 `(today|month)` 筛选复测月度快照。10 万调用分布在 100 天，月初至记账日共 4 天时，月度响应 221 字节，三轮中位约 3.28 ms。全部在同一天时响应 227 字节，中位约 5.79 ms。按实际日期运行时，月内天数和样本量会变化。
 
-在开发分支运行 `go test ./internal/pilot ./internal/web -run 'TestTokenToday|TestTokenHistory'` 和 `node scripts/test-token-data.cjs`。两套 API 路径验证日切、归档、缺报、独立规划可见范围、条件读取、撤权和溢出。完整 Edge 回归包含 `scripts/test-today-tokens.cjs` 与 `scripts/test-task-usage.cjs`。
+运行 `go test ./internal/pilot ./internal/web -run 'TestTokenToday|TestTokenHistory'` 和 `node scripts/test-token-data.cjs`。两套 API 路径验证日切、归档、缺报、独立规划可见范围、条件读取、撤权和溢出。完整 Edge 回归包含 `scripts/test-today-tokens.cjs` 与 `scripts/test-task-usage.cjs`。
 
 - 桌面和 320 像素宽的隔离样例中，从看板的 12,500 Token 打开今日趋势，再返回，原任务搜索词保留。另测零调用、全缺报、日期或权限不一致、失败重试。独立的任务样例包含 4 次调用、输入 10,000、输出 2,500、缓存读写 2,000 和 300，留存费用 0.625 美元、累计 0.75 美元。检查弹窗和独立页面。
 - 断网 Linux 虚拟机中从 1.106.0 升级到开发构建，重建 Compose 服务后仍为 67 次模拟调用、1,675 Token，其中 3 次归档。看板和同日趋势相符，条件读取返回 304，受托人看不到独立规划，撤权返回 401。重建和查询未增加模型请求。
