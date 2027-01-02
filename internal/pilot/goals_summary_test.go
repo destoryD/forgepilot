@@ -137,6 +137,62 @@ func TestGoalSummaryProjection(t *testing.T) {
 	}
 }
 
+func TestGoalBoardConfiguredText(t *testing.T) {
+	e := offline(t)
+	applyPolicy(t, e, `{"daily_tasks":150}`)
+	e.dayAt(now().UTC().AddDate(0, 0, 1))
+	const marker = "fixture-label-731"
+	plan := GoalRequest{Repo: "demo/checkout", Title: "Deploy " + marker, Description: marker,
+		Steps: []GoalStep{
+			{Title: marker, Description: "Details for " + marker, Milestone: "Phase " + marker},
+			{Title: "Publish", Description: "Keep spacing  here", Milestone: "Release"},
+		}}
+	id, created, err := e.CreateGoal(plan)
+	if err != nil || !created {
+		t.Fatal("create goal", err)
+	}
+	for i := range fullGoalLimit {
+		other := GoalRequest{Repo: plan.Repo, Title: fmt.Sprintf("Other %d", i), Steps: []GoalStep{{Title: "Publish"}}}
+		if _, created, err := e.CreateGoal(other); err != nil || !created {
+			t.Fatal("create sibling", err)
+		}
+	}
+	// A stored plan can predate a newly configured provider. These labels
+	// deliberately do not match the generic sensitive-text pattern.
+	if e.GoalBoard().Goals[fullGoalLimit].Title != plan.Title {
+		t.Fatal("ordinary fixture label already hidden")
+	}
+	reader := reportDelegate(t, e, "viewer", plan.Repo)
+	e.SetProviderKeys(map[string]string{"example": marker})
+	before := digest(e.db)
+	for _, actor := range []AccessEntry{AdminEntry(), reader} {
+		board := e.GoalsFor(actor)
+		g := board.Goals[fullGoalLimit]
+		if g.ID != id || g.Title != privateText || g.Description != privateText || g.Steps[0].Title != privateText ||
+			g.Steps[0].Description != privateText || g.Steps[0].Milestone != privateText ||
+			!reflect.DeepEqual(g.Steps[1].GoalStep, plan.Steps[1]) {
+			t.Fatal("goal text was not selectively redacted")
+		}
+		tag := actor.ViewTag(e.revisionPulse.tag)
+		for _, focus := range []string{"", id, board.Goals[0].ID} {
+			summary := focus != ""
+			old := `"goals.` + digest([]any{"goals-v2", tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day, summary, focus}) + `"`
+			view, err := e.goalView(actor, summary, focus, old)
+			if err != nil || view.ETag == old || bytes.Contains(view.Body, []byte(marker)) {
+				t.Fatal("stale or unfiltered goal response", err)
+			}
+			if summary {
+				checkGoalProjection(t, view.Body, board, focus)
+			} else if want, err := json.Marshal(board); err != nil || !bytes.Equal(bytes.TrimSpace(view.Body), want) {
+				t.Fatal("full goal response diverged from board")
+			}
+		}
+	}
+	if digest(e.db) != before {
+		t.Fatal("redaction rewrote stored plans")
+	}
+}
+
 func TestGoalSummaryValidators(t *testing.T) {
 	e := offline(t)
 	if _, _, err := e.CreateGoal(goalPlan()); err != nil {

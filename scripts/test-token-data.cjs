@@ -566,6 +566,38 @@ async function checkGoalUsage() {
     reject(()=>select(scope,{filters:{task}}));
     reject(()=>window.ForgeTokenData.roleTotals(scope,{...month,filters:{task}}));
   }
+  const named=structuredClone(goal);
+  named.tasks[0].milestone=named.tasks[2].milestone="__proto__";
+  named.tasks[1].milestone="茶".repeat(40);
+  const milestoneView=goalUsageSnapshotOf(named,id);
+  const milestoneTotals=window.ForgeTokenData.goalTotals(milestoneView);
+  assert.deepEqual(milestoneTotals.milestones.map(({name,steps,cost_usd,retained:m})=>
+    [name,steps,cost_usd,m.calls,m.total,m.cost]),[
+    ["__proto__",[1,3],.1+.2,2,21,.1+.05],["茶".repeat(40),[2],0,0,0,0]
+  ]);
+  assert.deepEqual(milestoneTotals.steps,ledger.steps);
+  const group={milestone:"__proto__"};
+  assert.equal(select(milestoneView,{filters:group}).incomplete,true);
+  assert.equal(select(milestoneView,{filters:{milestone:named.tasks[1].milestone}}).incomplete,false);
+  assert.deepEqual(csv(milestoneView,{filters:group,group:"task",sort:"calls"}).sort((a,b)=>a.step-b.step),receipts);
+  assert.equal(select(milestoneView,{filters:group,meter:"measured",kind:"failed"}).total.calls,0);
+  assert.deepEqual(select(milestoneView,{filters:{...group,agent:scope.calls[0].agent}}).total,ledger.steps[0].retained);
+  assert.deepEqual(select(milestoneView,{filters:group,compareRoles:true}).roles,
+    window.ForgeTokenData.roleTotals(milestoneView,{...month,filters:group}));
+  for(const filters of [ {milestone:""}, {milestone:"missing"}, {milestone:null}, {...group,task:ids[0]} ]) {
+    reject(()=>select(milestoneView,{filters}));
+    reject(()=>window.ForgeTokenData.roleTotals(milestoneView,{...month,filters}));
+  }
+  reject(()=>select(scope,{filters:group}));
+  for(const invalid of [null,0,[],{},true,"","   ","label\ntext","🎯".repeat(41)]) {
+    const bad=structuredClone(named);
+    bad.tasks[0].milestone=invalid;
+    reject(()=>goalUsageSnapshotOf(bad,id));
+  }
+  const older={...named,tasks:named.tasks.map(t=>({...t,agent_calls:[]}))};
+  const noCalls=window.ForgeTokenData.goalTotals(goalUsageSnapshotOf(older,id));
+  assert.equal(noCalls.milestones[0].cost_usd,.1+.2);
+  assert.equal(noCalls.milestones[0].retained.calls,0);
   // Model prices per million, each step has three settled calls. Direct
   // addition at the goal level changes the sixth decimal of the display.
   const charge=(48001*400.5+1860*1201.5)/1e6;

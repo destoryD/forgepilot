@@ -765,6 +765,7 @@ async function main() {
     await require("./test-token-trace.cjs")({page,url,snap});
     await require("./test-token-csv.cjs")({page,url,snap});
     await require("./test-goal-usage.cjs")({page,url,snap});
+    await require("./test-token-milestones.cjs")({page,url,snap});
     await require("./test-token-revalidate.cjs")(page);
     await require("./test-small-cost.cjs")(page,snap);
     await click("#nav-toggle");
@@ -1628,22 +1629,47 @@ async function main() {
     await click("#goal-by-layer");
     const goalResponse=page.waitForResponse(url+"/api/state?view=usage&goal="+usageGoal);
     await click("#goal-usage");
-    const goalUsage=await (await goalResponse).json();
+    const initialUsage=await goalResponse,goalUsage=await initialUsage.json();
     assert.deepEqual([goalUsage.view,goalUsage.mode,goalUsage.goal_id,goalUsage.tasks.length],["goal_usage","demo",usageGoal,2]);
     await visible("#tokens-goal");
     assert.equal(new URL(page.url()).hash,"#/goals/"+usageGoal+"/usage");
     assert.equal(await page.innerText("#tokens-goal-calls"),"0");
+    assert.equal(goalUsage.tasks[0].milestone,"基础逻辑");
+    await page.click("#tokens-goal-milestones summary");
+    await page.click("#tokens-goal-milestone-rows li:first-child button");
+    assert.equal(await page.inputValue("#tokens-goal-step"),"@基础逻辑");
     assert.ok(await page.isDisabled("#tokens-export"));
     assert.ok(await page.isHidden("#tokens-tab-history"));
     const selectedTask=":"+goalUsage.tasks[1].id;
     await page.selectOption("#tokens-goal-step",selectedTask);
-    const [reloaded]=await Promise.all([
-      page.waitForResponse(url+"/api/state?view=usage&goal="+usageGoal),click("#tokens-refresh")
-    ]);
-    assert.equal(reloaded.status(),304);
-    await visible("#tokens-goal");
-    assert.equal(await page.inputValue("#tokens-goal-step"),selectedTask);
-    assert.ok(await page.isDisabled("#tokens-csv") && await page.isDisabled("#tokens-export"));
+    // These demo steps are runnable. The worker may advance the snapshot
+    // between opening it and pressing Refresh. Check every intervening 200
+    // and still require a matching authenticated 304 once it stabilizes.
+    let priorUsage=initialUsage,reused=false;
+    for(let i=0;i<8;i++) {
+      const priorTag=await priorUsage.headerValue("etag");
+      assert.ok(priorTag);
+      const [reloaded]=await Promise.all([
+        page.waitForResponse(url+"/api/state?view=usage&goal="+usageGoal),click("#tokens-refresh")
+      ]);
+      assert.equal(await reloaded.request().headerValue("if-none-match"),priorTag);
+      await visible("#tokens-goal");
+      assert.equal(await page.inputValue("#tokens-goal-step"),selectedTask);
+      assert.ok(await page.isDisabled("#tokens-csv") && await page.isDisabled("#tokens-export"));
+      if(reloaded.status()===304) {
+        assert.equal(await reloaded.headerValue("etag"),priorTag);
+        reused=true;
+        break;
+      }
+      assert.equal(reloaded.status(),200);
+      assert.notEqual(await reloaded.headerValue("etag"),priorTag);
+      assert.notEqual(await reloaded.headerValue("x-state-tag"),await priorUsage.headerValue("x-state-tag"));
+      const updated=await reloaded.json();
+      assert.equal(updated.goal_id,usageGoal);
+      assert.deepEqual(updated.tasks.map(t=>[t.id,t.milestone]),goalUsage.tasks.map(t=>[t.id,t.milestone]));
+      priorUsage=reloaded;
+    }
+    assert.ok(reused,"goal usage never returned a stable 304");
     const [usageBoardResponse]=await Promise.all([
       page.waitForResponse(url+"/api/goals?view=summary&focus="+usageGoal),click("#tokens-close")
     ]);

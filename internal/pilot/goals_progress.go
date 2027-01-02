@@ -59,9 +59,11 @@ func (e *Engine) GoalBoard() GoalBoard {
 
 func (e *Engine) GoalsFor(actor AccessEntry) GoalBoard {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	e.day()
-	return e.goalsLocked(actor)
+	board := e.goalsLocked(actor)
+	e.mu.Unlock()
+	board.redactText(e)
+	return board
 }
 
 // GoalView preserves the original full response for existing clients.
@@ -87,28 +89,25 @@ func (e *Engine) goalView(actor AccessEntry, summary bool, focus, prior string) 
 	}
 	e.day()
 	tag := actor.ViewTag(e.revisionPulse.tag)
-	binding := digest([]any{"goals-v2", tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day, summary, focus})
+	binding := digest([]any{"goals-v3", tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day, summary, focus})
 	out := TaskView{StateTag: tag, ETag: `"goals.` + binding + `"`}
 	if out.ETag == prior {
 		e.mu.Unlock()
 		return out, nil
 	}
-	var board any
-	var short *goalSummaryBoard
+	var board interface{ redactText(*Engine) }
 	if summary {
-		short = e.goalSummaryLocked(actor, focus)
+		if short := e.goalSummaryLocked(actor, focus); short != nil {
+			board = short
+		}
 	}
-	if short != nil {
-		board = short
-	} else {
+	if board == nil {
 		board = e.goalsLocked(actor)
 	}
 	e.mu.Unlock()
 
 	// The board owns its base map and slices after releasing the lock.
-	if short != nil {
-		short.redactText()
-	}
+	board.redactText(e)
 	var buf bytes.Buffer
 	err := json.NewEncoder(&buf).Encode(board)
 	out.Body = buf.Bytes()
@@ -141,6 +140,31 @@ func (e *Engine) goalsLocked(actor AccessEntry) GoalBoard {
 
 const hiddenGoalTitle = "旧目标 · 路径范围已变更"
 
+// Both board layouts own their steps. Filter the detached strings outside
+// the scheduler lock, sharing one bounded cache for this response only.
+func (b GoalBoard) redactText(e *Engine) {
+	cache := publicTextCache{}
+	for i := range b.Goals {
+		b.Goals[i].redactText(e, cache)
+	}
+}
+
+func (cache publicTextCache) goalText(e *Engine, s string) string {
+	if safe, ok := cache[s]; ok {
+		return safe
+	}
+	return cache.text(e.redactCredential(s))
+}
+
+func (p *GoalProgress) redactText(e *Engine, cache publicTextCache) {
+	p.Title, p.Description = cache.goalText(e, p.Title), cache.goalText(e, p.Description)
+	for i := range p.Steps {
+		s := &p.Steps[i]
+		s.Title, s.Description = cache.goalText(e, s.Title), cache.goalText(e, s.Description)
+		s.Milestone = cache.goalText(e, s.Milestone)
+	}
+}
+
 func (e *Engine) goalProgressLocked(g Goal, scope string) GoalProgress {
 	r, ok := e.cfg.repo(g.Repo)
 	tasks := e.goalSteps[g.ID]
@@ -150,15 +174,13 @@ func (e *Engine) goalProgressLocked(g Goal, scope string) GoalProgress {
 	if hidden {
 		p.Title, p.Base = hiddenGoalTitle, ""
 	} else {
-		p.Title, p.Description = publicText(g.Title), publicText(g.Description)
+		p.Title, p.Description = g.Title, g.Description
 	}
 	var settled costSum
 	for i, s := range g.Steps {
 		t := tasks[i]
 		if hidden {
 			s.Title, s.Description, s.Milestone = hiddenTaskTitle, "", ""
-		} else {
-			s.Title, s.Description, s.Milestone = publicText(s.Title), publicText(s.Description), publicText(s.Milestone)
 		}
 		s.DependsOn = slices.Clone(s.DependsOn)
 		p.Steps = append(p.Steps, GoalStepProgress{GoalStep: s, ID: t.ID, Status: t.Status, Archived: t.Archived, Paused: t.Paused, StatusPriority: t.Prioritized})

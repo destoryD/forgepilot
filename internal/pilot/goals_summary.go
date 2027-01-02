@@ -23,8 +23,9 @@ type goalSummaryRow struct {
 
 type goalSummaryBoard struct {
 	GoalBoard
-	Goals []any `json:"goals"` // one GoalProgress, the rest point into rows
-	rows  []goalSummaryRow
+	Goals    []any `json:"goals"` // one expanded goal, the rest point into rows
+	expanded GoalProgress
+	rows     []goalSummaryRow
 }
 
 // Count only visible plans. A missing focus and one outside the reader's
@@ -55,7 +56,8 @@ func (e *Engine) goalSummaryLocked(actor AccessEntry, focus string) *goalSummary
 			continue
 		}
 		if i == selected {
-			b.Goals = append(b.Goals, e.goalProgressLocked(g, e.goalQueueScopeLocked(actor)))
+			b.expanded = e.goalProgressLocked(g, e.goalQueueScopeLocked(actor))
+			b.Goals = append(b.Goals, &b.expanded)
 			continue
 		}
 		row := &b.rows[next]
@@ -80,14 +82,15 @@ func (e *Engine) goalSummaryLocked(actor AccessEntry, focus string) *goalSummary
 	return b
 }
 
-func (b *goalSummaryBoard) redactText() {
+func (b *goalSummaryBoard) redactText(e *Engine) {
 	cache := publicTextCache{}
+	b.expanded.redactText(e, cache)
 	for i := range b.rows {
 		row := &b.rows[i]
-		row.Title = cache.text(row.Title)
+		row.Title = cache.goalText(e, row.Title)
 		for j := range row.Steps {
 			s := &row.Steps[j]
-			s.Title, s.Milestone = cache.text(s.Title), cache.text(s.Milestone)
+			s.Title, s.Milestone = cache.goalText(e, s.Title), cache.goalText(e, s.Milestone)
 		}
 	}
 }

@@ -127,29 +127,46 @@
     const steps=Array.from(s.steps,([task,step])=>({
       task,step,cost_usd:s.stepCosts[step-1],retained:empty()
     }));
+    // Only names from this authorized snapshot are eligible. A group can
+    // have non-adjacent steps or costs without any surviving receipts.
+    const milestones=new Map();
+    for(const {task,step,cost_usd} of steps) {
+      const name=s.milestones?.get(task);
+      if(!name) continue;
+      if(!milestones.has(name)) milestones.set(name,{name,steps:[],cost_usd:0,retained:empty()});
+      const group=milestones.get(name);
+      group.steps.push(step);
+      addCost(group,"cost_usd",cost_usd);
+    }
     const retained=empty();
     for(const c of s.calls) {
       if(s.demo || c.status==="simulated") continue;
       const row=steps[s.steps.get(c.task)-1];
       if(!row) throw malformed;
       add(row.retained,c);
+      const group=milestones.get(s.milestones?.get(c.task));
+      if(group) add(group.retained,c);
       add(retained,c);
     }
     if(!Number.isFinite(retained.cost)) throw malformed;
-    return {retained,steps};
+    return {retained,steps,...(milestones.size?{milestones:[...milestones.values()]}:{})};
   }
   function validate(s,{start,end,kind="all",meter="all",filters={}}) {
     if (!Number.isInteger(start)||!Number.isInteger(end)||start>end||end>s.end ||
         (s.steps && Object.hasOwn(filters,"task") && !s.steps.has(filters.task)) ||
+        (Object.hasOwn(filters,"milestone") && (Object.hasOwn(filters,"task") ||
+          !s.milestones || ![...s.milestones.values()].includes(filters.milestone))) ||
         !Object.hasOwn(kinds,kind) || !["all","measured","estimated"].includes(meter)) throw malformed;
   }
   function scan(s,{start,end,filters={},kind="all",meter="all",compareRoles=false},visit) {
     const span=end-start+1;
     const roles=compareRoles?new Map():null;
-    const match=Object.entries(filters);
+    const {milestone,...other}=filters;
+    const match=Object.entries(other);
     let simulated=0;
     for (const c of s.calls) {
-      if (c.day<start-span || c.day>end || match.some(([k,v])=>v!==c[k])) continue;
+      if (c.day<start-span || c.day>end || (milestone && s.milestones.get(c.task)!==milestone) ||
+          match.some(([k,v])=>v!==c[k])) continue;
       if (s.demo || c.status==="simulated") {
         if (c.day>=start && kind==="all") simulated++;
         continue;
@@ -207,6 +224,7 @@
     const includeTasks=kind!=="planning" && stage!=="goal";
     const incomplete=s.issues.some(r=>(!filters.repo || filters.repo===r.repo) &&
       (!s.steps || !filters.task || r.task===filters.task) &&
+      (!filters.milestone || s.milestones.get(r.task)===filters.milestone) &&
       (r.planning ? includePlanning : includeTasks) &&
       (r.capped || r.omitted || r.mismatch)) || (includePlanning && s.planningAtCap);
     const result={start,end,span,width,total,previous,bins,ranked,simulated,incomplete};

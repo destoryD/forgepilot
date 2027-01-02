@@ -45,6 +45,11 @@
           <div><dt>留存调用次数</dt><dd id="tokens-goal-calls"></dd></div>
         </dl>
         <p id="tokens-goal-note"></p>
+        <details id="tokens-goal-milestones" hidden>
+          <summary>按里程碑核对费用和 Token</summary>
+          <p id="tokens-goal-milestone-note"></p>
+          <ol id="tokens-goal-milestone-rows"></ol>
+        </details>
         <details id="tokens-goal-breakdown">
           <summary>逐步核对费用和 Token</summary>
           <ol id="tokens-goal-rows"></ol>
@@ -76,7 +81,7 @@
             <option value="all">全部时间</option><option value="custom">自定义日期</option>
           </select></label>
           <label>仓库<select id="tokens-repo"></select></label>
-          <label hidden>目标步骤<select id="tokens-goal-step"></select></label>
+          <label hidden><span id="tokens-goal-scope">目标步骤</span><select id="tokens-goal-step"></select></label>
           <label>调用范围<select id="tokens-kind">
             <option value="all">全部调用</option><option value="task">研发任务</option>
             <option value="planning">独立目标规划</option><option value="fallback">备用模型</option>
@@ -185,15 +190,24 @@
     },historyPeriod,bindRankCSV);
     const choices=new Map();
     const selectors=goalID?[...dimensions,"goal-step"]:dimensions;
-    const filters=()=>Object.fromEntries(selectors.filter(k=>el(k).value.startsWith(":"))
-      .map(k=>[k==="goal-step"?"task":k,el(k).value.slice(1)]));
+    function filters() {
+      const selected=Object.fromEntries(dimensions.filter(k=>el(k).value.startsWith(":"))
+        .map(k=>[k,el(k).value.slice(1)]));
+      const step=el("goal-step").value;
+      if(step.startsWith(":")) selected.task=step.slice(1);
+      if(step.startsWith("@")) selected.milestone=step.slice(1);
+      return selected;
+    }
     function options(key,items,prior=choices.get(key)||"") {
       const select=el(key),provider=el("provider").value;
       const candidates=key!=="model"?Array.from(items):provider==="!"?[]:
         modelOptions(items,provider?provider.slice(1):undefined);
-      // Step order comes from the authorized plan, not task IDs or labels.
-      if(key!=="goal-step") candidates.sort((a,b)=>a[1].localeCompare(b[1],"zh-CN"));
+      candidates.sort((a,b)=>a[1].localeCompare(b[1],"zh-CN"));
       select.replaceChildren(new Option("全部"+labels[key],""),...candidates.map(([k,v])=>new Option(v,":"+k)));
+      restoreChoice(key,prior);
+    }
+    function restoreChoice(key,prior) {
+      const select=el(key);
       select.value=prior;
       if(prior && !select.value) {
         const missing=new Option("原筛选不可用，请重新选择","!");
@@ -457,11 +471,36 @@
           "以本次读取为准，归档数量请返回趋势核对。")+extra);
       el("trace").hidden=false;
     }
+    // A restored filter must select exactly the same immutable tasks. Never
+    // use an old name to reconstruct a group missing from the new snapshot.
+    function members(snapshot,choice) {
+      return [...snapshot.milestones].filter(([,name])=>name===choice.slice(1)).map(([task])=>task).join(",");
+    }
+    function goalOptions(steps,milestones) {
+      const select=el("goal-step");
+      select.replaceChildren(new Option("全部步骤",""));
+      set("goal-scope",milestones.length?"里程碑或步骤":"目标步骤");
+      function group(title) {
+        const list=node("optgroup");
+        list.label=title;
+        select.append(list);
+        return list;
+      }
+      if(milestones.length) {
+        const list=group("里程碑");
+        for(const {name} of milestones) list.append(new Option(name,"@"+name));
+      }
+      const list=milestones.length?group("单个步骤"):select;
+      for(const {step,task} of steps) list.append(new Option("步骤 "+step+" · "+task,":"+task));
+      const prior=choices.get("goal-step")||"";
+      const changed=prior.startsWith("@") && choices.get("members")!==members(s,prior);
+      restoreChoice("goal-step",changed?"!":prior);
+    }
     function showGoal() {
       const {goal}=s;
       goalLedger=window.ForgeTokenData.goalTotals(s);
-      const {retained,steps}=goalLedger;
-      options("goal-step",steps.map(({step,task})=>[task,"步骤 "+step+" · "+task]));
+      const {retained,steps,milestones=[]}=goalLedger;
+      goalOptions(steps,milestones);
       set("goal-title",goal.repo+" · 目标 "+goal.id);
       set("goal-steps",number(goal.step_count)+" 个步骤");
       set("goal-cost",usd(goal.cost_usd,retained.calls));
@@ -474,17 +513,34 @@
         (retained.missing || retained.estimated?"留存调用"+limits(retained)+"。":"")+
         (costMismatch(goal.cost_usd,retained.cost,retained.calls)?
           "两项费用差额 "+usd(Math.abs(gap),retained.calls)+"，可逐步核对。":""));
-      el("goal-rows").replaceChildren(...steps.map(({step,task,cost_usd,retained:m})=>{
+      function ledgerRow({step,task,name,steps:indices,cost_usd,retained:m}) {
         const row=node("li");
         const mismatch=costMismatch(cost_usd,m.cost,m.calls);
         const title=node("div");
-        title.append(node("strong","","步骤 "+step),node("small","",task));
+        if(name) {
+          const view=button("plain",name,()=>{
+            el("goal-step").value="@"+name;
+            render();
+            el("goal-step").focus();
+          });
+          view.setAttribute("aria-label","筛选里程碑 "+name);
+          title.append(view,node("small","","步骤 "+indices.join("、")));
+        } else {
+          title.append(node("strong","","步骤 "+step),node("small","",task));
+        }
         const usage=m.calls?(m.reported?number(m.total)+" Token":"用量未记录"):"无留存调用";
         row.append(title,node("span","","累计 "+usd(cost_usd,m.calls)),
           node("span",mismatch?"tu-different":"","留存 "+usd(m.cost,m.calls)+(mismatch?" · 有差额":"")),
           node("span","",usage+(m.calls?" · "+number(m.calls)+" 次":"")+limits(m)));
         return row;
-      }));
+      }
+      el("goal-rows").replaceChildren(...steps.map(ledgerRow));
+      el("goal-milestones").hidden=!milestones.length;
+      if(milestones.length) {
+        set("goal-milestone-note","点名称筛选留存明细。里程碑覆盖 "+number(s.milestones.size)+" / "+number(steps.length)+
+          " 个步骤。"+(s.milestones.size===steps.length?"":"其余步骤仍计入目标总量。"));
+        el("goal-milestone-rows").replaceChildren(...milestones.map(ledgerRow));
+      }
       el("goal").hidden=false;
     }
     function bookedOnly() {
@@ -496,6 +552,12 @@
       if(!s) return;
       clearResults();
       el("error").hidden=true;
+      if(goalLedger?.milestones) {
+        const value=el("goal-step").value;
+        el("goal-milestone-rows").querySelectorAll("button").forEach(button=>{
+          button.setAttribute("aria-current",String(value==="@"+button.textContent));
+        });
+      }
       el("dates").hidden=!!trace || el("period").value!=="custom";
       toggleFilters();
       const missing=selectors.find(key=>el(key).value==="!");
@@ -503,6 +565,7 @@
       if(missing || !range) {
         set("error",missing==="model" && el("provider").value?
           "原模型在当前服务商下不可用，请重新选择模型或重置筛选。":
+          missing==="goal-step"?"原步骤或里程碑已变化，请重新选择或重置。":
           missing?"原"+labels[missing]+"筛选已不可用，请重新选择或重置。":
           "请填写有效的起止日期，最晚可选 "+date(s.end)+"。");
         el("error").hidden=false;
@@ -524,8 +587,10 @@
       const {total:m,previous:p,incomplete}=result;
       el("roles-toggle").hidden=!canCompare || !(m.calls || p.calls);
       roleComparison();
-      const selectedStep=selection.task && goalLedger.steps[s.steps.get(selection.task)-1];
-      set("period-label",(selectedStep?"步骤 "+selectedStep.step+" · ":"")+interval(range)+" · UTC");
+      const selectedScope=selection.milestone?goalLedger.milestones.find(g=>g.name===selection.milestone):
+        selection.task && goalLedger.steps[s.steps.get(selection.task)-1];
+      const scopeName=selectedScope && (selectedScope.name?"里程碑 "+selectedScope.name:"步骤 "+selectedScope.step);
+      set("period-label",(scopeName?scopeName+" · ":"")+interval(range)+" · UTC");
       set("coverage",s.demo?"演示环境 · 模拟调用不计入用量":
         "已记录用量 "+number(m.reported)+" / "+number(m.calls)+" 次 · "+number(m.missing)+" 次未记录");
       const warnings=[];
@@ -552,7 +617,7 @@
       set("empty",trace && !s.calls.length?"此时段已无可见的留存明细，请返回长期趋势核对归档情况。":
         bookedOnly()?"可导出步骤对账，留存区间与模型排行没有数据。":
         s.demo?"演示环境的模拟调用不产生实际 Token 用量。":
-        selectedStep && !selectedStep.retained.calls?"步骤 "+selectedStep.step+" 暂无留存调用。累计费用 "+usd(selectedStep.cost_usd)+"。":
+        selectedScope && !selectedScope.retained.calls?scopeName+" 暂无留存调用。累计费用 "+usd(selectedScope.cost_usd)+"。":
         "当前范围没有匹配的实仓调用，请调整时段或筛选条件。");
       el("breakdown").hidden=!m.calls;
       set("notes",goalID?"按 UTC 记账日汇总，每个步骤最多保留 100 条调用。已移出明细的调用不再按模型分摊。":
@@ -574,11 +639,17 @@
       ledger=undefined;
       el("trace-ledger").hidden=true;
       el("trace-ledger").replaceChildren();
+      const choice=el("goal-step").value;
+      if(s && choice.startsWith("@")) choices.set("members",members(s,choice));
       s=undefined;
       el("content").hidden=true;
       el("goal").hidden=true;
       goalLedger=undefined;
       el("goal-rows").replaceChildren();
+      el("goal-milestones").hidden=true;
+      el("goal-milestones").open=false;
+      el("goal-milestone-rows").replaceChildren();
+      set("goal-milestone-note","");
       el("goal-breakdown").open=false;
       for(const key of ["title","steps","cost","retained","calls","note"]) set("goal-"+key,"");
       el("trace").hidden=true;

@@ -185,6 +185,7 @@
     }
 
     const ids=goalID ? new Map() : new Set();
+    const milestones=goalID ? new Map() : null;
     // Older clients check the original sequential sum exactly. Independently
     // reconcile the higher precision total against the same ordered steps.
     let stepCost=0;
@@ -198,6 +199,11 @@
       if (goalID) {
         if (!validID(t.id) || t.repo!==state.repo) throw malformed;
         ids.set(t.id,ids.size+1);
+        if(Object.hasOwn(t,"milestone")) {
+          const name=t.milestone;
+          if(!text(name) || name.length>80 || [...name].length>40 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) throw malformed;
+          milestones.set(t.id,name);
+        }
         stepCost+=t.cost_usd;
         addCost(settled,"cost",t.cost_usd);
       } else ids.add(t.id);
@@ -252,6 +258,7 @@
     if (goalID) {
       result.goal={id:goalID,repo:state.repo,step_count:state.step_count,cost_usd:settled.cost};
       result.steps=ids;
+      result.milestones=milestones;
       // The chronological task list can omit undated steps. The ordered
       // amounts come from the authorized goal, even for steps with no calls.
       result.stepCosts=state.tasks.map(t=>t.cost_usd);

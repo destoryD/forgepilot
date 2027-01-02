@@ -2,6 +2,7 @@ package pilot
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -19,18 +20,24 @@ type usageView struct {
 }
 
 // Neither independent plans nor daily ledger entries carry a goal ID.
-// Include only the lifetime step costs and their retained calls.
+// Include only the authorized steps, their lifetime costs and retained calls.
 type goalUsageView struct {
-	View        string       `json:"view"`
-	GoalID      string       `json:"goal_id"`
-	Mode        string       `json:"mode"`
-	Day         string       `json:"day"`
-	Repo        string       `json:"repo"`
-	StepCount   int          `json:"step_count"`
-	Cost        float64      `json:"cost_usd"`
-	SettledCost float64      `json:"settled_cost_usd,omitempty"`
-	Labels      []usageLabel `json:"labels"`
-	Tasks       []usageTask  `json:"tasks"`
+	View        string          `json:"view"`
+	GoalID      string          `json:"goal_id"`
+	Mode        string          `json:"mode"`
+	Day         string          `json:"day"`
+	Repo        string          `json:"repo"`
+	StepCount   int             `json:"step_count"`
+	Cost        float64         `json:"cost_usd"`
+	SettledCost float64         `json:"settled_cost_usd,omitempty"`
+	Labels      []usageLabel    `json:"labels"`
+	Tasks       []goalUsageTask `json:"tasks"`
+}
+
+// Keep milestone names out of the cross-goal usage projection.
+type goalUsageTask struct {
+	usageTask
+	Milestone string `json:"milestone,omitempty"`
 }
 
 func (e *Engine) GoalUsageView(actor AccessEntry, id, prior string) (TaskView, error) {
@@ -52,7 +59,7 @@ func (e *Engine) GoalUsageView(actor AccessEntry, id, prior string) (TaskView, e
 		return TaskView{}, ErrNoTask
 	}
 	tag := actor.ViewTag(e.revisionPulse.tag)
-	binding := digest([]any{"goal-usage-v2", tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day, id})
+	binding := digest([]any{"goal-usage-v3", tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day, id})
 	out := TaskView{StateTag: tag, ETag: `"goal_usage.` + binding + `"`}
 	if prior == out.ETag {
 		e.mu.Unlock()
@@ -60,7 +67,23 @@ func (e *Engine) GoalUsageView(actor AccessEntry, id, prior string) (TaskView, e
 	}
 	data := goalUsageView{View: "goal_usage", GoalID: id, Mode: e.db.Mode, Day: e.db.Day, Repo: steps[0].Repo, StepCount: len(steps)}
 	report := reportView{Tasks: make([]reportTask, len(steps))}
-	checked := goalVisibility{}
+	// Match the board's all-or-nothing path policy even before a first
+	// call. Read the immutable plan order, never the worker queue or
+	// the formatted instructions, which can also contain user text.
+	checked := goalVisibility{id: slices.ContainsFunc(steps, e.outsideTaskScope)}
+	var milestones [maxGoalSteps]string
+	if !checked[id] {
+		for i := range e.db.Goals {
+			g := &e.db.Goals[i]
+			if g.ID != id {
+				continue
+			}
+			for j, step := range g.Steps {
+				milestones[j] = step.Milestone
+			}
+			break
+		}
+	}
 	var settled costSum
 	for i, t := range steps {
 		report.Tasks[i] = e.reportTaskLocked(t, checked)
@@ -75,7 +98,14 @@ func (e *Engine) GoalUsageView(actor AccessEntry, id, prior string) (TaskView, e
 
 	report.redactCalls(e)
 	usage := report.usage()
-	data.Tasks, data.Labels = usage.Tasks, usage.Labels
+	data.Labels = usage.Labels
+	data.Tasks = make([]goalUsageTask, len(usage.Tasks))
+	for i, task := range usage.Tasks {
+		data.Tasks[i].usageTask = task
+		if name := publicText(e.redactCredential(milestones[i])); name != privateText {
+			data.Tasks[i].Milestone = name
+		}
+	}
 	var err error
 	out.Body, err = json.Marshal(data)
 	return out, err
