@@ -24,6 +24,8 @@
 
 - [x] P0 [跨日结算](docs/testing.md#跨日结算)。任务、独立规划和三项日账使用同一个结算时刻，保留中断恢复的登记日。
 
+- [x] 1.108.0 的 [Compose](https://github.com/destoryD/forgepilot/actions/runs/53242857930) 和 [GitHub Packages 上传与回拉](https://github.com/destoryD/forgepilot/actions/runs/53242857958/job/164883705817) 均通过。匿名核对 `1.108.0-preview-3765f9b706e2` 的三个多架构清单，Linux AMD64、ARM64 齐全，摘要与回拉记录一致。首次 CI 在 `state.go` 的注释对齐检查失败，[仅补两处空格](https://github.com/destoryD/forgepilot/commit/1cc2ce9e6666855eb03d00ad7994ae135b9000ab) 后 [CI](https://github.com/destoryD/forgepilot/actions/runs/53243288232) 和 [Compose](https://github.com/destoryD/forgepilot/actions/runs/53243288173) 均通过。未重建镜像或更新 `latest`。
+
 ## 1.107.0 批次验收
 
 - [x] P0 [容器升级与重建](docs/testing.md#11070-容器升级与重建)。从 1.106.0 升级并重建两次，核对规划归档、目标顺序和撤权。
