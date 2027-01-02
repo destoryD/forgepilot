@@ -16,24 +16,25 @@
     }
     return true;
   }
-  // Both recipe modes apply across repositories. Never re-enable a marked
-  // scoped specialist or let an older response discard a draft restriction.
-  function keepsRepositories(template,draft,returned) {
-    const before=draft?.specialists || [],after=returned?.specialists || [];
-    for(let i=0;i<Math.max(before.length,after.length);i++) {
-      const a=before[i],b=after[i];
-      if(a?.repositories===undefined && b?.repositories===undefined) continue;
-      if(!a || !b || a.name!==b.name || a.stage!==b.stage || !sameProfile(a.repositories,b.repositories)) return false;
-      if(template && ["plan","review"].some(stage=>a.prompt?.includes("[ForgePilot/"+template+"/"+stage+"]"))) return false;
+  const limitsRepo=scope=>scope==="repo" || scope==="repo_source";
+  const limitsSource=scope=>scope==="source" || scope==="repo_source";
+  // Older servers can ignore a scope or echo it without applying the
+  // filters. Check both axes, including absence of each unrestricted one.
+  function previewTeam(input,res,draft) {
+    if(!res?.agents || !draft || !Array.isArray(res.changes) ||
+        ["revision","template","template_scope","repo","source"].some(k=>res[k]!==input[k])) return;
+    const previous=draft.specialists || [],roles=res.agents.specialists || [];
+    if(!Array.isArray(roles) || roles.length<previous.length || roles.length>6) return;
+    // A recipe never reorders or changes the scope of existing roles.
+    for(const [i,prior] of previous.entries()) {
+      const row=roles[i];
+      if(!row || row.name!==prior.name || row.stage!==prior.stage ||
+          !sameProfile(prior.repositories,row.repositories) || !sameProfile(prior.sources,row.sources)) return;
     }
-    return true;
-  }
-  // Older servers may ignore template_scope and return a global recipe.
-  // Only append or re-enable marked roles. Preserve other draft fields verbatim.
-  function scopedTeam(input,res,draft) {
-    const roles=res.agents?.specialists;
-    if (res.template!==input.template || res.repo!==input.repo || res.source!==input.source ||
-        !Array.isArray(roles) || !Array.isArray(res.changes) || !draft) return;
+    if(!input.template) return roles.length===previous.length ? res.agents : undefined;
+    const scope=input.template_scope;
+    const repos=limitsRepo(scope)?[input.repo]:undefined;
+    const sources=limitsSource(scope)?[input.source]:undefined;
     const selected=new Set();
     const stages=input.template==="release" ? ["review"] : ["plan","review"];
     for (const stage of stages) {
@@ -41,12 +42,14 @@
       const matches=roles.filter(r=>typeof r?.prompt==="string" && r.prompt.includes(mark));
       const role=matches[0];
       if (matches.length!==1 || role.stage!==stage || role.enabled!==true || role.when!==undefined ||
-          !Array.isArray(role.sources) || role.sources.length!==1 || role.sources[0]!==input.source) return;
+          !sameProfile(repos,role.repositories) || !sameProfile(sources,role.sources)) return;
       selected.add(role);
     }
+    if(roles.slice(previous.length).some(r=>!selected.has(r))) return;
+    if(!scope) return res.agents;
+    // A scoped recipe can only append or re-enable marked roles. Keep
+    // draft values verbatim, even when a zero is omitted on the wire.
     const team={main:{},reviewer:{},planner:{enabled:false},repair:{enabled:false},...draft};
-    const previous=team.specialists || [];
-    if (roles.length<previous.length || roles.slice(previous.length).some(r=>!selected.has(r))) return;
     team.specialists=roles.map((r,i)=>i>=previous.length ? r :
       selected.has(r) ? {...previous[i],enabled:true} : previous[i]);
     if (sameProfile(team,res.agents)) return team;
@@ -117,11 +120,13 @@
         <label>首轮复杂度<select id="wt-complexity" aria-describedby="wt-help" disabled></select></label>
       </div>
       <p id="wt-info"></p>
-      <label id="wt-scope" hidden>
-        <input type="checkbox" id="wt-source-only" aria-describedby="wt-scope-note" disabled>
-        <span>仅应用于所选任务来源</span>
-        <small id="wt-scope-note"></small>
-      </label>
+      <div id="wt-scope" role="group" aria-label="模板应用范围" hidden>
+        <label><input type="checkbox" id="wt-repo-only" aria-describedby="wt-scope-note" disabled>
+          <span>仅应用于所选仓库</span></label>
+        <label><input type="checkbox" id="wt-source-only" aria-describedby="wt-scope-note" disabled>
+          <span>仅应用于所选任务来源</span></label>
+        <small id="wt-scope-note" aria-live="polite"></small>
+      </div>
       <div class="wt-actions">
         <button type="button" class="btn" id="wt-preview" disabled>试算工作流</button>
         <button type="button" class="btn" id="wt-reload" hidden>重新读取</button>
@@ -180,42 +185,64 @@
     function describe() {
       const recipe=catalog?.templates.find(t=>t.id===get("template").value);
       get("info").textContent=recipe?.description || "仅验证当前设置及尚未保存的编辑，不增加角色。";
-      const only=get("source-only");
-      get("scope").hidden=only.disabled=!recipe;
-      if (!recipe) only.checked=false;
-      get("scope-note").textContent=only.checked ? sourceNote(recipe.id,get("source").value) :
+      get("scope").hidden=!recipe;
+      for(const only of [get("repo-only"),get("source-only")]) {
+        only.disabled=!recipe;
+        if(!recipe) only.checked=false;
+      }
+      const input=selection();
+      get("scope-note").textContent=!recipe ? "" : input.template_scope ? scopeNote(input) :
         "默认调整固定角色，并为所有仓库的所有任务来源新增或启用模板子角色。";
     }
-    function sourceNote(template,source) {
+    function selection() {
+      const template=get("template").value;
+      const repo=get("repo").value,source=get("source").value;
+      const byRepo=get("repo-only").checked,bySource=get("source-only").checked;
+      const scope=byRepo ? (bySource?"repo_source":"repo") : (bySource?"source":"");
+      return {template,repo,source,...(template && scope?{template_scope:scope}:{})};
+    }
+    function scopeNote({template,template_scope:scope,repo,source}) {
+      if(limitsRepo(scope) && !repo) return "请重新选择要应用模板的仓库。";
       const labels=window.ForgeAgents.routeSources;
-      const label=Object.hasOwn(labels,source) ? labels[source] : "所选来源";
+      const label=limitsSource(scope) ? "「"+(Object.hasOwn(labels,source)?labels[source]:"所选来源")+"」任务" : "所有任务来源";
+      const where=limitsRepo(scope) ? "仓库「"+repo+"」" : "所有仓库";
       const roles=template==="release" ? "复核" : "分析和复核";
-      return "仅为所有仓库的「"+label+"」任务新增或启用"+roles+"子角色，不改动固定角色。";
+      return "仅为"+where+"的"+label+"新增或启用"+roles+"子角色，不改动固定角色。";
     }
     function controls() {
       const {repos,disabled}=read();
       const options=repos.map(r=>[r.name,r.name+(disabled.includes(r.name)?"（已停用）":"")]);
-      const current=get("repo").value;
+      const select=get("repo"),current=requestedRepo || select.value,focus=!!requestedRepo;
       const signature=JSON.stringify(options);
-      if(get("repo").dataset.options!==signature) {
-        get("repo").replaceChildren(...options.map(([v,label])=>new Option(label,v)));
-        get("repo").dataset.options=signature;
-        if (repos.some(r=>r.name===current)) get("repo").value=current;
-      }
-      get("repo").disabled=!options.length;
-      get("preview").disabled=!options.length || pending;
-      if (requestedRepo && repos.some(r=>r.name===requestedRepo)) {
-        get("repo").value=requestedRepo;
+      if(select.dataset.options!==signature || requestedRepo) {
+        // Do not silently move a restricted template to the first
+        // remaining repository after a rename or a deployment change.
+        const lost=current ? !repos.some(r=>r.name===current) : select.selectedOptions[0]?.disabled;
+        select.replaceChildren(...options.map(([v,label])=>new Option(label,v)));
+        select.dataset.options=signature;
+        if(lost) {
+          const missing=new Option("原仓库不可用，请重新选择","");
+          missing.disabled=true;
+          select.prepend(missing);
+          select.value="";
+          reset("原仓库不可用，请重新选择。");
+        } else if(current) select.value=current;
+        if(requestedRepo) get("template").value="";
         requestedRepo="";
-        get("template").value="";
         describe();
-        get("preview").focus();
       }
+      select.disabled=!options.length;
+      get("preview").disabled=pending || !select.value;
+      if(focus) (select.value?get("preview"):select).focus();
       if (!options.length) note("请先在部署配置中接入一个仓库。",true);
     }
     async function open(entering=true) {
-      // A visit to the usage page may have shown a newer balance.
-      if (entering && catalog && result?.budget_at) expire("返回工作流后，请重新试算以核对最新额度。");
+      if (entering && catalog) {
+        // Returning may restore form controls without a change event.
+        describe();
+        refresh();
+        if (result?.budget_at) expire("返回工作流后，请重新试算以核对最新额度。");
+      }
       if (catalog || loading) return;
       loading=true;
       get("reload").hidden=true;
@@ -240,14 +267,11 @@
       } finally {loading=false;}
     }
     function request({revision,values}=read()) {
-      const template=get("template").value;
-      return {revision,values,template,repo:get("repo").value,source:get("source").value,
-        ...(template && get("source-only").checked ? {template_scope:"source"} : {}),
-        complexity:get("complexity").value};
+      return {revision,values,...selection(),complexity:get("complexity").value};
     }
     function currentRequest() {
-      const draft=read();
-      return !draft.error && key===JSON.stringify(request(draft));
+      const draft=read(),input=request(draft);
+      return !draft.error && draft.repos.some(r=>r.name===input.repo) && key===JSON.stringify(input);
     }
     function refresh() {
       if (!catalog) return;
@@ -349,7 +373,7 @@
       diagram(get("graph"),result,key,approval);
     }
     async function preview() {
-      if (!catalog || pending) return;
+      if (!catalog || pending || !get("repo").value) return;
       const requestedPhase=selected;
       reset();
       const {error}=read();
@@ -362,16 +386,14 @@
         const res=await window.pilotAPI("/api/workflows/preview",input);
         if (!root.isConnected || version!==id) return;
         if (!currentRequest()) return reset("参数已更改，请重新试算。");
-        const draft=read().agents;
-        if(!keepsRepositories(input.template,draft,res?.agents))
-          throw new Error("试算结果与角色的适用仓库不符，请核对仓库范围和服务端版本。");
-        const agents=input.template_scope && res?.template_scope==="source" ? scopedTeam(input,res,draft) : res?.agents;
-        if (res?.template_scope!==input.template_scope || input.template_scope && !agents)
-          throw new Error("试算结果与所选来源或模板不符，请确认服务端版本后重新试算。");
-        result=input.template_scope ? {...res,agents} : res;
-        const changes=res.changes || [], warnings=res.warnings || [];
+        const agents=previewTeam(input,res,read().agents);
+        if(!agents) throw new Error("试算结果与草稿、模板或所选仓库和任务来源不符，请确认服务端版本后重新试算。");
+        result={...res,agents};
+        const changes=res.changes, warnings=res.warnings || [];
         const list=get("changes");
-        list.replaceChildren(...changes.map(c=>element("li",c)), ...warnings.map(w=>element("li",w,"wt-warn")));
+        list.replaceChildren();
+        if(limitsRepo(input.template_scope)) list.append(element("li",scopeNote(input)));
+        list.append(...changes.map(c=>element("li",c)), ...warnings.map(w=>element("li",w,"wt-warn")));
         list.hidden=!list.children.length;
         get("details").hidden=!input.template;
         if (input.template) get("json").textContent=JSON.stringify(result.agents,null,2);
@@ -389,8 +411,11 @@
     get("apply").onclick=()=>{
       if (!result?.changes?.length || !currentRequest()) return reset("请重新试算。");
       const id=version;
-      const message=result.template_scope==="source" ? sourceNote(result.template,result.source)+
-        "测试仓库和复杂度仅用于试算。保存后对新领取的任务生效，可能增加模型费用。" : undefined;
+      const scope=result.template_scope;
+      const previewOnly=scope==="source"?"测试仓库和":scope==="repo"?"任务来源和":"";
+      // The shared settings confirmation accepts HTML. Escape all labels.
+      const message=scope ? element("span",scopeNote(result)+previewOnly+
+        "复杂度仅用于试算。保存后对新领取的任务生效，可能增加模型费用。").innerHTML : undefined;
       confirm(()=>{
         if (!root.isConnected || id!==version || !result || !currentRequest()) return;
         const agents=result.agents;
@@ -403,7 +428,7 @@
     };
     get("preview").onclick=get("recalculate").onclick=preview;
     get("reload").onclick=open;
-    get("source-only").onchange=()=>{reset();describe();};
+    get("source-only").onchange=get("repo-only").onchange=()=>{reset();describe();};
     for (const k of Object.keys(phases)) phaseButton(k).onclick=()=>phase(k);
     for(const name of ["template","repo","source","complexity"]) get(name).onchange=()=>{
       window.ForgeAgents.previewComplexity(get("complexity"),get("source").value);

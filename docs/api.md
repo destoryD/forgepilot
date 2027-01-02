@@ -51,14 +51,16 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 
 可在 `values.agents.specialists[]` 提交 `"repositories":["demo/checkout"]`。省略时匹配所有仓库。数组接受 1 至 256 个已部署仓库的精确名称，禁止空值、空数组、通配符和大小写重复。固定角色、备用模型和模型路由目标不能设置此字段。保存时仍须提交完整的 `agents`。此字段仅筛选执行角色，不改变用户访问范围。
 
-`POST /api/v1/workflows/preview` 以顶层 `repo`、`source` 及首次或返修条件筛选批次和预留。模板无法直接写入限定仓库的步骤。试算、任务分配、目标首轮和单次重审复用相同的角色条件。详见[操作示例](orchestration.md#按仓库选择角色)。
+`POST /api/v1/workflows/preview` 以顶层 `repo`、`source` 及首次或返修条件筛选批次和预留。模板按仓库应用时会将所选仓库写入子角色的 `repositories` 数组。试算、任务分配、目标首轮和单次重审复用相同的角色条件。详见[操作示例](orchestration.md#按仓库选择角色)。
 
 
 ## 子 Agent 的任务来源
 
 管理员向 `POST /api/v1/settings` 或 `POST /api/v1/workflows/preview` 提交最新 `revision` 和完整的 `values.agents`。在每个自定义角色里可指定 `"sources":["issue","ci"]`。取值与约束见[来源条件](orchestration.md#按来源选择角色)。内置角色不接受该字段。角色停用时仍要通过校验。
 
-试算请求的顶层 `source` 指定模拟来源。另传 `"template_scope":"source"` 时，必须选择一个非空模板。成功响应原样返回范围，该模板添加或启用的子角色仅匹配此来源，固定角色保持不变。省略 `template_scope` 使用原全局行为，响应也省略该字段。显式空字符串、`null`、其他枚举和错误类型返回 400。缺少模板、来源无效、已有角色范围不符或修订过期返回 409。
+试算请求的顶层 `repo` 与 `source` 指定测试场景。使用[限定模板](workflow-templates.md#限定仓库和来源)时，`template_scope` 接受 `repo`、`source`、`repo_source`，分别限定仓库、任务来源或两者的交集。成功响应原样返回范围，添加或启用的子角色具有相符的 `repositories` 和 `sources`，未限定的字段省略。固定角色保持不变。
+
+省略 `template_scope` 使用原全局行为，响应也省略该字段。显式空字符串、`null`、其他枚举和错误类型返回 400。限定范围时缺少模板、仓库或来源无效、已有角色范围不符或修订过期返回 409。
 
 响应的 `agents` 是全量候选草稿，`first`、`repair` 和实仓的 `review_first`、`review_repair` 仅返回适用角色的执行批次和报价。试算不会写入配置。保存设置时提交候选 `agents` 和其他差量，不要把 `template_scope` 写入设置。
 

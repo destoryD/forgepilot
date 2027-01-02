@@ -533,6 +533,7 @@ async function liveCatalog(page,config,data,token,snap) {
       await require("./test-plan-receipt.cjs")({page,url,plans,receipt,afterRecovery:true});
       await adaptiveCosts(page,url,headers,repo.name,snap);
       const templates=await promptLibrary(page,url,headers,snap);
+      await require("./test-workflow-repositories.cjs")({page,url,snap});
       const policies=await require("./test-repo-policies.cjs")({page,url,headers,templates,snap});
       await page.goto("about:blank");
       await stop(live);

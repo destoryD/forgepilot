@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,6 +56,7 @@ func TestWorkflowTemplatesHTTP(t *testing.T) {
 		call(key, catalog, "", 403)
 		call(key, preview, body, 403)
 		call(key, "v1/"+preview, scopedBody, 403)
+		call(key, preview, strings.Replace(scopedBody, `"template_scope":"source"`, `"template_scope":"repo_source"`, 1), 403)
 	}
 	_, before := e.AccessList()
 	var items struct {
@@ -102,6 +104,31 @@ func TestWorkflowTemplatesHTTP(t *testing.T) {
 		call(root, path, strings.Replace(reapply, `"source":"ci"`, `"source":"issue"`, 1), 409)
 		call(root, path, strings.Replace(reapply, `"template_scope":"source",`, "", 1), 409)
 		call(root, path, strings.Replace(scopedBody, `"dependencies"`, `""`, 1), 409)
+		for _, scope := range []pilot.TemplateScope{"repo", "repo_source"} {
+			limited := strings.Replace(scopedBody, `"template_scope":"source"`, `"template_scope":"`+string(scope)+`"`, 1)
+			// Use a fresh response so omitted source filters cannot inherit the
+			// previous example's slice during unmarshalling.
+			var candidate pilot.WorkflowPreview
+			reply := call(root, path, limited, 200)
+			if err := json.Unmarshal([]byte(reply), &candidate); err != nil || candidate.TemplateScope != scope ||
+				candidate.Repo != "demo/checkout" || candidate.Source != "ci" || candidate.Revision != rev ||
+				candidate.Template != "dependencies" || !candidate.Approval || len(candidate.Changes) != 2 ||
+				len(candidate.Agents.Specialists) != len(roles) || candidate.Agents.Main.Prompt != scoped.Agents.Main.Prompt ||
+				candidate.Agents.Reviewer.Prompt != scoped.Agents.Reviewer.Prompt {
+				t.Fatalf("%s %s: incorrect candidate or fixed-role change: %v", path, scope, err)
+			}
+			var sources []string
+			if scope == "repo_source" {
+				sources = []string{"ci"}
+			}
+			for _, role := range candidate.Agents.Specialists[len(roles)-2:] {
+				if !role.Enabled || !slices.Equal(role.Repositories, []string{candidate.Repo}) || !slices.Equal(role.Sources, sources) {
+					t.Fatalf("%s %s: specialist missing scope", path, scope)
+				}
+			}
+			call(root, path, strings.Replace(limited, "demo/checkout", "unknown/repo", 1), 409)
+			call(root, path, strings.Replace(limited, `"dependencies"`, `""`, 1), 409)
+		}
 		for _, bad := range []string{`null`, `""`, `"global"`, `"issue"`, `true`, `{}`, `["source"]`, `"source","template_scope":"source"`} {
 			call(root, path, strings.Replace(scopedBody, `"template_scope":"source"`, `"template_scope":`+bad, 1), 400)
 		}

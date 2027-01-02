@@ -252,7 +252,7 @@ func TestWorkflowTemplateSourceReuseAndConflicts(t *testing.T) {
 }
 
 func TestWorkflowTemplateScopeValidation(t *testing.T) {
-	for _, raw := range []string{`null`, `""`, `"global"`, `"Source"`, `"source "`, `true`, `1`, `[]`, `{}`} {
+	for _, raw := range []string{`null`, `""`, `"global"`, `"Source"`, `"source "`, `"Repo"`, `"repo_source "`, `true`, `1`, `[]`, `{}`} {
 		var req WorkflowPreviewRequest
 		if json.Unmarshal([]byte(`{"template_scope":`+raw+`}`), &req) == nil {
 			t.Fatal("invalid scope silently widened a template", raw)
@@ -265,6 +265,8 @@ func TestWorkflowTemplateScopeValidation(t *testing.T) {
 		source   string
 	}{
 		{"", "source", "issue"}, {"dependencies", "global", "issue"},
+		{"", "repo", "issue"}, {"", "repo_source", "issue"},
+		{"dependencies", "repo", ""}, {"dependencies", "repo_source", "unknown"},
 		{"dependencies", "source", ""}, {"dependencies", "source", "unknown"},
 	} {
 		req := workflowInput(t, e, tc.template, `{}`)

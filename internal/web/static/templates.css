@@ -12,11 +12,12 @@
 #pref-templates :is(select,button,summary,input):focus-visible {outline:none;box-shadow:var(--ring)}
 #pref-templates :is(option) {color:var(--ink);background:var(--subtle)}
 #pref-templates p {margin:0}
-#wt-scope {grid-template-columns:18px minmax(0,1fr);align-items:center;line-height:1.5;
-  padding:11px 12px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+#wt-scope {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 14px;line-height:1.5;
+  padding:5px 12px 10px;border:1px solid var(--line);border-radius:8px}
 #wt-scope:has(:checked) {background:var(--nav-soft);border-color:var(--nav-active)}
-#wt-source-only {width:16px;height:16px;margin:0;accent-color:var(--brand);cursor:pointer}
-#wt-scope-note {grid-column:2;font-weight:400}
+#wt-scope label {grid-template-columns:18px minmax(0,1fr);align-items:center;min-height:36px;cursor:pointer}
+#wt-scope input {width:16px;height:16px;margin:0;accent-color:var(--brand);cursor:pointer}
+#wt-scope-note {grid-column:1/-1;min-width:0;overflow-wrap:anywhere}
 #pref-templates .wt-warn {color:#aa3a1c}
 [data-theme=dark] #pref-templates .wt-warn {color:#ffbc9f}
 #wt-result {display:grid;gap:12px;min-width:0;border-top:1px solid var(--line);padding-top:14px}
@@ -32,6 +33,8 @@
 #pref-templates .wt-mode button span::before {content:" · "}
 #wt-role-budget,#wt-daily-budget {font-size:12px;line-height:1.65;padding:9px 12px;border-inline-start:3px solid currentColor;background:var(--nav-soft);border-radius:6px}
 @container (max-width:470px) {
+  #wt-scope {grid-template-columns:minmax(0,1fr)}
+  #wt-scope label {min-height:40px}
   #pref-templates .wt-mode button span {display:block;line-height:1.5;margin-top:2px}
   #pref-templates .wt-mode button span::before {content:none}
 }

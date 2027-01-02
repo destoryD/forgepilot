@@ -76,7 +76,7 @@ func WorkflowTemplates() ([]WorkflowTemplate, []string) {
 
 // Work on a private specialist slice. Keep user edits to marked instructions
 // and detect renamed roles by their prompt marker, not just by display name.
-func (r workflowRecipe) apply(team AgentTeam, sources SpecialistSources) (AgentTeam, []string, error) {
+func (r workflowRecipe) apply(team AgentTeam, repos SpecialistRepositories, sources SpecialistSources) (AgentTeam, []string, error) {
 	team.Specialists = slices.Clone(team.Specialists)
 	changes := []string{}
 	marker := func(key string) string { return "[ForgePilot/" + r.ID + "/" + key + "]" }
@@ -90,9 +90,9 @@ func (r workflowRecipe) apply(team AgentTeam, sources SpecialistSources) (AgentT
 		p.Prompt += marker(key) + " " + line
 		changes = append(changes, name+"追加指令 · "+line)
 	}
-	// Fixed roles have no source filter. A scoped recipe must not change
-	// their instructions even when a selected model route overrides them.
-	if sources == nil {
+	// Fixed roles have no repository or source filter. Scoped recipes leave
+	// their instructions intact even when a selected route overrides them.
+	if repos == nil && sources == nil {
 		add("主 Agent", "writer", &team.Main, r.writer)
 		if team.Repair.Enabled {
 			add("返修", "writer", &team.Repair.Profile, r.writer)
@@ -114,7 +114,7 @@ func (r workflowRecipe) apply(team AgentTeam, sources SpecialistSources) (AgentT
 		existing := -1
 		for i, s := range team.Specialists {
 			if strings.Contains(s.Prompt, mark) {
-				if s.Repositories != nil || !slices.Equal(s.Sources, sources) {
+				if !slices.Equal(s.Repositories, repos) || !slices.Equal(s.Sources, sources) {
 					return team, nil, errors.New("已有模板角色的任务来源或仓库与所选范围不同，请先在 Agent 控制台核对范围")
 				}
 				if existing >= 0 || s.Stage != step.stage || s.When != "" {
@@ -134,7 +134,8 @@ func (r workflowRecipe) apply(team AgentTeam, sources SpecialistSources) (AgentT
 			continue
 		}
 		team.Specialists = append(team.Specialists, Specialist{
-			Name: name, Stage: step.stage, Parallel: r.ID == "release", Sources: slices.Clone(sources),
+			Name: name, Stage: step.stage, Parallel: r.ID == "release",
+			Repositories: slices.Clone(repos), Sources: slices.Clone(sources),
 			OptionalAgent: OptionalAgent{Enabled: true, Profile: agent.Profile{Prompt: mark + " " + step.prompt}},
 		})
 		changes = append(changes, "新增"+step.suffix+"角色 "+name+" · "+step.prompt)
@@ -146,10 +147,14 @@ func (r workflowRecipe) apply(team AgentTeam, sources SpecialistSources) (AgentT
 // explicit null or malformed scope silently widen a proposed change.
 type TemplateScope string
 
+func (scope TemplateScope) valid() bool {
+	return scope == "source" || scope == "repo" || scope == "repo_source"
+}
+
 func (scope *TemplateScope) UnmarshalJSON(raw []byte) error {
 	var s string
-	if json.Unmarshal(raw, &s) != nil || s != "source" {
-		return errors.New("限定模板时请将 template_scope 设为 source，全局模板请省略此字段")
+	if json.Unmarshal(raw, &s) != nil || !TemplateScope(s).valid() {
+		return errors.New("限定模板时请将 template_scope 设为 source、repo 或 repo_source，全局模板请省略此字段")
 	}
 	*scope = TemplateScope(s)
 	return nil
@@ -323,12 +328,18 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 	if _, ok := current.repo(req.Repo); !ok || !slices.Contains(modelSources, req.Source) {
 		return out, errors.New("请选择已部署仓库和有效任务来源")
 	}
+	var repos SpecialistRepositories
 	var sources SpecialistSources
 	if req.TemplateScope != "" {
-		if req.TemplateScope != "source" || req.Template == "" {
-			return out, errors.New("仅在选择工作流模板后才能限定任务来源")
+		if !req.TemplateScope.valid() || req.Template == "" {
+			return out, errors.New("仅在选择工作流模板后才能限定仓库或任务来源")
 		}
-		sources = SpecialistSources{req.Source}
+		if req.TemplateScope == "repo" || req.TemplateScope == "repo_source" {
+			repos = SpecialistRepositories{req.Repo}
+		}
+		if req.TemplateScope == "source" || req.TemplateScope == "repo_source" {
+			sources = SpecialistSources{req.Source}
+		}
 	}
 	if req.Complexity == "" {
 		req.Complexity = "standard"
@@ -345,7 +356,7 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 		if n < 0 {
 			return out, errors.New("未知工作流模板")
 		}
-		team, changes, err = workflowRecipes[n].apply(team, sources)
+		team, changes, err = workflowRecipes[n].apply(team, repos, sources)
 		if err != nil {
 			return out, err
 		}
@@ -373,10 +384,17 @@ func (e *Engine) PreviewWorkflow(req WorkflowPreviewRequest) (WorkflowPreview, e
 		Mode: cfg.Mode, Route: first.Route, Agents: global, Policy: policy, Changes: changes, Warnings: []string{}, Approval: cfg.Approval,
 	}
 	warn := func(line string) { out.Warnings = append(out.Warnings, line) }
-	if sources != nil {
+	switch req.TemplateScope {
+	case "repo_source":
+		warn("模板只调整所选仓库和任务来源的子角色，不改固定角色。其他仓库及其他来源不受影响。")
+	case "repo":
+		warn("模板只调整所选仓库的子角色，不改固定角色。保存后该仓库的所有任务来源都会使用这些角色。")
+	case "source":
 		warn("模板只调整所选来源的子角色，不改固定角色。保存后所有仓库的同来源任务均会使用这些角色。")
-	} else if len(changes) > 0 {
-		warn("保存后角色调整适用于所有仓库和来源。当前选择用于试算模型路由和仓库策略。")
+	default:
+		if len(changes) > 0 {
+			warn("保存后角色调整适用于所有仓库和来源。当前选择用于试算模型路由和仓库策略。")
+		}
 	}
 	if slices.Contains(cfg.Disabled, req.Repo) {
 		warn("所选仓库已停用，当前不会调度。")

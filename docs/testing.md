@@ -1,5 +1,12 @@
 # 测试与验收
 
+## 按仓库应用工作流模板
+
+- `TestWorkflowTemplateRepositoryCatalog` 组合 10 个模板、9 个来源和两种仓库范围。检查重复应用、已停用和改名的角色、六个名额上限，以及固定角色保持原样。`TestWorkflowTemplatesHTTP` 通过两条 API 路径检查权限、范围回显和错误状态。
+- `TestWorkflowTemplateRepositoryDispatch` 使用两个模拟仓库。第二仓库日限为 0.14 美元，发布复核会将首轮预留从 0.129728 增至 0.199456 美元。选全局或只限来源时拒绝。限定第一仓库时通过，保存、重启后检查两个仓库的 Issue 和第一仓库的手动任务实际收到的角色、费用与审批。
+- Edge 通过 `scripts/test-workflow-source.cjs`、`scripts/test-workflow-repositories.cjs` 检查切仓、迟到的试算、旧版服务忽略范围、重新启用和只改草稿。桌面与 320 像素宽度均已验证。
+- 离线 Linux AMD64 Compose 从 1.108.0 升至开发构建，在已有单仓 Issue 复核上叠加仅本仓的发布复核、仅本仓 Issue 的依赖维护。保存并重建控制面和运行器，核对首轮、返修和两种重审。目标仓库 Issue、该仓库目标、其他仓库 Issue 首轮分别预留 1.040704、0.613120、0.461376 美元，重建前后一致。另核对模板及 Token 页面资源、旧镜像保护、254 项维护测试，模拟模型请求为零。
+
 ## Token 仓库排行和角色对比
 
 - `node scripts/test-report-data.cjs` 覆盖同时段筛选、同名不同阶段、闰日、仅上期有记录、微美元差额和未知计量。历史用例覆盖 128 个全归档仓库、仓库名大小写合并、权限收窄与导出结构。
