@@ -274,7 +274,7 @@
   #tokens-page > .dialog-title {gap:6px!important}
   #tokens-page :is(#tokens-refresh,#tokens-export) {padding:0 8px;font-size:13px}
   .tu-filters {grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
-  .tu-filters label:nth-child(2) {grid-column:1/-1;grid-row:2}
+  .tu-filters label:nth-child(2),.tu-filters label:has(#tokens-goal-step) {grid-column:1/-1;grid-row:2}
   #tokens-dates,#tokens-extra {grid-template-columns:minmax(0,1fr)}
   #tokens-page :is(select,input) {font-size:13px;height:40px}
   #tokens-page :is(small,dt) {font-size:12px}

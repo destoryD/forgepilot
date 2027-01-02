@@ -100,7 +100,7 @@ Open **分析与通知 → Token 用量** (`#/tokens`). [Call details](docs/repo
 - **Trace changes in usage.** [Rank repositories](docs/reports.md#按仓库核对整期贡献) including archived calls. [Download a repository CSV](docs/reports.md#导出仓库汇总-csv) for the full period, a day or a month. In the call details, [compare roles](docs/reports.md#按角色对比上期) across two consecutive UTC periods using retained token counts, charges and call counts.
 - **Find expensive calls.** In **长期趋势**, compare [daily or monthly peaks](docs/reports.md#按输入输出和缓存查看趋势) over the last 366 days. Choose **记账费用**, then **查看留存明细** to [rank retained calls by cost](docs/reports.md#按记账费用排序). [Period totals](docs/reports.md#核对整期和归档费用) include archived calls. Failed requests can incur charges even when token counts are missing.
 - **Check cache usage.** [Compare input, output, cache reads and writes](docs/reports.md#按输入输出和缓存排行). Total tokens equal input plus output. Input already includes cache reads and writes. Check [reporting coverage](docs/reports.md#核对用量覆盖) before concluding that a model had no cache hits.
-- **Check one goal.** In **长期目标**, select a goal and click [**查看 Token 用量**](docs/reports.md#查看单个目标的用量). Compare each step’s cumulative cost with the cost of its retained calls. Each step keeps up to 100 calls. Cumulative costs include older calls and exclude independent planning.
+- **Check one goal.** In **长期目标**, select a goal and click [**查看 Token 用量**](docs/reports.md#查看单个目标的用量). Compare each step’s cumulative cost with the cost of its retained calls. [Select a step](docs/reports.md#只看一个步骤) to compare usage by role and download the matching calls. Each step keeps up to 100 calls. Cumulative costs include older calls and exclude independent planning.
 
 ## Connect a repository
 

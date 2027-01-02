@@ -1635,6 +1635,15 @@ async function main() {
     assert.equal(await page.innerText("#tokens-goal-calls"),"0");
     assert.ok(await page.isDisabled("#tokens-export"));
     assert.ok(await page.isHidden("#tokens-tab-history"));
+    const selectedTask=":"+goalUsage.tasks[1].id;
+    await page.selectOption("#tokens-goal-step",selectedTask);
+    const [reloaded]=await Promise.all([
+      page.waitForResponse(url+"/api/state?view=usage&goal="+usageGoal),click("#tokens-refresh")
+    ]);
+    assert.equal(reloaded.status(),304);
+    await visible("#tokens-goal");
+    assert.equal(await page.inputValue("#tokens-goal-step"),selectedTask);
+    assert.ok(await page.isDisabled("#tokens-csv") && await page.isDisabled("#tokens-export"));
     const [usageBoardResponse]=await Promise.all([
       page.waitForResponse(url+"/api/goals?view=summary&focus="+usageGoal),click("#tokens-close")
     ]);

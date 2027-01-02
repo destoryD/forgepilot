@@ -87,7 +87,7 @@ func (e *Engine) goalView(actor AccessEntry, summary bool, focus, prior string) 
 	}
 	e.day()
 	tag := actor.ViewTag(e.revisionPulse.tag)
-	binding := digest([]any{tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day, summary, focus})
+	binding := digest([]any{"goals-v2", tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day, summary, focus})
 	out := TaskView{StateTag: tag, ETag: `"goals.` + binding + `"`}
 	if out.ETag == prior {
 		e.mu.Unlock()
@@ -152,6 +152,7 @@ func (e *Engine) goalProgressLocked(g Goal, scope string) GoalProgress {
 	} else {
 		p.Title, p.Description = publicText(g.Title), publicText(g.Description)
 	}
+	var settled costSum
 	for i, s := range g.Steps {
 		t := tasks[i]
 		if hidden {
@@ -161,8 +162,9 @@ func (e *Engine) goalProgressLocked(g Goal, scope string) GoalProgress {
 		}
 		s.DependsOn = slices.Clone(s.DependsOn)
 		p.Steps = append(p.Steps, GoalStepProgress{GoalStep: s, ID: t.ID, Status: t.Status, Archived: t.Archived, Paused: t.Paused, StatusPriority: t.Prioritized})
-		p.Cost += t.Cost
+		settled.add(t.Cost)
 	}
+	p.Cost = settled.value()
 	p.Completed, p.Blocked, p.Waiting = e.goalCounts(g, tasks, p.Steps)
 	if !p.Disabled && scope != "" && len(tasks) > 0 {
 		p.QueueRevision = e.goalQueueLocked(tasks, scope, p.Steps)

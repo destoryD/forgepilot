@@ -185,7 +185,10 @@
     }
 
     const ids=goalID ? new Map() : new Set();
+    // Older clients check the original sequential sum exactly. Independently
+    // reconcile the higher precision total against the same ordered steps.
     let stepCost=0;
+    const settled={cost:0};
     for (const t of state.tasks) {
       if (!text(t?.id) || ids.has(t.id) || !text(t.status) || !recorded(t.cost_usd) ||
           !optionalString(t.source) || !optionalString(t.updated_at) || !optionalFlag(t.archived) ||
@@ -196,6 +199,7 @@
         if (!validID(t.id) || t.repo!==state.repo) throw malformed;
         ids.set(t.id,ids.size+1);
         stepCost+=t.cost_usd;
+        addCost(settled,"cost",t.cost_usd);
       } else ids.add(t.id);
       const repo = repository(t.repo);
       // Only this explicit task projection is part of the overview download.
@@ -225,11 +229,12 @@
       }
       const capped = records.length >= 100;
       const mismatch = costMismatch(tracked.cost,summary.cost_usd,records.length);
-      if (capped || omitted || mismatch) issues.push({repo,capped,omitted,mismatch});
+      if (capped || omitted || mismatch) issues.push({repo,...(goalID?{task:t.id}:{}),capped,omitted,mismatch});
     }
     // The server sums these same task totals in step order. Retained
     // receipts may cover only part of the lifetime cost of a step.
-    if (goalID && stepCost!==state.cost_usd) throw malformed;
+    if (goalID && (stepCost!==state.cost_usd || !recorded(settled.cost) ||
+        (Object.hasOwn(state,"settled_cost_usd") && state.settled_cost_usd!==settled.cost))) throw malformed;
     const planning=!goalID && !demo && Object.hasOwn(state,"planning_calls");
     if (planning) {
       if (!Array.isArray(state.planning_calls)) throw malformed;
@@ -245,7 +250,7 @@
       planningAtCap:planning && (state.planning_at_cap===true || state.planning_calls.length>=64),
       repos,providers,models,agents,latest,ledger};
     if (goalID) {
-      result.goal={id:goalID,repo:state.repo,step_count:state.step_count,cost_usd:stepCost};
+      result.goal={id:goalID,repo:state.repo,step_count:state.step_count,cost_usd:settled.cost};
       result.steps=ids;
       // The chronological task list can omit undated steps. The ordered
       // amounts come from the authorized goal, even for steps with no calls.

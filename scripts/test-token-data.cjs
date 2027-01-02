@@ -552,6 +552,43 @@ async function checkGoalUsage() {
   assert.equal(scope.calls[0].cacheReported,true);
   assert.equal(scope.calls[1].rejected,true);
   assert.equal(select(scope,{group:"task"}).incomplete,true);
+  // The third step lost receipts. Keep its warning on the whole goal and
+  // when selected, but do not suppress the first step's comparisons.
+  for(const [i,task] of ids.entries()) {
+    const filters={task}, result=select(scope,{filters,compareRoles:true});
+    assert.equal(result.incomplete,i===2);
+    assert.equal(result.total.total,[10,0,11][i]);
+    assert.equal(result.total.cost,[.1,0,.05][i]);
+    assert.deepEqual(result.roles,window.ForgeTokenData.roleTotals(scope,{...month,filters}));
+    assert.deepEqual(csv(scope,{filters}).map(c=>[c.task_id,c.step]),i===1?[]:[[task,String(i+1)]]);
+  }
+  for(const task of [null,undefined,"",id,other,1]) {
+    reject(()=>select(scope,{filters:{task}}));
+    reject(()=>window.ForgeTokenData.roleTotals(scope,{...month,filters:{task}}));
+  }
+  // Model prices per million, each step has three settled calls. Direct
+  // addition at the goal level changes the sixth decimal of the display.
+  const charge=(48001*400.5+1860*1201.5)/1e6;
+  const many=Array.from({length:23},(_,i)=>task(i.toString(16).padStart(16,"0"),shop,
+    ...["plan","code","review"].map(stage=>call(end,48001,1860,charge,{stage}))));
+  const compact=require("./usage-fixture.cjs")({...report,repositories:[shop],tasks:many});
+  const oldSum=many.reduce((sum,t)=>sum+t.cost_usd,0);
+  const corrected=1480.6841444999998;
+  const long={...goal,step_count:many.length,cost_usd:oldSum,labels:compact.labels,tasks:compact.tasks};
+  const {usd,costMismatch}=window.ForgeReportData;
+  assert.equal(usd(oldSum,69),"$1,480.684144");
+  for(const snapshot of [long,{...long,settled_cost_usd:corrected}]) {
+    const data=goalUsageSnapshotOf(snapshot,id), {retained}=window.ForgeTokenData.goalTotals(data);
+    assert.deepEqual(data.issues,[]);
+    assert.equal(retained.calls,69);
+    assert.equal(data.goal.cost_usd,corrected);
+    assert.equal(usd(retained.cost,69),"$1,480.684145");
+    assert.equal(costMismatch(data.goal.cost_usd,retained.cost,69),false);
+  }
+  for(const n of [null,"",oldSum,corrected+1e-6,corrected-1e-6]) {
+    reject(()=>goalUsageSnapshotOf({...long,settled_cost_usd:n},id));
+  }
+  reject(()=>goalUsageSnapshotOf({...long,settled_cost_usd:corrected,cost_usd:corrected},id));
   assert.deepEqual(goal,original);
   const idle={...goal,mode:"demo",tasks:[goal.tasks[1]],labels:[],step_count:1,cost_usd:0};
   assert.equal(goalUsageSnapshotOf(idle,id).steps.get(ids[1]),1);

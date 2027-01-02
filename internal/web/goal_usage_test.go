@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"forgepilot/internal/agent"
 	"forgepilot/internal/pilot"
@@ -89,6 +90,88 @@ func TestGoalUsageHTTP(t *testing.T) {
 	get(reader, path, changed.Header().Get("ETag"), 401)
 }
 
+func TestGoalUsageSettledCostAfterRestart(t *testing.T) {
+	const repo = "demo/checkout"
+	seed, file := webhookServer(t)
+	id, created, err := seed.CreateGoal(pilot.GoalRequest{Repo: repo, Title: "Metered plan",
+		Steps: []pilot.GoalStep{{Title: "Build"}, {Title: "Verify"}, {Title: "Document"}}})
+	if err != nil || !created {
+		t.Fatal("create goal", err)
+	}
+	steps := seed.GoalBoard().Goals[0].Steps
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state pilot.State
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
+	// Pin the accounting day across midnight. The costs are lifetime
+	// totals in step order, independent of the order on disk.
+	state.Day = time.Now().UTC().AddDate(0, 0, 1).Format(time.DateOnly)
+	costs := map[string]float64{steps[0].ID: .1, steps[1].ID: .2, steps[2].ID: .3}
+	for _, task := range state.Tasks {
+		task.Status, task.Attempt, task.Cost = "merged", 1, costs[task.ID]
+		task.Calls = []pilot.CallRecord{{Time: task.Created, Status: "ok", Attempt: 1, Stage: "code",
+			Name: "writer", Model: "mock", Provider: "default", Cost: task.Cost, Usage: agent.Usage{Input: 1000}}}
+	}
+	raw, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, volume := webhookServerSnapshot(t, raw)
+	reader, grant, err := e.MintForRepos("settled goal", "viewer", 1, []string{repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "state?view=usage&goal=" + id
+	check := func(e *pilot.Engine, prior string) string {
+		t.Helper()
+		get := goalReader(t, Handler(e, fixtureRoot))
+		res := get(reader, path, prior, 200)
+		var body struct {
+			Cost    float64 `json:"cost_usd"`
+			Settled float64 `json:"settled_cost_usd"`
+			Tasks   []struct {
+				ID   string
+				Cost float64 `json:"cost_usd"`
+			}
+		}
+		if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || len(body.Tasks) != len(steps) {
+			t.Fatal("missing restored steps", err)
+		}
+		// Old clients recompute the ordered sum and require strict equality.
+		var legacy float64
+		for i, task := range body.Tasks {
+			if task.ID != steps[i].ID || task.Cost != costs[task.ID] {
+				t.Fatal("step cost or order changed", i)
+			}
+			legacy += task.Cost
+		}
+		if legacy != .6000000000000001 || body.Cost != legacy || body.Settled != .6 {
+			t.Fatal("incorrect legacy or settled goal cost", legacy, body.Cost, body.Settled)
+		}
+		tag := res.Header().Get("ETag")
+		get(reader, "v1/"+path, tag, 304)
+		return tag
+	}
+	tag := check(e, "")
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(volume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted, _ := webhookServerSnapshot(t, raw)
+	tag = check(restarted, tag)
+	if err := restarted.RevokeToken(grant.ID); err != nil {
+		t.Fatal(err)
+	}
+	goalReader(t, Handler(restarted, fixtureRoot))(reader, path, tag, 401)
+}
+
 func TestGoalUsageGzip(t *testing.T) {
 	// Restore a real plan with enough settled calls to exceed the threshold.
 	seed, file := webhookServer(t)
@@ -116,6 +199,9 @@ func TestGoalUsageGzip(t *testing.T) {
 	plain := goalReader(t, h)(fixtureRoot, path, "", 200)
 	if plain.Body.Len() < minSummaryGzip || !strings.Contains(plain.Body.String(), `"cost_usd":1.25`) {
 		t.Fatal("expected a large goal usage response with the two step costs")
+	}
+	if bytes.Contains(plain.Body.Bytes(), []byte(`"settled_cost_usd"`)) {
+		t.Fatal("an exactly representable goal total should keep the original field set")
 	}
 	encoded := func(prior string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", "/api/v1/"+path, nil)

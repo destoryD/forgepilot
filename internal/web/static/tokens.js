@@ -2,7 +2,7 @@
 (() => {
   const {readUsage,readGoalUsage,modelOptions,date,usd,costShare,costMismatch,malformed}=window.ForgeReportData;
   const {analyze,bounds,dimensions,hasMetric,callMetric,callOrder,retained,traceTotals}=window.ForgeTokenData;
-  const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
+  const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色","goal-step":"步骤"};
   const number=n=>n.toLocaleString("zh-CN");
   const percent=(a,b)=>b?(100*a/b).toFixed(1)+"%":"—";
   const value=(row,field="total")=>row.reported?number(row[field]):"—";
@@ -76,6 +76,7 @@
             <option value="all">全部时间</option><option value="custom">自定义日期</option>
           </select></label>
           <label>仓库<select id="tokens-repo"></select></label>
+          <label hidden>目标步骤<select id="tokens-goal-step"></select></label>
           <label>调用范围<select id="tokens-kind">
             <option value="all">全部调用</option><option value="task">研发任务</option>
             <option value="planning">独立目标规划</option><option value="fallback">备用模型</option>
@@ -183,20 +184,23 @@
       if(page.open && longTerm && !active) switchView(false,{...target,tag:historyTag});
     },historyPeriod,bindRankCSV);
     const choices=new Map();
-    const filters=()=>Object.fromEntries(dimensions.filter(k=>el(k).value.startsWith(":")).map(k=>[k,el(k).value.slice(1)]));
+    const selectors=goalID?[...dimensions,"goal-step"]:dimensions;
+    const filters=()=>Object.fromEntries(selectors.filter(k=>el(k).value.startsWith(":"))
+      .map(k=>[k==="goal-step"?"task":k,el(k).value.slice(1)]));
     function options(key,items,prior=choices.get(key)||"") {
       const select=el(key),provider=el("provider").value;
       const candidates=key!=="model"?Array.from(items):provider==="!"?[]:
         modelOptions(items,provider?provider.slice(1):undefined);
-      select.replaceChildren(new Option("全部"+labels[key],""),
-        ...candidates.sort((a,b)=>a[1].localeCompare(b[1],"zh-CN")).map(([k,v])=>new Option(v,":"+k)));
+      // Step order comes from the authorized plan, not task IDs or labels.
+      if(key!=="goal-step") candidates.sort((a,b)=>a[1].localeCompare(b[1],"zh-CN"));
+      select.replaceChildren(new Option("全部"+labels[key],""),...candidates.map(([k,v])=>new Option(v,":"+k)));
       select.value=prior;
       if(prior && !select.value) {
         const missing=new Option("原筛选不可用，请重新选择","!");
         missing.disabled=true;
         select.add(missing);
         select.value="!";
-        if(key!=="repo") el("extra").hidden=false;
+        if(key!=="repo" && key!=="goal-step") el("extra").hidden=false;
       }
     }
     function pager(target,start,total,change) {
@@ -457,6 +461,7 @@
       const {goal}=s;
       goalLedger=window.ForgeTokenData.goalTotals(s);
       const {retained,steps}=goalLedger;
+      options("goal-step",steps.map(({step,task})=>[task,"步骤 "+step+" · "+task]));
       set("goal-title",goal.repo+" · 目标 "+goal.id);
       set("goal-steps",number(goal.step_count)+" 个步骤");
       set("goal-cost",usd(goal.cost_usd,retained.calls));
@@ -485,7 +490,7 @@
     function bookedOnly() {
       return goalID && s && !s.demo && s.goal.cost_usd>0 && goalLedger?.retained.calls===0 &&
         el("period").value==="all" && el("kind").value==="all" && el("meter").value==="all" &&
-        dimensions.slice(1).every(key=>!el(key).value);
+        selectors.slice(1).every(key=>!el(key).value);
     }
     function render() {
       if(!s) return;
@@ -493,7 +498,7 @@
       el("error").hidden=true;
       el("dates").hidden=!!trace || el("period").value!=="custom";
       toggleFilters();
-      const missing=dimensions.find(key=>el(key).value==="!");
+      const missing=selectors.find(key=>el(key).value==="!");
       const range=bounds(s,el("period").value,el("from").value,el("to").value);
       if(missing || !range) {
         set("error",missing==="model" && el("provider").value?
@@ -507,8 +512,9 @@
       // receipts cannot establish that the previous period had no calls.
       const canCompare=!trace && !s.demo && el("period").value!=="all" &&
         range.start-(range.end-range.start+1)>=window.ForgeReportData.day("0001-01-01");
+      const selection=filters();
       try {
-        result=analyze(s,{...range,compareRoles:canCompare && compareRoles,filters:filters(),kind:el("kind").value,meter:el("meter").value,
+        result=analyze(s,{...range,compareRoles:canCompare && compareRoles,filters:selection,kind:el("kind").value,meter:el("meter").value,
           group:el("group").value,sort:el("sort").value});
       } catch {
         set("error","无法精确汇总用量，请核对源记录。");
@@ -518,7 +524,8 @@
       const {total:m,previous:p,incomplete}=result;
       el("roles-toggle").hidden=!canCompare || !(m.calls || p.calls);
       roleComparison();
-      set("period-label",interval(range)+" · UTC");
+      const selectedStep=selection.task && goalLedger.steps[s.steps.get(selection.task)-1];
+      set("period-label",(selectedStep?"步骤 "+selectedStep.step+" · ":"")+interval(range)+" · UTC");
       set("coverage",s.demo?"演示环境 · 模拟调用不计入用量":
         "已记录用量 "+number(m.reported)+" / "+number(m.calls)+" 次 · "+number(m.missing)+" 次未记录");
       const warnings=[];
@@ -545,6 +552,7 @@
       set("empty",trace && !s.calls.length?"此时段已无可见的留存明细，请返回长期趋势核对归档情况。":
         bookedOnly()?"可导出步骤对账，留存区间与模型排行没有数据。":
         s.demo?"演示环境的模拟调用不产生实际 Token 用量。":
+        selectedStep && !selectedStep.retained.calls?"步骤 "+selectedStep.step+" 暂无留存调用。累计费用 "+usd(selectedStep.cost_usd)+"。":
         "当前范围没有匹配的实仓调用，请调整时段或筛选条件。");
       el("breakdown").hidden=!m.calls;
       set("notes",goalID?"按 UTC 记账日汇总，每个步骤最多保留 100 条调用。已移出明细的调用不再按模型分摊。":
@@ -579,7 +587,7 @@
       clearResults();
       history.clear();
       set("error","");
-      for(const key of dimensions) {
+      for(const key of selectors) {
         if(el(key).options.length) choices.set(key,el(key).value);
         el(key).replaceChildren();
       }
@@ -779,7 +787,7 @@
         csvNote("已生成 "+number(result.total.calls)+" 条留存调用。空白用量表示未知，缓存已计入输入。");
       });
     };
-    for(const id of [...dimensions,"group","kind","meter","sort","period","from","to"]) el(id).onchange=()=>{
+    for(const id of [...selectors,"group","kind","meter","sort","period","from","to"]) el(id).onchange=()=>{
       if(["period","from","to"].includes(id)) back=undefined;
       if(id==="provider") options("model",s.models,el("model").value);
       render();
@@ -787,7 +795,7 @@
     el("reset").onclick=()=>{
       compareRoles=false;
       el("roles-metric").value="total";
-      for(const id of [...dimensions,"period","kind","meter"]) el(id).selectedIndex=0;
+      for(const id of [...selectors,"period","kind","meter"]) el(id).selectedIndex=0;
       resetRanking();
       if(goalID) {
         el("period").value="all";
@@ -848,6 +856,8 @@
       el("tab-detail").parentElement.hidden=true;
       el("period").value="all";
       el("repo").disabled=true;
+      el("repo").parentElement.hidden=true;
+      el("goal-step").parentElement.hidden=false;
       el("kind").querySelector('option[value="planning"]').remove();
       el("group").querySelector('option[value="repo"]').remove();
       resetRanking();

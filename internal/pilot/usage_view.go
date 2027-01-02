@@ -21,15 +21,16 @@ type usageView struct {
 // Neither independent plans nor daily ledger entries carry a goal ID.
 // Include only the lifetime step costs and their retained calls.
 type goalUsageView struct {
-	View      string       `json:"view"`
-	GoalID    string       `json:"goal_id"`
-	Mode      string       `json:"mode"`
-	Day       string       `json:"day"`
-	Repo      string       `json:"repo"`
-	StepCount int          `json:"step_count"`
-	Cost      float64      `json:"cost_usd"`
-	Labels    []usageLabel `json:"labels"`
-	Tasks     []usageTask  `json:"tasks"`
+	View        string       `json:"view"`
+	GoalID      string       `json:"goal_id"`
+	Mode        string       `json:"mode"`
+	Day         string       `json:"day"`
+	Repo        string       `json:"repo"`
+	StepCount   int          `json:"step_count"`
+	Cost        float64      `json:"cost_usd"`
+	SettledCost float64      `json:"settled_cost_usd,omitempty"`
+	Labels      []usageLabel `json:"labels"`
+	Tasks       []usageTask  `json:"tasks"`
 }
 
 func (e *Engine) GoalUsageView(actor AccessEntry, id, prior string) (TaskView, error) {
@@ -51,7 +52,7 @@ func (e *Engine) GoalUsageView(actor AccessEntry, id, prior string) (TaskView, e
 		return TaskView{}, ErrNoTask
 	}
 	tag := actor.ViewTag(e.revisionPulse.tag)
-	binding := digest([]any{tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day, id})
+	binding := digest([]any{"goal-usage-v2", tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day, id})
 	out := TaskView{StateTag: tag, ETag: `"goal_usage.` + binding + `"`}
 	if prior == out.ETag {
 		e.mu.Unlock()
@@ -60,9 +61,15 @@ func (e *Engine) GoalUsageView(actor AccessEntry, id, prior string) (TaskView, e
 	data := goalUsageView{View: "goal_usage", GoalID: id, Mode: e.db.Mode, Day: e.db.Day, Repo: steps[0].Repo, StepCount: len(steps)}
 	report := reportView{Tasks: make([]reportTask, len(steps))}
 	checked := goalVisibility{}
+	var settled costSum
 	for i, t := range steps {
 		report.Tasks[i] = e.reportTaskLocked(t, checked)
+		// Existing clients verify this exact ordered sum of step costs.
 		data.Cost += t.Cost
+		settled.add(t.Cost)
+	}
+	if amount := settled.value(); amount != data.Cost {
+		data.SettledCost = amount
 	}
 	e.mu.Unlock()
 

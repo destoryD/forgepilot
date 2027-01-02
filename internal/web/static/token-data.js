@@ -138,8 +138,9 @@
     if(!Number.isFinite(retained.cost)) throw malformed;
     return {retained,steps};
   }
-  function validate(s,{start,end,kind="all",meter="all"}) {
+  function validate(s,{start,end,kind="all",meter="all",filters={}}) {
     if (!Number.isInteger(start)||!Number.isInteger(end)||start>end||end>s.end ||
+        (s.steps && Object.hasOwn(filters,"task") && !s.steps.has(filters.task)) ||
         !Object.hasOwn(kinds,kind) || !["all","measured","estimated"].includes(meter)) throw malformed;
   }
   function scan(s,{start,end,filters={},kind="all",meter="all",compareRoles=false},visit) {
@@ -205,6 +206,7 @@
     const includePlanning=kind!=="task" && kind!=="fallback" && (!stage || stage==="goal");
     const includeTasks=kind!=="planning" && stage!=="goal";
     const incomplete=s.issues.some(r=>(!filters.repo || filters.repo===r.repo) &&
+      (!s.steps || !filters.task || r.task===filters.task) &&
       (r.planning ? includePlanning : includeTasks) &&
       (r.capped || r.omitted || r.mismatch)) || (includePlanning && s.planningAtCap);
     const result={start,end,span,width,total,previous,bins,ranked,simulated,incomplete};
