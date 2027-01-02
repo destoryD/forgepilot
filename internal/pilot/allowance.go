@@ -120,6 +120,7 @@ type roleHold struct {
 	slot               string
 	order              int
 	remaining, charged float64
+	firstPaidDay       string
 }
 
 // A budget gate does not supply new instructions to a repair writer.
@@ -340,6 +341,9 @@ func (e *Engine) settleRole(id string, rec CallRecord, estimate float64) float64
 		release = hold.remaining
 	}
 	hold.remaining -= release
+	if rec.Cost > 0 && hold.charged == 0 {
+		hold.firstPaidDay = e.db.Day
+	}
 	hold.charged += rec.Cost
 	e.bookRoleSpend(hold.slot, rec.Cost)
 	return release
@@ -394,6 +398,40 @@ func (e *Engine) acquireModel(ctx context.Context, t Task, r role) (func(), erro
 	return e.waitModel(ctx, t, r, e.modelSeatWait)
 }
 
+// The call is already included in the outstanding holds. A small fallback
+// can round away from its primary, so retain the call estimate as a floor.
+func (e *Engine) fitsDailyCall(t Task, spent, reserved, estimate, limit float64) bool {
+	if canReserveDaily(spent, max(reserved, estimate), limit) {
+		return true
+	}
+	// Splitting an accepted sequential quote into a compensated ledger
+	// and a shrinking tail can change its last few bits. Check the original
+	// reservation as a unit only if every role stayed within its quote and
+	// all of this attempt's charges belong to the current accounting day.
+	held := e.allowance.totals[t.ID]
+	if spent >= limit || t.reservation <= 0 || held < estimate || held > reserved || held > t.reservation {
+		return false
+	}
+	// Allow at most one step per role for the two different summation
+	// orders, plus the ordinary cap boundary. A partial balance cannot
+	// stand in for the dispatch quote.
+	upper := t.reservation
+	var paid costSum
+	for _, role := range t.dispatch.chargeableRoles(&t) {
+		h := e.allowance.claims[t.ID][role.name]
+		if h == nil || h.charged > 0 && h.firstPaidDay != e.db.Day || h.charged+h.remaining > role.estimate() {
+			return false
+		}
+		paid.add(h.charged)
+		upper = math.Nextafter(upper, math.Inf(1))
+	}
+	own := paid.value()
+	if own <= 0 || own > spent || own+held <= t.reservation || exceedsCostCeiling(own+held, upper) {
+		return false
+	}
+	return canReserveDaily((spent-own)+(reserved-held), t.reservation, limit)
+}
+
 // A seat may be granted before another worker reports an overage. Recheck
 // under the same lock as the durable call registration, including on failover.
 func (e *Engine) checkCallBudgetLocked(t Task, r role, at time.Time) error {
@@ -411,16 +449,12 @@ func (e *Engine) checkCallBudgetLocked(t Task, r role, at time.Time) error {
 	}
 	// A model can report more than was reserved. Check the latest
 	// settlements after every slot wait, including before a fallback.
-	// Outstanding estimates already include the requested call.
-	over := func(spent, reserved, cap float64) bool {
-		return spent >= cap || spent+max(reserved, estimate) > cap*(1+1e-12)
-	}
-	if over(e.db.Spent, e.reserved, cfg.Budget) {
+	if !e.fitsDailyCall(t, e.db.Spent, e.reserved, estimate, cfg.Budget) {
 		return callBudgetError("已结算与预留费用超出全局每日预算，停止本轮模型调用")
 	}
 	if repo, ok := cfg.repo(t.Repo); ok && repo.DailyUSD > 0 {
 		load := e.currentRepoLoad()[t.Repo]
-		if over(load.Spent, load.Reserved, repo.DailyUSD) {
+		if !e.fitsDailyCall(t, load.Spent, load.Reserved, estimate, repo.DailyUSD) {
 			return callBudgetError("已结算与预留费用超出仓库每日预算，停止本轮模型调用")
 		}
 	}

@@ -34,6 +34,11 @@
 - 可用 `go test ./internal/pilot -run '^$' -bench '^BenchmarkTokenHistory$/.*/^(today|full)$' -benchmem -benchtime=15x -count=3` 比较相同调用量下的响应。Windows 本地 i5-12600KF、`GOMAXPROCS=3`，100 仓库、1 万任务、10 万调用。分布在 100 天时，今日与完整趋势的三次运行中位数分别约为 3.24 ms 和 15.44 ms，响应为 171 和 2,480,118 字节。集中在同一天时分别约为 5.68 ms 和 5.80 ms，响应为 177 和 26,118 字节。仅测服务端生成快照和编码，不含传输与渲染。非 304 读取仍扫描可见任务的留存调用，结果供复测参照。
 
 
+## 模型调用前复验日限
+
+运行 `go test ./internal/pilot -run '^TestCallDailyBudget' -count=1`。在全局和仓库两种限制下，先按估价派发写入，在测试阶段捕获实际结算和剩余审查预留，最后核对调用次数、拒绝原因、保留金额与释放的预留。覆盖日限 100 万美元时超出一微美元、更低单价下超出约 `1e-14` 美元、额度相等、备用模型、旧版七角色顺序求和与 UTC 跨日。原有合法报价只允许有限的浮点尾差，不能用前日支出抵消今日费用。
+
+
 ## 连续小额扣费
 
 运行 `go test ./internal/pilot -run 'TestPlannerDailyLimitAfterRepeatedSettlements|TestDailySpend|TestGoalPlanningQuoteWindow'`。
