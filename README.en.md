@@ -30,11 +30,11 @@ Choose one of the following setups. The dashboard and detailed guides are in Chi
 
 ### Linux with Docker Compose
 
-**Before [upgrading to the 1.108.0 preview](docs/deployment.md#从-11070-升级到-11080main-预览)**, pause scheduling, let running tasks finish and back up the data volume. The state format stays at 10. Reload the dashboard and refresh any unsubmitted goal estimates after upgrading. When upgrading from 1.106.0 or earlier, also check the [SDK gateway and usage changes](docs/deployment.md#从-11060-升级到-11070main-预览).
+**Before [upgrading to the 1.109.0 preview](docs/deployment.md#从-11080-升级到-11090main-预览)**, pause scheduling, let active tasks finish and back up the volume and deployment configuration. The state format stays at 10. Older servers cannot enforce repository restrictions saved for specialist roles. Update the maintenance script, field list, server and runner together, then reload the dashboard and refresh pending estimates. For earlier versions, check the [upgrade notes](docs/deployment.md).
 
 Stable releases publish [GHCR images](docs/docker.md#从-ghcr-拉取镜像) for Linux AMD64 and ARM64. Use the server and runner from the same release. The `--prebuilt` installer checks the pair before starting either service. See [offline installation](docs/docker.md#使用预构建镜像) for isolated servers. To copy both pull commands, choose **从 GHCR 拉取** in the last step of the deployment wizard and enter a stable version or paste the full preview tag from Actions.
 
-When the version changes on `main`, [GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) uploads preview images to GitHub Packages. Copy the full tag and pull commands from a successful run. See [`1.107.0-preview-da0cb0b0471f`](https://github.com/destoryD/forgepilot/actions/runs/53231583974) for a verified example. Only [stable releases](docs/deployment.md#发布-docker-镜像) publish `X.Y.Z`. Only the release marked Latest updates `latest`.
+When the version changes on `main`, [GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) uploads preview images to GitHub Packages. Copy the full tag and pull commands from a successful run. See [`1.108.0-preview-3765f9b706e2`](https://github.com/destoryD/forgepilot/actions/runs/53242857958) for a verified example. Only [stable releases](docs/deployment.md#发布-docker-镜像) publish `X.Y.Z`. Only the release marked Latest updates `latest`.
 
 To build from source, use a local Linux Docker Engine with BuildKit, the Compose plugin supporting `up --wait` and `--wait-timeout`, Git, and `flock` from util-linux. The first build needs network access.
 

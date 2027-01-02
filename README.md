@@ -30,11 +30,11 @@
 
 ### Linux 服务器部署
 
-**[升级到 1.108.0 预览版](docs/deployment.md#从-11070-升级到-11080main-预览)前**，暂停调度，等待在途任务结束并备份数据卷。状态格式仍为 10。升级后刷新页面，再次试算未提交的目标。若从 1.106.0 或更早版本升级，同时核对 [SDK 网关和回执兼容性](docs/deployment.md#从-11060-升级到-11070main-预览)。
+**[升级到 1.109.0 预览版](docs/deployment.md#从-11080-升级到-11090main-预览)前**，暂停调度，等在途任务结束后备份数据卷和部署配置。状态格式仍为 10。保存子角色的仓库限制后，旧控制面无法识别这些限制。请同步更新维护脚本、字段清单、控制面和执行器，刷新页面并重新试算。较早版本还需核对[历次升级说明](docs/deployment.md)。
 
 正式版可从 [GHCR 拉取镜像](docs/docker.md#从-ghcr-拉取镜像)，支持 Linux AMD64 和 ARM64。实仓部署请使用同一正式版的控制面和执行器，`--prebuilt` 会先核对镜像。隔离网络可用[离线部署](docs/docker.md#使用预构建镜像)。在「部署与服务商 → 打开向导」最后一步选 **从 GHCR 拉取**，可输入正式版本号或粘贴 Actions 预览标签，复制配套的拉取命令。
 
-`main` 版本号变更时，[GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 会将预览镜像上传到 GitHub Packages。请从成功的运行记录复制完整标签和拉取命令，可参考已验证的 [`1.107.0-preview-da0cb0b0471f`](https://github.com/destoryD/forgepilot/actions/runs/53231583974)。只有[正式发版](docs/deployment.md#发布-docker-镜像)会写入 `X.Y.Z`，且仅当前正式版会更新 `latest`。
+`main` 版本号变更时，[GitHub Actions](https://github.com/destoryD/forgepilot/actions/workflows/release-images.yml) 会将预览镜像上传到 GitHub Packages。请从成功的运行记录复制完整标签和拉取命令，可参考已验证的 [`1.108.0-preview-3765f9b706e2`](https://github.com/destoryD/forgepilot/actions/runs/53242857958)。只有[正式发版](docs/deployment.md#发布-docker-镜像)会写入 `X.Y.Z`，且仅当前正式版会更新 `latest`。
 
 以下命令从源码构建，首次需要联网。准备 Git、Docker Engine、BuildKit、支持 `up --wait` 和 `--wait-timeout` 的 Docker Compose 插件，以及 util-linux 的 `flock`。
 
