@@ -75,7 +75,7 @@
     }
     if(retained.input+archived.input!==input || retained.output+archived.output!==output ||
         !Number.isFinite(retained.cost_usd) ||
-        window.ForgeReportData.costMismatch(cost_usd,retained.cost_usd+archived.cost_usd)) return;
+        window.ForgeReportData.costMismatch(cost_usd,retained.cost_usd+archived.cost_usd,calls)) return;
     return {period,retained,archived};
   }
   function empty() {

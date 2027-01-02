@@ -72,10 +72,12 @@
   }
 
   function trend(bins,cost=false) {
-    const max = Math.max(0,...bins.map(b=>cost ? b.cost_usd : b.total));
+    const field=cost?"cost_usd":"total";
+    const peak=bins.reduce((a,b)=>a[field]>=b[field]?a:b);
+    const max=peak[field];
     const bars = bins.map(({from_utc,through_utc,total,failed,cost_usd}) => {
       const label = from_utc+(from_utc===through_utc ? "" : " 至 "+through_utc);
-      const detail = label + (cost ? ` · 记录 ${total} 次，费用 ${usd(cost_usd)}` : ` · 创建 ${total} 项，当前失败 ${failed} 项`);
+      const detail = label + (cost ? ` · 记录 ${total} 次，费用 ${usd(cost_usd,total)}` : ` · 创建 ${total} 项，当前失败 ${failed} 项`);
       const n = cost ? cost_usd : total;
       return `<button type="button" aria-label="${detail}" class="rp-column">
         <span style="height:${max ? 100*n/max : 0}%;min-height:${n?3:0}px">
@@ -85,7 +87,7 @@
     return `<section class="rp-trend${cost ? " rp-cost" : ""}"><div class="rp-caption">
       ${cost ? "<h3>调用费用趋势</h3><span>已记录费用 · USD</span>" :
         "<h3>任务创建趋势</h3><span>全部任务</span><span>其中当前失败</span>"}</div>
-      <div class="rp-plot"><span>${cost ? usd(max) : max}</span>${bars}
+      <div class="rp-plot"><span>${cost ? usd(max,peak.total) : max}</span>${bars}
         ${cost && !max ? '<small class="rp-zero">所选调用的已记录费用为零</small>' : ""}
       </div>
       <div class="rp-axis"><span>${start}</span><span>${start===end?"":end}</span></div>
@@ -149,13 +151,13 @@
     const repoRows = groups(rows,row=>row.repo).map(([repo,items])=>{
       const subset = items.map(row=>row.summary);
       const p = prs(subset,s);
-      return [repo,items.length,failures(subset).length,p.total,p.rate,usd(sumCost(subset))];
+      return [repo,items.length,failures(subset).length,p.total,p.rate,usd(sumCost(subset),subset.length)];
     });
     return stats([
       ["任务总数",tasks.length,"含归档 "+tasks.filter(t=>t.archived).length+" 项"],
       [s.demo?"模拟 PR":"关联 PR",pulls.total,`已合并率 <b id="report-merge-rate">${pulls.rate}</b>`],
       ["当前失败",failed.length,"占任务 "+pct(failed.length,tasks.length)],
-      ["任务累计费用",usd(sumCost(tasks)),"含所选任务的全部尝试"]
+      ["任务累计费用",usd(sumCost(tasks),tasks.length),"含所选任务的全部尝试"]
     ]) + trend(bins) +
       breakdown(tables,"repositories","仓库活跃度",["仓库","新建任务","当前失败",s.demo?"模拟 PR":"关联 PR","已合并率","累计费用"],
         repoRows,"按所选时段新建的任务数排列，费用包括这些任务在其他日期的调用。") +
@@ -208,7 +210,7 @@
       const m = summarizeCalls(items);
       const name=labels.get(id);
       const label=m.live?[name,"用量 "+measured(m)+" · 缓存拆分 "+split(m)]:name;
-      return [label,m.calls,pct(m.failed,m.finished),latency(m.mean_ms),tokens(m),usd(m.cost_usd)];
+      return [label,m.calls,pct(m.failed,m.finished),latency(m.mean_ms),tokens(m),usd(m.cost_usd,m.live)];
     });
     return breakdown(tables,"by-"+key,title,[key==="model"?"服务商 / 模型":"阶段 / Agent","次数","失败率","平均耗时","输入 / 输出","费用"],
       details,"按调用次数排序。备用模型和重试分别计入实际使用的模型、角色。");
@@ -241,23 +243,23 @@
     return `<p id="report-coverage" ${alerts.length?'class="rp-warning"':""}>${alerts.join("")}${info}</p>`;
   }
 
-  function planningNote(s,m,period) {
+  function planningNote(s,m,period,terms) {
     if (s.demo) return "";
     if (!s.planning) return '<p id="report-planning" class="rp-description">当前报告不含目标规划调用，调度计费仍可能包含这部分费用。</p>';
     return `<p id="report-planning" class="rp-description">
-      所选时段包含 <b id="report-planning-calls">${m.planning_calls}</b> 次独立目标规划，共 <b id="report-planning-cost">${usd(m.planning_usd)}</b>。
-      其中 <b id="report-planning-estimated">${m.planning_estimated}</b> 次按估算记账（${usd(m.planning_estimated_usd)}），
+      所选时段包含 <b id="report-planning-calls">${m.planning_calls}</b> 次独立目标规划，共 <b id="report-planning-cost">${usd(m.planning_usd,m.planning_calls)}</b>。
+      其中 <b id="report-planning-estimated">${m.planning_estimated}</b> 次按估算记账（${usd(m.planning_estimated_usd,m.planning_estimated)}），
       <b id="report-planning-interrupted">${m.planning_interrupted}</b> 次中断。中断不计入失败率和耗时。
-      今日与本月费用中的规划估算分别为 ${usd(period.today_planning_estimated_usd)} 和 ${usd(period.month_planning_estimated_usd)}。
+      今日与本月费用中的规划估算分别为 ${usd(period.today_planning_estimated_usd,terms.todayEstimates)} 和 ${usd(period.month_planning_estimated_usd,terms.monthEstimates)}。
       全局最多保留最近 64 条规划，不含运行中的调用。独立规划不计入任务数或 PR 数。</p>`;
   }
 
-  function usagePanel(s,rows,bins,metrics,period,tables) {
+  function usagePanel(s,rows,bins,metrics,period,terms,tables) {
     const m = metrics;
-    const cacheCost=value=>m.cache_reported_calls?usd(value):"—";
+    const cacheCost=value=>m.cache_reported_calls?usd(value,m.cache_reported_calls):"—";
     const today = period.today_usd;
     const ledger = period.daily_ledger_usd;
-    const context = ledger == null ? "已记录 · "+date(s.end) : "当日调度计费 "+usd(ledger);
+    const context = ledger == null ? "已记录 · "+date(s.end) : "当日调度计费 "+usd(ledger,terms.today);
     const description = s.demo ? "演示只记录模拟调用，不产生模型用量。" :
       "审查要求修改共 "+count(rows.filter(c=>c.rejected).length)+" 次，不计入调用失败。旧版失败记录可能包含审查退回。"+
       "平均耗时和 P95 取自 "+m.duration_samples+" 条实仓调用，不含调度排队。"+
@@ -268,17 +270,17 @@
       ["调用失败率",pct(m.failed,m.finished),"失败 "+m.failed+" / 已结束 "+m.finished,"errors"],
       ["输入 / 输出 Token",tokens(m),`<span id="report-token-coverage">${m.live?"用量已记录 "+measured(m)+" 次":"暂无实仓调用"}</span>`,"tokens"]
     ]) + stats([
-      ["所选时段费用",usd(m.cost_usd),"含失败和重试","cost"],
-      ["今日费用",usd(today),context,"today"],
+      ["所选时段费用",usd(m.cost_usd,m.live),"含失败和重试","cost"],
+      ["今日费用",usd(today,terms.today),context,"today"],
       ["备用模型调用",m.fallback,"实仓调用 "+m.live+" 次","fallback"],
-      ["本月至今费用",usd(period.month_usd),date(s.month)+" 起","month"]
+      ["本月至今费用",usd(period.month_usd,terms.month),date(s.month)+" 起","month"]
     ]) + stats([
       ["缓存读取 / 写入 Token",m.cache_reported_calls ? pair(m.cache_read_tokens,m.cache_write_tokens) : "—",
         `<span id="report-cache-coverage">${m.usage_calls?"拆分已上报 "+split(m)+" 次":"暂无可核对的用量"}</span>`,"cache-tokens"],
       ["缓存费用",cacheCost(m.cache_read_usd+m.cache_write_usd),"已含在所选时段费用中","cache-cost"],
       ["读取费用",cacheCost(m.cache_read_usd),"按调用时生效的单价","cache-read"],
       ["写入费用",cacheCost(m.cache_write_usd),"仅统计已报告的写入","cache-write"]
-    ]) + (m.task_estimated ? `<p class="rp-warning" id="report-task-estimates">其中 ${m.task_estimated} 次任务调用缺少完整用量，已按估算计入 ${usd(m.task_estimated_usd)}。请与服务商账单核对。</p>` : "") + planningNote(s,m,period) +
+    ]) + (m.task_estimated ? `<p class="rp-warning" id="report-task-estimates">其中 ${m.task_estimated} 次任务调用缺少完整用量，已按估算计入 ${usd(m.task_estimated_usd,m.task_estimated)}。请与服务商账单核对。</p>` : "") + planningNote(s,m,period,terms) +
       `<p class="rp-description">今日和本月按快照日计算，应用仓库、模型和 Agent 筛选，独立于所选时段。用量覆盖按实仓调用计算，缓存拆分覆盖按有用量的调用计算。缓存读写已含在输入中，明确上报的零值计入覆盖。${description}</p>` +
       (m.calls ? trend(bins,true) +
         usageBreakdown("model","模型用量",s.models,rows,tables) +
@@ -372,23 +374,30 @@
       let content = "";
       const tables=[];
       if (usage) {
+        // These counts guide display rounding only. Keep them out of the
+        // exported period, whose daily and monthly scopes differ from rows.
+        const terms={};
+        const amount=(key,items)=>{
+          terms[key]=items.length;
+          return sumCost(items);
+        };
         const period = {
-          today_usd:sumCost(eligible.filter(c=>c.day===end)),
-          month_from_utc:date(month),month_usd:sumCost(eligible.filter(c=>c.day>=month)),
+          today_usd:amount("today",eligible.filter(c=>c.day===end)),
+          month_from_utc:date(month),month_usd:amount("month",eligible.filter(c=>c.day>=month)),
           daily_ledger_usd:!agent.value && !model.value ? s.ledger.get(repo.value) ?? null : null
         };
         if (s.planning) {
-          period.today_planning_estimated_usd=sumCost(eligible.filter(c=>c.task===null && c.estimated && c.day===end));
-          period.month_planning_estimated_usd=sumCost(eligible.filter(c=>c.task===null && c.estimated && c.day>=month));
+          period.today_planning_estimated_usd=amount("todayEstimates",eligible.filter(c=>c.task===null && c.estimated && c.day===end));
+          period.month_planning_estimated_usd=amount("monthEstimates",eligible.filter(c=>c.task===null && c.estimated && c.day>=month));
         }
         const metrics = summarizeCalls(rows,s.planning);
-        bounds.daily_mismatch = period.daily_ledger_usd != null && costMismatch(period.daily_ledger_usd,period.today_usd);
+        bounds.daily_mismatch = period.daily_ledger_usd != null && costMismatch(period.daily_ledger_usd,period.today_usd,terms.today);
         // A custom model or agent name can be sensitive. The aggregate export
         // records the applied dimensions without serializing those identifiers.
         data.filter.model_filtered = !!model.value;
         data.filter.agent_filtered = !!agent.value;
         Object.assign(data,{basis:"retained_call_completion",metrics,period,trend:bins});
-        content = usagePanel(s,rows,bins,metrics,period,tables);
+        content = usagePanel(s,rows,bins,metrics,period,terms,tables);
         save.title = "仅导出调用汇总与趋势，不含模型和角色名称、任务或调用原文";
       } else {
         Object.assign(data,{basis:"task_creation",tasks:rows.map(row=>row.summary)});

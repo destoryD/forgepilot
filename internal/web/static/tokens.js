@@ -181,7 +181,7 @@
       const metric=el("sort").selectedOptions[0].textContent;
       const order=field==="calls"?"按时间倒序":field==="cost"?"按费用降序":"按"+metric+"降序";
       const component=["input","output","read","write"].includes(field);
-      set("detail-summary",number(r.calls)+" 次调用 · "+(r.reported?number(r.total)+" Token":"用量未记录")+" · "+usd(r.cost)+" · "+order);
+      set("detail-summary",number(r.calls)+" 次调用 · "+(r.reported?number(r.total)+" Token":"用量未记录")+" · "+usd(r.cost,r.calls)+" · "+order);
       el("calls").replaceChildren(...r.rows.slice(callStart,callStart+size).map(c=>{
         const li=node("li"),top=node("div","tu-line"),meta=node("div","tu-meta");
         const used=c.input+c.output, total=used?number(used)+" Token":"用量未记录";
@@ -229,7 +229,7 @@
       const split=byCost && result.ranked[1]?.cost>0;
       set("rank",byCost?"费用排行":"用量排行");
       el("cost-basis").hidden=!byCost;
-      set("cost-basis",byCost?"筛选后留存费用 "+usd(result.total.cost)+
+      set("cost-basis",byCost?"筛选后留存费用 "+usd(result.total.cost,result.total.calls)+
         (result.total.cost?" · 占比按此金额计算":" · 合计为零，无费用占比")+
         (result.total.estimated?" · 含 "+number(result.total.estimated)+" 次估算":""):"");
       el("groups").replaceChildren(...result.ranked.slice(start,start+size).map((r,i)=>{
@@ -239,7 +239,7 @@
         b.setAttribute("aria-controls","tokens-detail");
         const line=node("div","tu-line"),bar=node("meter");
         const known=hasMetric(r,field);
-        line.append(node("strong","",r.name),node("b","",byCost?usd(r.cost):known?number(r[field]):"—"));
+        line.append(node("strong","",r.name),node("b","",byCost?usd(r.cost,r.calls):known?number(r[field]):"—"));
         bar.min=0;bar.max=result.total[field]||1;bar.value=r[field];
         bar.hidden=!known || !result.total[field];
         bar.setAttribute("aria-label",el("sort").selectedOptions[0].textContent+"占比");
@@ -332,7 +332,7 @@
           const group=node("div");
           group.append(node("dt","",title+" · "+number(item.calls)+" 次"),
             node("dd","",n || !item.calls?number(n)+" Token":"用量未记录"),
-            node("dd","",usd(item.cost_usd)));
+            node("dd","",usd(item.cost_usd,item.calls)));
           entries.append(group);
         }
         entries.hidden=false;
@@ -387,7 +387,7 @@
       set("warning",warnings.join(""));
       for(const id of ["total","input","output"]) set(id,value(m,id));
       set("average",m.reported?number(Math.round(m.total/m.reported)):"—");
-      set("cost",m.calls?"时段费用 "+usd(m.cost)+(m.estimated?" · 含 "+m.estimated+" 次估算":""):"仅按有用量的调用计算");
+      set("cost",m.calls?"时段费用 "+usd(m.cost,m.calls)+(m.estimated?" · 含 "+m.estimated+" 次估算":""):"仅按有用量的调用计算");
       for(const field of ["input","output"]) set(field+"-share","占总量 "+percent(m[field],m.total));
       set("compare",p.total && m.reported && !p.missing && !m.missing && !p.estimated && !m.estimated && !incomplete?
         "较前 "+result.span+" 天 "+(m.total>=p.total?"+":"")+percent(m.total-p.total,p.total):

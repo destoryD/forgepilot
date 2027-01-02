@@ -263,7 +263,7 @@
       set("range",from+" 至 "+to+" · UTC");
       set("coverage",demo?"演示环境":"已记录用量 "+number(m.calls-m.missing)+" / "+number(m.calls)+" 次");
       const warnings=[];
-      if(partial) warnings.push("历史记录可能因旧版留存不足或容量限制而缺失，统计可能不完整。");
+      if(partial) warnings.push("部分历史记录可能缺失，统计可能不完整。未能核实的调用和费用不分摊到各期。");
       if(clipped) warnings.push("所选时段超出可用范围，仅统计 "+from+" 起的记录。");
       if(!demo && !planning) warnings.push("当前权限范围不含独立目标规划记录。");
       if(m.estimated) warnings.push("部分调用的用量或费用含估算。");
@@ -277,7 +277,7 @@
       set("cache-coverage",coverage(c));
       set("cache-unreported",number(c.known-c.reported));
       set("cache-unknown",number(c.unknown));
-      set("cost",m.calls?usd(m.cost_usd):"—");
+      set("cost",m.calls?usd(m.cost_usd,m.calls):"—");
       el("empty").hidden=!!m.calls;
       set("empty",demo?"演示环境的模拟调用不计入长期用量。":"当前范围没有匹配的调用记录，请调整时段或筛选条件。");
       el("notes").hidden=demo;
@@ -338,7 +338,7 @@
       const title=(unit==="day"?"每日":"每月")+(cost?"费用":"用量");
       const notes=b=>(b.estimated?" · 估算 "+number(b.estimated)+" 次":"")+
         (b.missing?" · 用量未记录 "+number(b.missing)+" 次":"");
-      const caption=cost?"记账峰值 "+usd(peak.cost_usd)+" · "+label(peak)+notes(peak):
+      const caption=cost?"记账峰值 "+usd(peak.cost_usd,peak.calls)+" · "+label(peak)+notes(peak):
         "已记录峰值 "+number(peak.total)+" Token · "+label(peak);
       el("legend").hidden=cost;
       set("title",title);
@@ -357,7 +357,7 @@
         if(!bin[key]) return;
         const g=document.createElementNS(svg.namespaceURI,"g");
         const hint=document.createElementNS(svg.namespaceURI,"title");
-        hint.textContent=label(bin)+(cost?" · 记账费用 "+usd(bin.cost_usd)+notes(bin):
+        hint.textContent=label(bin)+(cost?" · 记账费用 "+usd(bin.cost_usd,bin.calls)+notes(bin):
           " · 输入 "+number(bin.input)+" · 输出 "+number(bin.output));
         g.append(hint);
         for(const k of cost?["cost_usd"]:["input","output"]) {
@@ -404,7 +404,7 @@
         item("缓存读 / 写 "+cacheAmount(b),"拆分覆盖 "+coverage(c)+
           (c.known>c.reported?" · 未见拆分 "+number(c.known-c.reported):"")+
           (c.unknown?" · 无法核对 "+number(c.unknown):""),"tu-history-cache");
-        item(usd(b.cost_usd),"估算 "+number(b.estimated)+" · 未记录 "+number(b.missing)+" · 失败 "+number(b.failed));
+        item(usd(b.cost_usd,b.calls),"估算 "+number(b.estimated)+" · 未记录 "+number(b.missing)+" · 失败 "+number(b.failed));
         return row;
       }));
       el("prev").parentElement.hidden=list.length<=size;

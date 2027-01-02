@@ -302,6 +302,24 @@ module.exports=async ({page,url,snap})=>{
     assert.ok(!Object.hasOwn(await download(),"trace_note"));
     assert.ok(!Object.hasOwn(await download(),"trace_totals"));
     console.log("Token expense peak and date traces, zero fees and ranked detail exports verified");
+
+    const sample=require("./usage-sum-fixture.cjs")(day);
+    await load(el("tab-history"),{...history,rows:sample.rows});
+    await h("reset").click();
+    await h("metric").selectOption("cost_usd");
+    assert.equal(await h("cost").innerText(),"$0.105188");
+    assert.match(await h("peak").innerText(),/\$0\.105188/);
+    await load(h("peak-detail"),sample.usage);
+    assert.ok(await el("trace-ledger").isVisible());
+    assert.equal((await el("trace-ledger").innerText()).match(/\$0\.105188/g)?.length,2);
+    for(const id of ["cost","cost-basis","groups","detail-summary"]) {
+      assert.match(await el(id).innerText(),/\$0\.105188/,id);
+    }
+    const combined=await download();
+    assert.equal(combined.trace_totals.period.calls,561);
+    assert.equal(combined.trace_totals.retained.cost_usd,sample.usage.spent_usd);
+    assert.notEqual(combined.trace_totals.period.cost_usd,combined.trace_totals.retained.cost_usd);
+    console.log("Cross-repository 561-call rounding and unrounded export verified");
   } finally {
     try { await open("tasks"); }
     finally { await page.unroute(api,guard); }

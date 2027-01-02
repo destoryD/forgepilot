@@ -15,23 +15,37 @@
   };
   function accumulate(calls,start,filters,group,kind) {
     const rows=new Map();
-    const totals={calls:0,total:0,estimated:0,unmarked:0,failed:0,fallback:0,simulated:0};
+    const terms={total:0,estimated:0,unmarked:0,failed:0,fallback:0};
+    const totals={calls:0,total:0,estimated:0,unmarked:0,failed:0,fallback:0,terms};
     for (const c of calls) {
       if (c.day<start || !kinds[kind](c) || filters.some(([key,value])=>c[key]!==value)) continue;
       const key=c[group];
-      if (!rows.has(key)) rows.set(key,{key,rows:[],total:0,estimated:0});
+      if (!rows.has(key)) rows.set(key,{key,rows:[],total:0,estimated:0,live:0,estimatedCalls:0});
       const row=rows.get(key);
       row.rows.push(c);
       totals.calls++;
-      if(c.status==="simulated"){ totals.simulated++; continue; }
+      if(c.status==="simulated") continue;
+      terms.total++;
+      row.live++;
       totals.total+=c.cost_usd;
       row.total+=c.cost_usd;
       if(c.estimated) {
+        terms.estimated++;
+        row.estimatedCalls++;
         totals.estimated+=c.cost_usd;
         row.estimated+=c.cost_usd;
-      } else totals.unmarked+=c.cost_usd;
-      if(failed(c)) totals.failed+=c.cost_usd;
-      if(c.fallback) totals.fallback+=c.cost_usd;
+      } else {
+        terms.unmarked++;
+        totals.unmarked+=c.cost_usd;
+      }
+      if(failed(c)) {
+        terms.failed++;
+        totals.failed+=c.cost_usd;
+      }
+      if(c.fallback) {
+        terms.fallback++;
+        totals.fallback+=c.cost_usd;
+      }
     }
     const ranked=Array.from(rows.values()).sort((a,b)=>b.total-a.total ||
       b.rows.length-a.rows.length || a.key.localeCompare(b.key,"zh-CN"));
@@ -183,7 +197,7 @@
         return;
       }
       el("name").textContent=display(group.value,row.key);
-      el("summary").textContent=count(row.rows.length)+" 次 · 估算 "+usd(row.estimated);
+      el("summary").textContent=count(row.rows.length)+" 次 · 估算 "+usd(row.estimated,row.estimatedCalls);
       const start=callPage*pageSize;
       el("list").replaceChildren(...row.rows.slice(start,start+pageSize).map(callItem));
       pager("call-pager",row.rows.length,callPage,n=>{
@@ -212,7 +226,7 @@
         b.dataset.costGroup=start+i;
         b.setAttribute("aria-controls","costs-detail");
         const name=element("span","cs-line");
-        name.append(element("strong","",display(group.value,row.key)),element("strong","",usd(row.total)));
+        name.append(element("strong","",display(group.value,row.key)),element("strong","",usd(row.total,row.live)));
         const meter=element("meter");
         meter.min=0;meter.max=totals.total||1;meter.value=row.total;
         const share=costShare(row.total,totals.total,split);
@@ -251,7 +265,7 @@
       ({ranked:ranking,totals}=accumulate(unavailable?[]:s.calls,start,filters,group.value,kind.value));
       const fine=updateAdvanced();
       for (const id of ["total","estimated","unmarked","fallback","failed"]) {
-        el(id).textContent=unavailable?"—":usd(totals[id]);
+        el(id).textContent=unavailable?"—":usd(totals[id],totals.terms[id]);
       }
       const repo=el("repo").value;
       const coverage=s.issues.some(i=>!repo || i.repo===repo);
@@ -275,9 +289,9 @@
       ledger.textContent="";
       if(!ledger.hidden) {
         const value=s.ledger.get(repo);
-        const diff=value-totals.total;
-        ledger.textContent="当日调度账本 "+usd(value)+" · "+
-          (costMismatch(value,totals.total)?"比留存费用"+(diff>0?"多 ":"少 ")+usd(Math.abs(diff))+"。差额不分配给具体调用。":"与留存费用一致");
+        const diff=value-totals.total, terms=totals.terms.total;
+        ledger.textContent="当日调度账本 "+usd(value,terms)+" · "+
+          (costMismatch(value,totals.total,terms)?"比留存费用"+(diff>0?"多 ":"少 ")+usd(Math.abs(diff),terms)+"。差额不分配给具体调用。":"与留存费用一致");
       }
       el("empty").hidden=ranking.length>0;
       el("empty").textContent=unavailable?"请先更新筛选条件。":"该范围暂无调用记录。";

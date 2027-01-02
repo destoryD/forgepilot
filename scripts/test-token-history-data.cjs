@@ -78,6 +78,35 @@ assert.deepEqual(raw,original,"summaries must not mutate the authenticated snaps
   assert.equal(traceTotals(slice,scope,"new-snapshot"),undefined);
 }
 
+{
+  // No eviction: each of 187 tasks has one plan, one writer and one review.
+  // History adds two daily rows (282 + 279), while usage sums all 561 calls.
+  const {usageSnapshotOf,usd}=window.ForgeReportData;
+  const {analyze,bounds,retained,traceTotals}=window.ForgeTokenData;
+  const tag="both-repos",kind="task";
+  const {rows,usage:wire}=require("./usage-sum-fixture.cjs")(day);
+  const history=summarizeRows(rows,{unit:"day",kind});
+  history.metric="cost_usd";
+  const scope={...traceScope(history,history.series.at(-1)),tag};
+  const report=usageSnapshotOf(wire);
+  const slice=retained(report,scope);
+  const {total,incomplete}=analyze(slice,{...bounds(slice,"today"),kind,sort:"cost"});
+  assert.deepEqual([total.calls,total.input,total.output,total.missing,incomplete],[561,190740,46002,0,false]);
+  assert.notEqual(total.cost,scope.cost_usd,"fixture must exercise different summation orders");
+  assert.equal(usd(scope.cost_usd,scope.calls),"$0.105188");
+  assert.equal(usd(total.cost,total.calls),"$0.105188");
+  assert.equal(usd(total.cost,1),"$0.105187","a single receipt does not get the multi-call tolerance");
+  assert.deepEqual(traceTotals(slice,scope,tag),{
+    period:{calls:561,...usage(190740,46002,scope.cost_usd)},
+    retained:{calls:561,...usage(190740,46002,total.cost)},
+    archived:{calls:0,...usage(0,0,0)}
+  });
+  const lower=.10518749999;
+  assert.equal(usd(lower,scope.calls),"$0.105187");
+  assert.equal(usd(lower,1000000),"$0.105187","the tolerance cap also applies to large aggregates");
+  assert.equal(traceTotals(slice,{...scope,cost_usd:lower},tag),undefined);
+}
+
 // A missing split at either end of a month leaves its subtotal unknown.
 // Other months and filtered views still have their own independent evidence.
 for(const index of [0,1]) {

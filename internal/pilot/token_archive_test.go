@@ -364,9 +364,9 @@ func TestTokenHistoryUnorderedUTCBoundaries(t *testing.T) {
 	last := midnight.Add(24*time.Hour - time.Nanosecond)
 	leap := midnight.Add(-time.Nanosecond)
 	tasks := []taskUsageTail{
-		{"a/b", []CallRecord{call(midnight.In(west), 1), call(last.In(east), 2), call(leap.In(east), 4)}},
-		{"x/y", []CallRecord{call(leap, 8), call(first.Add(-time.Nanosecond), 16), call(first.In(west), 32)}},
-		{"a/b", []CallRecord{call(midnight, 64), call(midnight.In(east), 128)}},
+		{repo: "a/b", calls: []CallRecord{call(midnight.In(west), 1), call(last.In(east), 2), call(leap.In(east), 4)}},
+		{repo: "x/y", calls: []CallRecord{call(leap, 8), call(first.Add(-time.Nanosecond), 16), call(first.In(west), 32)}},
+		{repo: "a/b", calls: []CallRecord{call(midnight, 64), call(midnight.In(east), 128)}},
 	}
 	plans := []PlanRecord{{Repo: "a/b", Call: call(midnight, 256), Estimated: true}}
 	h.merge(tasks, plans)
@@ -393,7 +393,7 @@ func TestTokenArchiveLegacyAndUncertainCalls(t *testing.T) {
 	}
 	r := tokenHistory{Day: s.Day, From: tokenStart(s.Day), Planning: true}
 	good := CallRecord{Time: at.Add(-time.Hour), Usage: agent.Usage{Input: 99, Output: 1}, Status: "ok"}
-	r.merge([]taskUsageTail{{"a/b", []CallRecord{good, {Status: "simulated", Time: at}, {Time: at.Add(time.Hour * 25), Status: "ok"}, {}}}},
+	r.merge([]taskUsageTail{{repo: "a/b", calls: []CallRecord{good, {Status: "simulated", Time: at}, {Time: at.Add(time.Hour * 25), Status: "ok"}, {}}}},
 		[]PlanRecord{{Repo: "a/b", Estimated: true, Call: CallRecord{Time: at, Status: "interrupted", Cost: .9}}})
 	if !r.Partial || len(r.Rows) != 2 || r.Rows[0].Input != 99 || r.Rows[0].Day != "2028-01-01" || r.Rows[1].Missing != 1 ||
 		r.Rows[1].Cost != .9 || r.Rows[1].Estimated != 1 || r.Rows[1].Failed != 1 {

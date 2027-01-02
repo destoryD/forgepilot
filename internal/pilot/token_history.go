@@ -2,6 +2,7 @@ package pilot
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"time"
 )
@@ -27,8 +28,10 @@ type tokenHistory struct {
 	Rows     []tokenHistoryRow `json:"rows"`
 }
 type taskUsageTail struct {
-	repo  string
-	calls []CallRecord
+	repo   string
+	calls  []CallRecord
+	cost   float64
+	recent bool
 }
 
 // Read the same scoped, settled sources as the detailed report. Snapshot
@@ -42,7 +45,7 @@ func (e *Engine) TokenHistoryView(actor AccessEntry, prior string) (TaskView, er
 	}
 	e.day()
 	tag := actor.ViewTag(e.revisionPulse.tag)
-	etag := digest([]any{"token-history-v2", tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day})
+	etag := digest([]any{"token-history-v3", tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day})
 	view := TaskView{StateTag: tag, ETag: `"tokens.` + etag + `"`}
 	if view.ETag == prior {
 		e.mu.Unlock()
@@ -63,11 +66,17 @@ func (e *Engine) TokenHistoryView(actor AccessEntry, prior string) (TaskView, er
 		// A planning-only gap or a full tail in a different repository
 		// cannot truncate an account's short, unarchived task histories.
 		couldHaveLost := h.Planning || len(h.Rows) != 0
+		first, _ := time.Parse(time.DateOnly, h.From)
 		for _, t := range e.db.Tasks {
-			if len(t.Calls) > 0 && actor.AllowsRepo(t.Repo) {
-				couldHaveLost = couldHaveLost || len(t.Calls) >= taskCallLimit
-				tasks = append(tasks, taskUsageTail{repo: t.Repo, calls: t.Calls})
+			if len(t.Calls) == 0 && t.Cost == 0 || !actor.AllowsRepo(t.Repo) {
+				continue
 			}
+			if tasks == nil && !actor.Restricted() {
+				tasks = make([]taskUsageTail, 0, len(e.db.Tasks))
+			}
+			couldHaveLost = couldHaveLost || len(t.Calls) >= taskCallLimit
+			recent := !t.Created.Before(first) || !t.Updated.Before(first) || t.Created.IsZero() && t.Updated.IsZero()
+			tasks = append(tasks, taskUsageTail{repo: t.Repo, calls: t.Calls, cost: t.Cost, recent: recent})
 		}
 		if a := e.db.TokenArchive; a != nil && couldHaveLost && a.IncompleteThrough >= h.From {
 			h.Partial = true
@@ -85,6 +94,27 @@ func (e *Engine) TokenHistoryView(actor AccessEntry, prior string) (TaskView, er
 	var err error
 	view.Body, err = json.Marshal(h)
 	return view, err
+}
+
+// A legacy task can have a lifetime charge but no matching receipts. A
+// missing lifetime total, in contrast, is not evidence of missing calls.
+// Match report-data.js for summation noise and six-decimal USD boundaries.
+func tokenHistoryCostGap(booked, retained float64) bool {
+	if booked <= retained {
+		return false
+	}
+	if retained == 0 || booked-retained > 1e-10*max(1, booked) {
+		return true
+	}
+	if retained < 1e-6 {
+		return booked >= 1e-6
+	}
+	micros := func(amount float64) float64 {
+		n := amount * 1e6
+		tolerance := min(64*0x1p-52*n, 1e-6)
+		return math.Round(n + tolerance)
+	}
+	return micros(booked) != micros(retained)
 }
 
 func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) {
@@ -143,8 +173,18 @@ func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) {
 		h.Rows = append(h.Rows, r)
 	}
 	for _, t := range tasks {
+		// Compare the lifetime total against all retained dates, including
+		// expired calls. A full tail may already have rolled into the archive.
+		var retained float64
 		for _, c := range t.calls {
 			add(t.repo, "task", c, false)
+			if c.Status != "simulated" {
+				retained += c.Cost
+				t.recent = t.recent || date >= h.From
+			}
+		}
+		if t.recent && len(t.calls) < taskCallLimit && tokenHistoryCostGap(t.cost, retained) {
+			h.Partial = true
 		}
 	}
 	for _, p := range plans {

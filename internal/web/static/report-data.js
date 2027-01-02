@@ -5,16 +5,17 @@
   const day = t => typeof t==="string" ? Math.floor(Date.parse(t) / DAY) : NaN;
   const date = n => new Date(n * DAY).toISOString().slice(0,10);
   const dollars = new Intl.NumberFormat("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
-  function usd(n) {
+  function usd(n,terms=0) {
     if (!Number.isFinite(n) || n<0) return "—";
     if (n>0 && n<1e-6) return "＜$0.000001";
     // Grouping the same receipts by day or source can put their sum just
     // below a half-microdollar. Correct only display ties, never the ledger.
     const micros=n*1e6;
     const gap=Math.floor(micros)+.5-micros;
-    // A task retains up to 100 calls, a plan window 64. Allow the
-    // rounding error of a full tail, capped at one trillionth of a dollar.
-    const tolerance=Math.min(64*Number.EPSILON*micros,1e-6);
+    // A cross-repository total can span many more calls than a single
+    // task. Allow half an epsilon per addition, with the original allowance
+    // for short tails and a hard ceiling of one trillionth of a dollar.
+    const tolerance=Math.min(Math.max(64,terms/2)*Number.EPSILON*micros,1e-6);
     if (micros<Number.MAX_SAFE_INTEGER && gap>=0 && gap<=tolerance) n=Math.ceil(micros)/1e6;
     return "$"+dollars.format(n || 0);
   }
@@ -28,8 +29,8 @@
     return fraction<.001?"＜0.1%":fraction>.999?"＞99.9%":(fraction*100).toFixed(1)+"%";
   }
   // Allow summation noise, but never call visibly different charges equal.
-  function costMismatch(a,b) {
-    return a!==b && (Math.abs(a-b)>1e-10*Math.max(1,a,b) || usd(a)!==usd(b));
+  function costMismatch(a,b,terms=0) {
+    return a!==b && (Math.abs(a-b)>1e-10*Math.max(1,a,b) || usd(a,terms)!==usd(b,terms));
   }
   const stages = new Map([["code","编码"],["review","审查"],["plan","规划"],["goal","目标规划"]]);
   const pullKey = t => t.repo.toLowerCase()+"#"+t.pr_number;

@@ -44,6 +44,11 @@
 - `node scripts/test-report-data.cjs` 验证时间戳跨 UTC 闰日、同一编号跨响应变化、无效记录不产生筛选项、独立规划和任务调用共享标签时仍各自结算。
 - `go test -run '^$' -bench '^BenchmarkTokenHistory$' -benchmem -cpu=1 -count=5 -benchtime=5x ./internal/pilot` 从锁内读取授权记录到锁外汇总并编码 JSON。每仓 100 项任务，每任务 10 次调用。单日分配次数从 100,063 降至 64，跨 100 天从 100,146 降至 245。完整响应分别保持 26,118 和 2,480,118 字节。逐行校验日期、来源、缓存、费用和计量，条件命中不返回正文。
 
+## 旧任务费用缺口与跨仓核对
+
+- `go test -run '^Test(TokenHistory|TokenArchive)' ./internal/pilot`。旧卷重启后，调度账本有 3 美元，唯一的失败回执估算 1 美元且用量缺失。授权范围内的趋势必须提示不完整，只计 1 次、1 美元。不具备该仓库权限的读者看不到这个缺口。检查无回执、过期活动、旧期费用、满额归档、微小金额、舍入边界与条件缓存。
+- `node scripts/test-report-data.cjs` 和 `node scripts/test-ui.cjs`。两个仓库分别有 94 和 93 个任务，每个任务包含三笔调用，每笔 340 输入、82 输出。核对总计 561 笔、190,740 输入、46,002 输出。分仓加总与逐笔加总的末位不同，页面都应显示 0.105188 美元。对账成功时 JSON 保留原始金额。把分期金额改成 0.10518749999 后应拒绝对账。
+
 ## 归档对账
 
 1. `go test -run '^Test(TokenArchive|TokenHistory|ReportCurrentGrant)' ./internal/pilot ./internal/web`。核对旧桶原值、零费用、极小金额、全归档、混合记录、重启、跨仓库权限、独立规划、撤权、条件缓存与原卷不变。
