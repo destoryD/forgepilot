@@ -5,6 +5,24 @@
   const day = t => typeof t==="string" ? Math.floor(Date.parse(t) / DAY) : NaN;
   const date = n => new Date(n * DAY).toISOString().slice(0,10);
   const dollars = new Intl.NumberFormat("en-US",{minimumFractionDigits:2,maximumFractionDigits:6});
+  // Match the ledger's Neumaier sum for nonnegative charges. Keeping the
+  // running correction outside the result also keeps it out of JSON and
+  // object spreads. A group with a single charge needs no extra storage.
+  const running=new WeakMap();
+  function addCost(row,key,amount) {
+    if(amount===0) return;
+    if(row[key]===0) {
+      row[key]=amount;
+      return;
+    }
+    let sums=running.get(row);
+    if(!sums) running.set(row,sums=Object.create(null));
+    const s=sums[key]??={sum:row[key],correction:0};
+    const next=s.sum+amount;
+    s.correction+=amount>=s.sum?(amount-next)+s.sum:(s.sum-next)+amount;
+    s.sum=next;
+    row[key]=next+s.correction;
+  }
   function usd(n,terms=0) {
     if (!Number.isFinite(n) || n<0) return "—";
     if (n>0 && n<1e-6) return "＜$0.000001";
@@ -198,14 +216,15 @@
         else if (at === prior.at && t.status !== prior.status) prior.status = "unknown";
       }
       const records = t.agent_calls || [];
-      let omitted = 0, tracked = 0;
+      let omitted = 0;
+      const tracked={cost:0};
       for (const r of records) {
         const cost=appendCall(receipt(r),repo,t.id,r?.estimated===true);
         if (cost===null) omitted++;
-        else tracked+=cost;
+        else addCost(tracked,"cost",cost);
       }
       const capped = records.length >= 100;
-      const mismatch = costMismatch(tracked,summary.cost_usd);
+      const mismatch = costMismatch(tracked.cost,summary.cost_usd,records.length);
       if (capped || omitted || mismatch) issues.push({repo,capped,omitted,mismatch});
     }
     // The server sums these same task totals in step order. Retained
@@ -261,5 +280,5 @@
     return provider===undefined?entries:entries.filter(([key])=>JSON.parse(key)[0]===provider);
   }
   window.ForgeReportData = Object.freeze({snapshotOf,usageSnapshotOf,goalUsageSnapshotOf,readReport,readUsage,readGoalUsage,
-    modelOptions,malformed,usd,costShare,costMismatch,costChange,date,day,pullKey,reviewRejected});
+    modelOptions,malformed,usd,addCost,costShare,costMismatch,costChange,date,day,pullKey,reviewRejected});
 })();

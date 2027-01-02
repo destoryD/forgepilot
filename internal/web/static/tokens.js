@@ -459,13 +459,13 @@
       set("goal-cost",usd(goal.cost_usd,retained.calls));
       set("goal-retained",usd(retained.cost,retained.calls));
       set("goal-calls",number(retained.calls));
-      const gap=goal.cost_usd-retained.cost;
+      const gap=window.ForgeReportData.costChange(goal.cost_usd,retained.cost,retained.calls);
       const limits=m=>(m.missing?" · "+number(m.missing)+" 次用量未记录":"")+
         (m.estimated?" · "+number(m.estimated)+" 次估算":"");
       set("goal-note","含归档步骤，不含独立规划。下方筛选仅影响留存明细。"+
         (retained.missing || retained.estimated?"留存调用"+limits(retained)+"。":"")+
         (costMismatch(goal.cost_usd,retained.cost,retained.calls)?
-          "两项费用差额 "+usd(Math.abs(gap))+"，可逐步核对。":""));
+          "两项费用差额 "+usd(Math.abs(gap),retained.calls)+"，可逐步核对。":""));
       el("goal-rows").replaceChildren(...steps.map(({step,task,cost_usd,retained:m})=>{
         const row=node("li");
         const mismatch=costMismatch(cost_usd,m.cost,m.calls);

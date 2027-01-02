@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const {readUsage,modelOptions,malformed,usd,costShare,costMismatch,date}=window.ForgeReportData;
+  const {readUsage,modelOptions,malformed,usd,addCost,costShare,costMismatch,date}=window.ForgeReportData;
   const labels={repo:"仓库",provider:"服务商",model:"模型",agent:"角色"};
   const states={ok:"成功",failed:"失败",interrupted:"中断",simulated:"模拟"};
   const failed=c=>c.status==="failed" || c.status==="interrupted";
@@ -27,24 +27,24 @@
       if(c.status==="simulated") continue;
       terms.total++;
       row.live++;
-      totals.total+=c.cost_usd;
-      row.total+=c.cost_usd;
+      addCost(totals,"total",c.cost_usd);
+      addCost(row,"total",c.cost_usd);
       if(c.estimated) {
         terms.estimated++;
         row.estimatedCalls++;
-        totals.estimated+=c.cost_usd;
-        row.estimated+=c.cost_usd;
+        addCost(totals,"estimated",c.cost_usd);
+        addCost(row,"estimated",c.cost_usd);
       } else {
         terms.unmarked++;
-        totals.unmarked+=c.cost_usd;
+        addCost(totals,"unmarked",c.cost_usd);
       }
       if(failed(c)) {
         terms.failed++;
-        totals.failed+=c.cost_usd;
+        addCost(totals,"failed",c.cost_usd);
       }
       if(c.fallback) {
         terms.fallback++;
-        totals.fallback+=c.cost_usd;
+        addCost(totals,"fallback",c.cost_usd);
       }
     }
     const ranked=Array.from(rows.values()).sort((a,b)=>b.total-a.total ||
@@ -379,7 +379,7 @@
       ledger.textContent="";
       if(!ledger.hidden) {
         const value=s.ledger.get(repo);
-        const diff=value-totals.total, terms=totals.terms.total;
+        const terms=totals.terms.total,diff=window.ForgeReportData.costChange(value,totals.total,terms);
         ledger.textContent="当日调度账本 "+usd(value,terms)+" · "+
           (costMismatch(value,totals.total,terms)?"比留存费用"+(diff>0?"多 ":"少 ")+usd(Math.abs(diff),terms)+"。差额不分配给具体调用。":"与留存费用一致");
       }

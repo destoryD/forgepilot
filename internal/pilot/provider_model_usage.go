@@ -54,10 +54,10 @@ func (r *providerRollup) add(c *CallRecord, planning, estimated bool) {
 		}
 		if r.split {
 			target = group
-			group.usage.record(c, planning, estimated)
+			group.record(c, planning, estimated)
 		}
 	}
-	if r.total.usage.record(c, planning, estimated) {
+	if r.total.record(c, planning, estimated) {
 		target.durations = append(target.durations, c.Duration)
 	}
 }

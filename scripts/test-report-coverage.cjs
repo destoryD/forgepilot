@@ -34,6 +34,7 @@ module.exports=async ({page,url,id,snap})=>{
   const plan=call(1,"goal","规划","outliner",0,0,.25,{},{status:"interrupted",duration_ms:0});
   const report={view:"report",mode:"live",day,spent_usd:.875,repositories:[repo],
     tasks:[{...row,agent_calls:records}],planning_calls:[{repo,estimated:true,estimate_usd:.25,call:plan}]};
+  let currentReport=report;
   const api=url+"/api/**",blocked=[];
   const inject=route=>{
     const req=route.request(),path=req.url().slice(url.length);
@@ -45,8 +46,8 @@ module.exports=async ({page,url,id,snap})=>{
     if(path==="/api/state?view=summary") return send({...summary,tasks:[row],actions:{},task_estimates:{}},"board");
     if(path==="/api/tasks/"+id) return send({...task,...row,logs:[],agent_calls:records},"task");
     if(path==="/api/attempts?id="+id) return route.fulfill({json:{attempts}});
-    if(path==="/api/state?view=report") return send(report,"report");
-    if(path==="/api/state?view=usage") return send(usageFixture(report),"usage");
+    if(path==="/api/state?view=report") return send(currentReport,currentReport===report?"report":"report-903");
+    if(path==="/api/state?view=usage") return send(usageFixture(currentReport),"usage");
     return route.fallback();
   };
   const open=id=>page.evaluate(id=>window.ForgeNavigation.open(id),id);
@@ -156,11 +157,47 @@ module.exports=async ({page,url,id,snap})=>{
     await page.waitForSelector("#costs-ledger");
     assert.match(await page.innerText("#costs-ledger"),/\$50\.000001 · 比留存费用多 ＜\$0\.000001/);
     await page.click("#costs-close");
+    await page.waitForSelector("#task-workspace");
+    // Subtracting close amounts loses digits relative to the difference.
+    // Keep an exact microdollar distinct from a smaller, real charge.
+    for(const [booked,delta] of [[.010001,"$0.000001"],[.0100009,"＜$0.000001"],[.0100015,"$0.000002"]]) {
+      currentReport={...report,spent_usd:booked,planning_calls:[],tasks:[{...row,cost_usd:.01,
+        agent_calls:[call(1,"code","编码","writer",10000,0,.01)]}]};
+      await open("costs");
+      await page.selectOption("#costs-period","today");
+      await page.waitForSelector("#costs-ledger");
+      assert.ok((await page.innerText("#costs-ledger")).includes("比留存费用多 "+delta+"。"));
+      await page.click("#costs-close");
+      await page.waitForSelector("#task-workspace");
+    }
+
+    // The same 903 receipts used by the compact expense and trace tests,
+    // expanded to the full report wire format. No task crossed its call cap.
+    const {usage,charge}=require("./usage-sum-fixture.cjs").large(day);
+    const {labels,tasks,...state}=usage;
+    currentReport={...state,view:"report",tasks:tasks.map(t=>({...t,
+      agent_calls:t.agent_calls.map(({label,input,output,...c})=>({...c,...labels[label],
+        usage:{prompt_tokens:input,completion_tokens:output}}))
+    }))};
+    await open("reports");
+    await field("usage").click();
+    await exact({cost:"$90.300452",today:"$90.300452",month:"$90.300452"});
+    assert.doesNotMatch(await field("coverage").innerText(),/当日调度计费存在差额/);
+    assert.match(await field("body").locator(".rp-cost .rp-column").last().getAttribute("aria-label"),
+      /903 次，费用 \$90\.300452/);
+    const large=await download();
+    assert.equal(large.coverage.daily_mismatch,false);
+    assert.equal(large.metrics.usage_calls,903);
+    for(const amount of [large.metrics.cost_usd,large.period.today_usd,large.period.month_usd,
+      large.period.daily_ledger_usd,large.trend.at(-1).cost_usd]) assert.equal(amount,charge*903);
+    await field("close").click();
     assert.deepEqual(blocked,[]);
   } finally {
     await page.unroute(api,inject);
     await page.setViewportSize(original);
-    await page.reload();
+    // A failed assertion can leave #/reports open. Reloading that fragment
+    // would hide the board and replace the original error with a timeout.
+    await page.goto(url);
     await page.waitForSelector("#rows .task-link");
   }
   console.log("Missing usage, explicit zero and partial cache coverage verified across task, attempt, report and Token views");

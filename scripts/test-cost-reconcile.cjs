@@ -54,8 +54,9 @@ module.exports=async ({page,url,snap})=>{
   };
   const read=async (action,json,status=200,stateTag=tag)=>{
     const endpoint=action==="reconcile"?archive:details;
+    const usageTag=json===usage?'"usage.cost"':'"usage.cost.large"';
     const headers={"Cache-Control":"no-store","X-State-Tag":stateTag,
-      ETag:endpoint===details?'"usage.cost"':'"history.cost.'+reads+'"'};
+      ETag:endpoint===details?usageTag:'"history.cost.'+reads+'"'};
     next={endpoint,reply:status===304?{status,headers}:{status,headers,json}};
     const [res]=await Promise.all([
       page.waitForResponse(r=>r.url()===endpoint),
@@ -188,6 +189,27 @@ module.exports=async ({page,url,snap})=>{
     await load("refresh");
     await read("reconcile",history);
     await check("$0.38085","$0.38076");
+
+    // All 903 receipts are retained. The two repository totals and the
+    // per-call sum represent the same charge despite different low bits.
+    const large=require("./usage-sum-fixture.cjs").large(day),largeTag='"cost-903"';
+    await read("refresh",large.usage,200,largeTag);
+    await page.waitForSelector("#costs-refresh:enabled");
+    await el("period").selectOption("today");
+    assert.equal(await el("total").innerText(),"$90.300452");
+    assert.equal(await el("unmarked").innerText(),"$90.300452");
+    assert.match(await el("ledger").innerText(),/\$90\.300452.*与留存费用一致/);
+    assert.match(await rank.innerText(),/\$90\.300452[\s\S]*903 次调用/);
+    await read("reconcile",{...history,rows:large.rows},200,largeTag);
+    await check("$90.300452","$90.300452","$0.00");
+    for(const id of ["period-count","retained-count"]) {
+      assert.match(await el(id).innerText(),/^903 次调用.*17,684,352 Token/);
+    }
+    for(const [i,amount] of ["$45.300227","$45.000225"].entries()) {
+      await el("repo").selectOption(large.rows[i].repo);
+      await check(amount,amount,"$0.00");
+      assert.match(await el("ledger").innerText(),/与留存费用一致/);
+    }
     assert.deepEqual(unexpected,[]);
   } finally {
     await page.unroute(api,guard);

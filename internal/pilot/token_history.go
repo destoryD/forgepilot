@@ -49,12 +49,12 @@ func (e *Engine) tokenView(actor AccessEntry, prior, projection string) (TaskVie
 	}
 	e.day()
 	tag := actor.ViewTag(e.revisionPulse.tag)
-	salt, prefix := "token-history-v3", `"tokens.`
+	salt, prefix := "token-history-v4", `"tokens.`
 	switch projection {
 	case "token_today":
 		salt, prefix = "token-today-v1", `"token_today.`
 	case "token_month":
-		salt, prefix = "token-month-v1", `"token_month.`
+		salt, prefix = "token-month-v2", `"token_month.`
 	}
 	etag := digest([]any{salt, tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day})
 	view := TaskView{StateTag: tag, ETag: prefix + etag + `"`}
@@ -160,6 +160,9 @@ func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) bool {
 	type key struct{ day, repo, kind string }
 	rows := make(map[key]int, len(h.Rows))
 	for i, r := range h.Rows {
+		// Start the read-side sum at the published archive amount,
+		// just as we would after reopening the same snapshot.
+		h.Rows[i].charges = costSum{}
 		// These are copies of the stored buckets. Keep their exact values
 		// before adding retained calls, including charges too small to
 		// recover by subtracting the retained cost from the merged total.

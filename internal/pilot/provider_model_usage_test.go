@@ -72,6 +72,43 @@ func TestProviderBoundModelUsage(t *testing.T) {
 	}
 }
 
+func TestProviderModelChargeSums(t *testing.T) {
+	// Splitting after a long run must copy the accumulated correction to
+	// the original group as well as continuing the whole-provider sum.
+	for _, split := range []int{1, 450, 901, 903} {
+		p := ProviderSummary{Bindings: []ProviderBinding{{Model: "main"}, {Model: "other"}}}
+		r := newProviderRollup(&p)
+		c := CallRecord{Model: "main", Status: "ok", Cost: .1000005, CacheReadUSD: .0112345, CacheWriteUSD: .0287655,
+			Usage: agent.Usage{Input: 18001, Output: 1583, CacheRead: 2000, CacheWrite: 5000}}
+		for i := range 903 {
+			if i == split {
+				c.Model = "other"
+			}
+			r.add(&c, false, false)
+		}
+		r.fill(&p)
+		check := func(u ProviderUsage, n int) {
+			t.Helper()
+			if u.Calls != n || u.Cost != float64(n)*c.Cost || u.CacheReadUSD != float64(n)*c.CacheReadUSD ||
+				u.CacheWriteUSD != float64(n)*c.CacheWriteUSD {
+				t.Fatalf("split after %d, expected %d charges, got %+v", split, n, u)
+			}
+		}
+		check(p.Usage, 903)
+		want := map[string]int{"main": split}
+		if split < 903 {
+			want["other"] = 903 - split
+		}
+		for _, group := range p.ModelUsage {
+			check(group.Usage, want[group.Model])
+			delete(want, group.Model)
+		}
+		if len(want) > 0 {
+			t.Fatal("missing model costs", want)
+		}
+	}
+}
+
 func TestProviderModelLatencyTransitions(t *testing.T) {
 	// Vary the point at which a second model appears. A recovered placeholder
 	// or an ignored record can be the first entry in that group.

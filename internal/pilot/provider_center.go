@@ -132,11 +132,15 @@ type providerMatch struct {
 type providerTotals struct {
 	usage     ProviderUsage
 	durations []int64
+	charges   costSum
+	reads     costSum
+	writes    costSum
 }
 
-// Record each counter in call order so that splitting into model groups
-// never changes the rounding of a provider's previously reported costs.
-func (u *ProviderUsage) record(c *CallRecord, planning, estimated bool) bool {
+// Keep the sums beside the latency samples so a newly split model
+// group inherits the same accumulated precision as the provider.
+func (t *providerTotals) record(c *CallRecord, planning, estimated bool) bool {
+	u := &t.usage
 	switch c.Status {
 	case "ok":
 	case "failed", "interrupted":
@@ -166,9 +170,9 @@ func (u *ProviderUsage) record(c *CallRecord, planning, estimated bool) bool {
 	addTokens(&u.Output, tokens.Output)
 	addTokens(&u.CacheRead, tokens.CacheRead)
 	addTokens(&u.CacheWrite, tokens.CacheWrite)
-	u.Cost += c.Cost
-	u.CacheReadUSD += c.CacheReadUSD
-	u.CacheWriteUSD += c.CacheWriteUSD
+	t.charges.add(c.Cost)
+	t.reads.add(c.CacheReadUSD)
+	t.writes.add(c.CacheWriteUSD)
 	// Recovery placeholders are not zero-latency samples. The same
 	// distinction applies to standalone planning and ordinary task calls.
 	return c.Status != "interrupted" && c.Duration >= 0 && (!estimated || tokens.Input > 0 || tokens.Output > 0)
@@ -176,6 +180,7 @@ func (u *ProviderUsage) record(c *CallRecord, planning, estimated bool) bool {
 
 func (t *providerTotals) result() ProviderUsage {
 	u := t.usage
+	u.Cost, u.CacheReadUSD, u.CacheWriteUSD = t.charges.value(), t.reads.value(), t.writes.value()
 	if n := len(t.durations); n != 0 {
 		slices.Sort(t.durations)
 		u.DurationSamples = n

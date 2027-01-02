@@ -499,7 +499,10 @@ module.exports=async ({page,url,snap})=>{
     assert.equal(await el("cost").innerText(),"时段费用 $0.080001");
     const detailJSON=JSON.parse(await rawDownload());
     assert.deepEqual([detailJSON.from,detailJSON.to,detailJSON.metrics.calls],[day,day,3]);
-    assert.equal(detailJSON.metrics.cost,.0600005+.01+.01);
+    const sequential=call.cost_usd+single.planning_calls[0].call.cost_usd+single.planning_calls[1].call.cost_usd;
+    assert.equal(sequential,.0600005+.01+.01);
+    assert.equal(single.spent_usd,sequential);
+    assert.equal(detailJSON.metrics.cost,.0800005);
     assert.equal(detailJSON.trend[0].cost,detailJSON.metrics.cost);
     await el("reset").click();
     const bucket=(kind,calls,input,cost_usd)=>({...data.rows[0],day,repo:task.repo,kind,calls,input,
@@ -514,7 +517,8 @@ module.exports=async ({page,url,snap})=>{
     const historyJSON=await save();
     assert.deepEqual([historyJSON.from,historyJSON.to,historyJSON.total.calls,historyJSON.total.archived],[day,day,3,0]);
     assert.equal(historyJSON.total.cost_usd,.02+.0600005);
-    assert.notEqual(historyJSON.total.cost_usd,detailJSON.metrics.cost);
+    assert.notEqual(historyJSON.total.cost_usd,sequential);
+    assert.equal(historyJSON.total.cost_usd,detailJSON.metrics.cost);
     await h("reset").click();
 
     // Only a valid split proves that a zero is measured. An older row with

@@ -1,5 +1,12 @@
 # 测试与验收
 
+## 多仓费用求和与核对
+
+- `go test ./internal/pilot -run 'TestTokenHistoryCostSum|TestTokenArchiveCostSumRestart|TestProviderModelChargeSums|TestReportVisibleLedgerSum'`。分别汇总 903 笔 0.1000005 和 0.1015435 美元的模拟调用。单仓、两仓和部分已归档时，按六位小数显示应为 90.300452 和 91.693781 美元。覆盖旧卷、重启、写入失败回退、缓存标识更新、200 仓授权范围，以及按模型拆分时保留缓存读写费用。
+- `node scripts/test-report-data.cjs`。直接累加 903 笔可能得到 90.30045149999826。另用 301 天、每日三笔的单仓归档测试月度和整期汇总。验证原始精度和导出字段，金额真差一微美元时仍拒绝对账。保留 69 笔和 561 笔样例。
+- Edge 在费用分析、长期趋势峰值追溯和运行报告中核对同一组 903 笔记录的金额与 JSON。检查小于一微美元、恰好一微美元和一微美元半的真实差额。浏览器脚本为 `test-cost-reconcile.cjs`、`test-token-trace.cjs` 和 `test-report-coverage.cjs`。
+- 离线 Linux AMD64 虚拟机运行上述四组 Go 回归。Compose 从 1.108.0 升至开发构建，65 次模拟独立规划增加至 67 次，重建后总计 1,675 Token、0.006030 美元，含归档 75 Token、0.000270 美元。重放和重启没有增加调用。重跑 254 项维护测试。
+
 ## 按仓库应用工作流模板
 
 - `TestWorkflowTemplateRepositoryCatalog` 组合 10 个模板、9 个来源和两种仓库范围。检查重复应用、已停用和改名的角色、六个名额上限，以及固定角色保持原样。`TestWorkflowTemplatesHTTP` 通过两条 API 路径检查权限、范围回显和错误状态。
@@ -12,7 +19,7 @@
 - `node scripts/test-report-data.cjs` 覆盖同时段筛选、同名不同阶段、闰日、仅上期有记录、微美元差额和未知计量。历史用例覆盖 128 个全归档仓库、仓库名大小写合并、权限收窄与导出结构。
 - `scripts/test-ui.cjs` 在 Edge 执行 `test-token-role-comparison.cjs` 与 `test-token-repo-ranking.cjs`。模拟 7 个角色，编码从 9,000 增至 24,150，审查从 11,000 降至 3,000。切换对比保留已选择的明细。缺报、估算、留存受限和撤权分别检查。
 - 仓库样本共 9 笔、10,000 Token，含 6 笔归档。留存排行第一为 `demo/shop`，长期排行第一为 `demo/checkout`，共 6,000 Token。一笔未报用量的失败调用占 16 美元记账额的 75%。检查日月切换、选中零写入仓库再返回、下载内容、权限变化和 320 像素窄屏。
-- `node scripts/bench-token-analysis.cjs` 对本地模拟快照预热 3 次再取 9 次中位数。Windows AMD64、Node 24.24.0 实测 10 万笔调用首次展开角色对比 2.51 毫秒、与分组同时汇总 6.20 毫秒。100 仓库 × 366 天归档汇总及排行 41.52 毫秒，已建索引后查询指定日 0.07 毫秒。只计数据计算时间，结果供复测参考。
+- `node scripts/bench-token-analysis.cjs` 对本地模拟快照预热 3 次再取 9 次中位数。改用补偿求和后，在 Windows AMD64、Node 24.24.0 实测 10 万笔调用首次展开角色对比 3.71 毫秒、与分组同时汇总 10.74 毫秒。100 仓库 × 366 天归档汇总及排行 40.16 毫秒，已建索引后查询指定日 0.08 毫秒。只计数据计算时间，结果供复测参考。
 
 ## 按仓库选择子角色
 

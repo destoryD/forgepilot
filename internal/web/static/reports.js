@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const {readReport,malformed,usd,costMismatch,date,pullKey} = window.ForgeReportData;
+  const {readReport,malformed,usd,addCost,costMismatch,date,pullKey} = window.ForgeReportData;
   const pct = (n,total) => total ? (100*n/total).toFixed(1)+"%" : "—";
   const count = n => n.toLocaleString("en-US");
   const latency = ms => ms == null ? "—" : ms < 1000 ? Math.round(ms)+" ms" : (ms/1000).toFixed(2)+" s";
@@ -15,7 +15,11 @@
     queued:"排队中", running:"执行中", testing:"测试中", reviewing:"审查中", publishing:"发布中",
     awaiting_approval:"待审批", pr_open:"已提 PR", merged:"已合并", closed:"已关闭", failed:"失败", cancelled:"已取消"
   }));
-  const sumCost = rows => rows.reduce((total,r) => total + r.cost_usd,0);
+  function sumCost(rows,key="cost_usd") {
+    const result={total:0};
+    for(const row of rows) addCost(result,"total",row[key]);
+    return result.total;
+  }
 
   function groups(rows,key) {
     const index = new Map();
@@ -65,7 +69,7 @@
     for (const row of rows) {
       const bin = bins[Math.floor((row.day-start)/width)];
       bin.total++;
-      bin.cost_usd += row.cost_usd || 0;
+      addCost(bin,"cost_usd",row.cost_usd || 0);
       if ((row.summary || row).status==="failed") bin.failed++;
     }
     return bins;
@@ -196,7 +200,7 @@
       usage_calls:usageCalls,cache_reported_calls:live.filter(c=>c.cacheReported).length,
       input_tokens:live.reduce((v,c)=>v+c.input,0), output_tokens:live.reduce((v,c)=>v+c.output,0),
       cache_read_tokens:live.reduce((v,c)=>v+c.read,0), cache_write_tokens:live.reduce((v,c)=>v+c.write,0),
-      cache_read_usd:live.reduce((v,c)=>v+c.readUSD,0), cache_write_usd:live.reduce((v,c)=>v+c.writeUSD,0),
+      cache_read_usd:sumCost(live,"readUSD"), cache_write_usd:sumCost(live,"writeUSD"),
       no_tokens:live.length-usageCalls,cost_usd:sumCost(live)
     };
   }

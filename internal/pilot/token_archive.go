@@ -40,6 +40,8 @@ type tokenBucket struct {
 	Write     int64         `json:"write"`
 	Cost      float64       `json:"cost_usd"`
 	Coverage  tokenCoverage `json:"cache_coverage,omitzero"`
+	// Keep the compensation by value for rollback. Only Cost is durable.
+	charges costSum
 }
 
 var errTokenArchive = errors.New("invalid token usage archive")
@@ -255,7 +257,7 @@ func (b *tokenBucket) add(c CallRecord, estimated bool) bool {
 	n.Output += int64(u.Output)
 	n.Read += int64(u.CacheRead)
 	n.Write += int64(u.CacheWrite)
-	n.Cost += c.Cost
+	n.Cost = n.charges.book(n.Cost, c.Cost)
 	if !n.validTotals() {
 		return false
 	}

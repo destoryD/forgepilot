@@ -202,6 +202,7 @@ func (e *Engine) reportLocked(actor AccessEntry) reportView {
 		}
 		out.Planning = &plans
 	}
+	var visible costSum
 	for _, r := range e.cfg.Repos {
 		if !actor.AllowsRepo(r.Name) {
 			continue
@@ -211,9 +212,11 @@ func (e *Engine) reportLocked(actor AccessEntry) reportView {
 		}
 		spent := e.db.RepoSpend[strings.ToLower(r.Name)]
 		out.RepoLimits[r.Name] = reportLedger{spent}
-		out.Spent += spent
+		visible.add(spent)
 	}
-	if !actor.Restricted() {
+	if actor.Restricted() {
+		out.Spent = visible.value()
+	} else {
 		out.Spent = e.db.Spent
 		out.Tasks = make([]reportTask, 0, len(e.db.Tasks))
 	}

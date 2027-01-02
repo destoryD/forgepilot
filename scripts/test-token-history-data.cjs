@@ -152,6 +152,89 @@ assert.deepEqual(raw,original,"summaries must not mutate the authenticated snaps
 }
 
 {
+  // 301 tasks, 3 receipts each. The old running sum falls below the
+  // display boundary by more than the maximum tie correction. Keep the
+  // original two repository buckets to test reconciliation after upgrade.
+  const {usageSnapshotOf,usd}=window.ForgeReportData;
+  const {analyze,bounds,retained,traceTotals}=window.ForgeTokenData;
+  const {costPeriod}=window.ForgeTokenHistoryData;
+  const {rows,usage:wire}=require("./usage-sum-fixture.cjs").large(day);
+  const charge=(18001*4.5+1583*12)/1e6,tag="two-repos",kind="task";
+  const s=usageSnapshotOf(wire),h=snapshot({...raw,rows});
+  const history=summarize(h,{period:"1",unit:"day",repo:"",kind});
+  history.metric="cost_usd";
+  const scope={...traceScope(history,history.series[0]),tag};
+  const slice=retained(s,scope);
+  const original=slice.calls.reduce((sum,c)=>sum+c.cost_usd,0);
+  assert.equal(usd(original,903),"$90.300451");
+  assert.equal(usd(scope.cost_usd,903),"$90.300452");
+  assert.deepEqual(rows.map(r=>r.calls).sort((a,b)=>a-b),[450,453]);
+  const {total,bins,ranked,incomplete}=analyze(slice,{...bounds(slice,"today"),kind,sort:"cost"});
+  assert.deepEqual([total.calls,total.input,total.output,total.missing,incomplete],[903,903*18001,903*1583,0,false]);
+  for(const item of [total,bins[0],ranked[0]]) {
+    assert.equal(item.cost,903*charge);
+    assert.equal(usd(item.cost,item.calls),"$90.300452");
+  }
+  const ledger=traceTotals(slice,scope,tag);
+  assert.deepEqual(ledger,{
+    period:{calls:903,...usage(total.input,total.output,scope.cost_usd)},
+    retained:{calls:903,...usage(total.input,total.output,903*charge)},
+    archived:{calls:0,...usage(0,0,0)}
+  });
+  assert.deepEqual(costPeriod({data:s,tag},{data:h,tag},"1",""),ledger);
+  for(const r of rows) {
+    const selected=costPeriod({data:s,tag},{data:h,tag},"1",r.repo);
+    assert.equal(selected.retained.calls,r.calls);
+    assert.equal(selected.retained.cost_usd,r.calls*charge);
+  }
+  for(const delta of [-1e-6,1e-6]) {
+    const changed=rows.map((r,i)=>i?r:{...r,cost_usd:r.cost_usd+delta});
+    assert.equal(costPeriod({data:s,tag},{data:snapshot({...raw,rows:changed}),tag},"1",""),undefined);
+    assert.equal(traceTotals(slice,{...scope,cost_usd:scope.cost_usd+delta},tag),undefined);
+  }
+  // No accumulator internals may enter a downloaded summary or ledger.
+  const json=JSON.parse(JSON.stringify({total,ledger}));
+  assert.deepEqual(json.ledger,ledger);
+  assert.deepEqual(json.total,{
+    calls:903,reported:903,missing:0,input:903*18001,output:903*1583,total:903*(18001+1583),
+    read:0,write:0,cacheReported:0,invalidCache:0,estimated:0,estimatedCallTokens:0,
+    fallback:0,failed:0,cost:903*charge
+  });
+}
+
+{
+  // Reverse direction: one repo, 301 UTC days, 3 archived calls a day.
+  // Here adding daily subtotals drifts low, while adding calls drifts high.
+  const {day:utc,date,usd}=window.ForgeReportData;
+  const charge=(18001*7.5+1587*10)/1e6,expected=903*charge;
+  const rows=Array.from({length:301},(_,i)=>{
+    const archived_usage=usage(3*18001,3*1587,3*charge);
+    return {...base,day:date(utc(day)-300+i),calls:3,archived:3,...archived_usage,archived_usage};
+  });
+  const original=rows.reduce((sum,r)=>sum+r.cost_usd,0);
+  const sequential=Array(903).fill(charge).reduce((sum,c)=>sum+c,0);
+  assert.ok(original<expected && sequential>expected);
+  assert.equal(usd(original,903),"$136.242382");
+  assert.equal(usd(sequential,903),"$136.242383");
+  const source=snapshot({...raw,from:date(utc(day)-365),rows});
+  for(const unit of ["day","month"]) {
+    const {report,rank}=rankedSummary(source,{repo,kind:"task",period:"366",unit});
+    const downloaded=JSON.parse(JSON.stringify(report));
+    assert.deepEqual(downloaded.total,{
+      calls:903,archived:903,missing:0,estimated:0,failed:0,read:0,write:0,total:903*(18001+1587),
+      ...usage(903*18001,903*1587,expected),archived_usage:usage(903*18001,903*1587,expected),
+      cache_coverage:{known:0,reported:0,unknown:903}
+    });
+    assert.equal(usd(report.total.cost_usd,903),"$136.242383");
+    assert.equal(rank("cost_usd")[0].value,expected);
+    for(const b of downloaded.series.filter(b=>b.calls)) {
+      assert.equal(b.cost_usd,(b.calls/3)*(3*charge));
+      assert.deepEqual(b.archived_usage,usage(b.input,b.output,b.cost_usd));
+    }
+  }
+}
+
+{
   // At $0.50/$1.25 per million, 69 equal planning charges land on a
   // half-microdollar. History starts with the five evicted receipts, while
   // the detail view adds those five after summing the 64 retained calls.
@@ -171,13 +254,16 @@ assert.deepEqual(raw,original,"summaries must not mutate the authenticated snaps
       call:{label:0,time:day+"T12:00:00Z",status:"ok",...sum(1)}}))});
   const slice=retained(report,scope);
   assert.deepEqual([scope.calls,scope.input,scope.output,slice.calls.length],[69,23460,5658,64]);
-  const combined=sum(64).cost_usd+row.archived_usage.cost_usd;
+  const original=slice.calls.reduce((sum,c)=>sum+c.cost_usd,0);
+  assert.equal(original,sum(64).cost_usd);
+  const combined=original+row.archived_usage.cost_usd;
   assert.notEqual(scope.cost_usd,combined,"fixture must exercise different summation orders");
   assert.deepEqual(traceTotals(slice,scope,tag),{
-    period:{calls:69,...sum(69)},retained:{calls:64,...sum(64)},archived:{calls:5,...sum(5)}
+    period:{calls:69,...sum(69)},retained:{calls:64,...sum(64),cost_usd:64*charge},archived:{calls:5,...sum(5)}
   });
   assert.equal(usd(scope.cost_usd),"$0.018803");
   assert.equal(usd(combined),"$0.018803");
+  assert.equal(usd(64*charge+row.archived_usage.cost_usd),"$0.018803");
   // A genuine charge below the rounding boundary still cannot reconcile.
   const lower=.01880249999;
   assert.equal(usd(lower),"$0.018802");
@@ -200,10 +286,13 @@ assert.deepEqual(raw,original,"summaries must not mutate the authenticated snaps
   const slice=retained(report,scope);
   const {total,incomplete}=analyze(slice,{...bounds(slice,"today"),kind,sort:"cost"});
   assert.deepEqual([total.calls,total.input,total.output,total.missing,incomplete],[561,190740,46002,0,false]);
-  assert.notEqual(total.cost,scope.cost_usd,"fixture must exercise different summation orders");
+  const original=slice.calls.reduce((sum,c)=>sum+c.cost_usd,0);
+  assert.notEqual(original,scope.cost_usd,"fixture must exercise different summation orders");
+  assert.equal(total.cost,561*((340*.25+82*1.25)/1e6));
   assert.equal(usd(scope.cost_usd,scope.calls),"$0.105188");
   assert.equal(usd(total.cost,total.calls),"$0.105188");
-  assert.equal(usd(total.cost,1),"$0.105187","a single receipt does not get the multi-call tolerance");
+  assert.equal(usd(original,total.calls),"$0.105188");
+  assert.equal(usd(original,1),"$0.105187","a single receipt does not get the multi-call tolerance");
   assert.deepEqual(traceTotals(slice,scope,tag),{
     period:{calls:561,...usage(190740,46002,scope.cost_usd)},
     retained:{calls:561,...usage(190740,46002,total.cost)},

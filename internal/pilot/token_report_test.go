@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -14,6 +15,30 @@ func reportDelegate(t *testing.T, e *Engine, role string, repositories ...string
 		t.Fatal(err)
 	}
 	return actor
+}
+
+func TestReportVisibleLedgerSum(t *testing.T) {
+	var e Engine
+	e.db.RepoSpend = map[string]float64{}
+	e.db.Spent = 900
+	actor := AccessEntry{Scope: "selected"}
+	fee := .1000005
+	for i := range 201 {
+		name := fmt.Sprintf("org/repo-%03d", i)
+		e.cfg.Repos = append(e.cfg.Repos, Repo{Name: name})
+		if i < 200 {
+			actor.Repositories = append(actor.Repositories, name)
+			e.db.RepoSpend[name] = fee
+		} else {
+			e.db.RepoSpend[name] = 100
+		}
+	}
+	if r := e.reportLocked(actor); r.Spent != fee*200 || len(r.RepoLimits) != 200 || r.Planning != nil {
+		t.Fatalf("scoped ledger %.17g for %d repos", r.Spent, len(r.RepoLimits))
+	}
+	if r := e.reportLocked(AccessEntry{Scope: "all"}); r.Spent != e.db.Spent {
+		t.Fatal("global ledger must retain the authoritative balance")
+	}
 }
 
 func TestReportCurrentGrant(t *testing.T) {

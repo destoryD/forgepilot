@@ -5,6 +5,26 @@ global.window = {};
 require("../internal/web/static/report-data.js");
 const {snapshotOf,malformed,day,date,usd,pullKey} = window.ForgeReportData;
 
+{
+  const {addCost}=window.ForgeReportData;
+  // The sum of the small entries is representable, though adding any one
+  // of them to the larger entry would round it away. Interleave fields.
+  const tiny=2**-56;
+  for(const items of [[1,...Array(16).fill(tiny)],[...Array(16).fill(tiny),1]]) {
+    const row={total:0,subset:0},other={total:1};
+    for(const amount of items) {
+      addCost(row,"total",amount);
+      addCost(row,"subset",amount===1?0:amount);
+      addCost(other,"total",amount===1?0:amount);
+    }
+    const expected={total:1+Number.EPSILON,subset:Number.EPSILON};
+    assert.deepEqual(row,expected);
+    assert.deepEqual(JSON.parse(JSON.stringify(row)),expected);
+    assert.deepEqual(Reflect.ownKeys(row),["total","subset"]);
+    assert.equal(other.total,row.total);
+  }
+}
+
 const at = "2028-03-01T00:17:21.987654321Z";
 const call = {time:at,name:"规划",stage:"plan",provider:"first",model:"one",status:"ok",
   usage:{prompt_tokens:120,completion_tokens:50,cache_read_tokens:20,cache_write_tokens:30},

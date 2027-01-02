@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  const {day,date,malformed}=window.ForgeReportData;
+  const {day,date,malformed,addCost}=window.ForgeReportData;
   const dimensions=["repo","provider","model","agent"];
   // A cache count is meaningful only if at least one call supplied a split.
   // Every settled call has a booked cost (including zero), even without usage.
@@ -75,7 +75,7 @@
     for(const c of s.calls) {
       retained.input+=c.input;
       retained.output+=c.output;
-      retained.cost_usd+=c.cost_usd;
+      addCost(retained,"cost_usd",c.cost_usd);
     }
     if(retained.input+archived.input!==input || retained.output+archived.output!==output ||
         !Number.isFinite(retained.cost_usd) ||
@@ -88,7 +88,7 @@
   }
   function add(row,c) {
     row.calls++;
-    row.cost+=c.cost_usd;
+    addCost(row,"cost",c.cost_usd);
     if (c.estimated) row.estimated++;
     if (c.fallback) row.fallback++;
     if (kinds.failed(c)) row.failed++;

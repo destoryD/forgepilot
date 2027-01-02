@@ -303,7 +303,9 @@ module.exports=async ({page,url,snap})=>{
     assert.ok(!Object.hasOwn(await download(),"trace_totals"));
     console.log("Token expense peak and date traces, zero fees and ranked detail exports verified");
 
-    const sample=require("./usage-sum-fixture.cjs")(day);
+    const usageSum=require("./usage-sum-fixture.cjs"),sample=usageSum(day);
+    assert.equal(sample.sequential.toFixed(6),"0.105187");
+    assert.notEqual(sample.sequential,sample.usage.spent_usd);
     await load(el("tab-history"),{...history,rows:sample.rows});
     await h("reset").click();
     await h("metric").selectOption("cost_usd");
@@ -318,8 +320,37 @@ module.exports=async ({page,url,snap})=>{
     const combined=await download();
     assert.equal(combined.trace_totals.period.calls,561);
     assert.equal(combined.trace_totals.retained.cost_usd,sample.usage.spent_usd);
+    assert.equal(combined.metrics.cost,561*sample.charge);
     assert.notEqual(combined.trace_totals.period.cost_usd,combined.trace_totals.retained.cost_usd);
     console.log("Cross-repository 561-call rounding and unrounded export verified");
+
+    // With 903 calls, naive accumulation misses the half-microdollar tie
+    // by more than the display tolerance and used to hide the whole ledger.
+    const large=usageSum.large(day),full=903*large.charge;
+    assert.equal(large.charge,.1000005);
+    assert.equal(large.sequential.toFixed(6),"90.300451");
+    assert.equal(full.toFixed(6),"90.300452");
+    await load(el("trace-back"),{...history,rows:large.rows});
+    await h("reset").click();
+    await h("metric").selectOption("cost_usd");
+    assert.equal(await h("cost").innerText(),"$90.300452");
+    assert.match(await h("peak").innerText(),/\$90\.300452/);
+    assert.deepEqual(await h("rank-rows").locator(".tu-rank-value").allTextContents(),["$45.300227","$45.000225"]);
+    await load(h("peak-detail"),large.usage);
+    assert.ok(await ledger.isVisible());
+    assert.equal((await ledger.innerText()).match(/\$90\.300452/g)?.length,2);
+    assert.doesNotMatch(await el("trace-note").innerText(),/未能对上/);
+    for(const id of ["cost","cost-basis","groups","detail-summary"]) {
+      assert.match(await el(id).innerText(),/\$90\.300452/,id);
+    }
+    const reconciled=await download();
+    assert.deepEqual(reconciled.trace_totals.retained,{calls:903,input:16254903,output:1429449,cost_usd:full});
+    assert.equal(reconciled.trace_totals.period.cost_usd,large.rows[0].cost_usd+large.rows[1].cost_usd);
+    assert.deepEqual(reconciled.trace_totals.archived,{calls:0,input:0,output:0,cost_usd:0});
+    assert.equal(reconciled.metrics.cost,full);
+    assert.equal(reconciled.trend[0].cost,full);
+    assert.equal(reconciled.groups[0].cost,full);
+    console.log("Cross-repository 903-call expense trace, ranking and exact detail export verified");
 
     // Four different leaders over two dates. On either date the first
     // receipt failed, with an absent split on one and a real zero on the other.

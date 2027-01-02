@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const {day,date,usd,costShare,malformed}=window.ForgeReportData;
+  const {day,date,usd,addCost,costShare,malformed}=window.ForgeReportData;
   const counts=["calls","missing","estimated","failed","archived"];
   const fields=[...counts,"input","output","read","write"];
   const usageFields=["input","output","cost_usd"];
@@ -86,7 +86,9 @@
       if(!row.archived_usage) delete target.archived_usage;
       else if(!target.archived) target.archived_usage={...row.archived_usage};
       else if(target.archived_usage) {
-        for(const k of usageFields) target.archived_usage[k]+=row.archived_usage[k];
+        target.archived_usage.input+=row.archived_usage.input;
+        target.archived_usage.output+=row.archived_usage.output;
+        addCost(target.archived_usage,"cost_usd",row.archived_usage.cost_usd);
       }
     }
     // Rolled-off calls already contribute to every metric. Cache tokens
@@ -96,7 +98,7 @@
       if(!Number.isSafeInteger(target[key])) throw malformed;
     }
     target.total=target.input+target.output;
-    target.cost_usd+=row.cost_usd;
+    addCost(target,"cost_usd",row.cost_usd);
     // Older rows preserve token counts but cannot identify how many calls
     // supplied a cache split. Never infer a count from reads or writes.
     const c=target.cache_coverage;
