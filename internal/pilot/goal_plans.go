@@ -244,7 +244,12 @@ func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req P
 	if err != nil {
 		return offer, result, err
 	}
-	if offer.Revision != req.Revision {
+	// Selecting context may have crossed midnight since the quote's daily
+	// budget was read. Never persist a new-day commitment on that quote.
+	at := now()
+	quotedDay := e.db.Day
+	e.dayAt(at)
+	if offer.Revision != req.Revision || e.db.Day != quotedDay {
 		return offer, result, errors.New("需求、进程、日期、配置或规划记录范围已变化，请先核对原请求和费用，再重新预览估价")
 	}
 	load := e.currentRepoLoad()[req.Repo]
@@ -254,7 +259,7 @@ func (e *Engine) startPlan(ctx context.Context, cancel context.CancelFunc, req P
 	if ctx.Err() != nil {
 		return offer, result, errors.New("请求已取消，未发起规划")
 	}
-	call := CallRecord{Time: e.chargeTime(now()), Name: "规划", Stage: "goal", Model: offer.Model, Provider: offer.Provider, Attempt: 1, Status: "running"}
+	call := CallRecord{Time: e.chargeTime(at), Name: "规划", Stage: "goal", Model: offer.Model, Provider: offer.Provider, Attempt: 1, Status: "running"}
 	receipt := planReceipt{Key: key, Request: request, PlanRecord: PlanRecord{Repo: req.Repo, Estimate: offer.Estimate, Call: call}}
 	prior := e.db.Plans
 	archive := e.db.TokenArchive
@@ -320,9 +325,7 @@ func (e *Engine) DecomposeGoal(ctx context.Context, req PlanRequest) (PlanResult
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.day()
 	p := &e.db.Plans[0]
-	p.Call.Time = e.chargeTime(now())
 	p.Call.Duration = time.Since(start).Milliseconds()
 	p.Call.Usage = draft.Usage.Normalized()
 	p.Call.Cost, p.Call.CacheReadUSD, p.Call.CacheWriteUSD = offer.role.charges(p.Call.Usage)
@@ -349,9 +352,7 @@ func (e *Engine) DecomposeGoal(ctx context.Context, req PlanRequest) (PlanResult
 		p.Call.Status = "ok"
 		p.Steps = plan.Steps
 	}
-	e.db.Spent += p.Call.Cost
-	e.trackRepoSpend(p.Repo, p.Call.Cost)
-	e.settleRole(planClaim, p.Call, p.Estimate)
+	e.settleChargeLocked(planClaim, p.Repo, &p.Call, p.Estimate, now())
 	e.releaseRoles(planClaim)
 	e.releaseModelLocked(offer.seat)
 	e.planCancel = nil

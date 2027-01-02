@@ -379,11 +379,9 @@ func (e *Engine) appendCall(t *Task, rec CallRecord) {
 }
 
 func (e *Engine) recordCallLocked(id string, rec CallRecord, estimate float64) error {
-	e.day()
 	t := e.find(id)
-	rec.Time = e.chargeTime(now())
+	release := min(e.settleChargeLocked(id, t.Repo, &rec, estimate, now()), t.reservation)
 	e.appendCall(t, rec)
-	release := min(e.settleRole(id, rec, estimate), t.reservation)
 	if holds := e.allowance.claims[id]; holds[rec.Name] != nil {
 		// Settlement can only reduce the admitted reservation.
 		t.reservation = min(t.reservation, reservedForTask(holds))
@@ -392,8 +390,6 @@ func (e *Engine) recordCallLocked(id string, rec CallRecord, estimate float64) e
 		t.reservation -= release
 	}
 	e.setReservation(id, t.reservation)
-	e.db.Spent += rec.Cost
-	e.trackRepoSpend(t.Repo, rec.Cost)
 	if e.save() != nil {
 		return errors.New("模型用量未能写入，调度已暂停")
 	}

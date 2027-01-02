@@ -323,8 +323,17 @@ func (e *Engine) setReservation(id string, amount float64) {
 	e.reserved = sumCosts(costs)
 }
 
-// recordCall owns the lock and persists this ledger alongside the ordinary
-// task and global counters. A successful primary releases its unused fallback.
+// Normal settlement takes one instant for the receipt and all three daily
+// ledgers. Crash recovery instead charges the durable start date.
+func (e *Engine) settleChargeLocked(id, repo string, rec *CallRecord, estimate float64, at time.Time) float64 {
+	e.dayAt(at)
+	rec.Time = e.chargeTime(at)
+	e.db.Spent += rec.Cost
+	e.trackRepoSpend(repo, rec.Cost)
+	return e.settleRole(id, *rec, estimate)
+}
+
+// A successful primary releases its unused fallback.
 func (e *Engine) settleRole(id string, rec CallRecord, estimate float64) float64 {
 	if rec.Status == "simulated" {
 		return 0
@@ -399,9 +408,9 @@ func (e *Engine) acquireModel(ctx context.Context, t Task, r role) (func(), erro
 
 // A seat may be granted before another worker reports an overage. Recheck
 // under the same lock as the durable call registration, including on failover.
-func (e *Engine) checkCallBudgetLocked(t Task, r role) error {
+func (e *Engine) checkCallBudgetLocked(t Task, r role, at time.Time) error {
 	cfg, estimate := t.dispatch, r.callEstimate()
-	e.day()
+	e.dayAt(at)
 	hold := e.allowance.claims[t.ID][r.name]
 	if e.fault != nil || hold == nil || hold.slot != cfg.roleSlot(r.name) {
 		return errors.New("模型调用缺少有效预留或存储不可用")
@@ -465,7 +474,7 @@ func (e *Engine) waitModel(ctx context.Context, t Task, r role, limit time.Durat
 			e.mu.Unlock()
 			return nil, fmt.Errorf("%s %w", r.name, errModelSeatTimeout)
 		}
-		if err := e.checkCallBudgetLocked(t, r); err != nil {
+		if err := e.checkCallBudgetLocked(t, r, now()); err != nil {
 			e.mu.Unlock()
 			return nil, err
 		}

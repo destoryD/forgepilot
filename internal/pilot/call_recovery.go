@@ -124,7 +124,8 @@ func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec 
 	if err := e.repairPolicyLocked(t); err != nil {
 		return empty, err
 	}
-	if err := e.checkCallBudgetLocked(t, r); err != nil {
+	at := now()
+	if err := e.checkCallBudgetLocked(t, r, at); err != nil {
 		return empty, err
 	}
 	for _, other := range e.db.Inflight {
@@ -132,7 +133,7 @@ func (e *Engine) beginCall(ctx context.Context, t Task, status, msg string, rec 
 			return empty, errModelReplyLost
 		}
 	}
-	intent := callIntent{TaskID: t.ID, Repo: t.Repo, Attempt: rec.Attempt, AttemptStarted: a.Started, Started: e.chargeTime(now()),
+	intent := callIntent{TaskID: t.ID, Repo: t.Repo, Attempt: rec.Attempt, AttemptStarted: a.Started, Started: e.chargeTime(at),
 		Name: rec.Name, Slot: hold.slot, Stage: rec.Stage, Provider: rec.Provider, Model: rec.Model, Fallback: rec.Fallback, Estimate: r.callEstimate()}
 	// A clock adjustment can occur after the worker claimed the attempt.
 	if intent.Started.Before(a.Started) {
@@ -186,7 +187,7 @@ func (e *Engine) recheckModelRetry(ctx context.Context, t Task, r role, intent c
 	if err := e.repairPolicyLocked(t); err != nil {
 		return err
 	}
-	return e.checkCallBudgetLocked(t, r)
+	return e.checkCallBudgetLocked(t, r, now())
 }
 
 // Keep uncertain responses registered until the worker can stop the attempt
