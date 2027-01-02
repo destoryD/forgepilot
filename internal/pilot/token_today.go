@@ -21,14 +21,25 @@ type tokenToday struct {
 	Output    int64  `json:"output"`
 }
 
-var errTokenToday = errors.New("cannot represent today's token usage")
-
-func (e *Engine) TokenTodayView(actor AccessEntry, prior string) (TaskView, error) {
-	return e.tokenView(actor, prior, true)
+type tokenMonth struct {
+	tokenToday
+	From string  `json:"from"`
+	Cost float64 `json:"cost_usd"`
 }
 
-func (h *tokenHistory) todayJSON() ([]byte, error) {
+var errTokenToday = errors.New("cannot represent dashboard token usage")
+
+func (e *Engine) TokenTodayView(actor AccessEntry, prior string) (TaskView, error) {
+	return e.tokenView(actor, prior, "token_today")
+}
+
+func (e *Engine) TokenMonthView(actor AccessEntry, prior string) (TaskView, error) {
+	return e.tokenView(actor, prior, "token_month")
+}
+
+func (h *tokenHistory) periodJSON() ([]byte, error) {
 	out := tokenToday{View: h.View, Mode: h.Mode, Day: h.Day, Planning: h.Planning, Partial: h.Partial}
+	var cost costSum
 	for _, r := range h.Rows {
 		// Each validated bucket fits in a JS safe integer. Check after
 		// each addition so even a large collection cannot overflow int64.
@@ -38,9 +49,15 @@ func (h *tokenHistory) todayJSON() ([]byte, error) {
 		out.Archived += r.Archived
 		out.Input += r.Input
 		out.Output += r.Output
+		if h.View == "token_month" {
+			cost.add(r.Cost)
+		}
 		if out.Calls > maxTokenCounter || out.Input+out.Output > maxTokenCounter {
 			return nil, errTokenToday
 		}
+	}
+	if h.View == "token_month" {
+		return json.Marshal(tokenMonth{tokenToday: out, From: h.From, Cost: cost.value()})
 	}
 	return json.Marshal(out)
 }

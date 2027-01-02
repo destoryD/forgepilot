@@ -23,6 +23,10 @@
 
 ## 看板和任务用量
 
+运行 `go test ./internal/pilot ./internal/web -run 'TestTokenMonth'`。覆盖 UTC 闰年二月、时区偏移、次月归零、部分缺失、溢出拒绝、只读范围、撤权及两版 API 的独立条件读取。Edge 的 `scripts/test-month-tokens.cjs` 验证切换后才读取本月、旧请求取消、费用与 Token 分开显示和跳转趋势。隔离样例共 8 次，含归档 2 次、缺报 2 次，67,500 Token、2.1305 美元。
+
+用下述基准的 `(today|month)` 筛选复测月度快照。10 万调用分布在 100 天，月初至记账日共 4 天时，月度响应 221 字节，三轮中位约 3.28 ms。全部在同一天时响应 227 字节，中位约 5.79 ms。按实际日期运行时，月内天数和样本量会变化。
+
 在开发分支运行 `go test ./internal/pilot ./internal/web -run 'TestTokenToday|TestTokenHistory'` 和 `node scripts/test-token-data.cjs`。两套 API 路径验证日切、归档、缺报、独立规划可见范围、条件读取、撤权和溢出。完整 Edge 回归包含 `scripts/test-today-tokens.cjs` 与 `scripts/test-task-usage.cjs`。
 
 - 桌面和 320 像素宽的隔离样例中，从看板的 12,500 Token 打开今日趋势，再返回，原任务搜索词保留。另测零调用、全缺报、日期或权限不一致、失败重试。独立的任务样例包含 4 次调用、输入 10,000、输出 2,500、缓存读写 2,000 和 300，留存费用 0.625 美元、累计 0.75 美元。检查弹窗和独立页面。

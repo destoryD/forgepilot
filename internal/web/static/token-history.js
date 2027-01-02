@@ -153,10 +153,10 @@
 
   // Keep only view preferences and a return position across reloads. Do
   // not merge the aggregate with the separately authorized detail report.
-  window.ForgeTokenHistory=(root,status,onTrace,today=false)=>{
+  window.ForgeTokenHistory=(root,status,onTrace,period=defaults.period)=>{
     const el=id=>root.querySelector("#tokens-history-"+id);
     const set=(id,text)=>{el(id).textContent=text;};
-    const choice={...defaults,period:today?"1":defaults.period};
+    const choice={...defaults,period};
     let source,report,returnTo,preferredMetric="tokens";
     // A refresh, page change or metric switch can detach a control before
     // its event runs. Only the controls in the current view can act.

@@ -197,16 +197,20 @@
       </article>
       <div id="today-usage" hidden>
         <div class="today-main">
-          <h2><svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true" fill="currentColor"><rect x="2" y="8" width="4" height="10" rx="1"/><rect x="8" y="2" width="4" height="16" rx="1"/><rect x="14" y="5" width="4" height="13" rx="1"/></svg>今日 Token</h2>
+          <h2><svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true" fill="currentColor"><rect x="2" y="8" width="4" height="10" rx="1"/><rect x="8" y="2" width="4" height="16" rx="1"/><rect x="14" y="5" width="4" height="13" rx="1"/></svg>Token</h2>
+          <select id="today-period" autocomplete="off" aria-label="Token 统计时段">
+            <option value="today">今日</option><option value="month">本月</option>
+          </select>
           <strong id="today-total">—</strong>
         </div>
+        <span id="today-charge" hidden>本月费用 <b id="today-cost"></b></span>
         <div id="today-split" hidden>
           <span>输入 <b id="today-input"></b></span>
           <span>输出 <b id="today-output"></b></span>
         </div>
         <span id="today-note" role="status"></span>
         <button class="plain" type="button" id="today-retry" hidden>重新读取</button>
-        <button class="plain" type="button" id="today-open">查看用量 <span aria-hidden="true">→</span></button>
+        <button class="plain" type="button" id="today-open"><span id="today-link">查看用量</span> <span aria-hidden="true">→</span></button>
       </div>
     </section>
     <section class="panel" aria-label="任务列表">

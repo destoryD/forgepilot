@@ -90,7 +90,7 @@ func benchmarkTokenHistory(b *testing.B, days int) {
 	})
 	// Use the same corpus for the dashboard with its last UTC day visible.
 	// A future persisted day avoids a wall-clock rollover during a run.
-	today := now().UTC().Truncate(24 * time.Hour).AddDate(0, 0, 2)
+	today := now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 2)
 	shift := today.Sub(first.AddDate(0, 0, days-1))
 	e.dayAt(today)
 	for _, task := range e.db.Tasks {
@@ -116,6 +116,26 @@ func benchmarkTokenHistory(b *testing.B, days int) {
 		if json.Unmarshal(v.Body, &got) != nil || got.Partial || got.View != "token_today" || got.Day != today.Format(time.DateOnly) ||
 			got.Calls != n || got.Input != int64(usage.Input)*n || got.Output != int64(usage.Output)*n || got.Archived != 0 {
 			b.Fatalf("unexpected dashboard totals: %+v", got)
+		}
+	})
+	b.Run("month", func(b *testing.B) {
+		var v TaskView
+		var err error
+		b.ReportAllocs()
+		for b.Loop() {
+			v, err = e.TokenMonthView(actor, "")
+			if err != nil || len(v.Body) == 0 {
+				b.Fatal("missing month response", err)
+			}
+		}
+		b.ReportMetric(float64(len(v.Body)), "response-B")
+		var got tokenMonth
+		n := int64(tasks * perTask / days * min(today.Day(), days))
+		firstOfMonth := today.AddDate(0, 0, 1-today.Day()).Format(time.DateOnly)
+		if json.Unmarshal(v.Body, &got) != nil || got.Partial || got.View != "token_month" || got.From != firstOfMonth ||
+			got.Day != today.Format(time.DateOnly) || got.Calls != n || got.Input != int64(usage.Input)*n ||
+			got.Output != int64(usage.Output)*n || math.Abs(got.Cost-float64(n)*charge) > 1e-9 {
+			b.Fatalf("unexpected month totals: %+v", got)
 		}
 	})
 }

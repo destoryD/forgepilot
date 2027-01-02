@@ -37,10 +37,10 @@ type taskUsageTail struct {
 // Read the same scoped, settled sources as the detailed report. Snapshot
 // immutable call tails under the scheduler lock, then group outside it.
 func (e *Engine) TokenHistoryView(actor AccessEntry, prior string) (TaskView, error) {
-	return e.tokenView(actor, prior, false)
+	return e.tokenView(actor, prior, "token_history")
 }
 
-func (e *Engine) tokenView(actor AccessEntry, prior string, today bool) (TaskView, error) {
+func (e *Engine) tokenView(actor AccessEntry, prior, projection string) (TaskView, error) {
 	e.mu.Lock()
 	actor, ok := e.currentActorLocked(actor)
 	if !ok {
@@ -50,8 +50,11 @@ func (e *Engine) tokenView(actor AccessEntry, prior string, today bool) (TaskVie
 	e.day()
 	tag := actor.ViewTag(e.revisionPulse.tag)
 	salt, prefix := "token-history-v3", `"tokens.`
-	if today {
+	switch projection {
+	case "token_today":
 		salt, prefix = "token-today-v1", `"token_today.`
+	case "token_month":
+		salt, prefix = "token-month-v1", `"token_month.`
 	}
 	etag := digest([]any{salt, tag, actor.ID, actor.sessionID, actor.Role, actor.Scope, actor.Repositories, e.db.Day})
 	view := TaskView{StateTag: tag, ETag: prefix + etag + `"`}
@@ -59,22 +62,25 @@ func (e *Engine) tokenView(actor AccessEntry, prior string, today bool) (TaskVie
 		e.mu.Unlock()
 		return view, nil
 	}
-	h := tokenHistory{Mode: e.db.Mode, Planning: e.showPlanning(actor), Day: e.db.Day, Rows: []tokenHistoryRow{}}
-	if today {
-		h.View, h.From = "token_today", h.Day
-	} else {
-		h.View, h.From = "token_history", tokenStart(h.Day)
+	h := tokenHistory{View: projection, Mode: e.db.Mode, Planning: e.showPlanning(actor), Day: e.db.Day, Rows: []tokenHistoryRow{}}
+	switch projection {
+	case "token_today":
+		h.From = h.Day
+	case "token_month":
+		h.From = h.Day[:8] + "01"
+	default:
+		h.From = tokenStart(h.Day)
 	}
 	var tasks []taskUsageTail
 	var plans []PlanRecord
 	if h.Mode == "live" {
 		h.Partial = e.fault != nil
 		if a := e.db.TokenArchive; a != nil {
-			// Archive buckets are sorted by day first. The dashboard needs
-			// only the final day's buckets under the scheduling lock.
+			// The archive is sorted by day first. Exclude earlier days
+			// before copying the requested dashboard period under the lock.
 			start := 0
-			if today {
-				start, _ = slices.BinarySearchFunc(a.Rows, tokenBucket{Day: h.Day}, compareTokenBucket)
+			if projection != "token_history" {
+				start, _ = slices.BinarySearchFunc(a.Rows, tokenBucket{Day: h.From}, compareTokenBucket)
 			}
 			for _, r := range a.Rows[start:] {
 				if actor.AllowsRepo(r.Repo) && (r.Kind == "task" || h.Planning) && r.Day >= h.From && r.Day <= h.Day {
@@ -111,11 +117,11 @@ func (e *Engine) tokenView(actor AccessEntry, prior string, today bool) (TaskVie
 	e.mu.Unlock()
 	representable := h.merge(tasks, plans)
 	var err error
-	if today {
+	if projection != "token_history" {
 		if !representable {
 			return TaskView{}, errTokenToday
 		}
-		view.Body, err = h.todayJSON()
+		view.Body, err = h.periodJSON()
 	} else {
 		view.Body, err = json.Marshal(h)
 	}
@@ -150,13 +156,14 @@ func tokenHistoryCostGap(booked, retained float64) bool {
 // single dashboard number must not silently omit such a charge.
 func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) bool {
 	representable := true
+	compact := h.View == "token_today" || h.View == "token_month"
 	type key struct{ day, repo, kind string }
 	rows := make(map[key]int, len(h.Rows))
 	for i, r := range h.Rows {
 		// These are copies of the stored buckets. Keep their exact values
 		// before adding retained calls, including charges too small to
 		// recover by subtracting the retained cost from the merged total.
-		if r.Archived > 0 && h.View != "token_today" {
+		if r.Archived > 0 && !compact {
 			h.Rows[i].ArchivedUsage = &tokenArchivedUsage{Input: r.Input, Output: r.Output, Cost: r.Cost}
 		}
 		rows[key{r.Day, r.Repo, r.Kind}] = i
@@ -224,7 +231,7 @@ func (h *tokenHistory) merge(tasks []taskUsageTail, plans []PlanRecord) bool {
 	for _, p := range plans {
 		add(p.Repo, "planning", p.Call, p.Estimated)
 	}
-	if h.View != "token_today" {
+	if !compact {
 		slices.SortFunc(h.Rows, func(a, b tokenHistoryRow) int { return compareTokenBucket(a.tokenBucket, b.tokenBucket) })
 	}
 	return representable

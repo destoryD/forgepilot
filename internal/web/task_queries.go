@@ -118,8 +118,12 @@ func taskQueryRoutes(mux *http.ServeMux, e *pilot.Engine) {
 			reply(w, 400, "error", pilot.ErrInvalidTaskQuery.Error())
 			return
 		}
-		if view == "token_today" {
-			v, err := e.TokenTodayView(identity(r), r.Header.Get("If-None-Match"))
+		if view == "token_today" || view == "token_month" {
+			read := e.TokenTodayView
+			if view == "token_month" {
+				read = e.TokenMonthView
+			}
+			v, err := read(identity(r), r.Header.Get("If-None-Match"))
 			writeTaskView(w, v, err)
 			return
 		}

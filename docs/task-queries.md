@@ -33,6 +33,7 @@
 | `/api/state?view=report` | `view` 为 `report`。只含模式、UTC 日期、今日支出、可用仓库、仓库支出和报表所需任务及调用记录。限定仓库身份的今日支出是授权仓库账本之和 |
 | `/api/state?view=usage` | [精简用量快照](api.md#留存用量快照)。保留调用顺序、角色与模型、费用、缓存拆分和授权可见的独立规划 |
 | `/api/state?view=token_today` | [今日 Token](api.md#看板今日-token) 仅包含授权仓库的单日汇总，不返回模型、仓库名或调用明细 |
+| `/api/state?view=token_month` | [本月用量](api.md#看板本月-token) 按 UTC 月初至当前记账日合计 Token 和费用，不含逐笔调用 |
 | `/api/state?view=usage&goal={id}` | [单个目标用量](api.md#单个目标用量)。`id` 使用目标编号，返回 `view` 为 `goal_usage` 的步骤快照 |
 
 请求完整状态时可直接使用 `/api/state`。1.107.0 对状态查询中的空参数段返回 400，包括末尾单独的 `?` 或 `&`。反向代理须完整转发 `view` 和 `goal`，避免丢失目标范围。

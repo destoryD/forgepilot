@@ -184,6 +184,7 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 | GET /api/goals/plan/history | 仅管理员。返回 plans 数组，包含 repo、estimate_usd、estimated、call 和可选 [rejection](#规划拒绝原因)，不返回输入、草稿或幂等键 |
 | GET /api/state?view=summary | [看板摘要](task-queries.md)，不返回任务原文、差异、审批凭据、调用明细与运行日志 |
 | GET /api/state?view=token_today | [看板今日 Token](#看板今日-token)，仅返回当前身份可见的 UTC 当日合计 |
+| GET /api/state?view=token_month | [看板本月 Token](#看板本月-token)，包含本月已记录的用量和费用 |
 | GET /api/state?view=report | 运行报告的只读快照，按授权仓库返回 `tasks[].agent_calls`。仅未限制仓库的实仓管理员可读 `planning_calls[].call`。独立规划已占满 64 个保留位置时，这些管理员可见 `planning_at_cap: true`，运行中的回执仍不返回。读取 `usage.prompt_tokens` 和 `usage.completion_tokens`，可选的 `cache_read_tokens`、`cache_write_tokens` 已含在输入中 |
 | GET /api/state?view=usage | [Token 用量](reports.md#token-用量)与[费用分析](reports.md#费用分析)的[留存用量快照](#留存用量快照)，返回已授权的调用、标签和今日账本 |
 | GET /api/state?view=usage&goal={id} | [单个目标用量](#单个目标用量)，按计划顺序返回各步骤的累计费用和留存调用 |
@@ -377,6 +378,15 @@ Content-Type: application/json
 - `calls` 统计已结算调用，含失败和已归档的调用。`missing` 表示用量未记录，`estimated` 表示含估算，`archived` 为已移出明细窗口的调用。这三项均包含在 `calls` 内，彼此可能重叠。
 - `input` 包含缓存读写，和 `output` 相加是已记录总量。示例有两条用量记录，合计 12,500 Token。若 `partial` 为真，已知数据可能不完整。所有调用均缺报时不能据零值判断没有消耗。
 - 独立 `ETag` 用于条件请求，先复验授权，再决定是否返回 304。用 `X-State-Tag` 及 `day` 与看板摘要核对。返回错误、越权或状态不匹配时清除旧数字。调用次数或合计超出安全整数范围返回 500，不返回伪造的零用量。
+
+## 看板本月 Token
+
+开发分支支持 `GET /api/state?view=token_month` 和 `GET /api/v1/state?view=token_month`。与[今日](#看板今日-token)使用相同字段、权限和条件读取规则。`view` 为 `token_month`，`from` 取当前 UTC 记账月的首日，`cost_usd` 是可见调用的已记账费用，含归档和未记录用量的收费调用。统计包括首尾两日，月度与今日各自使用独立的 `ETag`。不会按任务创建日或浏览器本地时区归月。
+
+```json
+{"view":"token_month","mode":"live","day":"2027-06-17","planning":true,"partial":false,"calls":8,"missing":2,"estimated":1,"archived":2,"input":60000,"output":7500,"from":"2027-06-01","cost_usd":2.1305}
+```
+
 
 ## 留存用量快照
 
