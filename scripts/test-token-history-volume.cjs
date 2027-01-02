@@ -175,6 +175,33 @@ module.exports=async ({page,url,headers,data,config,plans,startControl,stopContr
     assert.deepEqual(exported.total.cache_coverage,{known:65,reported:0,unknown:0});
     assert.ok(Math.abs(exported.total.cost_usd-cost)<1e-9);
     await snap("token-history-volume");
+    // After an actual restart, the same authorized API must confirm the
+    // summary with a conditional GET before the browser writes the file.
+    const [verified,download]=await Promise.all([
+      page.waitForResponse(url+"/api/tokens/history"),page.waitForEvent("download"),
+      page.click("#tokens-history-rank-csv")
+    ]);
+    assert.equal(verified.status(),304);
+    const validator=verified.headers().etag;
+    assert.ok(validator);
+    assert.equal(verified.request().headers()["if-none-match"],validator);
+    assert.equal(download.suggestedFilename(),"forgepilot-token-repositories-"+exported.from+"-"+exported.to+".csv");
+    const csv=fs.readFileSync(await download.path(),"utf8");
+    assert.equal(csv.charCodeAt(0),0xfeff);
+    assert.doesNotMatch(csv,/独立规划留存边界复测|核对归档与恢复|idempotency_key|planner-v1|fake-model|fake-github/);
+    const [head,record,...tail]=csv.slice(1).split("\r\n");
+    assert.deepEqual(tail,[""]);
+    const values=record.split(","),names=head.split(",");
+    assert.equal(names.length,values.length);
+    const entry=Object.fromEntries(names.map((key,i)=>[key,values[i]]));
+    assert.deepEqual(entry,{
+      from_utc:exported.from,to_utc:exported.to,source:"all",metric:"tokens",rank:"1",repo:brief.repo,
+      calls:"65",archived_calls:"1",missing_calls:"0",estimated_calls:"0",failed_calls:"0",
+      input_tokens:"22100",output_tokens:"5330",total_tokens:"27430",cache_read_tokens:"",cache_write_tokens:"",
+      cost_usd:String(exported.total.cost_usd),archived_input_tokens:"340",archived_output_tokens:"82",
+      archived_cost_usd:String(single.cost_usd),cache_known_calls:"65",cache_reported_calls:"0",cache_unknown_calls:"0",partial:"false"
+    });
+    console.log("Repository CSV on the authenticated history API verified after restart");
     // Keep the same authorized daily totals when changing the chart, even
     // if the test receipts span more than one UTC day.
     await page.selectOption("#tokens-history-metric","cost_usd");

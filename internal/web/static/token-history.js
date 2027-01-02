@@ -6,7 +6,11 @@
   const usageFields=["input","output","cost_usd"];
   const number=n=>n.toLocaleString("zh-CN");
   const amount=(r,k)=>r.calls>r.missing?number(r[k]):"—";
-  const cacheAmount=r=>r.read || r.write || r.cache_coverage.reported ? number(r.read)+" / "+number(r.write) : "—";
+  function cacheAmount(r) {
+    const read=available(r,"read"),write=available(r,"write");
+    if(!read && !write) return "—";
+    return (read?number(r.read):"—")+" / "+(write?number(r.write):"—");
+  }
   function coverage({known,reported}) {
     if(!known) return "未知";
     const pct=100*reported/known;
@@ -188,7 +192,7 @@
 
   // Keep only view preferences and a return position across reloads. Do
   // not merge the aggregate with the separately authorized detail report.
-  window.ForgeTokenHistory=(root,status,onTrace,period=defaults.period)=>{
+  window.ForgeTokenHistory=(root,status,onTrace,period=defaults.period,onRank)=>{
     const el=id=>root.querySelector("#tokens-history-"+id);
     const set=(id,text)=>{el(id).textContent=text;};
     const choice={...defaults,period};
@@ -259,6 +263,7 @@
     }
 
     function render(target,rankDate) {
+      onRank?.();
       report=rank=point=undefined;
       const box=el("results");
       box.hidden=true;
@@ -335,8 +340,11 @@
               <option value="period">整个时段</option>
               <option value="point">图中分期</option>
             </select>
+            <button type="button" class="plain" id="tokens-history-rank-csv" disabled
+              aria-describedby="tokens-history-rank-range tokens-history-rank-csv-note">导出仓库 CSV</button>
           </div>
           <p id="tokens-history-rank-range"></p>
+          <p id="tokens-history-rank-csv-note" role="status" hidden></p>
           <p id="tokens-history-rank-empty" hidden>当前范围暂无调用记录。</p>
           <ol id="tokens-history-rank-rows"></ol>
           <nav aria-label="仓库贡献排行翻页">
@@ -435,6 +443,9 @@
       set("rank-range",label(bin || report)+" · UTC · "+(cost?"记账费用":metrics[metric]+"（Token）")+
         " · "+number(ranked.length)+" 个仓库 · 占比按已记录数值计算，含归档"+basis);
       el("rank-empty").hidden=!!ranked.length;
+      // Export exactly this authorized ranking, including off-page rows.
+      // Pin the metric as the chart can change without rebuilding the filters.
+      onRank?.({report:{...report,metric},bin,rows:ranked});
       const size=6,prev=el("rank-prev"),next=el("rank-next");
       prev.parentElement.hidden=ranked.length<=size;
       function page(start) {

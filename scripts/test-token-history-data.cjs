@@ -87,6 +87,20 @@ for(const b of [retained.total,...retained.series,traceScope(retained,retained.s
 }
 assert.deepEqual(raw,original,"summaries must not mutate the authenticated snapshot");
 
+const repoHeader="\uFEFFfrom_utc,to_utc,source,metric,rank,repo,calls,archived_calls,missing_calls,estimated_calls,failed_calls,"+
+  "input_tokens,output_tokens,total_tokens,cache_read_tokens,cache_write_tokens,cost_usd,"+
+  "archived_input_tokens,archived_output_tokens,archived_cost_usd,cache_known_calls,cache_reported_calls,cache_unknown_calls,partial";
+function repositoryCSV(report,metric,rows,bin) {
+  const before=JSON.stringify({report,rows});
+  const csv=[...window.ForgeTokenData.repoCSV({...report,metric},bin,rows)].join("");
+  assert.equal(JSON.stringify({report,rows}),before);
+  const lines=csv.split("\r\n");
+  assert.equal(lines.shift(),repoHeader);
+  assert.equal(lines.pop(),"");
+  assert.equal(lines.length,rows.length);
+  return lines;
+}
+
 {
   // A fully archived repository still leads by cost. Mixed-case storage
   // keys merge only within this authenticated response, at the first name.
@@ -108,6 +122,13 @@ assert.deepEqual(raw,original,"summaries must not mutate the authenticated snaps
   assert.deepEqual(costs.map(r=>[r.calls,r.archived,r.missing,r.estimated]),[[1,1,0,0],[5,3,2,2],[1,0,0,0],[1,1,1,0]]);
   assert.deepEqual(costs[1].archived_usage,usage(5,3,.75));
   assert.deepEqual(costs[1].cache_coverage,{known:1,reported:1,unknown:2});
+  const prefix=[from,day,"all","cost_usd"];
+  assert.deepEqual(repositoryCSV(report,"cost_usd",costs),[
+    [...prefix,1,other,1,1,0,0,0,50,2,52,3,"",9,50,2,9,0,0,1,true],
+    [...prefix,2,repo,5,3,2,2,2,32,11,43,0,5,1.5,5,3,.75,1,1,2,true],
+    [...prefix,3,tiny,1,0,0,0,0,1,90,91,"","","1e-18",0,0,0,1,0,0,true],
+    [...prefix,4,zero.repo,1,1,1,0,1,"","","","","",0,"","",0,0,0,0,true]
+  ].map(r=>r.join(",")));
   // No usage is different from an explicit zero, including for an old
   // read-only aggregate without the count of reported cache splits.
   const values=(metric,point)=>rank(metric,point).map(r=>[r.repo,r.value]);
@@ -129,11 +150,16 @@ assert.deepEqual(raw,original,"summaries must not mutate the authenticated snaps
   const planning=rankedSummary(source,{...choice,kind:"planning"});
   assert.deepEqual(planning.rank("cost_usd").map(r=>[r.repo,r.value,r.share]),[[repo,.5,"100.0%"]]);
   assert.equal(planning.rank("tokens")[0].value,null);
+  const march=planning.report.series.at(-1);
+  assert.deepEqual(repositoryCSV(planning.report,"cost_usd",planning.rank("cost_usd",march),march),[
+    [kept.day,day,"planning","cost_usd",1,repo,1,1,1,1,1,"","","","","",.5,"","",.5,0,0,0,true].join(",")
+  ]);
   assert.deepEqual(rankedSummary(source,{...choice,repo:other,period:"month"}).rank("tokens"),[]);
   const restricted=snapshot({...raw,planning:false,rows:[old]});
   const visible=rankedSummary(restricted,{...choice,unit:"day"});
   assert.deepEqual(visible.rank("tokens").map(r=>r.repo),[other]);
   assert.deepEqual(visible.rank("tokens",visible.report.series[1]),[],"no calls in this bin");
+  assert.deepEqual(repositoryCSV(visible.report,"tokens",[],visible.report.series[1]),[]);
   reject(()=>visible.rank("tokens",feb));
   reject(()=>rank("cost"));
   reject(()=>snapshot({...raw,planning:false,rows:[paid]}));
@@ -149,6 +175,29 @@ assert.deepEqual(raw,original,"summaries must not mutate the authenticated snaps
   assert.deepEqual(rank("tokens").map(r=>r.repo),rows.map(r=>r.repo).reverse());
   assert.ok(rank("output",report.series[0]).every(r=>r.value===0 && r.share==="—"));
   assert.equal(report.total.archived,128);
+  const csv=repositoryCSV(report,"tokens",rank("tokens"));
+  for(const [i,line] of csv.entries()) {
+    const n=128-i;
+    assert.equal(line,[from,day,"task","tokens",i+1,rows[n-1].repo,1,1,0,0,0,
+      n,0,n,"","",0,n,0,0,0,0,1,false].join(","));
+  }
+}
+
+{
+  // Preserve one-sided legacy cache evidence and distinguish missing
+  // archive splits from a known zero. Only the repository name is text.
+  const legacy={...all,write:4};
+  delete legacy.archived_usage;
+  const name='\u200b＋a,"quoted"/repo';
+  const known={...kept,repo:name,cache_coverage:{known:1,reported:1}};
+  const {report,rank}=rankedSummary(snapshot({...raw,rows:[known,legacy]}),
+    {period:"30",unit:"day",kind:"task",repo:""});
+  const ranked=rank("write");
+  ranked[0].model=ranked[0].task_id="not a CSV column";
+  assert.deepEqual(repositoryCSV(report,"write",ranked),[
+    [from,day,"task","write",1,repo,1,1,0,0,0,16,4,20,"",4,.125,"","","",0,0,1,false].join(","),
+    [from,day,"task","write",2,'"\'\u200b＋a,""quoted""/repo"',1,0,0,0,0,11,2,13,0,0,.25,0,0,0,1,1,0,false].join(",")
+  ]);
 }
 
 {

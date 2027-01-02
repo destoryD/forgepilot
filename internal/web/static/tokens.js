@@ -181,7 +181,7 @@
       el("export").disabled=!canExport;
     },target=>{
       if(page.open && longTerm && !active) switchView(false,{...target,tag:historyTag});
-    },historyPeriod);
+    },historyPeriod,bindRankCSV);
     const choices=new Map();
     const filters=()=>Object.fromEntries(dimensions.filter(k=>el(k).value.startsWith(":")).map(k=>[k,el(k).value.slice(1)]));
     function options(key,items,prior=choices.get(key)||"") {
@@ -397,9 +397,12 @@
       const fine=dimensions.slice(1).filter(k=>el(k).value).length+Number(el("meter").value!=="all");
       set("advanced",(el("extra").hidden?"更多筛选":"收起筛选")+(fine?" ("+fine+")":""));
     }
-    function clearResults() {
+    function cancelCSV() {
       csvCheck?.abort();
       csvCheck=undefined;
+    }
+    function clearResults() {
+      cancelCSV();
       el("csv").disabled=true;
       set("csv","导出逐笔 CSV");
       el("csv-note").hidden=true;
@@ -709,13 +712,35 @@
       set("csv-note",message);
       el("csv-note").hidden=false;
     }
-    el("csv").onclick=async()=>{
-      if(active || csvCheck || longTerm || !validated || !result?.total.calls) return;
+    function bindRankCSV(selection) {
+      cancelCSV();
+      if(!selection) return;
+      const button=el("history-rank-csv"),message=el("history-rank-csv-note");
+      const {report,bin,rows}=selection;
+      const note=text=>{
+        message.textContent=text;
+        message.hidden=!text;
+      };
+      button.disabled=!rows.length || !validated;
+      note(rows.length && !validated?"无法验证数据版本，仓库导出需要服务端返回 ETag。":"");
+      button.onclick=function exportRanking() {
+        if(!longTerm || !rows.length || !page.contains(button) || button.onclick!==exportRanking) return;
+        return exportCSV(button,note,()=>{
+          const {from,to}=bin || report;
+          const parts=window.ForgeTokenData.repoCSV(report,bin,rows);
+          download(new Blob(parts,{type:"text/csv;charset=utf-8"}),
+            "forgepilot-token-repositories-"+from+"-"+to+".csv");
+          note("已生成 "+number(rows.length)+" 个仓库的汇总，含归档。空白数值表示未知。");
+        });
+      };
+    }
+    async function exportCSV(button,note,generate) {
+      if(!page.open || active || csvCheck || !validated || button.disabled) return;
       const controller=csvCheck=new AbortController();
       const prior=validated;
-      el("csv").disabled=true;
-      csvNote("正在核对当前权限和用量记录…");
-      const current=()=>page.open && controller===csvCheck;
+      button.disabled=true;
+      note("正在核对当前权限和用量记录…");
+      const current=()=>page.open && controller===csvCheck && validated===prior;
       function blocked(message) {
         clear();
         set("error",message);
@@ -724,7 +749,8 @@
       try {
         // Only a matching authenticated 304 can authorize the exact rows
         // being viewed. A 200 may narrow the scope or remap label indices.
-        const next=goalID?await readGoalUsage(goalID,controller.signal,prior):await readUsage(controller.signal,prior);
+        const next=longTerm?await resource(prior.path,undefined,controller.signal,prior):
+          goalID?await readGoalUsage(goalID,controller.signal,prior):await readUsage(controller.signal,prior);
         if(!current()) return;
         if(next.data!==prior.data || next.etag!==prior.etag) {
           blocked("用量记录或可见范围已变化。请刷新并核对筛选后再导出。");
@@ -736,16 +762,22 @@
         return;
       }
       try {
+        generate();
+      } catch {
+        note("无法生成 CSV，请缩小日期范围后重试。");
+      } finally {
+        csvCheck=undefined;
+        button.disabled=false;
+      }
+    }
+    el("csv").onclick=()=>{
+      if(longTerm || !result?.total.calls) return;
+      return exportCSV(el("csv"),csvNote,()=>{
         const parts=window.ForgeTokenData.callCSV(s,result,el("sort").value);
         download(new Blob(parts,{type:"text/csv;charset=utf-8"}),
           "forgepilot-token-calls-"+date(result.start)+"-"+date(result.end)+".csv");
         csvNote("已生成 "+number(result.total.calls)+" 条留存调用。空白用量表示未知，缓存已计入输入。");
-      } catch {
-        csvNote("无法生成 CSV，请缩小日期范围后重试。");
-      } finally {
-        csvCheck=undefined;
-        el("csv").disabled=false;
-      }
+      });
     };
     for(const id of [...dimensions,"group","kind","meter","sort","period","from","to"]) el(id).onchange=()=>{
       if(["period","from","to"].includes(id)) back=undefined;

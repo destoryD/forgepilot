@@ -532,7 +532,7 @@ module.exports=async ({page,url,snap})=>{
     const cacheReads=reads.length;
     await stat("total",100);
     await cache("22 / 0","2 / 3（66.7%）",1,1);
-    assert.match(await rowCache(0).innerText(),/12 \/ 0\s*拆分覆盖 未知 · 无法核对 1/);
+    assert.match(await rowCache(0).innerText(),/12 \/ —\s*拆分覆盖 未知 · 无法核对 1/);
     assert.match(await rowCache(1).innerText(),/10 \/ 0\s*拆分覆盖 1 \/ 1（100%）/);
     assert.match(await rowCache(2).innerText(),/—\s*拆分覆盖 0 \/ 1（0%） · 未见拆分 1/);
     assert.match(await rowCache(3).innerText(),/0 \/ 0\s*拆分覆盖 1 \/ 1（100%）/);
@@ -583,15 +583,18 @@ module.exports=async ({page,url,snap})=>{
     await h("reset").click();
     assert.equal(await h("metric").inputValue(),"tokens");
     await choose("period","month",25);
-    await cache("12 / 0","未知",0,1);
+    await cache("12 / —","未知",0,1);
     await choose("metric","read",25);
     await trend("read","每日缓存读取",/12 Token · 2027-01-01/,1);
     assert.equal(reads.length,cacheReads);
     assert.deepEqual(unexpected,[]);
     await h("reset").click();
     await load({...data,rows:[{...absent,calls:2,read:10,archived:1}]});
-    await cache("10 / 0","0 / 1（0%）",1,1);
+    await cache("10 / —","0 / 1（0%）",1,1);
     assert.deepEqual((await save()).total.cache_coverage,{known:1,reported:0,unknown:1});
+    await load({...data,rows:[{...legacy,read:0,write:7}]});
+    await cache("— / 7","未知",0,1);
+    assert.match(await rowCache(0).innerText(),/— \/ 7\s*拆分覆盖 未知 · 无法核对 1/);
 
     // The preferred metric survives filters with no data for that metric.
     // Zero-cost, unmetered calls are still exportable even without a chart.

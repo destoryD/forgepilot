@@ -1,5 +1,13 @@
 # 测试与验收
 
+## 仓库汇总 CSV
+
+- `node scripts/test-token-history-data.cjs` 验证 128 个仓库的顺序、整期和分期、旧归档缺少拆分、缺报与零值、费用原始精度、空时段及表格公式防护。
+- Edge 运行 `scripts/test-token-repo-csv.cjs`。在第二页导出七仓，检查 24 列、10 次调用含 3 次归档、输入 9,015、输出 985 和合计 15 美元。另查非峰值日、单仓、变更指标及来源。请求中途改筛选应取消下载，权限撤回、数据变化、版本不一致均应清空旧内容。检查桌面和 320 像素宽度。
+- `scripts/test-token-history.cjs` 检查旧汇总只有读取或只有写入数时，另一项显示「—」。另有明确拆分的零值与旧数据混合时保留已知值，并列出无法核对的次数。
+- `scripts/test-token-history-volume.cjs` 通过本机模拟模型完成 65 次独立规划。重启后在浏览器下载仓库 CSV，确认登录态下的 `GET /api/tokens/history` 条件读取返回 304。对照 JSON 核对 22,100 输入、5,330 输出、合计 27,430 Token 和记账金额，已归档的一次计入 422 Token。
+
+
 ## 多仓费用求和与核对
 
 - `go test ./internal/pilot -run 'TestTokenHistoryCostSum|TestTokenArchiveCostSumRestart|TestProviderModelChargeSums|TestReportVisibleLedgerSum'`。分别汇总 903 笔 0.1000005 和 0.1015435 美元的模拟调用。单仓、两仓和部分已归档时，按六位小数显示应为 90.300452 和 91.693781 美元。覆盖旧卷、重启、写入失败回退、缓存标识更新、200 仓授权范围，以及按模型拆分时保留缓存读写费用。

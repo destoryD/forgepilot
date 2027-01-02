@@ -103,8 +103,8 @@
 #tokens-page :is(#tokens-empty,#tokens-history-empty) {text-align:center}
 .tu-line,.tu-meta,.tu-legend,#tokens-page nav {display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap}
 .tu-line > *, .tu-filters label {min-width:0}
-#tokens-page #tokens-csv {min-height:34px}
-#tokens-page #tokens-csv:disabled {color:var(--muted);cursor:default}
+#tokens-page :is(#tokens-csv,#tokens-history-rank-csv) {min-height:34px}
+#tokens-page :is(#tokens-csv,#tokens-history-rank-csv):disabled {color:var(--muted);cursor:default}
 .tu-filters {
   grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) minmax(0,1fr) auto auto;
   align-items:end;gap:12px 16px
@@ -293,6 +293,7 @@
 /* The period and chart cursor share one repository ranking. */
 #tokens-history-ranking,#tokens-history-rank-title {scroll-margin-top:calc(var(--page-top) + 18px)}
 #tokens-page #tokens-history-rank-range {margin:6px 0 12px}
+#tokens-page #tokens-history-rank-csv-note {margin:-5px 0 12px}
 #tokens-history-rank-all {min-height:34px}
 #tokens-history-rank-rows {list-style:none;padding:0}
 #tokens-history-rank-rows li {
@@ -321,5 +322,5 @@
 @media(max-width:600px) {
   #tokens-history-rank-title {flex-basis:100%}
   #tokens-history-rank-rows li {grid-template-columns:minmax(0,1fr);gap:7px;padding:10px 0}
-  #tokens-history-rank-all,#tokens-page .tu-rank-name button {min-height:38px}
+  #tokens-history-rank-all,#tokens-page #tokens-history-rank-csv,#tokens-page .tu-rank-name button {min-height:38px}
 }

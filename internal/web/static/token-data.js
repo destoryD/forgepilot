@@ -241,5 +241,25 @@
     }
     if(lines.length) yield lines.join("");
   }
-  window.ForgeTokenData=Object.freeze({analyze,roleTotals,bounds,dimensions,hasMetric,callMetric,callOrder,retained,traceTotals,taskTotals,goalTotals,callCSV});
+  // Use the complete authorized ranking in its original order. A legacy
+  // positive cache count does not prove the other counter was reported.
+  function* repoCSV(report,bin,rows) {
+    yield "\uFEFFfrom_utc,to_utc,source,metric,rank,repo,calls,archived_calls,missing_calls,estimated_calls,failed_calls,"+
+      "input_tokens,output_tokens,total_tokens,cache_read_tokens,cache_write_tokens,cost_usd,"+
+      "archived_input_tokens,archived_output_tokens,archived_cost_usd,cache_known_calls,cache_reported_calls,cache_unknown_calls,partial\r\n";
+    const {from,to}=bin || report;
+    for(const [i,r] of rows.entries()) {
+      const measured=r.calls>r.missing,c=r.cache_coverage;
+      // No evictions means an exact zero. With evictions the archived
+      // charge can be known even if none of those calls reported tokens.
+      const archive=r.archived ? r.archived_usage : {input:0,output:0,cost_usd:0};
+      const archivedTokensKnown=!r.archived || archive?.input>0 || archive?.output>0;
+      yield [from,to,report.kind,report.metric,i+1,csvText(r.repo),r.calls,r.archived,r.missing,r.estimated,r.failed,
+        measured?r.input:null,measured?r.output:null,measured?r.total:null,
+        (r.read || c.reported)?r.read:null,(r.write || c.reported)?r.write:null,r.cost_usd,
+        archivedTokensKnown?archive.input:null,archivedTokensKnown?archive.output:null,archive?.cost_usd,
+        c.known,c.reported,c.unknown,report.partial].join(",")+"\r\n";
+    }
+  }
+  window.ForgeTokenData=Object.freeze({analyze,roleTotals,bounds,dimensions,hasMetric,callMetric,callOrder,retained,traceTotals,taskTotals,goalTotals,callCSV,repoCSV});
 })();
