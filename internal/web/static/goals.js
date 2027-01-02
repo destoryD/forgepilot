@@ -134,6 +134,23 @@
         </details>
         <div id="goal-steps"></div>
         <button id="goal-add" type="button" class="btn">${icon("plus")}添加任务</button>
+        <section id="goal-estimate-box" aria-label="目标首轮预留">
+          <div class="ge-tools">
+            <button type="button" class="btn" id="goal-estimate" aria-controls="goal-estimate-result" aria-describedby="goal-estimate-help">试算首轮预留</button>
+            <button type="button" class="plain" id="goal-estimate-exit" aria-describedby="goal-estimate-help" hidden>退出试算</button>
+          </div>
+          <p id="goal-estimate-help" class="goal-help">仅试算已填入的任务，不调用模型，不占用额度。也可直接创建。</p>
+          <p id="goal-estimate-note" role="status" hidden></p>
+          <div id="goal-estimate-result" hidden>
+            <dl>
+              <div><dt>首轮预留合计</dt><dd id="goal-estimate-total"></dd></div>
+              <div><dt>今日剩余任务名额</dt><dd id="goal-estimate-remaining"></dd></div>
+              <div><dt>路由超限步骤</dt><dd id="goal-estimate-blocked"></dd></div>
+            </dl>
+            <ol id="goal-estimate-rows"></ol>
+            <p class="goal-help" id="goal-estimate-scope"></p>
+          </div>
+        </section>
         <p id="goal-guidance"></p>
       </div>
       <footer>
@@ -151,6 +168,10 @@
   let board, selected, timer, serial = 0, counter = 0, loading = false, saving = false, dirty = false;
   let taskChoice = 0, layered = false;
   let lastRender, boardCache, boardRequest, focusTimer, baseRequest;
+  const estimateEl = id => byId(id ? "goal-estimate-"+id : "goal-estimate");
+  // An opted-in draft needs a matching quote until the user explicitly
+  // exits. A failed refresh must never turn it into an ordinary submission.
+  let estimate;
   let usageOrigin, usageReturn;
   const filters=byId("goal-filters"), query=byId("goal-filter-query"), repoFilter=byId("goal-filter-repo");
   const stateFilter=byId("goal-filter-state"), clearFilter=byId("goal-filter-reset");
@@ -165,7 +186,7 @@
   let lookupOnly=false;
   function setLookupOnly(on) {
     lookupOnly=on;
-    for (const id of ["goal-split","goal-import","goal-steps","goal-add","goal-guidance","goal-submit","goal-base-row",
+    for (const id of ["goal-split","goal-import","goal-steps","goal-add","goal-estimate-box","goal-guidance","goal-submit","goal-base-row",
       "goal-plan-selection","goal-plan-apply"]) byId(id).hidden=on;
     byId("goal-recover-note").hidden=!on;
     ai("apply").disabled=on;
@@ -329,7 +350,7 @@
     ai("again").disabled=readOnly || active || !!state?.restore_required;
     ai("confirm").disabled=readOnly || active || !canConfirm();
     ai("restore").hidden=!state?.restore_required;
-    byId("goal-submit").disabled=lookupOnly || saving || active;
+    updateCreation(active);
   }
   function dropReplacement() {
     if (rejectedPlan || quote?.replacement || planning?.replacement) clearPlan();
@@ -696,7 +717,7 @@
     form.reset();
     form.hidden = true;
     form.querySelector(".body").inert = false;
-    byId("goal-submit").disabled = false;
+    clearEstimate();
     steps.replaceChildren();
     byId("goal-repo").replaceChildren();
     byId("goal-base").textContent="";
@@ -1265,6 +1286,7 @@
     return {title:find("title"),description:find("description"),milestone:find("milestone"),priority:find("priority")};
   }
   function dependencies() {
+    invalidateEstimate();
     const nodes = [...steps.children];
     const titles = nodes.map(node=>{
       const title=fields(node).title;
@@ -1329,6 +1351,7 @@
       if (fresh!==draftBase()) {
         if (!window.confirm("将 "+option.value+" 的基准分支从 "+(draftBase() || "未知")+" 改为 "+fresh+"？\n请先确认原分支没有重复任务。将保留已编辑的任务，清除未填入的建议与预览。此操作不会提交。")) return;
         option.dataset.base=fresh;
+        invalidateEstimate();
         index.reset();
         clearPlan();
         clearPreview();
@@ -1349,6 +1372,7 @@
     if (recover ? !canRecover() || byId("goal-recover").hidden : byId("goal-new").disabled) return;
     queueEdit=queueResult=undefined;
     setLookupOnly(recover);
+    clearEstimate();
     taskChoice++;
     closeHistory();
     cancelBoardRequest();
@@ -1384,6 +1408,7 @@
     baseRequest?.abort();
     baseRequest=undefined;
     setLookupOnly(false);
+    clearEstimate();
     index.reset();
     clearPlan();
     clearPreview();
@@ -1414,6 +1439,7 @@
     if (event.target.hasAttribute("data-goal-limit")) showLength(event.target);
     if (lookupOnly || event.target.id==="goal-index-q") return;
     dirty = true;
+    if (steps.contains(event.target) || event.target.matches("[data-goal-limit],#goal-repo")) invalidateEstimate();
     if (event.target.hasAttribute("data-goal-title")) dependencies();
     else if (steps.contains(event.target)) planSelection();
   };
@@ -1427,9 +1453,58 @@
     dependencies();
     dirty = true;
   };
-  form.onsubmit = async event => {
-    event.preventDefault();
-    if (lookupOnly || form.hidden || saving || planning || !board || !operate()) return;
+  function updateCreation(active=!!planning) {
+    const busy=lookupOnly || saving || active || !!estimate?.controller;
+    byId("goal-submit").disabled=busy || !!estimate && !estimate.previewID;
+    byId("goal-submit").textContent=estimate?.existing?"查看已有目标":"创建目标并排队";
+    estimateEl().disabled=busy;
+    estimateEl().textContent=estimate?.controller?"正在试算…":estimate?"重新试算":"试算首轮预留";
+    estimateEl("exit").hidden=!estimate;
+    estimateEl("exit").disabled=saving;
+    estimateEl("help").textContent=estimate?
+      "只核对已填入的任务，不调用模型，不占用额度。退出试算后可直接创建，不再核对本次报价。":
+      "仅试算已填入的任务，不调用模型，不占用额度。也可直接创建。";
+  }
+  function estimateNote(message,problem=false) {
+    const note=estimateEl("note");
+    note.textContent=message;
+    note.hidden=!message;
+    note.classList.toggle("ge-warning",problem);
+  }
+  function clearEstimate(message="") {
+    estimate?.controller?.abort();
+    estimate=message?{}:undefined;
+    estimateEl("result").hidden=true;
+    for (const key of ["total","remaining","blocked","rows","scope"]) estimateEl(key).replaceChildren();
+    estimateNote(message,!!message);
+    updateCreation();
+  }
+  function invalidateEstimate() {
+    if (estimate?.signature) clearEstimate("目标或任务已修改，请重新试算。");
+  }
+  estimateEl("exit").onclick=()=>{
+    if (saving || !estimate) return;
+    clearEstimate();
+    explain("");
+    estimateEl().focus();
+  };
+  const canCreate=()=>dialog.open && !lookupOnly && !form.hidden && !saving && !planning && board && operate();
+  const fitsGoal=payload=>new TextEncoder().encode(JSON.stringify(payload)).length<=128*1024;
+  const sizeError="计划总长度超过 128 KiB，请缩短说明或减少任务。";
+  function draftPayload() {
+    const nodes = [...steps.children];
+    return {
+      expected_base:draftBase(),
+      title:byId("goal-title").value.trim(), repo:repoSelect.value,description:byId("goal-description").value.trim(),
+      steps:nodes.map(node=>{
+        const f = fields(node);
+        return {title:f.title.value.trim(),description:f.description.value.trim(),milestone:f.milestone.value.trim(),priority:f.priority.checked,
+          depends_on:[...node.querySelectorAll("[data-goal-dependency]:checked")].map(c=>nodes.findIndex(n=>n.dataset.step===c.value)+1)};
+      })
+    };
+  }
+  function checkedDraft() {
+    explain("");
     refreshLengths(form);
     const invalid=form.querySelector("[data-goal-limit][aria-invalid=true]");
     if (invalid) {
@@ -1437,27 +1512,120 @@
       invalid.scrollIntoView({block:"center",inline:"nearest"});
       return;
     }
+    const payload=draftPayload();
+    const issue=!payload.expected_base?"无法确定基准分支，请先核对分支或更新控制面后重新加载。":
+      !payload.title || !payload.steps.length || payload.steps.some(s=>!s.title)?"请填写目标和每项任务的名称。":
+      !fitsGoal(payload)?sizeError:"";
+    if (!issue) return payload;
+    explain(issue);
+    byId("goal-error").scrollIntoView({block:"nearest"});
+  }
+  const matchesDraft=(q,payload)=>q.session===sessionID && q.identity===accessIdentity &&
+    q.signature===JSON.stringify(payload);
+  function validEstimate(data,payload) {
+    const count=n=>Number.isSafeInteger(n) && n>=0;
+    const amount=n=>Number.isFinite(n) && n>=0;
+    if (!["live","demo"].includes(data?.mode) || data.mode!==board.mode || data.base!==payload.expected_base ||
+        typeof data.day!=="string" || !/^\d{4}-\d\d-\d\d$/.test(data.day) || data.day.startsWith("0000") ||
+        !Number.isFinite(Date.parse(data.day)) || new Date(data.day).toISOString().slice(0,10)!==data.day ||
+        !count(data.remaining) || !count(data.blocked) || !amount(data.attempt_usd) ||
+        typeof data.preview_id!=="string" || !/^[a-f0-9]{64}$/.test(data.preview_id) ||
+        typeof data.existing!=="boolean" || !Array.isArray(data.steps) ||
+        data.steps.length!==(data.existing?0:payload.steps.length)) return false;
+    let total=0,blocked=0;
+    for (const [i,row] of data.steps.entries()) {
+      if (row?.step!==i+1 || !amount(row.attempt_usd) || !count(row.route) ||
+          (row.complexity!==undefined && (typeof row.complexity!=="string" || !Object.hasOwn(window.ForgeAgents.complexities,row.complexity))) ||
+          (row.max_attempt_usd!==undefined && !amount(row.max_attempt_usd)) ||
+          (row.matched_route!==undefined && !count(row.matched_route)) ||
+          (row.max_attempt_usd>0 && !!row.blocked!==(row.attempt_usd>row.max_attempt_usd)) ||
+          (row.blocked!==undefined && typeof row.blocked!=="boolean")) return false;
+      if (row.blocked) blocked++;
+      total+=row.attempt_usd;
+    }
+    // The engine adds the nonnegative quotes with compensation.
+    return blocked===data.blocked && Number.isFinite(total) &&
+      Math.abs(total-data.attempt_usd)<=total*Number.EPSILON*data.steps.length;
+  }
+  function showEstimate(data,payload) {
+    const short=data.steps.length>data.remaining;
+    const problems=[];
+    if (data.blocked) problems.push(data.blocked+" 个步骤路由超限");
+    if (short) problems.push("今日任务名额不足");
+    if (!fitsGoal({...payload,preview_id:data.preview_id})) problems.push(sizeError);
+    const message=problems.length?problems.join("，")+" 请调整后重新试算。":
+      data.existing?"目标已存在，提交将返回原目标，不新增任务。":"试算完成，可按本次结果提交。";
+    estimateNote(message,!!problems.length);
+    estimateEl("total").textContent=planMoney(data.attempt_usd);
+    estimateEl("remaining").textContent=data.remaining;
+    estimateEl("blocked").textContent=data.blocked;
+    estimateEl("scope").textContent=data.day+" UTC · 基准分支 "+data.base+"。"+
+      (data.existing?"":data.mode==="demo"?"演示环境不产生模型费用。":
+        (data.blocked?"合计包含超限步骤。":"")+"只估算首轮，重试和返修另计。不冻结额度，实际预留以派发时为准。");
+    estimateEl("rows").replaceChildren(...data.steps.map(row=>{
+      const li=document.createElement("li"),title=document.createElement("strong");
+      const cost=document.createElement("span"),details=document.createElement("small");
+      li.dataset.goalStep=row.step;
+      title.textContent="#"+row.step+" "+payload.steps[row.step-1].title;
+      cost.textContent=planMoney(row.attempt_usd);
+      details.textContent=(row.blocked?"路由超限 · ":"")+window.ForgeAgents.describeRoute(row,planMoney);
+      if (row.blocked) details.className="ge-warning";
+      li.append(title,cost,details);
+      return li;
+    }));
+    estimateEl("result").hidden=false;
+    if (!problems.length) {
+      estimate.previewID=data.preview_id;
+      estimate.existing=data.existing;
+    }
+  }
+  estimateEl().onclick=async()=>{
+    if (!canCreate() || estimate?.controller) return;
+    const payload=checkedDraft();
+    if (!payload) return invalidateEstimate();
+    clearEstimate();
+    const q=estimate={signature:JSON.stringify(payload),session:sessionID,identity:accessIdentity,controller:new AbortController()};
+    estimateNote("正在核对首轮预留和任务名额…");
+    updateCreation();
+    try {
+      const data=await window.pilotAPI("goals/estimate",payload,q.controller.signal);
+      if (estimate!==q || !dialog.open || form.hidden) return;
+      if (!operate() || !matchesDraft(q,draftPayload())) return invalidateEstimate();
+      if (!validEstimate(data,payload)) throw new Error("试算结果与当前草稿不符。");
+      showEstimate(data,payload);
+    } catch (error) {
+      if (estimate!==q) return;
+      clearEstimate(error.message+" 请重新试算。");
+    } finally {
+      if (estimate===q) {
+        q.controller=undefined;
+        updateCreation();
+      }
+    }
+    if (document.activeElement===document.body) estimateEl().focus({preventScroll:true});
+    if (document.activeElement===estimateEl()) estimateEl("note").scrollIntoView({block:"nearest"});
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!canCreate() || estimate && !estimate.previewID) return;
+    const payload=checkedDraft();
+    if (!payload) return invalidateEstimate();
+    if (estimate) {
+      if (!matchesDraft(estimate,payload)) return invalidateEstimate();
+      payload.preview_id=estimate.previewID;
+      if (!fitsGoal(payload)) return clearEstimate(sizeError);
+    }
     if (suggestion && !window.confirm("AI 建议尚未填入。仅提交下方已编辑的任务？")) return;
     if(byId("goal-outline").value.trim() && !window.confirm("清单尚未填入任务列表。忽略清单，仅提交下方已编辑的任务？"))return;
-    const nodes = [...steps.children];
-    const base=draftBase();
-    if (!base) return explain("无法确定基准分支，请先核对分支或更新控制面后重新加载。");
-    const payload = {
-      expected_base:base,
-      title:byId("goal-title").value.trim(), repo:byId("goal-repo").value,description:byId("goal-description").value.trim(),
-      steps:nodes.map(node=>{
-        const f = fields(node);
-        return {title:f.title.value.trim(),description:f.description.value.trim(),milestone:f.milestone.value.trim(),priority:f.priority.checked,
-          depends_on:[...node.querySelectorAll("[data-goal-dependency]:checked")].map(c=>nodes.findIndex(n=>n.dataset.step===c.value)+1)};
-      })
-    };
-    if (!payload.title || payload.steps.some(s=>!s.title)) return explain("请填写目标和每项任务的名称。");
-    if (new TextEncoder().encode(JSON.stringify(payload)).length>128*1024) return explain("计划总长度超过 128 KiB，请缩短说明或减少任务。");
-    if (board.mode === "live" && !window.confirm("在 "+payload.repo+" 的 "+base+" 分支创建 "+nodes.length+" 个任务？执行可能产生费用并写入草稿 PR。")) return;
+    const target=payload.repo+" 的 "+payload.expected_base+" 分支";
+    if (board.mode === "live" && !window.confirm(estimate?.existing?
+      "查看 "+target+" 的已有目标？不会重复创建任务。":
+      "在 "+target+"创建 "+payload.steps.length+" 个任务？执行可能产生费用并写入草稿 PR。")) return;
     const request = ++serial;
     function setSaving(on) {
       saving=on;
-      byId("goal-close").disabled=byId("goal-submit").disabled=byId("goal-back").disabled=on;
+      byId("goal-close").disabled=byId("goal-back").disabled=on;
+      updateCreation();
       form.querySelector(".body").inert=on;
     }
     setSaving(true);
@@ -1472,6 +1640,7 @@
       await window.refreshPilot();
     } catch (error) {
       if (dialog.open && !form.hidden && request===serial) {
+        if (estimate) clearEstimate("提交未确认，草稿已保留。请重新试算。");
         explain(error.message);
         byId("goal-error").scrollIntoView({block:"nearest"});
       }
@@ -1575,7 +1744,10 @@
   window.addEventListener("forgepilot:route",event=>{
     if (usageOrigin && event.detail.id!=="goals/"+usageOrigin.id+"/usage") usageOrigin=undefined;
   });
-  window.addEventListener("pagehide",()=>{usageOrigin=undefined;});
+  window.addEventListener("pagehide",()=>{
+    usageOrigin=undefined;
+    if (!saving && estimate?.signature) clearEstimate("已离开目标页面，请重新试算。");
+  });
   window.addEventListener("forgepilot:logout",()=>{usageOrigin=undefined;planningKeys.clear();selected=undefined; dialog.close();reset();});
   window.addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue=true;}});
 })();

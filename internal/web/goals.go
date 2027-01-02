@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"forgepilot/internal/pilot"
@@ -127,10 +128,20 @@ func goalRoutes(mux *http.ServeMux, e *pilot.Engine) {
 		view, err := e.GoalSummaryView(identity(r), q.Get("focus"), prior)
 		writeTaskView(w, view, err)
 	})
-	mux.HandleFunc("POST /api/goals", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/goals/estimate", goalSubmission(e, true))
+	mux.HandleFunc("POST /api/goals", goalSubmission(e, false))
+}
+
+var goalPreviewID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// Estimates use the final edited plan, including the same branch check and
+// repository scope as creation. Neither confirmation field is goal content.
+func goalSubmission(e *pilot.Engine, estimate bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		var plan struct {
 			pilot.GoalRequest
 			ExpectedBase json.RawMessage `json:"expected_base"`
+			PreviewID    json.RawMessage `json:"preview_id"`
 		}
 		if !decode(w, r, &plan) {
 			return
@@ -143,12 +154,45 @@ func goalRoutes(mux *http.ServeMux, e *pilot.Engine) {
 			reply(w, http.StatusBadRequest, "error", "expected_base 必须为非空的基准分支名称")
 			return
 		}
-		id, created, err := e.CreateGoalAtBase(plan.GoalRequest, expected)
-		if err != nil {
-			reply(w, 409, "error", err.Error())
+		var preview string
+		if len(plan.PreviewID) > 0 && (estimate || json.Unmarshal(plan.PreviewID, &preview) != nil || !goalPreviewID.MatchString(preview)) {
+			reply(w, http.StatusBadRequest, "error", "仅创建目标时可填写有效的 preview_id")
 			return
 		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		json.NewEncoder(w).Encode(map[string]any{"id": id, "created": created})
-	})
+		if estimate {
+			result, err := e.EstimateGoal(identity(r), plan.GoalRequest, expected)
+			if err != nil {
+				goalSubmissionError(w, err)
+				return
+			}
+			send(w, result)
+			return
+		}
+		var id string
+		var created bool
+		var err error
+		if preview != "" {
+			id, created, err = e.CreateEstimatedGoal(identity(r), plan.GoalRequest, expected, preview)
+		} else {
+			id, created, err = e.CreateGoalAtBase(plan.GoalRequest, expected)
+		}
+		if err != nil {
+			goalSubmissionError(w, err)
+			return
+		}
+		send(w, map[string]any{"id": id, "created": created})
+	}
+}
+
+func goalSubmissionError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, pilot.ErrAccountCredentials):
+		reply(w, http.StatusUnauthorized, "error", "登录状态已变化，请重新登录")
+	case errors.Is(err, pilot.ErrGoalQueueForbidden):
+		reply(w, http.StatusForbidden, "error", err.Error())
+	case errors.Is(err, pilot.ErrGoalEstimateUnavailable):
+		reply(w, http.StatusServiceUnavailable, "error", err.Error())
+	default:
+		reply(w, http.StatusConflict, "error", err.Error())
+	}
 }

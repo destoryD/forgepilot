@@ -139,64 +139,94 @@ func (e *Engine) CreateGoal(input GoalRequest) (id string, created bool, err err
 // CreateGoalAtBase checks the optional branch confirmation before replay or
 // admission, under the same lock as claim. The confirmation is not plan data.
 func (e *Engine) CreateGoalAtBase(input GoalRequest, expectedBase string) (id string, created bool, err error) {
-	plan, err := normalizePlan(input)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p, err := e.prepareGoalLocked(input, expectedBase)
 	if err != nil {
 		return "", false, err
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	return e.commitGoalLocked(p, "")
+}
+
+// Keep the canonical step order separate from worker priority. A replay has
+// no new tasks, regardless of how much of the original goal has finished.
+type preparedGoal struct {
+	goal  Goal
+	tasks []*Task
+}
+
+func (e *Engine) prepareGoalLocked(input GoalRequest, expectedBase string) (preparedGoal, error) {
+	plan, err := normalizePlan(input)
+	if err != nil {
+		return preparedGoal{}, err
+	}
 	if e.fault != nil {
-		return "", false, errors.New("请先修复数据存储")
+		return preparedGoal{}, ErrGoalEstimateUnavailable
 	}
 	r, ok := e.cfg.repo(plan.Repo)
 	if !ok || e.disabled(plan.Repo) {
-		return "", false, errors.New("请选择已启用的仓库")
+		return preparedGoal{}, errors.New("请选择已启用的仓库")
 	}
 	if expectedBase != "" && expectedBase != r.Base {
-		return "", false, errors.New("仓库的基准分支已变更，请重新核对后再创建目标")
+		return preparedGoal{}, errors.New("仓库的基准分支已变更，请重新核对后再创建目标")
 	}
 	g := Goal{GoalRequest: plan, Base: r.Base, ID: goalID(plan, r.Base), Created: now()}
 	if len(r.ExcludePaths) > 0 {
 		for i := range g.Steps {
 			if namesExcludedPath(r, g.instruction(i)) {
-				return "", false, errTaskPathScope
+				return preparedGoal{}, errTaskPathScope
 			}
 		}
 	}
 	for _, old := range e.db.Goals {
 		if old.ID == g.ID {
-			return old.ID, false, nil
+			return preparedGoal{goal: g}, nil
 		}
 		if old.Repo == g.Repo && old.Base == g.Base && strings.EqualFold(old.Title, g.Title) {
-			return "", false, errors.New("当前仓库和基准分支已存在同名目标，请使用其他名称")
+			return preparedGoal{}, errors.New("当前仓库和基准分支已存在同名目标，请使用其他名称")
 		}
 	}
-	e.day()
-	if e.db.Today > e.cfg.Daily-len(plan.Steps) {
-		return "", false, errors.New("今日剩余额度不足，未创建任何任务")
-	}
-	used := make(map[string]bool, len(e.db.Tasks))
-	for _, t := range e.db.Tasks {
-		used[t.ID] = true
-	}
-	normal := make([]*Task, 0, len(e.db.Tasks)+len(plan.Steps))
+	// Index at most 24 new IDs instead of copying the entire existing queue.
+	used := make(map[string]bool, len(plan.Steps))
 	steps := make([]*Task, len(plan.Steps))
-	var priority []*Task
-	// The worker claims from the tail. Preserve plan order within both queues.
-	for i, s := range slices.Backward(plan.Steps) {
+	for i, s := range plan.Steps {
 		taskID := g.taskID(i)
 		if used[taskID] {
-			return "", false, errors.New("任务编号冲突，未创建任何任务")
+			return preparedGoal{}, errors.New("任务编号冲突，未创建任何任务")
 		}
 		used[taskID] = true
-		t := &Task{
+		steps[i] = &Task{
 			ID: taskID, Key: g.key(i), GoalID: g.ID, DependsOn: g.dependencies(i),
 			Title: s.Title, Description: g.instruction(i), Repo: r.Name, Base: r.Base, Source: "goal",
 			Max: e.cfg.Retries + 1, Created: g.Created, Branch: e.cfg.Workflow.branch(taskID), Prioritized: s.Priority,
 		}
+	}
+	for _, t := range e.db.Tasks {
+		if used[t.ID] {
+			return preparedGoal{}, errors.New("任务编号冲突，未创建任何任务")
+		}
+	}
+	return preparedGoal{goal: g, tasks: steps}, nil
+}
+
+func (e *Engine) commitGoalLocked(p preparedGoal, quotedDay string) (string, bool, error) {
+	g, steps := p.goal, p.tasks
+	if len(steps) == 0 {
+		return g.ID, false, nil
+	}
+	e.day()
+	if quotedDay != "" && quotedDay != e.db.Day {
+		return "", false, errGoalEstimateStale
+	}
+	if e.db.Today > e.cfg.Daily-len(steps) {
+		return "", false, errors.New("今日剩余额度不足，未创建任何任务")
+	}
+	normal := make([]*Task, 0, len(e.db.Tasks)+len(steps))
+	var priority []*Task
+	// The worker claims from the tail. Preserve plan order within both queues.
+	for i, t := range slices.Backward(steps) {
 		t.move("queued", fmt.Sprintf("长期目标 · 第 %d 项已加入队列", i+1))
-		steps[i] = t
-		if s.Priority {
+		if t.Prioritized {
 			priority = append(priority, t)
 		} else {
 			normal = append(normal, t)
@@ -205,10 +235,10 @@ func (e *Engine) CreateGoalAtBase(input GoalRequest, expectedBase string) (id st
 	priorTasks, priorGoals := e.db.Tasks, e.db.Goals
 	e.db.Tasks = append(append(normal, priorTasks...), priority...)
 	e.db.Goals = append([]Goal{g}, priorGoals...)
-	e.db.Today += len(plan.Steps)
+	e.db.Today += len(steps)
 	if err := e.save(); err != nil {
 		e.db.Tasks, e.db.Goals = priorTasks, priorGoals
-		e.db.Today -= len(plan.Steps)
+		e.db.Today -= len(steps)
 		return "", false, errors.New("目标写入失败，调度已暂停，请检查存储后重新加载")
 	}
 	e.goalSteps[g.ID] = steps

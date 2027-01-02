@@ -231,6 +231,7 @@ SDK 目录可以在 `data[]` 上声明[输出上限](providers.md#别名输出�
 | GET /api/goals | [目标和进度](goals.md)，包含仓库、剩余任务数、等待依赖、费用、步骤状态。1.103.0 的完整和摘要视图均返回 repository_bases，仅包含 repositories 中启用且获授权仓库的当前基准分支 |
 | POST /api/goals/queue | 管理员或操作员在单个目标内[调整排队步骤](#调整目标排队步骤)。一次请求执行一种操作，全部选中项一起生效 |
 | POST /api/goals/preview | `{"repo":"demo/checkout","outline":"- 核对接口\n- 补充文档","order":"serial"}` 返回 steps、skipped、remaining。只供操作员与管理员预览，支持 phase、serial、independent。不写入任务 |
+| POST /api/goals/estimate | [试算首轮预留](#目标首轮试算)，按已授权仓库只读计算每步费用、剩余名额和路由限制 |
 | POST /api/goals | `{"repo":"demo/checkout","title":"结算","steps":[{"title":"确认边界"},{"title":"补充测试","depends_on":[1]}]}`。返回 id 和 created，同一基准分支重复提交相同计划不扣额度。1.103.0 可带 expected_base 校验分支，详见[基准分支](goals.md#核对基准分支) |
 | GET /api/knowledge | 参数 repo 必填，q、kind、page 可选。kind 可选 all、files、tasks、prs、failures、lessons。lessons 仅返回有证据的返修记录。返回文件、符号、历史和分页，见 [项目知识库](knowledge.md) |
 | POST /api/knowledge | `{"repo":"demo/checkout"}` 重新读取允许范围的仓库索引 |
@@ -344,6 +345,25 @@ Content-Type: application/json
 - 每项含 `task_id`、`kind`（`approval` 待审、`publishing` 已授权或待核对、`pull` 原 PR 尚未确认结束）、`shared`（当前受影响路径数）、`paths`（按文件名排序的前 5 条）。可选 `pr_number`、`same_patch`（两份待发布内容相同）、`tree_conflict`（文件与目录冲突）。
 - `blocked:true` 时不能批准。未阻止时，具有审批权限的身份可读取 `revision`，它绑定该身份、服务启动、配置、当前审批和全部相关路径与发布证据。存储故障时不提供确认版本。
 - `POST /api/decide` 批准时，在原字段上加 `"overlap_confirmed":true` 和 `"overlap_revision":"当前 revision"`。服务端在同一把锁内重新核验，缺少确认、清单失效或禁止批准返回 409。应重新获取详情并由审批人核对。无重叠及退回均省略两项。成功仅授权排队，审计动作 `publication.overlap` 与排队记录一起保存。
+
+## 目标首轮试算
+
+开发分支支持 `POST /api/goals/estimate` 及 `/api/v1/goals/estimate`。管理员和操作员可在授权仓库提交与[创建目标](goals.md#api)相同的 JSON，建议带 `expected_base`。试算请求不接受 `preview_id`。清单解析和单次模型拆解报价仍分别使用 `goals/preview` 与 `goals/plan/preview`。
+
+| 字段 | 含义 |
+| --- | --- |
+| `mode`、`day`、`base` | 当前模式、UTC 记账日和基准分支 |
+| `remaining`、`existing` | 当日剩余任务名额，以及该计划是否已经创建 |
+| `attempt_usd`、`blocked` | 所有新步骤的首轮预留合计和受模型路由上限阻挡的步骤数。含受阻估值 |
+| `steps[]` | 按计划原顺序。`step` 从 1 开始，`attempt_usd` 为首轮预留，`route` 为实际规则编号，0 表示默认。可带 `complexity`、`max_attempt_usd`、`matched_route` 和 `blocked`。退回默认方案时 `matched_route` 保留所匹配的规则 |
+| `preview_id` | 本次试算的确认标识，64 个小写十六进制字符 |
+
+试算成功为 200。余量不足或命中超限规则时仍可查看全部估值。已有目标返回 `existing=true`、空步骤数组、合计和阻塞数均为零。结果不含目标原文或模型配置。
+
+要按试算结果创建，用同一身份向 `POST /api/goals` 提交原计划并附上 `preview_id`。重启、换日、身份、配置、分支或计划内容变动后，应重新试算。提交时重新核对当日名额。未创建且确认失效、受路由阻挡或名额不足返回 409，不创建部分任务。同一已创建计划可幂等找回，不重复占用名额。
+
+两次请求分别受 128 KiB 限制。格式错误或显式空确认标识返回 400，未登录或会话失效返回 401，无权限返回 403，请求过大返回 413，试算所需存储不可用返回 503。
+
 
 ## 看板今日 Token
 

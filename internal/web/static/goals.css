@@ -180,6 +180,40 @@
 .goal-deps>span {font-size:12px;color:var(--muted)}
 .goal-deps label {border:1px solid var(--line);padding:5px 9px;border-radius:7px;font-size:12px}
 #goal-add {border-style:dashed}
+#goal-estimate-box,#goal-estimate-result {
+  display:grid;grid-template-columns:minmax(0,1fr);gap:10px;min-width:0;overflow-wrap:anywhere
+}
+#goal-estimate-box {
+  padding:14px 16px;border:1px solid var(--line);border-radius:11px;
+  background:var(--goal-paper);font-size:13px;line-height:1.6
+}
+#goal-estimate-box .ge-tools {display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+#goal-estimate-exit {min-height:36px;text-decoration:underline;text-underline-offset:3px}
+#goal-estimate-note {font-weight:600;scroll-margin-block:calc(var(--page-top,0px) + 18px) 190px}
+#goal-estimate-result dl {
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;
+  padding:12px 14px;border-radius:8px;background:var(--goal-soft);margin:0
+}
+#goal-estimate-result dt {font-size:12px;color:var(--muted)}
+#goal-estimate-result dd {margin:2px 0 0;font-weight:610;font-size:16px;font-variant-numeric:tabular-nums}
+#goal-estimate-total {color:var(--nav-active)}
+#goal-estimate-rows {padding:0;margin:0;list-style:none}
+#goal-estimate-rows:empty {display:none}
+#goal-estimate-rows li {
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,max-content);gap:3px 14px;
+  padding:9px 0;border-bottom:1px solid var(--line)
+}
+#goal-estimate-rows strong {font-weight:570}
+#goal-estimate-rows span {text-align:right;font-weight:620;font-variant-numeric:tabular-nums}
+#goal-estimate-rows small {grid-column:1/-1}
+#goals-dialog #goal-estimate-box .ge-warning {color:var(--nav-active);font-weight:600}
+@media (max-width:540px) {
+  #goal-estimate-box {padding:12px}
+  #goal-estimate-result dl {grid-template-columns:repeat(2,minmax(0,1fr));padding:10px}
+  #goal-estimate-result dl div:first-child {grid-column:1/-1}
+  #goal-estimate-rows li {grid-template-columns:minmax(0,1fr);gap:2px}
+  #goal-estimate-rows span {text-align:left}
+}
 #goal-import {
   background:var(--goal-paper);border:1px solid var(--line);border-radius:10px;
   padding:12px 15px;color:var(--ink);font-size:13px;min-width:0;
